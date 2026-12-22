@@ -272,16 +272,19 @@ export function redisBroker(options: RedisBrokerOptions = {}): SocketBroker {
   const subscriber = connection(address, (redis) => {
     for (const [name, room] of rooms) subscribe(redis, name, room);
   });
+  /** Where a room is when this is called: what is emitted while it waits for Redis is after it. */
   const head = async (): Promise<string> => {
+    const called = Date.now();
     try {
       await publisher.opened(REDIS_WAIT_MS);
+      const waited = Date.now() - called;
       const [seconds, micros] = (await publisher.get()!.send("TIME", [])) as [
         string,
         string,
       ];
-      return `${Number(seconds) * 1000 + Math.floor(Number(micros) / 1000) - 1}-0`;
+      return `${Number(seconds) * 1000 + Math.floor(Number(micros) / 1000) - waited - 1}-0`;
     } catch {
-      return `${Date.now() - 1}-0`;
+      return `${called - 1}-0`;
     }
   };
   const history = async (

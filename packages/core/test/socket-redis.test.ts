@@ -238,6 +238,120 @@ describe.skipIf(!url)("redis broker", () => {
       socket.close();
     }
   });
+
+  describe("while a process catches up after Redis dropped it", () => {
+    /** Two processes, a client of the first, and the connections of that type gone: a reconnect takes at least 250 ms. */
+    const scenario = async (dropped: "PUBSUB" | "NORMAL") => {
+      const lobby = `lobby:${crypto.randomUUID()}`;
+      const app = () => {
+        const service = Brick.Service("chat");
+        const live = service.socket({
+          name: "live",
+          input: {},
+          output: { message: Schema.String },
+          allowMissingOrigin: true,
+          replay: { keep: 100, maxAgeMs: 60_000 },
+          rooms: () => Effect.succeed([lobby]),
+          join: () => Effect.succeed(true),
+          handlers: {},
+        });
+        const broker = connected();
+        const baseUrl = start({ services: [service], sockets: { broker } });
+        return { live, broker, url: `${baseUrl}/v2/chat/live` };
+      };
+      const [near, far] = [app(), app()];
+      const client = async () => {
+        const { ws, received } = await connect(near.url, "");
+        return {
+          of: (room: string) =>
+            (received as { event: string; data: any; room?: string }[])
+              .filter((frame) => frame.event === "message")
+              .filter((frame) => frame.room === room)
+              .map((frame) => frame.data),
+          join: (room: string) => {
+            ws.send(JSON.stringify({ event: "$join", data: { room } }));
+            return waitFor(
+              () => received.some((frame) => (frame as any).event === "$join"),
+              5000,
+            );
+          },
+        };
+      };
+      const emit = (room: string, text: string) =>
+        run(far.live.emit(room, "message", text));
+      const old = await client();
+      const room = `doc:${crypto.randomUUID()}`;
+      await old.join(room);
+      for (let i = 0; i < 40 && !old.of(lobby).length; i++) {
+        await emit(lobby, "live");
+        await Bun.sleep(25);
+      }
+      const admin = new Bun.RedisClient(url!);
+      const drop = (type: string) =>
+        admin.send("CLIENT", ["KILL", "TYPE", type]);
+      await drop("PUBSUB");
+      if (dropped === "NORMAL") await drop("NORMAL");
+      return { lobby, room, far, client, emit, old, admin };
+    };
+    const texts = (all: string[]) => all.filter((text) => text !== "live");
+
+    it("gives a new connection only what was emitted after it joined", async () => {
+      const { lobby, room, far, client, emit, old, admin } =
+        await scenario("PUBSUB");
+      try {
+        for (const topic of [lobby, room]) {
+          await emit(topic, "missed 1");
+          await emit(topic, "missed 2");
+        }
+        // On the connection the emits went out on, so they are in Redis now.
+        await far.broker.head!(lobby);
+        // Redis tells a room's position to the millisecond.
+        await Bun.sleep(5);
+        const late = await client();
+        const joined = late.join(room);
+        await Bun.sleep(20);
+        await emit(lobby, "after 1");
+        await joined;
+        await emit(room, "after 1");
+        for (const topic of [lobby, room]) {
+          await emit(topic, "after 2");
+          await waitFor(
+            () => [old, late].every(({ of }) => of(topic).includes("after 2")),
+            5000,
+          );
+          expect(texts(old.of(topic))).toEqual([
+            "missed 1",
+            "missed 2",
+            "after 1",
+            "after 2",
+          ]);
+          expect(late.of(topic)).toEqual(["after 1", "after 2"]);
+        }
+      } finally {
+        admin.close();
+      }
+    });
+
+    it("gives a new connection what was emitted while it waited for Redis", async () => {
+      const { lobby, client, old, admin } = await scenario("NORMAL");
+      try {
+        const late = await client();
+        await Bun.sleep(20);
+        // As another process, whose own connection is up, keeps an emit.
+        await admin.send("XADD", [
+          `brick:socket:stream:chat.live:${lobby}`,
+          "*",
+          "m",
+          JSON.stringify({ event: "message", data: "while away" }),
+        ]);
+        await waitFor(() => texts(old.of(lobby)).length === 1, 5000);
+        await waitFor(() => late.of(lobby).length === 1);
+        expect(late.of(lobby)).toEqual(["while away"]);
+      } finally {
+        admin.close();
+      }
+    });
+  });
 });
 
 it("backs off Redis reconnects exponentially, capped at 30 s", () => {

@@ -46,6 +46,9 @@ export type SocketRunner = <A, E>(
   effect: Effect.Effect<A, E, any>,
 ) => Promise<Exit.Exit<A, E>>;
 
+/** What a broker may deliver late. */
+type Late = Exclude<SocketDelivered, { type: "kick" }>;
+
 interface Connection {
   ws: Bun.ServerWebSocket<SocketData>;
   session: SocketSession;
@@ -60,8 +63,10 @@ interface Connection {
   finalRooms?: ReadonlySet<string>;
   /** The topics the client joined, which it may leave. */
   requested: Set<string>;
-  /** Emits that arrive for a replay room while its history is read; sent after it. */
-  joining: Map<string, Exclude<SocketDelivered, { type: "kick" }>[]>;
+  /** What arrives for a replay room before the position the connection joins it at is known; sent after that. */
+  joining: Map<string, Late[]>;
+  /** Where the connection joined a replay room, until the first message after it: a broker that catches up delivers those before it too. */
+  from: Map<string, string>;
 }
 
 /** What Bun keeps with a connection. `mounted` is the route that owns it, a Brick socket or a raw one. */
@@ -291,11 +296,12 @@ function mountSocket(
   };
   const describe = (error: unknown) =>
     error instanceof Failed ? Cause.pretty(error.cause) : error;
-  /** Joins a room; resolves once the broker delivers its messages here. `live: false` holds the room without receiving yet. */
-  const enter = async (connection: Connection, topic: string, live = true) => {
+  /** Joins a room; resolves once the broker delivers its messages here. With replay they are held in `joining` until `receiveFrom`. */
+  const enter = async (connection: Connection, topic: string) => {
     if (connection.rooms.has(topic)) return;
     connection.rooms.add(topic);
-    if (live) connection.ws.subscribe(topic);
+    if (definition.replay) connection.joining.set(topic, []);
+    else connection.ws.subscribe(topic);
     let holder = holders.get(topic);
     if (!holder) {
       holder = { connections: new Set(), unsubscribe: () => {} };
@@ -308,12 +314,24 @@ function mountSocket(
   const leave = (connection: Connection, topic: string) => {
     if (!connection.rooms.delete(topic)) return;
     connection.requested.delete(topic);
+    connection.joining.delete(topic);
+    connection.from.delete(topic);
     if (connection.ws.readyState === 1) connection.ws.unsubscribe(topic);
     const holder = holders.get(topic);
     if (!holder?.connections.delete(connection) || holder.connections.size)
       return;
     holders.delete(topic);
     holder.unsubscribe();
+  };
+  /** Puts the connection in a room of the server's choice, from where the room is now. */
+  const assign = async (connection: Connection, topic: string) => {
+    const entered = enter(connection, topic);
+    const joining = connection.joining.get(topic);
+    if (!joining) return entered;
+    const [seq] = await Promise.all([broker.head!(topic), entered]);
+    // Unless it left meanwhile.
+    if (connection.joining.get(topic) === joining)
+      receiveFrom(connection, topic, seq);
   };
   const frameOf = (message: SocketBrokerMessage & { type: "emit" }) =>
     message.seq === undefined
@@ -328,23 +346,46 @@ function mountSocket(
       room: roomOf(topic),
       seq: sign(topic, seq),
     });
+  const give = (connection: Connection, message: Late) => {
+    if (message.type === "gap") tellGap(connection, message.topic, message.seq);
+    else connection.ws.send(frameOf(message));
+  };
+  /** Whether `message` came after the position `from` of its room. */
+  const isAfter = ({ seq }: Late, from: string) =>
+    seq === undefined || seqAfter(seq, from);
+  /** The connection has all of a replay room up to `from`: it gets what was held for it after that, and then what comes. */
+  const receiveFrom = (connection: Connection, topic: string, from: string) => {
+    for (const message of connection.joining.get(topic) ?? [])
+      if (isAfter(message, from)) {
+        give(connection, message);
+        from = message.seq ?? from;
+      }
+    connection.joining.delete(topic);
+    connection.from.set(topic, from);
+  };
   const deliver = (message: SocketDelivered) => {
-    if (message.type === "emit") {
-      getServer()?.publish(message.topic, frameOf(message));
-      for (const connection of holders.get(message.topic)?.connections ?? [])
-        connection.joining.get(message.topic)?.push(message);
-      return;
-    }
-    if (message.type === "gap") {
-      for (const connection of holders.get(message.topic)?.connections ?? []) {
-        const joining = connection.joining.get(message.topic);
+    if (message.type !== "kick") {
+      if (message.type === "emit")
+        getServer()?.publish(message.topic, frameOf(message));
+      const { topic } = message;
+      for (const connection of holders.get(topic)?.connections ?? []) {
+        const joining = connection.joining.get(topic);
+        const from = connection.from.get(topic);
         if (joining) joining.push(message);
-        else tellGap(connection, message.topic, message.seq);
+        else if (from === undefined) {
+          // The publish reached it.
+          if (message.type === "gap") give(connection, message);
+        } else if (isAfter(message, from)) {
+          // A room's messages come in order, so the ones that follow are after it too.
+          connection.from.delete(topic);
+          connection.ws.subscribe(topic);
+          give(connection, message);
+        }
       }
       return;
     }
     for (const connection of holders.get(message.topic)?.connections ?? []) {
-      if (message.also && !connection.ws.isSubscribed(message.also)) continue;
+      if (message.also && !connection.rooms.has(message.also)) continue;
       leave(connection, message.topic);
       control(connection.ws, SOCKET_CONTROL.left, {
         room: roomOf(message.topic),
@@ -402,9 +443,7 @@ function mountSocket(
     const replay = definition.replay;
     let seq: string | undefined;
     if (ok && !connection.rooms.has(topic)) {
-      // The socket is not subscribed yet, so what is emitted from here on is kept for after the history.
-      if (replay) connection.joining.set(topic, []);
-      const entered = enter(connection, topic, !replay);
+      const entered = enter(connection, topic);
       connection.requested.add(topic);
       try {
         await entered;
@@ -422,24 +461,19 @@ function mountSocket(
           const restart = missed ? undefined : await broker.head!(topic);
           if (!isOpen()) return;
           if (connection.rooms.has(topic)) {
-            connection.ws.subscribe(topic);
             if (since === undefined) seq = sign(topic, start!);
             for (const message of missed ?? [])
               if (message.type === "emit") connection.ws.send(frameOf(message));
             if (restart !== undefined) tellGap(connection, topic, restart);
-            // Emits published after the history was read, which the subscription would have missed.
-            const last =
+            receiveFrom(
+              connection,
+              topic,
               restart ??
-              missed!
-                .flatMap((m) => (m.type === "emit" && m.seq ? [m.seq] : []))
-                .at(-1) ??
-              start!;
-            for (const message of connection.joining.get(topic) ?? [])
-              if (seqAfter(message.seq!, last)) {
-                if (message.type === "gap")
-                  tellGap(connection, topic, message.seq);
-                else connection.ws.send(frameOf(message));
-              }
+                missed!
+                  .flatMap((m) => (m.type === "emit" && m.seq ? [m.seq] : []))
+                  .at(-1) ??
+                start!,
+            );
           }
         }
       } finally {
@@ -529,12 +563,13 @@ function mountSocket(
         rooms: new Set(),
         requested: new Set(),
         joining: new Map(),
+        from: new Map(),
       };
       ws.data.connection = connection;
       try {
         await Promise.all(
           connection.session.rooms.map((name) =>
-            enter(connection, definition.topic(name)),
+            assign(connection, definition.topic(name)),
           ),
         );
         await attempt(connection.session.open(wire));

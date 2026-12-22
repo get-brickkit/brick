@@ -1038,6 +1038,73 @@ it("delivers an emit published while a joining client's history is read", async 
   }
 });
 
+it("holds what a broker delivers while a server room is joined, and drops what came before the join", async () => {
+  const service = Brick.Service("chat");
+  service.socket({
+    name: "live",
+    input: {},
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    replay: { keep: 10, maxAgeMs: 60_000 },
+    rooms: () => Effect.succeed(["lobby:1"]),
+    handlers: {},
+  });
+  const head = Promise.withResolvers<string>();
+  let deliver!: Parameters<Brick.SocketBroker["subscribe"]>[1];
+  const topic = "chat.live:lobby:1";
+  const emit = (n: number) =>
+    deliver({
+      type: "emit",
+      topic,
+      frame: JSON.stringify({ event: "message", data: String(n) }),
+      seq: `1-${n}`,
+    });
+  const broker: Brick.SocketBroker = {
+    publish() {},
+    head: () => head.promise,
+    history: () => [],
+    subscribe(_topic, listener) {
+      deliver = listener;
+      return () => {};
+    },
+  };
+  const ws = await open(
+    `${start({ services: [service], sockets: { broker } })}/v2/chat/live`,
+  );
+  const received: string[] = [];
+  ws.addEventListener("message", ({ data }: MessageEvent) => {
+    const frame = JSON.parse(String(data));
+    received.push(frame.event === "message" ? frame.data : frame.event);
+  });
+  await waitFor(() => deliver !== undefined);
+  for (const n of [1, 2, 3, 4]) emit(n);
+  head.resolve("1-2");
+  await waitFor(() => received.length === 2);
+  // Late, from a broker that catches up, then live.
+  for (const n of [2, 5]) emit(n);
+  deliver({ type: "gap", topic, seq: "1-7" });
+  emit(8);
+  await waitFor(() => received.length === 5);
+  expect(received).toEqual(["3", "4", "5", "$gap", "8"]);
+});
+
+it("kicks from a replay room by another one that nothing was emitted to yet", async () => {
+  const service = Brick.Service("chat");
+  const live = service.socket({
+    name: "live",
+    input: {},
+    output: {},
+    allowMissingOrigin: true,
+    replay: { keep: 10, maxAgeMs: 60_000 },
+    rooms: () => Effect.succeed(["user:1", "doc:1"]),
+    handlers: {},
+  });
+  const ws = await open(`${start({ services: [service] })}/v2/chat/live`);
+  const left = message(ws);
+  await run(live.kick("doc:1", { also: "user:1" }));
+  expect(await left).toEqual({ event: "$left", data: { room: "doc:1" } });
+});
+
 it("reports a gap to a client whose room expired and was then recreated", async () => {
   const broker = Brick.localBroker();
   const replay = { keep: 10, maxAgeMs: 20 };
