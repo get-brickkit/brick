@@ -16,8 +16,17 @@ export type Setting =
   | Config.Config<Redacted.Redacted<string>>;
 
 export type AnyConfig = Config.Config<unknown>;
-/** What a service or a plugin lists in `config`. */
+/** What an app, a service or a plugin lists in `config`. */
 export type ConfigRecord = Readonly<Record<string, Config.Config<any>>>;
+
+/** Throws for a value in `config` that is no `Config`. `owner` is who lists it. */
+export function checkRecord(owner: string, config: ConfigRecord): void {
+  for (const [key, value] of Object.entries(config))
+    if (!Config.isConfig(value))
+      throw new Error(
+        `${owner}: config.${key} is not an Effect Config, such as Config.Redacted("STRIPE_KEY") from effect.`,
+      );
+}
 
 /**
  * Config that is missing or wrong. It names the variables, and never holds a

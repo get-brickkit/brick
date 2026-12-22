@@ -1,6 +1,7 @@
 import * as Brick from "@brickkit/core";
 import { Layer } from "effect";
 import type { Email } from "./email";
+import { adminKey } from "./secrets";
 import "./services/scheduling/listeners/audit-cancellation.listener";
 import "./services/scheduling/listeners/send-reminder.listener";
 import { database, scheduling } from "./services/scheduling/scheduling.service";
@@ -11,6 +12,7 @@ const migrated = Layer.effectDiscard(
 
 export const bookingApp = (email: Layer.Layer<Email>) => ({
   services: [scheduling],
+  config: { adminKey },
   storage: Brick.Storage({ driver: Brick.memory() }),
   layer: Layer.mergeAll(migrated, email, Brick.workflowEngine(database)),
 });

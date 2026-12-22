@@ -15,7 +15,7 @@ export const AdminKey = Brick.Middleware({
   provides: Caller,
   resolve: ({ request }) =>
     Effect.gen(function* () {
-      // The service lists the key in its `config`, so the app has checked it.
+      // The app lists the key in its `config`, so it has checked it.
       const key = Redacted.value(yield* Effect.orDie(adminKey));
       const given = request.headers.get("x-admin-key");
       return {

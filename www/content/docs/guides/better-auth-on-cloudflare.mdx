@@ -155,7 +155,6 @@ Write the migration with `bunx brick db generate`, and apply it with your script
 ```ts title="src/auth/index.ts"
 import * as Brick from "@brickkit/core";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import type { PgClient } from "@effect/sql-pg/PgClient";
 import { betterAuth } from "better-auth/minimal";
 import { effectPgCodecs } from "drizzle-orm/effect-postgres";
 import { drizzle } from "drizzle-orm/pg-proxy";
@@ -170,9 +169,7 @@ export const authConfig = {
 };
 
 const promiseDb = Effect.gen(function* () {
-  const { $client } = (yield* shopDb.Database) as unknown as {
-    $client: PgClient;
-  };
+  const { $client } = yield* shopDb.Database;
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
   return drizzle(
     (text, params, method): Promise<{ rows: unknown[] }> => {
@@ -239,7 +236,7 @@ Keep these parts as they are:
 
 ## Mount the routes
 
-The service lists `authConfig`, so the deploy checks both variables and stores them as secrets of the Worker. The `POST` route gets a rate limit, because a password can be guessed there:
+Only the middleware and the endpoints read `authConfig`, so the app lists it. The deploy then checks both variables and stores them as secrets of the Worker. The `POST` route gets a rate limit, because a password can be guessed there:
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
@@ -250,7 +247,6 @@ import { shopDb } from "./db";
 const account = Brick.Service("account", {
   database: shopDb,
   middleware: [Authenticated],
-  config: authConfig,
 });
 
 account.action({
@@ -264,6 +260,7 @@ account.action({
 
 export const app = Brick.App({
   services: [account],
+  config: authConfig,
   endpoints: [
     { method: "GET", path: "/api/auth/*", handler: authRoute },
     {

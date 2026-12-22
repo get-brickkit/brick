@@ -36,6 +36,20 @@ describe("needsOf", () => {
     expect(needs.databases.map(({ name }) => name)).toEqual(["placed"]);
   });
 
+  it("lists the configs of the app itself, also after its options change", () => {
+    const token = Config.Redacted("HOST_TOKEN");
+    const resendKey = Config.Redacted("RESEND_KEY");
+    const services = [Brick.Service("host_configs", { config: { token } })];
+    const app = Brick.App({ services, config: { resendKey } });
+    const configs = [token, resendKey];
+    expect(needsOf(app).configs).toEqual(configs);
+    expect(
+      needsOf(withOptions(app, (options) => ({ ...options, prefix: "/v2" })))
+        .configs,
+    ).toEqual(configs);
+    expect(needsOf(Brick.App({ services })).configs).toEqual([token]);
+  });
+
   it("asks for storage for a limit or a webhook, unless there is one", () => {
     const limit = { per: "ip", max: 1, windowMs: 1000 } as const;
     const storage = Brick.Storage({ driver: Brick.memory() });

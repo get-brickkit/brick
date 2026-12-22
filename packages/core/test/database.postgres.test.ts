@@ -67,6 +67,24 @@ suite("Brick.Database on Postgres", () => {
     expect(rows.rows).toEqual([{ one: 1 }]);
   });
 
+  it("has the client on the database and none on a transaction, whose queries it joins", async () => {
+    const database = Brick.Database("main", { postgres: url!, tables: {} });
+    const seen = await using(database, (db) =>
+      Brick.runInTransaction(db, (tx: any) =>
+        Effect.gen(function* () {
+          const id = sql`select pg_current_xact_id()::text as id`;
+          const [client] =
+            yield* db.$client`select pg_current_xact_id()::text as id`;
+          return {
+            onTx: "$client" in tx,
+            same: client.id === (yield* tx.execute(id)).rows[0].id,
+          };
+        }),
+      ),
+    );
+    expect(seen).toEqual({ onTx: false, same: true });
+  });
+
   it("connects with a URL from a Config", async () => {
     const database = Brick.Database("main", {
       postgres: Config.succeed(Redacted.make(url!)),
