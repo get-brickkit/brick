@@ -4,7 +4,14 @@ import * as Brick from "../src";
 import { heapStats } from "bun:jsc";
 import { connection, reconnectDelay } from "../src/socket-redis";
 import { redisReachable, requireService, track } from "./helpers";
-import { openSocket, run, waitFor } from "./socket-helpers";
+import { createBrickClient } from "../src/client";
+import {
+  chatContract,
+  openSocket,
+  run,
+  start,
+  waitFor,
+} from "./socket-helpers";
 import { replayScenario } from "./socket-replay";
 
 const url = requireService("REDIS_URL", "redis broker");
@@ -121,6 +128,108 @@ describe.skipIf(!url)("redis broker", () => {
 
   it("replays missed emits from the Redis stream", () =>
     replayScenario(Brick.redisBroker({ url: url! })));
+
+  it("publishes the emits of every process in the order it keeps them", async () => {
+    const topic = `room-${crypto.randomUUID()}`;
+    const replay = { keep: 10_000, maxAgeMs: 60_000 };
+    const brokers = [1, 2, 3].map(() => Brick.redisBroker({ url: url! }));
+    const [reader, ...writers] = brokers;
+    try {
+      const seqs: string[] = [];
+      reader!.subscribe(
+        topic,
+        (message) => void (message.type === "emit" && seqs.push(message.seq!)),
+        replay,
+      );
+      await reader!.ready!(topic);
+      await Promise.all(writers.map((writer) => writer.head!(topic)));
+      for (let n = 0; n < 200; n++) {
+        for (const writer of writers)
+          writer.publish({ type: "emit", topic, frame: String(n) }, replay);
+        // Gives each its turn, so their commands meet in Redis.
+        await Bun.sleep(0);
+      }
+      await waitFor(() => seqs.length === 400);
+      const kept = await reader!.history!(topic, "0-0", {
+        ...replay,
+        maxAgeMs: Number.MAX_SAFE_INTEGER,
+      });
+      expect(seqs).toEqual(
+        kept!.map((message) => (message as { seq: string }).seq),
+      );
+    } finally {
+      for (const broker of brokers) broker.close!();
+    }
+  });
+
+  it("sends connected clients what they missed while Redis was away, or tells them there is a gap", async () => {
+    const app = () => {
+      const service = Brick.Service("chat");
+      const live = service.socket({
+        name: "live",
+        input: {},
+        output: { message: Schema.String },
+        allowMissingOrigin: true,
+        replay: { keep: 3, maxAgeMs: 60_000 },
+        join: () => Effect.succeed(true),
+        handlers: {},
+      });
+      const broker = Brick.redisBroker({ url: url! });
+      return {
+        live,
+        baseUrl: start({
+          services: [service],
+          prefix: "/api",
+          sockets: { broker },
+        }),
+      };
+    };
+    const [near, far] = [app(), app()];
+    const socket = createBrickClient({
+      baseUrl: near!.baseUrl,
+      contract: chatContract<{}>("/api/chat/live"),
+    }).chat.live.connect();
+    const got: string[] = [];
+    const statuses: string[] = [];
+    socket.on("message", (text) => got.push(text));
+    socket.onGap((room) => got.push(`gap ${room.split(":")[0]}`));
+    const [short, long] = ["short", "long"].map(
+      (name) => `${name}:${crypto.randomUUID()}`,
+    );
+    const emit = (room: string, text: string) =>
+      run(far!.live.emit(room, "message", text));
+    const admin = new Bun.RedisClient(url!);
+    try {
+      await socket.ready;
+      await socket.join(short!);
+      await socket.join(long!);
+      socket.onStatus((status) => statuses.push(status));
+      await emit(short!, "s1");
+      await emit(long!, "l1");
+      await waitFor(() => got.length === 2);
+      await admin.send("CLIENT", ["KILL", "TYPE", "pubsub"]);
+      await emit(short!, "s2");
+      await emit(short!, "s3");
+      // More than the stream keeps: Redis trims it by whole nodes of 100 entries.
+      for (let n = 0; n < 400; n++) await emit(long!, "lost");
+      await waitFor(
+        () => got.includes("s3") && got.includes("gap long"),
+        10_000,
+      );
+      await emit(short!, "s4");
+      await emit(long!, "l2");
+      await waitFor(() => got.includes("s4") && got.includes("l2"));
+      const of = (letter: string) =>
+        got.filter((text) => text.includes(letter));
+      expect(of("s")).toEqual(["s1", "s2", "s3", "s4"]);
+      expect(of("l")).toEqual(["l1", "gap long", "l2"]);
+      // The clients never lost their own connection.
+      expect(statuses).toEqual([]);
+    } finally {
+      admin.close();
+      socket.close();
+    }
+  });
 });
 
 it("backs off Redis reconnects exponentially, capped at 30 s", () => {

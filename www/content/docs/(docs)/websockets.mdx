@@ -183,7 +183,7 @@ Declare the errors that a handler may fail with in `errors`, as an action does. 
 
 ## Replay fills the gap after a reconnect
 
-With `replay: { keep, maxAgeMs }`, Brick keeps the last `keep` emits of each room for `maxAgeMs`. A client that reconnects receives the emits it missed in its rooms. When the history no longer covers the gap, the client's `onGap` runs, and the client should fetch the current state again.
+With `replay: { keep, maxAgeMs }`, Brick keeps the last `keep` emits of each room for `maxAgeMs`. A client that reconnects receives the emits it missed in its rooms. When the history no longer covers the gap, the client's `onGap` runs, and the client should fetch the current state again. The same happens to connected clients when their process loses its connection to Redis for a moment: they receive what they missed, or `onGap` runs.
 
 Replay positions are signed with a secret. By default the secret is random per process. Set `Brick.App({ sockets: { secret } })` to the same value on every process, so a client can reconnect to another process or after a restart.
 

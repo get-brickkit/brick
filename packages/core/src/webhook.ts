@@ -416,9 +416,15 @@ export function createWebhook(
           });
         }
         // The marker expires, so renew it while the handler runs: a slow one must not lose its claim to a retry.
+        // Only while it is ours or free: after a storage outage another delivery may hold it, or have handled the event.
         const renew = Effect.forever(
           Effect.sleep(IN_FLIGHT_CLAIM_MS / 3).pipe(
-            Effect.andThen(storage.put(key, mine, IN_FLIGHT_CLAIM_MS)),
+            Effect.andThen(storage.putIfAbsent(key, mine, IN_FLIGHT_CLAIM_MS)),
+            Effect.flatMap(({ stored, value }) =>
+              !stored && value === mine
+                ? storage.put(key, mine, IN_FLIGHT_CLAIM_MS)
+                : Effect.void,
+            ),
             Effect.ignore,
           ),
         );

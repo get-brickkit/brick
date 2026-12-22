@@ -722,6 +722,106 @@ describe("schedules", () => {
     );
   });
 
+  describe("while two versions of the app run", () => {
+    const versions = async (
+      before: Omit<Brick.ScheduleConfig, "name" | "run">,
+      after: Omit<Brick.ScheduleConfig, "name" | "run">,
+    ) => {
+      const { process } = await setup([]);
+      const ran: string[] = [];
+      const start = (id: string, when: object) =>
+        process(
+          [
+            makeSchedule({
+              name: "job",
+              run: noop,
+              ...when,
+            } as any),
+          ],
+          (_schedule, { trigger }) => sync(() => ran.push(`${id} ${trigger}`)),
+        );
+      const drain = (scheduler: Scheduler) =>
+        Effect.runPromise(scheduler.drain);
+      const old = start("old", before);
+      await drain(old);
+      const changed = start("new", after);
+      await drain(changed);
+      ran.length = 0;
+      return { old, changed, ran, drain };
+    };
+
+    it("runs an interval that only one of them defines so, whichever looks first", async () => {
+      at("2026-01-01T00:00:00Z");
+      const { old, changed, ran, drain } = await versions(
+        { every: "10m" },
+        { every: "5m" },
+      );
+      at("2026-01-01T00:05:00Z");
+      expect(await drain(old)).toBe(0);
+      expect(await drain(changed)).toBe(1);
+      expect(ran).toEqual(["new schedule"]);
+    });
+
+    it("does not lose today's run to the version that is on its way out", async () => {
+      at("2026-01-01T02:00:00Z");
+      const { old, changed, ran, drain } = await versions(
+        { cron: "0 3 * * *" },
+        { cron: "0 4 * * *" },
+      );
+      at("2026-01-01T04:00:00Z");
+      expect(await drain(old)).toBe(0);
+      expect(await drain(changed)).toBe(1);
+      expect(ran).toEqual(["new schedule"]);
+    });
+
+    it("runs a manual trigger in either of them", async () => {
+      at("2026-01-01T02:00:00Z");
+      const { old, changed, ran, drain } = await versions(
+        { cron: "0 3 * * *" },
+        { cron: "0 4 * * *" },
+      );
+      expect(await Effect.runPromise(old.trigger("job"))).toBe(true);
+      expect(await drain(old)).toBe(1);
+      expect(await Effect.runPromise(old.trigger("job"))).toBe(true);
+      expect(await drain(changed)).toBe(1);
+      expect(ran).toEqual(["old manual", "new manual"]);
+    });
+
+    it("takes a due time over once the version that set it is gone", async () => {
+      at("2026-01-01T00:00:00Z");
+      const { old, ran, drain } = await versions(
+        { every: "10m" },
+        { every: "5m" },
+      );
+      // The new version is rolled back; this process stays.
+      at("2026-01-01T00:05:59Z");
+      expect(await drain(old)).toBe(0);
+      at("2026-01-01T00:06:00Z");
+      await drain(old);
+      await drain(old);
+      expect(ran).toEqual(["old schedule"]);
+    });
+  });
+
+  it("keeps a manual trigger that a new version of the app finds as it starts", async () => {
+    at("2026-01-01T02:00:00Z");
+    const { process } = await setup([]);
+    const { calls, run } = recorder();
+    const version = (cron: string) =>
+      process([makeSchedule({ name: "job", cron, run: noop })], (_s, r) =>
+        run(r),
+      );
+    expect(await Effect.runPromise(version("0 3 * * *").trigger("job"))).toBe(
+      true,
+    );
+    const changed = version("0 4 * * *");
+    expect(await Effect.runPromise(changed.drain)).toBe(1);
+    expect(calls).toMatchObject([{ trigger: "manual" }]);
+    expect((await Effect.runPromise(changed.list))[0]!.nextRunAt).toBe(
+      "2026-01-01T04:00:00.000Z",
+    );
+  });
+
   it("gives one of two schedulers each slot", async () => {
     at("2026-01-01T00:00:00Z");
     const ran: string[] = [];
