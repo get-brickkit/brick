@@ -130,6 +130,41 @@ export const spread = defineDatabase({ ...options, tables: {} });
   ]);
 });
 
+test("keeps the comments around what it removes", () => {
+  const { text } = one(`import { defineDatabase } from "@brickkit/core";
+export const first = defineDatabase({
+  name: "first",
+  // A URL, so the pool closes.
+  postgres: url,
+  tables: {},
+});
+export const last = defineDatabase({
+  postgres: url, // from the environment
+  // Its folder of migrations.
+  name: "last",
+});
+`);
+  expect(text).toContain(`Brick.Database("first", {
+  // A URL, so the pool closes.
+  postgres: url,
+  tables: {},
+})`);
+  expect(text).toContain("postgres: url, // from the environment");
+  expect(text).toContain("// Its folder of migrations.");
+});
+
+test("uses the Config that a file imports from effect, in whichever import", () => {
+  const { text, left } = one(`import { Effect } from "effect";
+import { Config } from "effect";
+import { defineSecret } from "@brickkit/core";
+export const url = defineSecret("DATABASE_URL");
+export const none = Effect.void;
+`);
+  expect(left).toEqual([]);
+  expect(text).toContain('Config.Redacted("DATABASE_URL")');
+  expect(text.match(/Config\b(?=[^(]*from "effect")/g)).toHaveLength(1);
+});
+
 const service = `import { defineService } from "@brickkit/core";
 export const orders = defineService("orders", {});
 `;

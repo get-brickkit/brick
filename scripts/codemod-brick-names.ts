@@ -631,7 +631,7 @@ export function codemod(
       : entry && ts.isShorthandPropertyAssignment(entry)
         ? entry.name
         : undefined;
-  /** Removes an item of an object, with its comma and the space before it. */
+  /** Removes an item of an object, with its comma and the space around it. A comment there stays: it may be about what stays. */
   const removeItem = (
     unit: Unit,
     items: ts.NodeArray<ts.Node>,
@@ -640,19 +640,20 @@ export function codemod(
     const item = items[index]!;
     const next = items[index + 1];
     const previous = items[index - 1];
-    unit.edits.push(
-      next
-        ? {
-            start: item.getStart(unit.ast),
-            end: next.getStart(unit.ast),
-            text: "",
-          }
-        : {
-            start: previous ? previous.getEnd() : item.getStart(unit.ast),
-            end: item.getEnd(),
-            text: "",
-          },
-    );
+    let start = item.getStart(unit.ast);
+    let end = item.getEnd();
+    if (next) {
+      // Between two items there is only a comma, space and comments.
+      const comment = unit.text
+        .slice(end, next.getStart(unit.ast))
+        .indexOf("/");
+      end = comment < 0 ? next.getStart(unit.ast) : end + comment;
+    } else if (
+      previous &&
+      !unit.text.slice(previous.getEnd(), start).includes("/")
+    )
+      start = previous.getEnd();
+    unit.edits.push({ start, end, text: "" });
   };
   /** The uses a pass has dealt with: converted, or left to a person. */
   const settled = new Set<ts.Node>();
@@ -1255,29 +1256,34 @@ export function codemod(
   }
   /** What the file calls Effect's `Config`, adding it to its imports; `undefined` when the name is taken. */
   function importConfig(unit: Unit): string | undefined {
-    for (const statement of unit.ast.statements) {
+    const lists = unit.ast.statements.flatMap((statement) => {
       if (
         !ts.isImportDeclaration(statement) ||
         (statement.moduleSpecifier as ts.StringLiteral).text !== "effect" ||
         statement.importClause?.isTypeOnly
       )
-        continue;
+        return [];
       const bindings = statement.importClause?.namedBindings;
-      if (!bindings || !ts.isNamedImports(bindings)) continue;
-      const found = bindings.elements.find(
-        (element) => (element.propertyName ?? element.name).text === "Config",
+      return bindings && ts.isNamedImports(bindings) ? [bindings] : [];
+    });
+    const found = lists
+      .flatMap((bindings) => [...bindings.elements])
+      .find(
+        (element) =>
+          !element.isTypeOnly &&
+          (element.propertyName ?? element.name).text === "Config",
       );
-      if (found) return found.name.text;
-      if (named(unit, "Config").some((id) => declarationOf(id)))
-        return undefined;
-      const start = bindings.elements[0]!.getStart(unit.ast);
+    if (found) return found.name.text;
+    if (named(unit, "Config").some((id) => declarationOf(id))) return undefined;
+    const first = lists.find((bindings) => bindings.elements.length);
+    if (first) {
+      const start = first.elements[0]!.getStart(unit.ast);
       if (
         !unit.edits.some((edit) => edit.start === start && edit.end === start)
       )
         unit.edits.push({ start, end: start, text: "Config, " });
       return "Config";
     }
-    if (named(unit, "Config").some((id) => declarationOf(id))) return undefined;
     // A block of docs that shows no import does not start to.
     if (!unit.page || unit.ast.statements.some(ts.isImportDeclaration))
       unit.added.add('import { Config } from "effect";');
