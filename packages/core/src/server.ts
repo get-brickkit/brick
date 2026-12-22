@@ -463,15 +463,45 @@ export interface App<ROut = any, TNeeds = never> {
   };
 }
 
+/** An answer of text or of nothing, as almost every one is: sent as it is, or as Effect's response where its router sends it. */
+interface Plain {
+  readonly status: number;
+  readonly headers: Record<string, string>;
+  /** `undefined` for no body. */
+  readonly text: string | undefined;
+}
+type Answer = Plain | HttpServerResponse.HttpServerResponse;
+
+const plain = (text: string, type: string, status: number): Plain => ({
+  status,
+  headers: {
+    "content-type": type,
+    "content-length": String(Buffer.byteLength(text)),
+  },
+  text,
+});
+const isPlain = (answer: Answer): answer is Plain =>
+  !HttpServerResponse.isHttpServerResponse(answer);
+
 /** A `Response` the action returns is answered as it is, whatever `status` says. */
-const success = (result: unknown, status = 200) =>
+const success = (result: unknown, status = 200): Answer =>
   result instanceof Response
     ? HttpServerResponse.fromWeb(result)
     : result === undefined || status === 204 || status === 205
-      ? HttpServerResponse.empty({ status })
+      ? { status, headers: {}, text: undefined }
       : typeof result === "string"
-        ? HttpServerResponse.text(result, { status })
-        : HttpServerResponse.jsonUnsafe(result, { status });
+        ? plain(result, "text/plain", status)
+        : plain(JSON.stringify(result) ?? "", "application/json", status);
+
+const toHttp = (answer: Answer) =>
+  !isPlain(answer)
+    ? answer
+    : answer.text === undefined
+      ? HttpServerResponse.empty(answer)
+      : HttpServerResponse.text(answer.text, {
+          status: answer.status,
+          headers: answer.headers,
+        });
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -1262,46 +1292,46 @@ export function createApp(
     respond: (
       ids: ReturnType<typeof requestIds>,
       web: Request,
-    ) => Effect.Effect<HttpServerResponse.HttpServerResponse, unknown, R>,
+    ) => Effect.Effect<Answer, unknown, R>,
     span?: Tracer.Span,
-  ) => {
+  ): Effect.Effect<Answer, never, R> => {
     const ids = requestIds(web.headers, span?.traceId);
     const answered = (
-      response: HttpServerResponse.HttpServerResponse,
+      answer: Answer,
       failure?: ReturnType<typeof toErrorResponse>,
     ) => {
-      const sent = HttpServerResponse.setHeaders(response, {
+      const echoed = {
         "x-trace-id": ids.traceId,
         "x-request-id": ids.requestId,
         ...(span && { traceparent: traceparentOf(span) }),
-      });
-      if (span) recordResponse(span, sent, ids.traceId, failure);
-      return sent;
+      };
+      if (span) recordResponse(span, answer, ids.traceId, failure);
+      if (!isPlain(answer))
+        return HttpServerResponse.setHeaders(answer, echoed);
+      Object.assign(answer.headers, echoed);
+      return answer;
     };
     return Effect.matchCause(respond(ids, web), {
-      onSuccess: (response) => answered(response),
+      onSuccess: (answer) => answered(answer),
       onFailure: (cause) => {
         const envelope = toErrorResponse(cause, {
           logger,
           requestId: ids.requestId,
         });
         noteFailure(web, cause, envelope);
-        const retry = (envelope.details as { retryAfterSeconds?: unknown })
+        const { status, details } = envelope;
+        const retry = (details as { retryAfterSeconds?: unknown })
           ?.retryAfterSeconds;
-        return answered(
-          HttpServerResponse.jsonUnsafe(envelope, {
-            status: envelope.status,
-            ...((envelope.status === 429 || envelope.status === 503) &&
-              Number.isFinite(retry) && {
-                headers: {
-                  "retry-after": String(
-                    Math.max(1, Math.ceil(retry as number)),
-                  ),
-                },
-              }),
-          }),
-          envelope,
+        const answer = plain(
+          JSON.stringify(envelope),
+          "application/json",
+          status,
         );
+        if ((status === 429 || status === 503) && Number.isFinite(retry))
+          answer.headers["retry-after"] = String(
+            Math.max(1, Math.ceil(retry as number)),
+          );
+        return answered(answer, envelope);
       },
     });
   };
@@ -1319,7 +1349,7 @@ export function createApp(
       ids: ReturnType<typeof requestIds>,
       web: Request,
     ) => Effect.Effect<
-      HttpServerResponse.HttpServerResponse,
+      Answer,
       unknown,
       | HttpServerRequest.HttpServerRequest
       | HttpServerRequest.ParsedSearchParams
@@ -1344,7 +1374,7 @@ export function createApp(
             )
           : yield* exchange(web, respond);
       logRequest(web, response.status, started);
-      return response;
+      return toHttp(response);
     });
 
   /** Runs an action for a request. What it needs of the app is for the caller to provide. */
@@ -1744,6 +1774,11 @@ export function createApp(
     const fiber = Effect.runForkWith(context)(
       Effect.map(answered, (response) => {
         logRequest(web, response.status, started);
+        if (isPlain(response))
+          return new Response(response.text, {
+            status: response.status,
+            headers: response.headers,
+          });
         streams = response.body._tag === "Stream";
         return HttpServerResponse.toWeb(
           streams ? HttpEffect.scopeTransferToStream(response) : response,
