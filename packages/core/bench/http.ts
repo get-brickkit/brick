@@ -256,6 +256,12 @@ async function load(
 
 /** CPU seconds a process has used, to 10 ms. */
 const cpuOf = async (pid: number) => {
+  if (process.platform === "linux") {
+    // `ps` gives whole seconds there. User and system time are the 14th and 15th field, in 10 ms; the 2nd is a name in brackets.
+    const stat = await Bun.file(`/proc/${pid}/stat`).text();
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return (Number(fields[11]) + Number(fields[12])) / 100;
+  }
   const text = await Bun.$`ps -o time= -p ${pid}`.text();
   return text
     .trim()
