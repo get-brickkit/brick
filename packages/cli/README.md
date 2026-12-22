@@ -37,7 +37,7 @@ pages.action({
 export default Brick.App({ services: [pages] });
 ```
 
-Pass the entry as an argument, or set it in `brick.config.ts`. The default is `src/app.ts`.
+Pass the entry as an argument, or set it in `brick.config.ts`. With a `brick.config.ts`, the default is `src/app.ts`.
 
 ```sh
 brick new [name]                 # create a working app in a new folder
