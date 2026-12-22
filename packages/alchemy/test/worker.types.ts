@@ -81,3 +81,13 @@ const own = Brick.App({ services: [orders, billing], layer });
 void BrickCloudflare.Worker("Own", { main, app: own, databases });
 // @ts-expect-error the ledger has no connection
 void BrickCloudflare.Worker("Own", { main, app: own, databases: { shop } });
+// The workflow engine is this package's to provide.
+const durable = Brick.Service("durable", {
+  database: shopDb,
+  uses: [Brick.WorkflowEngine.WorkflowEngine],
+});
+void BrickCloudflare.Worker("Durable", {
+  main,
+  app: Brick.App({ services: [durable] }),
+  databases: { shop },
+});

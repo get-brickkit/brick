@@ -52,12 +52,12 @@ const definitionOf = (
   Workflow.make(`Brick${kind}/${name}`, {
     payload: fields,
     idempotencyKey: key as never,
-  }) as any;
+  });
 
 /** The workflow of a `workflow: true` listener or schedule, without its run: a host that declares each one before the app runs registers it by this. */
 export const workflowDefinition = (
   part: EventListener | Schedule,
-): Workflow.AnyWithProps =>
+): ReturnType<typeof definitionOf> =>
   "on" in part
     ? definitionOf("Listener", part.name, EventFields, listenerKey)
     : definitionOf("Schedule", part.name, RunFields, scheduleKey);
@@ -84,7 +84,7 @@ function register<A extends object>(
 ): Effect.Effect<WorkflowStarter<A>, never, any> {
   return Effect.gen(function* () {
     yield* requireEngine(kind, name, context());
-    const workflow = definitionOf(kind, name, fields, key);
+    const workflow = definitionOf(kind, name, fields, key) as any;
     const handler = (input: A) =>
       Effect.suspend(() => run(input)).pipe(
         // The workflow's own services stay: only the app's are added.

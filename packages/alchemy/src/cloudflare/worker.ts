@@ -9,6 +9,7 @@ import {
   nextDueAt,
   RecordingHooks,
   withOptions,
+  workflowDefinition,
 } from "@brickkit/core/host";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import type { HttpEffect } from "alchemy/Http";
@@ -30,7 +31,9 @@ type FileNames<TNeeds> =
 /** What the app's `uses` name, less what this package provides. */
 type Services<TNeeds> = Exclude<
   TNeeds,
-  Brick.PostgresClient<any> | Brick.FilesIn<any>
+  | Brick.PostgresClient<any>
+  | Brick.FilesIn<any>
+  | Brick.WorkflowEngine.WorkflowEngine
 >;
 
 type LayerPart<TNeeds, TOut> = [Services<TNeeds>] extends [never]
@@ -92,7 +95,7 @@ const logged = (what: string) =>
 /**
  * A Cloudflare Worker that runs a Brick app, with what the app uses and nothing
  * else: a Queue for listeners and retries, a Cron Trigger per schedule, an R2
- * bucket per `Brick.Files`, and Durable Objects for storage and sockets. Each
+ * bucket per `Brick.Files`, and Durable Objects for storage, sockets and workflows. Each
  * `config` of the app becomes a secret of the Worker, read at deploy from the environment.
  *
  * @param id - Names the Worker in your Alchemy stack, and starts the names of what it creates.
@@ -131,6 +134,14 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
   // An app that only records events (`dispatch: false`, the `api` role) leaves them to another process.
   const dispatches = app.definition.events?.dispatch === true;
   const triggers = dispatches ? cronTriggers(needs.schedules) : [];
+  const workflows = dispatches
+    ? [...needs.listeners, ...needs.schedules].filter((part) => part.workflow)
+    : [];
+  const runsWorkflows =
+    workflows.length > 0 ||
+    app.definition.services.some(({ uses }) =>
+      uses.some(({ key }) => key === Brick.WorkflowEngine.WorkflowEngine.key),
+    );
   const queued =
     dispatches && needs.listeners.length + needs.schedules.length > 0;
 
@@ -199,6 +210,16 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
         : {},
     );
 
+    // Each workflow is a Durable Object class of the Worker, so the deploy has to hear of it. In the Worker the app registers its own.
+    const engine = runsWorkflows
+      ? yield* Layer.build(Cloudflare.Workflows.layerDurableObjectEngine())
+      : Context.empty();
+    if (!running)
+      for (const part of workflows)
+        yield* Layer.build(
+          workflowDefinition(part).toLayer(() => Effect.void),
+        ).pipe(Effect.provideContext(engine as Context.Context<any>));
+
     /** The app in this isolate, or in the object of its sockets, with what the platform gives it. */
     const start = (change: Partial<Brick.AppOptions>) =>
       Layer.build(
@@ -224,6 +245,7 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
             Layer.mergeAll(
               own,
               hooks,
+              Layer.succeedContext(engine),
               HttpServer.layerServices,
               ...clients,
               ...drivers,
