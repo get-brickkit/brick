@@ -31,16 +31,26 @@ bun add better-auth @better-auth/drizzle-adapter
 bun add -d auth
 ```
 
-The CLI writes the tables from a Better Auth config. It cannot load the real one, which needs a request, so give it a file with the same options:
+The CLI writes the tables from a Better Auth config. It cannot load the real one, which needs a request, so keep what decides the tables in a file that both use. Plugins go there too:
+
+```ts title="src/auth/options.ts"
+import type { BetterAuthOptions } from "better-auth/minimal";
+
+export const authOptions = {
+  emailAndPassword: { enabled: true },
+} satisfies BetterAuthOptions;
+```
+
+The CLI gets a config of its own:
 
 ```ts title="src/auth/cli.ts" nocheck="imports a package that the docs site does not install"
 import { drizzleAdapter } from "@better-auth/drizzle-adapter/relations-v2";
 import { betterAuth } from "better-auth/minimal";
+import { authOptions } from "./options";
 
-// Only for `auth generate`. Keep the plugins the same as in index.ts.
 export const auth = betterAuth({
+  ...authOptions,
   database: drizzleAdapter({}, { provider: "pg" }),
-  emailAndPassword: { enabled: true },
   secret: "only-used-to-write-the-schema-file",
 });
 ```
@@ -122,8 +132,6 @@ export const user = pgTable("user", {
     .$onUpdate(() => /* @__PURE__ */ new Date())
     .notNull(),
 });
-
-// session, account and verification follow
 ```
 
 Pass them to the database, beside your own tables:
@@ -153,6 +161,7 @@ import { effectPgCodecs } from "drizzle-orm/effect-postgres";
 import { drizzle } from "drizzle-orm/pg-proxy";
 import { Config, Context, Effect, Redacted } from "effect";
 import { shopDb } from "../db";
+import { authOptions } from "./options";
 import * as schema from "./schema";
 
 export const authConfig = {
@@ -160,9 +169,7 @@ export const authConfig = {
   secret: Config.Redacted("BETTER_AUTH_SECRET"),
 };
 
-/** Drizzle with Promises, on the connection that Brick opened for this request. */
 const promiseDb = Effect.gen(function* () {
-  // Drizzle sets `$client`, which the type of Brick's database leaves out.
   const { $client } = (yield* shopDb.Database) as unknown as {
     $client: PgClient;
   };
@@ -187,13 +194,12 @@ const promiseDb = Effect.gen(function* () {
   );
 });
 
-/** Better Auth for one request. */
 const makeAuth = Effect.gen(function* () {
   return betterAuth({
+    ...authOptions,
     baseURL: yield* authConfig.baseUrl,
     secret: Redacted.value(yield* authConfig.secret),
     database: drizzleAdapter(yield* promiseDb, { provider: "pg", schema }),
-    emailAndPassword: { enabled: true },
     advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },
     // It would count in the memory of one isolate. The endpoint has a limit instead.
     rateLimit: { enabled: false },
@@ -258,9 +264,6 @@ account.action({
 
 export const app = Brick.App({
   services: [account],
-  // Cloudflare sets this header itself, over what a caller sends.
-  clientIp: ({ request, peer }) =>
-    request.headers.get("cf-connecting-ip") ?? peer,
   endpoints: [
     { method: "GET", path: "/api/auth/*", handler: authRoute },
     {

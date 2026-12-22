@@ -8,8 +8,9 @@ bun add @brickkit/alchemy @brickkit/core alchemy@2.0.0-beta.88 @alchemy.run/clou
 
 Alchemy 2 is a beta, so this package takes the exact version it was tested with.
 
+The Worker goes in a file of its own, such as `worker.ts`:
+
 ```ts
-// worker.ts
 import * as BrickCloudflare from "@brickkit/alchemy/cloudflare";
 import { app } from "./src/app";
 import { ShopHyperdrive } from "./hyperdrive";

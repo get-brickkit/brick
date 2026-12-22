@@ -14,7 +14,6 @@ export const users = new Map([
 export const Authenticated = Brick.Middleware({
   provides: Actor,
   // Read the token from the authorization header and look it up in users.
-  // Fail with Brick.Unauthorized when there is no such user.
   resolve: () => Effect.succeed({ id: "nobody" }),
   identity: (actor) => ({ id: actor.id }),
 });

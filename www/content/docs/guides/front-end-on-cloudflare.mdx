@@ -93,9 +93,6 @@ guestbook.action({
 
 export const app = Brick.App({
   services: [guestbook],
-  // Cloudflare sets this header itself, over what a caller sends.
-  clientIp: ({ request, peer }) =>
-    request.headers.get("cf-connecting-ip") ?? peer,
 });
 ```
 
@@ -183,7 +180,6 @@ export default Alchemy.Stack(
 TanStack Start uses `src/server.ts` as its server entry when the file exists. Create it with the code at the top of this page. Then tell TypeScript about the binding:
 
 ```ts title="src/env.d.ts" nocheck="declares a module, which the checker cannot load beside the other files"
-/** The bindings that alchemy.run.ts gives the site. */
 declare module "cloudflare:workers" {
   export const env: { readonly API: { readonly fetch: typeof fetch } };
 }

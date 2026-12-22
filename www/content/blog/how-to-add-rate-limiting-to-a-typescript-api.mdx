@@ -39,8 +39,6 @@ The app needs two settings from the environment: where Redis is, and which proxi
 ```ts title="src/secrets.ts"
 import { Config, Schema } from "effect";
 
-// Every environment variable of the app. src/app.ts reads both as it loads.
-
 // Empty counts in this process's memory. Set it when more than one process serves the app.
 export const redisUrl = Config.schema(
   Schema.String.check(Schema.isPattern(/^rediss?:\/\//)),
