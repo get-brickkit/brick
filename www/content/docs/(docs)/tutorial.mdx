@@ -508,7 +508,7 @@ export const logCreated = notesService.listener({
 });
 ```
 
-Pass the listener to the app in `src/app.ts`:
+A listener belongs to its service, so the app runs it once its file is imported. Import `./jobs` in `src/app.ts`:
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
@@ -607,7 +607,7 @@ export const purgeOldNotes = notesService.schedule({
 });
 ```
 
-A schedule has no request, so its `ctx` holds only the service's database, as `ctx.db`. `src/app.ts` imports `./jobs` already, so the app runs the schedule with no other change.
+A schedule has no request, so its `ctx` describes none. It holds the service's database as `ctx.db`. `src/app.ts` imports `./jobs` already, so the app runs the schedule with no other change.
 
 List the app's schedules:
 

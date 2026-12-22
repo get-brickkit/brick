@@ -10,13 +10,13 @@ You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/doc
 
 ## Add the storage and the actions
 
-`UploadedFile` declares a file field in the input. `Brick.Storage` with the `s3()` driver returns a file storage handle. Provide the handle to your actions as a service, and pass it to `Brick.App({ files })` so the app serves its local download links.
+`UploadedFile` declares a file field in the input. `Brick.Files` names a place for files, and its `s3()` driver says where they go. List the files in `files` of the service whose actions use them. The app then serves their local download links.
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Context, Layer, Schema } from "effect";
+import { Layer, Schema } from "effect";
 
 const attachments = sqliteTable("attachments", {
   id: text("id").primaryKey(),
@@ -31,10 +31,11 @@ const database = Brick.Database("documents", {
 });
 
 // Files are written under ./uploads. Remove `local` to use S3.
-const files = Brick.Storage({ driver: Brick.s3({ local: "./uploads" }) });
-class Files extends Context.Service<Files, Brick.FileStorage>()("app/Files") {}
+const files = Brick.Files("documents", {
+  driver: Brick.s3({ local: "./uploads" }),
+});
 
-const documents = Brick.Service("documents", { database });
+const documents = Brick.Service("documents", { database, files: [files] });
 
 documents.action({
   name: "upload",
@@ -47,8 +48,7 @@ documents.action({
   }),
   output: Schema.Struct({ id: Schema.String, size: Schema.Number }),
   execute: function* ({ input, ctx }) {
-    const storage = yield* Files;
-    const stored = yield* storage.in("acme").put(input.file);
+    const stored = yield* files.in("acme").put(input.file);
     yield* ctx.db.insert(attachments).values({
       id: stored.id,
       name: input.file.name,
@@ -72,8 +72,7 @@ documents.action({
       .from(attachments)
       .where(eq(attachments.id, input.id));
     if (!row) return yield* new Brick.NotFound({ message: "No such file" });
-    const storage = yield* Files;
-    const url = yield* storage.in("acme").url(row.id, { download: row.name });
+    const url = yield* files.in("acme").url(row.id, { download: row.name });
     return { url };
   },
 });
@@ -85,8 +84,7 @@ const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
 
 export default Brick.App({
   services: [documents],
-  layer: Layer.mergeAll(migrated, Layer.succeed(Files, files)),
-  files: [files],
+  layer: migrated,
 });
 ```
 
@@ -179,7 +177,7 @@ curl -s "localhost:4000/api/documents/link?id=34de4335-81b8-4d95-91b2-827fc83715
 { "url": "/_brick/files?token=eyJkaXJEaWdlc3QiOi...XA2cctSuD5pA" }
 ```
 
-With a local folder, the link is a path on your app. Brick serves it at `/_brick/files` because the storage is in `Brick.App({ files })`. Request it to download the file:
+With a local folder, the link is a path on your app. Brick serves it at `/_brick/files`. Request it to download the file:
 
 ```sh
 curl -i "localhost:4000/_brick/files?token=eyJkaXJEaWdlc3QiOi...XA2cctSuD5pA"
@@ -202,7 +200,9 @@ Remove `local` and name the bucket. The driver uses the S3 client built into Bun
 ```ts
 import * as Brick from "@brickkit/core";
 // ---cut---
-const files = Brick.Storage({ driver: Brick.s3({ bucket: "acme-uploads" }) });
+const files = Brick.Files("documents", {
+  driver: Brick.s3({ bucket: "acme-uploads" }),
+});
 ```
 
-For R2 or MinIO, also pass `endpoint`. Your actions stay the same. `url` now returns a presigned S3 URL that the browser downloads from directly, and `Brick.App({ files })` serves nothing for this storage.
+For R2 or MinIO, also pass `endpoint`. Your actions stay the same. `url` now returns a presigned S3 URL that the browser downloads from directly.

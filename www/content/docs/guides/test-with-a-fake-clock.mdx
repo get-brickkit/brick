@@ -16,7 +16,7 @@ The app below deletes expired sessions at 03:00 Berlin time and sends a welcome 
 import * as Brick from "@brickkit/core";
 import { lt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Config, Context, Effect, Layer, Schema } from "effect";
 
 export const sessions = sqliteTable("sessions", {
   id: text("id").primaryKey(),
@@ -25,7 +25,7 @@ export const sessions = sqliteTable("sessions", {
 });
 
 export const database = Brick.Database("accounts", {
-  sqlite: process.env.DATABASE_FILE ?? "./app.db",
+  sqlite: Config.String("DATABASE_FILE").pipe(Config.withDefault("./app.db")),
   tables: {
     sessions,
     schedules: Brick.scheduleTable("sqlite"),

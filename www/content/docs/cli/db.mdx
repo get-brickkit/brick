@@ -81,7 +81,7 @@ It applies the folder with `migrateDatabase` from the app's own `@brickkit/core`
 
 The connection comes from what `Brick.Database` was given: the SQLite file with its `foreignKeys` and `wal` settings, or the Postgres URL with `ssl`, `max`, and `prepare`. It uses the database driver the app runs with. An entry that reads `DATABASE_URL` reads it again when the CLI loads it, so set the variable for the command too.
 
-A database [without a URL](/docs/database#run-on-a-postgres-client-you-already-have) gives `migrate` and `push` nothing to connect to, so both stop with an error that names it. `generate` still writes its migrations.
+A database [without a URL](/docs/database#run-on-a-postgres-client-you-already-have) gives `migrate` and `push` nothing to connect to, so both stop with an error that names it. `generate` still writes its migrations. Apply them [from a script](/docs/migrations#a-database-without-a-url-migrates-from-a-script).
 
 ## push syncs a development database
 

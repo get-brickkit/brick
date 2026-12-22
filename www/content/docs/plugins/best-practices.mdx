@@ -12,7 +12,7 @@ import { Effect, Schema } from "effect";
 
 export const notes = Brick.Plugin({
   name: "@acme/brick-notes",
-  brick: "^0.17.0",
+  brick: "^0.18.0",
   options: Schema.Struct({
     maxLength: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
       .pipe(Schema.withDecodingDefault(Effect.succeed(2000)))

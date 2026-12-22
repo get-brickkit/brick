@@ -25,7 +25,10 @@ const Authenticated = Brick.Middleware({
       : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
-const orders = Brick.Service("orders", { middleware: [Authenticated] });
+const orders = Brick.Service("orders", {
+  middleware: [Authenticated],
+  uses: [Carrier],
+});
 const ship = orders.action({
   name: "ship",
   input: Schema.Struct({ id: Schema.String }),
@@ -204,7 +207,9 @@ Set `events: { dispatch: { timer: false } }` so only your `drain()` calls delive
 
 ## Let the compiler check the layer
 
-Pass the app's actions as a literal array, `actions: [ship, cancel]`, to `Brick.App()` or `TestApp.layer`. A service that an action needs and the layer does not provide then becomes a type error that names the service. Without `actions`, a missing service is a 500 at run time.
+Pass the actions that the test calls as a literal array, `actions: [ship, cancel]`, to `TestApp.layer`. A service that one of them needs and the layer does not provide is then a type error that names the service.
+
+`TestApp.layer` does not check a service's [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls), as `Brick.App()` does. It starts an app whose layer misses a service, so a test needs doubles only for the services its calls reach. A call that reaches a missing one fails with a 500.
 
 ## Sockets need a real server
 

@@ -4,7 +4,7 @@ description: The HTTP requests and responses, headers, socket frames, close code
 snippets: checked
 ---
 
-This page lists what a Brick app sends and accepts over HTTP and WebSocket. Apps and typed clients written for 0.16 work against 0.17, because this format has not changed.
+This page lists what a Brick app sends and accepts over HTTP and WebSocket. Typed clients written for Brick 0.16 or later work against it, because the format has not changed.
 
 ```sh
 curl -i -X POST localhost:4000/api/orders/ship \
@@ -180,13 +180,13 @@ A frame the server sends has the same two keys. On a socket with replay, a frame
 
 ## Built-in routes
 
-| Route                             | Response                                                                                                           | Present                                                          |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| `GET /_health`                    | `{ "status": "ok", "uptime": <seconds>, "timestamp": <ms> }`                                                       | Always.                                                          |
-| `GET /_brick/services`            | The app's architecture as JSON: `{ version, services, events?, plugins? }`. `brick info` prints the same document. | Always.                                                          |
-| `GET /openapi.json`               | The OpenAPI 3.1 document. The path is the `openApiPath` option.                                                    | When `docs` is not `false`.                                      |
-| `GET /docs`                       | The Scalar page for the OpenAPI document. The path is the `docsPath` option.                                       | When `docs` is not `false`.                                      |
-| `GET /swagger`                    | The Swagger UI page. The path is the `swaggerPath` option.                                                         | When `docs` is not `false`.                                      |
-| `GET /reference`                  | A Scalar page.                                                                                                     | When `reference` is `true`, or at `reference.path`.              |
-| `GET /_brick/files?token=<token>` | The file a signed link names, or 403 `Invalid or expired link`, or 404 `Not found`.                                | When `Brick.App({ files })` names a storage with a local folder. |
-| `POST /_brick/dashboard/mcp`      | The app's MCP tools for the dashboard's `/mcp`. Answers 401 unless the dashboard signed the request.               | Always.                                                          |
+| Route                             | Response                                                                                                           | Present                                                                                                     |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `GET /_health`                    | `{ "status": "ok", "uptime": <seconds>, "timestamp": <ms> }`                                                       | Always.                                                                                                     |
+| `GET /_brick/services`            | The app's architecture as JSON: `{ version, services, events?, plugins? }`. `brick info` prints the same document. | Always.                                                                                                     |
+| `GET /openapi.json`               | The OpenAPI 3.1 document. The path is the `openApiPath` option.                                                    | When `docs` is not `false`.                                                                                 |
+| `GET /docs`                       | The Scalar page for the OpenAPI document. The path is the `docsPath` option.                                       | When `docs` is not `false`.                                                                                 |
+| `GET /swagger`                    | The Swagger UI page. The path is the `swaggerPath` option.                                                         | When `docs` is not `false`.                                                                                 |
+| `GET /reference`                  | A Scalar page.                                                                                                     | When `reference` is `true`, or at `reference.path`.                                                         |
+| `GET /_brick/files?token=<token>` | The file a signed link names, or 403 `Invalid or expired link`, or 404 `Not found`.                                | When a service lists `Brick.Files` with a local folder, or `Brick.App({ files })` names a storage with one. |
+| `POST /_brick/dashboard/mcp`      | The app's MCP tools for the dashboard's `/mcp`. Answers 401 unless the dashboard signed the request.               | Always.                                                                                                     |

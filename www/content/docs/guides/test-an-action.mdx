@@ -15,7 +15,7 @@ The test needs the service, the action, the service that the middleware provides
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Config, Context, Effect, Layer, Schema } from "effect";
 
 const orders = sqliteTable("orders", {
   id: text("id").primaryKey(),
@@ -24,7 +24,7 @@ const orders = sqliteTable("orders", {
 });
 
 const database = Brick.Database("shop", {
-  sqlite: process.env.DATABASE_FILE ?? "./app.db",
+  sqlite: Config.String("DATABASE_FILE").pipe(Config.withDefault("./app.db")),
   tables: { orders },
 });
 
@@ -49,7 +49,11 @@ const signedIn = Brick.Middleware({
   },
 });
 
-export const shop = Brick.Service("shop", { database, middleware: [signedIn] });
+export const shop = Brick.Service("shop", {
+  database,
+  middleware: [signedIn],
+  uses: [Mailer],
+});
 
 export const placeOrder = shop.action({
   name: "placeOrder",

@@ -15,7 +15,7 @@ The app reads its database URL from `DATABASE_URL`. `Brick.Database` does not co
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Config, Context, Effect, Layer, Schema } from "effect";
 
 export const orders = pgTable("orders", {
   id: text("id").primaryKey(),
@@ -24,7 +24,7 @@ export const orders = pgTable("orders", {
 });
 
 export const database = Brick.Database("shop", {
-  postgres: process.env.DATABASE_URL ?? "postgres://localhost:5432/shop",
+  postgres: Config.Redacted("DATABASE_URL"),
   tables: { orders },
 });
 
@@ -75,7 +75,7 @@ The tests empty the tables, so they must never run against your development data
 DATABASE_URL=${TEST_DATABASE_URL}
 ```
 
-When `TEST_DATABASE_URL` is unset, `DATABASE_URL` is empty, so a test can never reach the database in `.env`.
+When `TEST_DATABASE_URL` is unset, `DATABASE_URL` is empty, which a `Config` treats as missing. A test then fails instead of reaching the database in `.env`. Do not give `DATABASE_URL` a default in the app: the default would stand in for the empty value, and the tests would empty the tables of that database.
 
 Create the test database:
 

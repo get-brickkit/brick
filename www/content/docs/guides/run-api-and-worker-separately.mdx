@@ -15,7 +15,7 @@ Both processes load the same app and connect to the same database. The API write
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
-import { Effect, Layer, Schema } from "effect";
+import { Config, Effect, Layer, Schema } from "effect";
 
 const orders = pgTable("orders", {
   id: text("id").primaryKey(),
@@ -23,7 +23,7 @@ const orders = pgTable("orders", {
 });
 
 const database = Brick.Database("shop", {
-  postgres: process.env.DATABASE_URL ?? "postgres://localhost:5432/shop",
+  postgres: Config.Redacted("DATABASE_URL"),
   tables: { orders, outbox: Brick.outboxTable("postgres") },
 });
 
@@ -55,7 +55,7 @@ shop.action({
   },
 });
 
-const confirm = shop.listener({
+shop.listener({
   name: "send-confirmation",
   on: shop.events.orderPlaced,
   run: ({ payload }) =>

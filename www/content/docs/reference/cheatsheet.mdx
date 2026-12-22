@@ -1,10 +1,10 @@
 ---
 title: Cheatsheet
-description: The most-used Brick 0.17 calls on one page, each in a block that compiles.
+description: The most-used Brick calls on one page, each in a block that compiles.
 snippets: checked
 ---
 
-The calls you write most often, grouped by task. Every block compiles against `@brickkit/core` 0.17. The [API reference](/docs/reference/api) has the full signatures.
+The calls you write most often, grouped by task. Every block compiles against `@brickkit/core`. The [API reference](/docs/reference/api) has the full signatures.
 
 ## Declare a database and a service
 
@@ -186,7 +186,7 @@ auth.schedule({
 });
 ```
 
-## Read a secret
+## Read configuration
 
 ```ts
 import * as Brick from "@brickkit/core";
@@ -200,6 +200,57 @@ pay.action({
   name: "check",
   execute: ({ ctx }) =>
     Effect.succeed({ live: Redacted.value(ctx.config.stripeKey) !== "" }),
+});
+```
+
+## Call a service from the layer
+
+```ts
+import * as Brick from "@brickkit/core";
+import { Context, Effect, Layer, Schema } from "effect";
+// ---cut---
+class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (to: string) => Effect.Effect<void> }
+>()("app/Mailer") {}
+
+const users = Brick.Service("users", { uses: [Mailer] });
+
+users.action({
+  name: "invite",
+  public: true,
+  input: Schema.Struct({ email: Schema.String }),
+  execute: function* ({ input }) {
+    yield* (yield* Mailer).send(input.email);
+  },
+});
+
+export const app = Brick.App({
+  services: [users],
+  layer: Layer.succeed(Mailer)({ send: (to) => Effect.log(`mail to ${to}`) }),
+});
+```
+
+## Store a file
+
+```ts
+import * as Brick from "@brickkit/core";
+import { Schema } from "effect";
+// ---cut---
+const receipts = Brick.Files("receipts", {
+  driver: Brick.s3({ local: "./uploads" }),
+});
+const orders = Brick.Service("orders", { files: [receipts] });
+
+orders.action({
+  name: "saveReceipt",
+  public: true,
+  input: Schema.Struct({ text: Schema.String }),
+  output: Schema.Struct({ url: Schema.String }),
+  execute: function* ({ input }) {
+    const { id } = yield* receipts.in("acme").put(new Blob([input.text]));
+    return { url: yield* receipts.in("acme").url(id) };
+  },
 });
 ```
 

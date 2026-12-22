@@ -9,7 +9,7 @@ An audit log answers "who changed this record, when, and through which request".
 ```ts title="src/orders.ts"
 import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
-import { Context, Effect } from "effect";
+import { Config, Context, Effect } from "effect";
 
 const orders = pgTable("orders", {
   id: text("id").primaryKey(),
@@ -27,7 +27,7 @@ declare const readSession: (
 export const auditLog = Brick.auditTable("postgres");
 
 const database = Brick.Database("orders", {
-  postgres: process.env.DATABASE_URL!,
+  postgres: Config.Redacted("DATABASE_URL"),
   tables: { orders, auditLog },
 });
 

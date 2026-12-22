@@ -32,7 +32,7 @@ export const getBook = library.action({
 
 ## A service owns its data
 
-`Brick.Service(name, options)` takes six options, all optional:
+`Brick.Service(name, options)` takes seven options, all optional:
 
 | Option       | What it does                                                                                                        |
 | ------------ | ------------------------------------------------------------------------------------------------------------------- |
@@ -42,6 +42,7 @@ export const getBook = library.action({
 | `storage`    | Where the service's rate limits and webhook replay keep their counts, instead of the app's storage.                 |
 | `uses`       | The Effect services that the service calls, for the compiler to check.                                              |
 | `config`     | The Effect `Config` values the service reads as `ctx.config`. See [Configuration](/docs/configuration-and-secrets). |
+| `files`      | The files its handlers store and read, from `Brick.Files`. See [Files and storage](/docs/files-and-storage).        |
 
 The name is the first segment of every route, and it names the service in traces, the dashboard, and the client: `api.library.getBook()`.
 
@@ -85,10 +86,12 @@ members.listener({
 export default Brick.App({ services: [members], layer: MailerLive });
 ```
 
-The compiler then makes two checks. Neither has an effect at run time.
+The compiler then makes two checks:
 
 - An action, a webhook, a listener, or a schedule that reads a service missing from `uses` is a type error. The error names the service: ``"add this to the service's `uses`": Mailer``.
 - `Brick.App({ services, layer })` is a type error when `layer` does not provide a service that `uses` lists, or one that the service's middleware needs. Write `services` as a literal array. A list typed `AnyService[]` is not checked.
+
+The app makes the second check again when it starts. An app whose layer does not provide a service in a `uses` does not start, and the error names it. An app without a `layer` leaves its `uses` to a host. See [Add Brick to an Effect app](/docs/guides/add-brick-to-an-effect-app).
 
 Do not list the database, the services that the middleware provides, or [the ones Brick provides](/docs/layers-and-dependencies#the-compiler-can-check-the-layer). Tools, sockets, and CRUD callbacks are not checked.
 

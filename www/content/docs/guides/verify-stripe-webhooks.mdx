@@ -58,7 +58,7 @@ The webhook serves `POST /api/billing/stripe`. Brick runs `verify` on the raw bo
 
 ## Set the signing secret
 
-Add the secret to `.env`. Bun loads it into the environment, and `stripeSignature` reads it at each delivery.
+Add the secret to `.env`. Bun loads it into the environment. The app reads it once, and does not start without it.
 
 ```sh title=".env"
 STRIPE_WEBHOOK_SECRET=whsec_test_123
