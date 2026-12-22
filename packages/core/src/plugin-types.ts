@@ -24,10 +24,10 @@ export type PluginRoutes<S extends PluginRouteScope = PluginRouteScope> =
 
 /** The `ctx` of a service's actions. */
 export type ContextOf<S> =
-  S extends Service<any, infer C, any, any, any> ? C : never;
+  S extends Service<any, infer C, any, any, any, any, any> ? C : never;
 /** What the actions of a service need to run. */
 export type RequirementOf<S> =
-  S extends Service<any, any, infer R, any, infer M>
+  S extends Service<any, any, infer R, any, infer M, any, any>
     ? R | Supplied<M> | Needed<M>
     : never;
 
