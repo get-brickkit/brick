@@ -218,7 +218,11 @@ export const declaredConfig: Rule = defineRule(
           case "CallExpression": {
             const defined = coreName(parent.callee);
             if (defined === "App")
-              return !!runsWith(parent) && (ran || PARTS.has(key ?? ""));
+              // One that a function makes may not be the app that the entry exports.
+              return (
+                runsWith(parent)?.type === "Program" &&
+                (ran || PARTS.has(key ?? ""))
+              );
             if (parent.callee === node) {
               node = parent;
               break;
@@ -277,6 +281,9 @@ export const declaredConfig: Rule = defineRule(
       if (!needs(call)) return false;
       // `Effect.all(effects, { mode })` may keep the failures.
       if (name === "all") return call.arguments.length === 1;
+      // `Effect.as(effect, value)` runs the effect, and hands on the value as it is.
+      if (name === "as")
+        return call.arguments.length > 1 && call.arguments[0] === argument;
       // `Effect.fn("name")(body, ...pipeline)`
       if (name === "fn" || name === "fnUntraced")
         return (

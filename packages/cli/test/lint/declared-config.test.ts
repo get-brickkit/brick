@@ -58,6 +58,12 @@ export default Brick.App({ ...options });\n`,
 };
 
 const QUIET: Record<string, string> = {
+  "a Config that Effect.as passes on as a value": `const layer = Layer.effectDiscard(Effect.as(Effect.void, Config.String("KEY")));
+export default Brick.App({ services: [], layer });\n`,
+  "a Config that a piped Effect.as passes on": `const layer = Layer.effectDiscard(Effect.void.pipe(Effect.as(Config.String("KEY"))));
+export default Brick.App({ services: [], layer });\n`,
+  "an app that a function makes": `${LIVE}export const makeApp = () => Brick.App({ services: [], layer: MailerLive });
+export default Brick.App({ services: [] });\n`,
   "a variable that Brick checks": (LIVE + APP).replace(`"KEY"`, `"LISTED"`),
   "a Config nothing uses": KEY + ORDERS,
   "a layer the app does not have": `${LIVE}export default Brick.App({ services: [] });\n`,
