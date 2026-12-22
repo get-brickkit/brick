@@ -726,6 +726,7 @@ describe("schedules", () => {
     const versions = async (
       before: Omit<Brick.ScheduleConfig, "name" | "run">,
       after: Omit<Brick.ScheduleConfig, "name" | "run">,
+      fails: (id: string, run: Brick.ScheduleRun) => boolean = () => false,
     ) => {
       const { process } = await setup([]);
       const ran: string[] = [];
@@ -738,7 +739,13 @@ describe("schedules", () => {
               ...when,
             } as any),
           ],
-          (_schedule, { trigger }) => sync(() => ran.push(`${id} ${trigger}`)),
+          (_schedule, run) =>
+            Effect.suspend(() => {
+              ran.push(`${id} ${run.trigger}`);
+              return fails(id, run)
+                ? Effect.fail(new Error("no"))
+                : Effect.void;
+            }),
         );
       const drain = (scheduler: Scheduler) =>
         Effect.runPromise(scheduler.drain);
@@ -785,6 +792,57 @@ describe("schedules", () => {
       expect(await Effect.runPromise(old.trigger("job"))).toBe(true);
       expect(await drain(changed)).toBe(1);
       expect(ran).toEqual(["old manual", "new manual"]);
+    });
+
+    it("leaves the due times to the version that set them after a manual run in the other", async () => {
+      at("2026-01-01T02:00:00Z");
+      const { old, changed, ran, drain } = await versions(
+        { cron: "0 3 * * *" },
+        { cron: "0 5 * * *", timeZone: "Europe/Berlin" },
+      );
+      expect(await Effect.runPromise(changed.trigger("job"))).toBe(true);
+      expect(await drain(old)).toBe(1);
+      const nextRunAt = async () =>
+        (await Effect.runPromise(changed.list))[0]!.nextRunAt;
+      expect(await nextRunAt()).toBe("2026-01-01T04:00:00.000Z");
+      at("2026-01-01T03:00:00Z");
+      expect(await drain(old)).toBe(0);
+      at("2026-01-01T04:00:00Z");
+      expect(await drain(changed)).toBe(1);
+      expect(await drain(old)).toBe(0);
+      expect(await drain(changed)).toBe(0);
+      expect(ran).toEqual(["old manual", "new schedule"]);
+      expect(await nextRunAt()).toBe("2026-01-02T04:00:00.000Z");
+    });
+
+    it("counts an interval as the version that set it does after a manual run in the other", async () => {
+      at("2026-01-01T00:00:00Z");
+      const { old, changed, ran, drain } = await versions(
+        { cron: "0 3 * * *" },
+        { every: "5m" },
+      );
+      at("2026-01-01T00:01:00Z");
+      expect(await Effect.runPromise(old.trigger("job"))).toBe(true);
+      expect(await drain(old)).toBe(1);
+      at("2026-01-01T00:06:00Z");
+      expect(await drain(old)).toBe(0);
+      expect(await drain(changed)).toBe(1);
+      expect(ran).toEqual(["old manual", "new schedule"]);
+    });
+
+    it("gives a failed manual run up for the next due time of the version that set it", async () => {
+      at("2026-01-01T02:59:30Z");
+      const { old, changed, ran, drain } = await versions(
+        { cron: "0 5 * * *" },
+        { cron: "0 3 * * *" },
+        (id, { trigger }) => id === "old" && trigger === "manual",
+      );
+      expect(await Effect.runPromise(old.trigger("job"))).toBe(true);
+      // Its retry would come a minute later, after 03:00.
+      expect(await drain(old)).toBe(1);
+      at("2026-01-01T03:00:00Z");
+      expect(await drain(changed)).toBe(1);
+      expect(ran).toEqual(["old manual", "new schedule"]);
     });
 
     it("takes a due time over once the version that set it is gone", async () => {

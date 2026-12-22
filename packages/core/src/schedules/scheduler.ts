@@ -26,7 +26,12 @@ import { earliest } from "../events/dispatcher";
 import { executionContext } from "../events/execution";
 import { query } from "../events/query";
 import { pollUnref, unref } from "../events/unref";
-import { nextDue, type Schedule, type ScheduleRun } from "./schedule";
+import {
+  nextDue,
+  timetableOf,
+  type Schedule,
+  type ScheduleRun,
+} from "./schedule";
 import {
   scheduleEngine,
   type ScheduleRow,
@@ -316,7 +321,10 @@ export function makeScheduler(config: {
         );
     });
 
-  /** Done with this due time: on to the next one. */
+  /**
+   * Done with this due time: on to the next one. The row's `spec` decides it, not
+   * `schedule`: a manual run may be in another version of the app than the one that sets the due times.
+   */
   const advance = (
     schedule: Schedule,
     row: ScheduleRow,
@@ -325,9 +333,8 @@ export function makeScheduler(config: {
     succeeded: boolean,
   ) => {
     // Due times that passed during the run are skipped: runs never overlap.
-    const slot = nextDue(schedule, now);
+    const slot = nextDue(timetableOf(row.spec), now);
     return release(row, {
-      spec: schedule.spec,
       ...(slot
         ? { slot, nextAt: jittered(schedule, slot) }
         : // A cron expression that fires no more: park it far ahead.
@@ -349,7 +356,8 @@ export function makeScheduler(config: {
     const retryAt = new Date(
       now.getTime() + schedule.backoffMs * 2 ** (row.attempts - 1),
     );
-    const next = schedule.cron ? nextDue(schedule, now) : undefined;
+    const timetable = timetableOf(row.spec);
+    const next = timetable.cron ? nextDue(timetable, now) : undefined;
     if (row.attempts >= schedule.maxAttempts || (next && next <= retryAt))
       return advance(schedule, row, runs, now, false);
     return release(row, { nextAt: retryAt, runs });
