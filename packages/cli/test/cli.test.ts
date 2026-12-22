@@ -45,17 +45,19 @@ describe("brick CLI", () => {
   it("validates --port: rejects non-integer, out-of-range, and missing values", async () => {
     const root = await tempProject("cli-test");
     try {
-      for (const port of ["abc", "0", "-1", "65536", "99999", "3000.5", ""]) {
-        const result = await run(root, ["dev", entry, "--port", port]);
+      const ports = ["abc", "0", "-1", "65536", "99999", "3000.5", ""];
+      // At once: nine starts in a row take most of the time limit on a CI runner.
+      const [missing, buildBad, ...bad] = await Promise.all([
+        run(root, ["dev", entry, "--port"]),
+        run(root, ["build", entry, "--port", "abc"]),
+        ...ports.map((port) => run(root, ["dev", entry, "--port", port])),
+      ]);
+      expect(missing!.code).toBe(1);
+      expect(missing!.stderr).toContain("argument missing");
+      for (const result of [buildBad!, ...bad]) {
         expect(result.code).toBe(1);
         expect(result.stderr).toMatch(/invalid|port/i);
       }
-      const missing = await run(root, ["dev", entry, "--port"]);
-      expect(missing.code).toBe(1);
-      expect(missing.stderr).toContain("argument missing");
-      const buildBad = await run(root, ["build", entry, "--port", "abc"]);
-      expect(buildBad.code).toBe(1);
-      expect(buildBad.stderr).toMatch(/invalid|port/i);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
