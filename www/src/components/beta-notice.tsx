@@ -14,7 +14,7 @@ export function BetaNotice() {
         <code className="font-mono">@beta</code>, such as{" "}
         <code className="font-mono">bun add @brickkit/core@beta</code>.
       </span>
-      <a className="underline underline-offset-4" href={site.url}>
+      <a className="underline underline-offset-4" href={`${site.url}/docs`}>
         Stable docs
       </a>
     </aside>
