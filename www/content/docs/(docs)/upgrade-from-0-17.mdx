@@ -12,6 +12,18 @@ const orders = Brick.Service("orders");
 export default Brick.App({ services: [orders] });
 ```
 
+## Run the codemod
+
+The Brick repository has a script that makes most of these changes. Commit your work first, then run it on your whole app at once, because it reads the names of databases and services from other files:
+
+```sh
+git clone --depth 1 https://github.com/get-brickkit/brick.git ../brick
+(cd ../brick && bun install)
+bun ../brick/scripts/codemod-brick-names.ts src test
+```
+
+It rewrites `.ts` and `.tsx` files, and the `ts` blocks of Markdown files. Where it is not certain, it changes nothing and prints the file, the line and what to do. A second run is safe. Run your formatter after it, then `tsc`. The rest of this page is what it does, and what it leaves to you.
+
 ## Change the names
 
 | 0.17                                          | Now                                           |
@@ -100,6 +112,43 @@ Three things to check after the move:
 A listener that belongs to no service in particular, such as one that hears `*`, gets a service of its own: `Brick.Service("analytics")`. A plugin that added listeners to the app is now installed on a service, with `service.use(plugin())`.
 
 `events: { dispatch }` stays. An app that still passes `listeners` or `schedules` throws when you create it.
+
+## Replace secrets with `Config`
+
+`defineSecret` is gone. Brick reads Effect's own `Config`, and a service lists the ones it reads:
+
+```ts
+// 0.17
+export const stripeKey = defineSecret("STRIPE_KEY");
+const key = stripeKey.require();
+
+// Now
+export const stripeKey = Config.Redacted("STRIPE_KEY");
+export const orders = Brick.Service("orders", { config: { stripeKey } });
+// In a handler of the service
+const key = Redacted.value(ctx.config.stripeKey);
+```
+
+| 0.17                                               | Now                                                                                                        |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `defineSecret("KEY")`                              | `Config.Redacted("KEY")`, or `Config.String("KEY")` for a public value                                     |
+| `.default("app.db")`                               | `.pipe(Config.withDefault("app.db"))`                                                                      |
+| `.transform(Number)`                               | `Config.Finite("KEY")`, `Config.Int("KEY")` or `Config.Port("KEY")`                                        |
+| `.transform(fn)`                                   | `.pipe(Config.map(fn))`                                                                                    |
+| `.url()`                                           | `Config.URL("KEY")`, whose value is a `URL`                                                                |
+| `.validate(fn)`                                    | `Config.schema(Schema.String.check(...), "KEY")`                                                           |
+| `.require()` in a handler                          | `ctx.config`                                                                                               |
+| `.require()` in a layer                            | `yield*` the `Config`                                                                                      |
+| `.require()` in an option of Brick                 | the `Config` itself, as in `postgres: databaseUrl`                                                         |
+| `brick({ secrets: { source } })`                   | a `ConfigProvider` in the app's `layer`                                                                    |
+| `overrideSecret("KEY", "value")` in a test         | `ConfigProvider.layer(ConfigProvider.fromEnvRecord({ KEY: "value" }))` in the test's layer, or `.env.test` |
+| `definePlugin({ secrets })`, `plugin.info.secrets` | `Brick.Plugin({ config })`, `plugin.info.config`                                                           |
+
+[Configuration and secrets](/docs/configuration-and-secrets) lists the options that take a `Config`. Three things differ:
+
+- **The app checks what you list.** In 0.17 it checked every `defineSecret` of the modules it imported. Now it checks the `config` of its services and plugins, and each `Config` in an option of Brick. List a `Config` that only a layer or a middleware reads in the `config` of a service too, so that a missing value is in the one error at startup.
+- **An empty variable is a missing one.** In 0.17, `KEY=` in `.env` gave the empty string. Now it gives the default, or the error of a missing value.
+- **The check has no off switch.** `secrets: { validate: false }` is gone. `Brick.App()`, `brick gen`, `brick build` and `TestApp` need no values.
 
 ## Export one app
 
