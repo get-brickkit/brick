@@ -158,6 +158,8 @@ const post = (path: string, body: unknown) =>
     body: JSON.stringify(body),
   });
 
+const config = { STRIPE_KEY: "sk_proof", MAIL_KEY: "mail_proof" };
+
 try {
   const without = await boot({});
   check(
@@ -165,14 +167,26 @@ try {
     without.text().includes("Missing required config: STRIPE_KEY"),
   );
   await stop();
-  const cached = await boot({ STRIPE_KEY: "sk_proof", HYPERDRIVE_CACHE: "on" });
+  const partial = await boot({ STRIPE_KEY: "sk_proof" });
+  check(
+    "so does one that only the app lists",
+    partial.text().includes("Missing required config: MAIL_KEY"),
+  );
+  await stop();
+  const cached = await boot({ ...config, HYPERDRIVE_CACHE: "on" });
   check(
     "a Hyperdrive connection that caches reads stops the deploy, by name",
     cached.text().includes('the database "shop" caches reads'),
   );
   await stop();
 
-  await boot({ STRIPE_KEY: "sk_proof" });
+  await boot(config);
+  const mailKey = await (await fetch(`${URL_}/mail-key`)).text();
+  check(
+    "the Worker has a config that only the app lists",
+    mailKey === "known",
+    mailKey,
+  );
 
   // ── 200 requests, 25 at a time ───────────────────────────────────────
   const times: number[] = [];
@@ -507,7 +521,7 @@ try {
       "     alchemy dev did not start its runtime again: starting it",
     );
     await stop();
-    await boot({ STRIPE_KEY: "sk_proof" });
+    await boot(config);
   }
   await until("the delivery is taken over", async () => !(await open()), 60);
   const [slow] = await shop`select receipt from shop_orders where id = 'slow'`;

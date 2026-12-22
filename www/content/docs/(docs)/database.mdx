@@ -138,9 +138,11 @@ const countOrders = Effect.gen(function* () {
 
 The app provides `database.Database` for every database its services use. Code outside the app, such as a script, provides `database.layer` itself.
 
+`db.$client` is the Effect SQL client that the queries run on: a `PgClient` on Postgres, a `SqliteClient` on SQLite. Use it for a statement that Drizzle cannot write, or to give the connection to another library.
+
 ## Group writes in a transaction
 
-`runInTransaction(ctx.db, (tx) => ...)` commits everything the callback writes, or nothing when the callback fails. A transaction opened inside it joins as a savepoint. `onTransactionCommit` queues work for after the commit:
+`runInTransaction(ctx.db, (tx) => ...)` commits everything the callback writes, or nothing when the callback fails. A transaction opened inside it joins as a savepoint. `onTransactionCommit` queues work for after the commit. The `tx` has no `$client`. A statement on `ctx.db.$client` inside the callback belongs to the transaction too:
 
 ```ts
 import * as Brick from "@brickkit/core";

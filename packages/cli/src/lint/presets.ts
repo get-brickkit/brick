@@ -14,6 +14,7 @@ export const APP_RULES = [
   "no-cross-service-tables",
   "unique-names",
   "declared-events",
+  "declared-config",
   "test-colocated",
 ] as const;
 
@@ -28,6 +29,7 @@ const RECOMMENDED: Record<string, Severity> = {
   "path-params-in-input": "error",
   "get-is-read-only": "error",
   "declared-events": "error",
+  "declared-config": "warn",
   "idempotent-listener": "warn",
   "socket-schemas": "error",
   "no-floating-calls": "error",

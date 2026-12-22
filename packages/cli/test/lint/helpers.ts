@@ -24,7 +24,7 @@ export interface Case {
 export function lintCases(
   rule: string,
   cases: Case[],
-  options?: { ruleOptions?: unknown },
+  options?: { ruleOptions?: unknown; listedConfig?: string[] },
 ) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "brick-lint-test-")));
   try {
@@ -40,7 +40,11 @@ export function lintCases(
             ? (["error", options.ruleOptions] as never)
             : "error",
         },
-        settings: { root, ...PROJECT_DEFAULTS },
+        settings: {
+          root,
+          ...PROJECT_DEFAULTS,
+          listedConfig: options?.listedConfig,
+        },
         fix,
       });
     const messages = run();

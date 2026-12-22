@@ -14,10 +14,20 @@ import type {
 import type { EffectSQLiteBunDatabase } from "drizzle-orm/effect-sqlite-bun";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import type { PgClient } from "@effect/sql-pg/PgClient";
+import type { SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
 import { holdConfigs, readSetting, type Setting } from "./config";
 import { customType } from "drizzle-orm/pg-core";
 import { pgTimestampTextFromUtcDate } from "drizzle-orm/pg-core/codecs";
 
+/** Drizzle's Postgres database, with the client it runs on, as drizzle's own driver types it. */
+type PostgresDb<TTables extends Record<string, unknown>> = EffectPgDatabase<
+  RelationsOf<TTables>
+> & { $client: Context.Service.Shape<typeof PgClient> };
+/** Drizzle's SQLite database, with the client it runs on. */
+type SQLiteDb<TTables extends Record<string, unknown>> =
+  EffectSQLiteBunDatabase<RelationsOf<TTables>> & {
+    $client: Context.Service.Shape<typeof SqliteClient>;
+  };
 type RelationsOf<TTables extends Record<string, unknown>> =
   ExtractTablesWithRelations<{}, ExtractTablesFromSchema<TTables>>;
 
@@ -175,11 +185,7 @@ export function createSQLiteDatabase<
   const TTables extends Tables = Record<never, never>,
 >(
   config: SQLiteDatabaseConfig<TTables> = {},
-): Effect.Effect<
-  EffectSQLiteBunDatabase<RelationsOf<TTables>>,
-  SqlError,
-  Scope.Scope
-> {
+): Effect.Effect<SQLiteDb<TTables>, SqlError, Scope.Scope> {
   const filename = config.filename ?? ":memory:";
   return Effect.gen(function* () {
     const [client, drizzle] = yield* Effect.tryPromise({
@@ -236,11 +242,7 @@ export function createPostgresDatabase<
   const TTables extends Tables = Record<never, never>,
 >(
   config: PostgresDatabaseConfig<TTables>,
-): Effect.Effect<
-  EffectPgDatabase<RelationsOf<TTables>>,
-  SqlError,
-  Scope.Scope
-> {
+): Effect.Effect<PostgresDb<TTables>, SqlError, Scope.Scope> {
   return Effect.gen(function* () {
     const [client, drizzle] = yield* loadPostgres;
     const context = yield* Layer.build(
@@ -332,7 +334,8 @@ let databases = 0;
 
 /**
  * Declare a database over drizzle's Effect drivers. Queries are Effects:
- * `yield* ctx.db.select().from(tables.pages)`. SQLite needs `@effect/sql-sqlite-bun`
+ * `yield* ctx.db.select().from(tables.pages)`, and `ctx.db.$client` is the
+ * `@effect/sql` client they run on. SQLite needs `@effect/sql-sqlite-bun`
  * and Postgres `@effect/sql-pg`, loaded only for the engine in use. Nothing
  * connects until the layer is built, so defining one has no side effects.
  *
@@ -352,14 +355,14 @@ export function Database<const TTables extends Record<string, unknown>>(
     tables: TTables;
     sqlite: Setting;
   } & SQLiteOptions,
-): DatabaseHandle<EffectSQLiteBunDatabase<RelationsOf<TTables>>, TTables>;
+): DatabaseHandle<SQLiteDb<TTables>, TTables>;
 export function Database<const TTables extends Record<string, unknown>>(
   name: string,
   config: {
     tables: TTables;
     postgres: Setting;
   } & PostgresOptions,
-): DatabaseHandle<EffectPgDatabase<RelationsOf<TTables>>, TTables>;
+): DatabaseHandle<PostgresDb<TTables>, TTables>;
 export function Database<
   const TName extends string,
   const TTables extends Record<string, unknown>,
@@ -369,7 +372,7 @@ export function Database<
     tables: TTables;
     engine: "postgres";
   },
-): HostedDatabase<TName, EffectPgDatabase<RelationsOf<TTables>>, TTables>;
+): HostedDatabase<TName, PostgresDb<TTables>, TTables>;
 export function Database(
   name: string,
   config: { tables: Tables } & (

@@ -111,7 +111,6 @@ const Authenticated = Brick.Middleware({
 export const accounts = Brick.Service("accounts", {
   middleware: [Authenticated],
   uses: [Mailer],
-  config: { resendKey },
 });
 
 export const invite = accounts.action({
@@ -141,7 +140,11 @@ export const invite = accounts.action({
   },
 });
 
-export default Brick.App({ services: [accounts], layer: ResendMailer });
+export default Brick.App({
+  services: [accounts],
+  layer: ResendMailer,
+  config: { resendKey, resendUrl },
+});
 ```
 
 `ResendMailer` sends `POST /emails` with the key as a bearer token, as [Resend's API reference](https://resend.com/docs/api-reference/emails/send-email) describes. Resend answers `{ "id": "..." }` on success. On failure, it answers a 4xx or 5xx status with a `message`. The layer turns every way a call can go wrong into a `MailError`:
@@ -152,7 +155,7 @@ export default Brick.App({ services: [accounts], layer: ResendMailer });
 
 The action maps `MailError` to `MailNotSent`, a declared error. The caller then gets a 502 with code `MAIL_NOT_SENT` and Resend's status in `details`, instead of a bare 500.
 
-`Config.Redacted("RESEND_API_KEY")` declares the key, and the layer reads it once when the app starts, so a missing key stops the app at boot, not at the first email. `RESEND_BASE_URL` defaults to `https://api.resend.com`. Set it to send to a local stand-in instead of Resend.
+`Config.Redacted("RESEND_API_KEY")` declares the key, and the layer reads it once when the app starts. The `config` of the app lists it, so a missing key stops the app at boot, in one error with every other missing value. `RESEND_BASE_URL` defaults to `https://api.resend.com`. Set it to send to a local stand-in instead of Resend.
 
 ## Set the API key
 

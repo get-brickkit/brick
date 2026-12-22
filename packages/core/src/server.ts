@@ -106,10 +106,12 @@ import {
   AppConfig,
   EarlyReads,
   checkConfigs,
+  checkRecord,
   configNames,
   configsOf,
   withOtherProblems,
   type AnyConfig,
+  type ConfigRecord,
 } from "./config";
 import { settleBroker } from "./socket-redis";
 import {
@@ -211,6 +213,16 @@ export interface AppOptions<
    * requires it. Such an app has no `fetch`, `listen`, `serve` or `start` of its own.
    */
   layer?: TLayer;
+  /**
+   * The `Config` values that only a layer, a middleware or an endpoint reads:
+   * `config: { resendKey }`. A platform such as Cloudflare gives them to the app,
+   * and the app checks them when it starts, with those of its services, its
+   * plugins and Brick's options, and names every one that is missing or wrong.
+   * Nothing receives the values: the code that needs one reads it with
+   * `yield* resendKey`. What a handler of a service reads goes in the `config`
+   * of the service.
+   */
+  config?: ConfigRecord;
   /**
    * What this process does: `"api"` serves HTTP and only records events,
    * `"worker"` runs the background work and serves no HTTP, `"all"` (the
@@ -784,7 +796,7 @@ export interface Hosting {
 
 /** What an app uses that a platform has to give it. */
 export interface AppNeeds {
-  /** Every `Config` that the app reads. A `layer` you provide reads its own, which is not here. */
+  /** Every `Config` that the app was given. One that code reads and the app does not list is not here. */
   readonly configs: readonly AnyConfig[];
   /** Its databases without a URL. */
   readonly databases: readonly HostedDatabase<string, any>[];
@@ -915,6 +927,7 @@ export function createApp(
     requestLogging = true,
   } = options;
   rejectRemoved("Brick.App()", options, ["secrets"]);
+  checkRecord("Brick.App()", options.config ?? {});
   const services: readonly AnyService[] =
     options.services ?? getGlobalRegistry().list();
   const role = resolveRole(options.role);
@@ -1133,6 +1146,7 @@ export function createApp(
       ...Object.values(service.config),
       ...service.listActions().flatMap(configsOf),
     ]),
+    ...Object.values(options.config ?? {}),
     ...plugins.configs,
     ...[
       ...handles.values(),

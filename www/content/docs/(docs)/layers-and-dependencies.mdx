@@ -55,7 +55,9 @@ export default Brick.App({
 
 `Context.Service<Mailer, Shape>()("app/Mailer")` declares a key and the shape of its value. The key string must be unique in the app, so prefix it with the app's name. The class is both the type and the tag you `yield*`.
 
-A layer builds the value. `Layer.succeed(Mailer)(value)` wraps a value you already have. `Layer.effect(Mailer, effect)` builds it with an Effect, which may read a [`Config`](/docs/configuration-and-secrets), open a connection or need another service. `Layer.mergeAll(a, b, c)` combines layers. Brick builds the layer once, when the app starts, and releases it when the app stops.
+A layer builds the value. `Layer.succeed(Mailer)(value)` wraps a value you already have. `Layer.effect(Mailer, effect)` builds it with an Effect, which may read a `Config`, open a connection or need another service. `Layer.mergeAll(a, b, c)` combines layers. Brick builds the layer once, when the app starts, and releases it when the app stops.
+
+List a `Config` that the layer reads in [`Brick.App({ config })`](/docs/configuration-and-secrets#the-app-lists-what-no-service-reads), so that the app checks it with all the others before it starts.
 
 Any callback can `yield*` a service from the layer: actions, guards, middleware, listeners, schedules, webhooks, socket handlers, and tools.
 

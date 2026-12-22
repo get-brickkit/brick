@@ -1,5 +1,5 @@
 import type { ErrorClasses } from "./errors";
-import { Config, type Context, Effect } from "effect";
+import { type Config, type Context, Effect } from "effect";
 import type { RunCheck, UsesCheck, WorkflowRunCheck } from "./app-requirements";
 import { type Handled, type Yielded } from "./handler";
 import {
@@ -22,7 +22,7 @@ import {
   type BaseContext,
   type CallContext,
 } from "./context";
-import { readRecord, type ConfigRecord } from "./config";
+import { checkRecord, readRecord, type ConfigRecord } from "./config";
 import { rejectRemoved } from "./guard";
 import { resolveAll } from "./middleware";
 import type { DatabaseHandle, DatabaseService } from "./db";
@@ -671,11 +671,7 @@ export function Service<
   // Its layer may need the host's client: `~client` says so, and nothing in a service builds it.
   const database = options.database as DatabaseHandle<TDb, any> | undefined;
   const config: ConfigRecord = options.config ?? {};
-  for (const [key, value] of Object.entries(config))
-    if (!Config.isConfig(value))
-      throw new Error(
-        `Service "${name}": config.${key} is not an Effect Config, such as Config.Redacted("STRIPE_KEY") from effect.`,
-      );
+  checkRecord(`Service "${name}"`, config);
   const hasConfig = Object.keys(config).length > 0;
   const middleware = options.middleware ?? ([] as unknown as TMiddleware);
   const hasIdentity = middleware.some(({ identity }) => identity !== undefined);

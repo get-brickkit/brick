@@ -253,6 +253,73 @@ describe("the check at start", () => {
     );
   });
 
+  it("knows a Config that only the app lists, for what a middleware, an endpoint or a layer reads", async () => {
+    const resendKey = Config.Redacted("RESEND_KEY");
+    const options: Brick.AppOptions = {
+      services: [
+        Brick.Service("a", { config: { key: Config.String("A_KEY") } }),
+      ],
+      config: { resendKey, port: Config.Port("MAIL_PORT") },
+      endpoints: [
+        {
+          method: "GET",
+          path: "/key",
+          handler: () => Effect.map(Effect.orDie(resendKey), Redacted.value),
+        },
+      ],
+    };
+    const { message, all } = await refused({
+      ...options,
+      layer: env({ MAIL_PORT: WRONG }),
+    });
+    expect(message).toBe(
+      "Missing required config: A_KEY, RESEND_KEY. Set them in .env (local) or the environment (prod); Invalid config: MAIL_PORT (Expected a string representing a finite number)",
+    );
+    expect(all).not.toContain(WRONG);
+    // A layer that is the first to miss one says the same.
+    expect(
+      (
+        await refused({
+          ...options,
+          layer: Layer.effectDiscard(resendKey).pipe(
+            Layer.provide(env({ MAIL_PORT: "25" })),
+          ),
+        })
+      ).message,
+    ).toContain("A_KEY, RESEND_KEY");
+    const app = await started({
+      ...options,
+      layer: env({ A_KEY: "a", RESEND_KEY: "re_1", MAIL_PORT: "25" }),
+    });
+    expect(await (await get(app, "/key")).text()).toBe("re_1");
+  });
+
+  it("checks what the app lists in a host, and shows it nowhere", async () => {
+    const options = {
+      ...quiet,
+      services: [Brick.Service("listed")],
+    };
+    const config = { resendKey: Config.Redacted("RESEND_KEY") };
+    const app = Brick.App({ ...options, config });
+    const { handler } = HttpRouter.toWebHandler(
+      Brick.layer(app).pipe(Layer.provide(env({}))),
+      { disableLogger: true },
+    );
+    await expect(
+      handler(new Request("http://host/_health"), Context.empty() as never),
+    ).rejects.toThrow("Missing required config: RESEND_KEY.");
+    // As for the config of a service: neither document has it.
+    const without = Brick.App(options);
+    expect(app.architecture()).toEqual(without.architecture());
+    expect(app.openApiDocument()).toEqual(without.openApiDocument());
+  });
+
+  it("refuses to list what is not a Config", () => {
+    expect(() => Brick.App({ config: { key: "sk_live" } as never })).toThrow(
+      "config.key is not an Effect Config",
+    );
+  });
+
   it("lists them all when a layer of the app is the first to miss one", async () => {
     const database = Brick.Database("engine", {
       sqlite: Config.String("DATABASE_FILE"),

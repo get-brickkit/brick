@@ -30,7 +30,9 @@ Only what the app uses is created:
 | a rate limit, or a webhook with replay, and no `storage` of its own | a Durable Object class, `<id>Storage`, with one object per key     |
 | a socket                                                            | a Durable Object class, `<id>Sockets`, with one object             |
 | a workflow listener or schedule                                     | a Durable Object class per workflow, with one object per run       |
-| `config` on a service or a plugin                                   | a secret of the Worker per variable                                |
+| `config` on the app, a service or a plugin                          | a secret of the Worker per variable                                |
+
+List a `Config` that only a layer, a middleware or an endpoint reads in [`Brick.App({ config })`](/docs/configuration-and-secrets#the-app-lists-what-no-service-reads). The Worker does not get a variable that nothing lists.
 
 An app with `events: { dispatch: false }` or the `api` role only records events, so it gets no queue and no cron.
 

@@ -170,7 +170,7 @@ Apply the migrations to the production database first. Then deploy:
 STRIPE_KEY=sk_live_1 SHOP_DB_PASSWORD=... bunx alchemy deploy alchemy.run.ts
 ```
 
-The deploy reads each `config` of the app from the environment and stores it as a secret of the Worker. When some are missing it stops, with all of them in one error. A `Config` that only your `layer` reads is not seen: list it in the `config` of a service too.
+The deploy reads each `config` of the app from the environment and stores it as a secret of the Worker. When some are missing it stops, with all of them in one error. The deploy does not see a `Config` that only a layer, a middleware or an endpoint reads, and the Worker then does not get it. List it in the `config` of the app: `Brick.App({ services: [orders], config: { mailKey } })`. [`brick lint`](/docs/cli/lint#declared-config) warns about one that a `layer` of `Brick.App` reads, but does not see the `layer` of the Worker.
 
 ## Know what it costs while nobody calls
 
