@@ -338,9 +338,14 @@ export interface ListeningServer {
   readonly url: URL;
 }
 
+/** What Bun passes to a server's `fetch` after the request. */
+interface BunServer {
+  requestIP(request: Request): { address: string } | null;
+}
+
 type Fetch = (
   input: Request | string | URL,
-  init?: RequestInit,
+  init?: RequestInit | BunServer,
 ) => Promise<Response>;
 
 /** What an app that needs nothing more can do by itself. One that does has no such method, and the compiler names what it needs. */
@@ -506,6 +511,8 @@ const toHttp = (answer: Answer) =>
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+const isBunServer = (value: unknown): value is BunServer =>
+  typeof (value as BunServer | undefined)?.requestIP === "function";
 
 /** The body of a plugin endpoint's request: JSON, else text, read up to `limit` bytes. Read from a copy, so the handler's `request` stays unread. */
 const readBody = (web: Request, limit: number | undefined) =>
@@ -1967,7 +1974,9 @@ export function createApp(
       }
       return yield* hooked(request, response);
     });
-  const peer = () => server;
+  /** The Bun server that `app.fetch` was given to, which knows where a request came from. */
+  let mountedOn: BunServer | undefined;
+  const peer = () => server ?? mountedOn;
   const source = { clientIp: options.clientIp, server: peer };
   // With nothing around the routes there is no Effect to run around them either.
   const bare =
@@ -1984,12 +1993,17 @@ export function createApp(
     markAddressSource(request, source);
     return answerRoute(request);
   };
-  const fetch: Fetch = async (input, init) =>
-    respondTo(
-      input instanceof Request && init === undefined
-        ? input
-        : new Request(input, init),
-    );
+  const fetch: Fetch = async (input, init) => {
+    if (!isBunServer(init))
+      return respondTo(
+        input instanceof Request && init === undefined
+          ? input
+          : new Request(input, init),
+      );
+    // `Bun.serve({ fetch: app.fetch })` passes the server after the request. It is no options: its `url` is not the request's.
+    mountedOn = init;
+    return respondTo(input instanceof Request ? input : new Request(input));
+  };
 
   // In a host the routes run in the request's own fiber, so they keep its scope and services.
   let hostRoutes:
