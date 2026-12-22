@@ -2,6 +2,7 @@ import {
   and,
   eq,
   getTableColumns,
+  gt,
   inArray,
   isNull,
   lt,
@@ -20,6 +21,7 @@ import {
   type Scope,
 } from "effect";
 import { nowDate } from "../clock";
+import { earliest } from "../events/dispatcher";
 import { executionContext } from "../events/execution";
 import { query } from "../events/query";
 import { pollUnref, unref } from "../events/unref";
@@ -88,6 +90,29 @@ export interface Scheduler {
    * @returns How many runs it started.
    */
   readonly drain: Effect.Effect<number>;
+  /**
+   * `drain` without the due times that are new: only retries, runs whose process
+   * died, and manual runs. For a host whose own cron starts each due time with `fire`.
+   */
+  readonly drainRetries: Effect.Effect<number>;
+  /**
+   * Run a schedule for the due time `at`, and wait for the run. A host calls it
+   * when its cron fires, as many times as the cron does: one due time runs once.
+   * A run that fails waits in the row for `drainRetries`.
+   *
+   * @returns `false` when nothing ran: that due time or a later one ran already or
+   * waits for a retry, another run is live, or the schedule is not enabled.
+   * @throws (as a defect) When no schedule has that name, or the database fails before the run starts.
+   */
+  readonly fire: (name: string, at: Date) => Effect.Effect<boolean>;
+  /** When `drainRetries` next has something to run. In the past when that is now. */
+  readonly nextRetryAt: Effect.Effect<Date | undefined>;
+}
+
+/** What the schedulers of one app in a process share. */
+export interface SchedulerState {
+  /** Whether each schedule has its row, for this version of the app. */
+  synced: boolean;
 }
 
 const logError = (error: unknown) =>
@@ -116,6 +141,7 @@ export function makeScheduler(config: {
     run: ScheduleRun,
   ) => Effect.Effect<void, unknown>;
   options: SchedulerOptions;
+  state?: SchedulerState;
   /** The app's context, which the timer and the runs fork on, never a request's. */
   context: Context.Context<never>;
   scope: Scope.Scope;
@@ -133,9 +159,8 @@ export function makeScheduler(config: {
   const byName = new Map(config.schedules.map((s) => [s.name, s]));
   const inFlight = new Map<string, Fiber.Fiber<void>>();
   const gate = Semaphore.makeUnsafe(1);
-  const syncGate = Semaphore.makeUnsafe(1);
   let worker: Fiber.Fiber<unknown> | undefined;
-  let synced = false;
+  const state = config.state ?? { synced: false };
 
   /** Not held by a live claim. */
   const free = (now: Date) =>
@@ -223,34 +248,36 @@ export function makeScheduler(config: {
       return updated.length > 0;
     });
 
-  /** Give each schedule its row, and work its next due time out again when what decides it changed (an edited cron expression). Once per scheduler. */
-  const sync = syncGate.withPermits(1)(
-    Effect.suspend(() => {
-      if (synced) return Effect.void;
-      return Effect.gen(function* () {
-        const now = yield* nowDate;
-        for (const schedule of byName.values()) {
-          const row = fresh(schedule, now);
-          if (!row) continue;
-          yield* query(
-            db
-              .insert(table)
-              .values({ name: schedule.name, runs: [], ...row })
-              .onConflictDoNothing(),
-          );
-          const [found] = yield* query<Pick<ScheduleRow, "spec">[]>(
-            db
-              .select({ spec: table.spec })
-              .from(table)
-              .where(eq(table.name, schedule.name)),
-          );
-          if (found && found.spec !== schedule.spec)
-            yield* reset(schedule.name, now, row);
-        }
-        synced = true;
-      });
-    }),
-  );
+  /**
+   * Give each schedule its row, and work its next due time out again when what decides it changed (an edited cron expression).
+   * Once per app. Two at once do the same work twice, as two processes do, and need no lock: a lock would resume one
+   * platform event's fiber in another's.
+   */
+  const sync = Effect.suspend(() => {
+    if (state.synced) return Effect.void;
+    return Effect.gen(function* () {
+      const now = yield* nowDate;
+      for (const schedule of byName.values()) {
+        const row = fresh(schedule, now);
+        if (!row) continue;
+        yield* query(
+          db
+            .insert(table)
+            .values({ name: schedule.name, runs: [], ...row })
+            .onConflictDoNothing(),
+        );
+        const [found] = yield* query<Pick<ScheduleRow, "spec">[]>(
+          db
+            .select({ spec: table.spec })
+            .from(table)
+            .where(eq(table.name, schedule.name)),
+        );
+        if (found && found.spec !== schedule.spec)
+          yield* reset(schedule.name, now, row);
+      }
+      state.synced = true;
+    });
+  });
 
   const release = (row: ScheduleRow, values: Partial<ScheduleRow>) =>
     Effect.gen(function* () {
@@ -412,72 +439,16 @@ export function makeScheduler(config: {
       );
     });
 
-  const claimAndRun = Effect.gen(function* () {
-    yield* sync;
-    const now = yield* nowDate;
-    const due = yield* query<
-      Pick<ScheduleRow, "name" | "spec" | "trigger" | "runId" | "startedAt">[]
-    >(
-      db
-        .select({
-          name: table.name,
-          spec: table.spec,
-          trigger: table.trigger,
-          runId: table.runId,
-          startedAt: table.startedAt,
-        })
-        .from(table)
-        .where(
-          and(
-            inArray(table.name, [...byName.keys()]),
-            lte(table.nextAt, now),
-            free(now),
-          ),
-        ),
-    );
-    let started = 0;
-    for (const candidate of due) {
-      const schedule = byName.get(candidate.name)!;
-      if (inFlight.has(schedule.name)) continue;
-      if (!schedule.enabled && candidate.trigger !== "manual") continue;
-      // Another version of the app wrote it (a rolling deploy): this
-      // process's definition decides when it is due.
-      if (candidate.spec !== schedule.spec) {
-        const row = fresh(schedule, now);
-        if (row) yield* reset(schedule.name, now, row);
-        continue;
-      }
-      const runId = crypto.randomUUID();
-      const [row] = yield* query<ScheduleRow[]>(
-        db
-          .update(table)
-          .set({
-            runId,
-            startedAt: now,
-            leaseUntil: leaseFrom(now),
-            // Counted at the claim, so a try whose process dies still counts.
-            attempts: sql`${table.attempts} + 1`,
-          })
-          .where(
-            and(
-              eq(table.name, schedule.name),
-              lte(table.nextAt, now),
-              free(now),
-              // As read: the abandoned try recorded below is that claim's.
-              unchanged(candidate.runId),
-            ),
-          )
-          .returning(),
-      );
-      if (!row) continue; // Another process won it, or changed it.
-      started++;
+  /** Runs a claimed row in a fiber of its own. */
+  const launch = (
+    schedule: Schedule,
+    row: ScheduleRow,
+    abandonedAt: Date | undefined,
+  ) =>
+    Effect.gen(function* () {
       const fiber = yield* forkRun(
         Effect.interruptible(
-          execute(
-            schedule,
-            row,
-            candidate.runId === null ? undefined : candidate.startedAt!,
-          ).pipe(
+          execute(schedule, row, abandonedAt).pipe(
             Effect.catch(logError),
             Effect.catchDefect(logError),
             Effect.ensuring(Effect.sync(() => inFlight.delete(schedule.name))),
@@ -485,18 +456,151 @@ export function makeScheduler(config: {
         ),
       );
       inFlight.set(schedule.name, fiber);
-    }
-    return started;
-  }).pipe(
-    Effect.catch((error) => Effect.as(logError(error), 0)),
-    Effect.catchDefect((error) => Effect.as(logError(error), 0)),
-  );
+      return fiber;
+    });
+
+  /** What is not a due time that is new: a try again, a run whose process died, or a manual run. */
+  const isRetry = () => or(gt(table.attempts, 0), eq(table.trigger, "manual"));
+
+  const claimAndRun = (retriesOnly: boolean) =>
+    Effect.gen(function* () {
+      yield* sync;
+      const now = yield* nowDate;
+      const due = yield* query<
+        Pick<ScheduleRow, "name" | "spec" | "trigger" | "runId" | "startedAt">[]
+      >(
+        db
+          .select({
+            name: table.name,
+            spec: table.spec,
+            trigger: table.trigger,
+            runId: table.runId,
+            startedAt: table.startedAt,
+          })
+          .from(table)
+          .where(
+            and(
+              inArray(table.name, [...byName.keys()]),
+              lte(table.nextAt, now),
+              free(now),
+              retriesOnly ? isRetry() : undefined,
+            ),
+          ),
+      );
+      let started = 0;
+      for (const candidate of due) {
+        const schedule = byName.get(candidate.name)!;
+        if (inFlight.has(schedule.name)) continue;
+        if (!schedule.enabled && candidate.trigger !== "manual") continue;
+        // Another version of the app wrote it (a rolling deploy): this
+        // process's definition decides when it is due.
+        if (candidate.spec !== schedule.spec) {
+          const row = fresh(schedule, now);
+          if (row) yield* reset(schedule.name, now, row);
+          continue;
+        }
+        const runId = crypto.randomUUID();
+        const [row] = yield* query<ScheduleRow[]>(
+          db
+            .update(table)
+            .set({
+              runId,
+              startedAt: now,
+              leaseUntil: leaseFrom(now),
+              // Counted at the claim, so a try whose process dies still counts.
+              attempts: sql`${table.attempts} + 1`,
+            })
+            .where(
+              and(
+                eq(table.name, schedule.name),
+                lte(table.nextAt, now),
+                free(now),
+                // As read: the abandoned try recorded below is that claim's.
+                unchanged(candidate.runId),
+              ),
+            )
+            .returning(),
+        );
+        if (!row) continue; // Another process won it, or changed it.
+        started++;
+        yield* launch(
+          schedule,
+          row,
+          candidate.runId === null ? undefined : candidate.startedAt!,
+        );
+      }
+      return started;
+    }).pipe(
+      Effect.catch((error) => Effect.as(logError(error), 0)),
+      Effect.catchDefect((error) => Effect.as(logError(error), 0)),
+    );
 
   // Not interruptible: a claim made must reach `inFlight`, or its run is lost until the claim times out.
-  const tick: Effect.Effect<number> = gate.withPermits(1)(
-    Effect.uninterruptible(claimAndRun),
-  );
+  const tickOf = (retriesOnly: boolean): Effect.Effect<number> =>
+    gate.withPermits(1)(Effect.uninterruptible(claimAndRun(retriesOnly)));
+  const tick = tickOf(false);
   const settled = Effect.suspend(() => Fiber.awaitAll([...inFlight.values()]));
+  const drainWith = (tick: Effect.Effect<number>) =>
+    Effect.gen(function* () {
+      let total = 0;
+      for (;;) {
+        const started = yield* tick;
+        yield* settled;
+        if (started === 0) return total;
+        total += started;
+      }
+    });
+
+  const claimAt = (schedule: Schedule, at: Date) =>
+    Effect.gen(function* () {
+      yield* sync;
+      const now = yield* nowDate;
+      const slot = at.toISOString();
+      const [row] = yield* query<ScheduleRow[]>(
+        db.select().from(table).where(eq(table.name, schedule.name)),
+      );
+      if (!row) return undefined;
+      // Later ones count too: a fire that comes after a newer one is late, not due.
+      const taken =
+        (row.trigger === "schedule" && row.attempts > 0 && row.slot >= at) ||
+        row.runs.some((run) => run.trigger === "schedule" && run.slot >= slot);
+      if (taken) return undefined;
+      const [claimed] = yield* query<ScheduleRow[]>(
+        db
+          .update(table)
+          .set({
+            spec: schedule.spec,
+            slot: at,
+            nextAt: at,
+            trigger: "schedule",
+            attempts: 1,
+            runId: crypto.randomUUID(),
+            startedAt: now,
+            leaseUntil: leaseFrom(now),
+            ...(row.runId
+              ? {
+                  runs: [
+                    record(row, row.startedAt!, now, "failed", ABANDONED),
+                    ...row.runs,
+                  ].slice(0, KEEP_RUNS),
+                }
+              : {}),
+          })
+          .where(
+            and(
+              eq(table.name, schedule.name),
+              free(now),
+              unchanged(row.runId),
+              // The same fire delivered twice may have run whole since the row was read.
+              row.startedAt
+                ? eq(table.startedAt, row.startedAt)
+                : isNull(table.startedAt),
+            ),
+          )
+          .returning(),
+      );
+      return claimed;
+    });
 
   return {
     start: Effect.suspend(() => {
@@ -564,14 +668,53 @@ export function makeScheduler(config: {
         if (worker) yield* fork(tick);
         return true;
       }).pipe(Effect.catch((error) => Effect.die(error))),
-    drain: Effect.gen(function* () {
-      let total = 0;
-      for (;;) {
-        const started = yield* tick;
-        yield* settled;
-        if (started === 0) return total;
-        total += started;
-      }
-    }),
+    drain: drainWith(tick),
+    drainRetries: drainWith(tickOf(true)),
+    fire: (name, at) =>
+      Effect.gen(function* () {
+        const schedule = byName.get(name);
+        if (!schedule)
+          return yield* Effect.die(new Error(`No schedule named '${name}'`));
+        if (!schedule.enabled) return false;
+        // As in `tick`: a claim made must reach `inFlight`.
+        const fiber = yield* gate.withPermits(1)(
+          Effect.uninterruptible(
+            Effect.flatMap(claimAt(schedule, at), (row) =>
+              row ? launch(schedule, row, undefined) : Effect.undefined,
+            ),
+          ),
+        );
+        if (!fiber) return false;
+        yield* Fiber.await(fiber);
+        return true;
+      }).pipe(Effect.catch((error) => Effect.die(error))),
+    nextRetryAt: Effect.map(
+      query<
+        Pick<
+          ScheduleRow,
+          "name" | "trigger" | "runId" | "nextAt" | "leaseUntil"
+        >[]
+      >(
+        db
+          .select({
+            name: table.name,
+            trigger: table.trigger,
+            runId: table.runId,
+            nextAt: table.nextAt,
+            leaseUntil: table.leaseUntil,
+          })
+          .from(table)
+          .where(and(inArray(table.name, [...byName.keys()]), isRetry())),
+      ),
+      (rows) =>
+        earliest(
+          rows
+            .filter(
+              ({ name, trigger }) =>
+                byName.get(name)!.enabled || trigger === "manual",
+            )
+            .map((row) => (row.runId ? row.leaseUntil : row.nextAt)),
+        ),
+    ).pipe(Effect.orDie),
   };
 }

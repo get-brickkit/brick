@@ -1,4 +1,4 @@
-import { expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { rm } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { createServer, isRunnableDevEnvironment, build } from "vite";
@@ -63,6 +63,82 @@ export default Brick.App({ services: [service], requestLogging: false });
     await rm(root, { recursive: true, force: true });
   }
 }, 10000);
+
+describe("beside a server environment that pre-bundles its dependencies, as Cloudflare's does", () => {
+  /** A Vite project in `web`, with its app in `api` beside it. */
+  const project = async (name: string) => {
+    const folder = await tempProject(name);
+    const root = join(folder, "web");
+    await Bun.write(join(root, "package.json"), "{}");
+    await Bun.write(
+      join(folder, "api/app.ts"),
+      `import * as Brick from "@brickkit/core";
+import service from "./actions";
+export default Brick.App({ services: [service], requestLogging: false });
+`,
+    );
+    const edit = (field: string) =>
+      Bun.write(
+        join(folder, "api/actions.ts"),
+        `import { Effect, Schema } from "effect";
+import * as Brick from "@brickkit/core";
+const service = Brick.Service("prebundled");
+service.action({ name: "value", input: Schema.Struct({ ${field}: Schema.String }), execute: () => Effect.succeed("ok") });
+export default service;
+`,
+      );
+    await edit("before");
+    const start = () =>
+      createServer({
+        configFile: false,
+        root,
+        logLevel: "silent",
+        environments: {
+          ssr: {
+            optimizeDeps: { noDiscovery: false },
+            resolve: { noExternal: true },
+          },
+        },
+        plugins: [brickClient({ entry: "../api/app.ts", dashboard: false })],
+        server: { middlewareMode: true },
+      });
+    return { folder, root, edit, start };
+  };
+
+  it("loads the app, and again after an edit outside the Vite root", async () => {
+    const { folder, root, edit, start } = await project("vite-prebundled");
+    const server = await start();
+    try {
+      expect(server.environments.ssr!.depsOptimizer).toBeDefined();
+      const contract = () => Bun.file(join(root, "_brick/contract.ts")).text();
+      expect(await contract()).toContain('"before": string');
+      await edit("after");
+      await waitFor(
+        async () => (await contract()).includes('"after": string'),
+        5000,
+      );
+      expect(await contract()).not.toContain('"before": string');
+    } finally {
+      await server.close();
+      await rm(folder, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it("keeps what an earlier start pre-bundled", async () => {
+    const { folder, root, start } = await project("vite-prebundled-cache");
+    const cache = join(root, "node_modules/.vite/deps_ssr");
+    try {
+      const first = await start();
+      await waitFor(() => Bun.file(join(cache, "_metadata.json")).exists());
+      await first.close();
+      await Bun.write(join(cache, "kept"), "");
+      await (await start()).close();
+      expect(await Bun.file(join(cache, "kept")).exists()).toBe(true);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  }, 15000);
+});
 
 it("loads an @brickkit/core app, writes its contract, and serves it through the virtual module", async () => {
   const root = await tempProject("vite-effect");

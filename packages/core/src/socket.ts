@@ -228,10 +228,19 @@ export function defineServiceSocket<
   const brokers = new Set<SocketBroker>();
   /** Sends to the running app's connections. Code that runs in no app reaches every app that mounted the socket. */
   const publish = (messages: SocketBrokerMessage[]) =>
-    Effect.map(Effect.serviceOption(AppBroker), (own) => {
-      for (const broker of Option.isSome(own) ? [own.value] : brokers)
-        for (const message of messages) broker.publish(message, replay);
-    });
+    Effect.flatMap(Effect.serviceOption(AppBroker), (own) =>
+      Effect.suspend(() => {
+        const sent: Promise<void>[] = [];
+        for (const broker of Option.isSome(own) ? [own.value] : brokers)
+          for (const message of messages) {
+            const result = broker.publish(message, replay);
+            if (result) sent.push(result);
+          }
+        return sent.length
+          ? Effect.asVoid(Effect.promise(() => Promise.all(sent)))
+          : Effect.void;
+      }),
+    );
   const handle: BrickSocketHandle<any> = {
     name: config.name,
     emit: (rooms, event, payload, options) =>

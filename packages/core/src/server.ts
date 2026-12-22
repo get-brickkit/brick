@@ -133,6 +133,9 @@ import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
 import { rejectRemoved } from "./guard";
 import { checkRecordAccess } from "./resource";
 import type { AnyDatabaseHandle, HostedDatabase } from "./db";
+import type { EventListener } from "./events/types";
+import type { Schedule } from "./schedules/schedule";
+import type { AnyFiles, Files } from "./files";
 import type { PluginInstance } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
 import {
@@ -151,7 +154,11 @@ import {
   type EventsDefinition,
 } from "./events/hub";
 import type { EventsOptions } from "./events/types";
-import { mountSockets, type SocketsOptions } from "./socket-server";
+import {
+  mountSockets,
+  type SocketMount,
+  type SocketsOptions,
+} from "./socket-server";
 import { mountRawSockets, type RawSocketStats } from "./raw-socket";
 import { workflowRuns, type WorkflowRuns } from "./workflow-runs";
 import { BackgroundScope } from "./background";
@@ -676,6 +683,38 @@ export interface HostedApp {
   readonly services: Effect.Effect<Context.Context<never>>;
 }
 
+/** What a platform adapter reads of an app: see `@brickkit/core/host`. */
+export interface Hosting {
+  readonly needs: AppNeeds;
+  readonly sockets: SocketMount | undefined;
+}
+
+/** What an app uses that a platform has to give it. */
+export interface AppNeeds {
+  /** Every `Config` that the app reads. A `layer` you provide reads its own, which is not here. */
+  readonly configs: readonly AnyConfig[];
+  /** Its databases without a URL. */
+  readonly databases: readonly HostedDatabase<string, any>[];
+  /** Its files without a driver. */
+  readonly files: readonly Files<string, any>[];
+  readonly listeners: readonly EventListener[];
+  readonly schedules: readonly Schedule[];
+  /** Whether it has sockets, raw ones included. */
+  readonly sockets: boolean;
+  /** Whether a rate limit or a webhook keeps its keys in the app's `storage`, and the app has none. */
+  readonly storage: boolean;
+}
+
+/** The `Hosting` of each app. Shared by name with another copy of the package. */
+const HOSTING = Symbol.for("brickkit.core.app.hosting");
+
+export function hostingOf(app: App<any, any>): Hosting {
+  const hosting = (app as { [HOSTING]?: Hosting })[HOSTING];
+  if (!hosting)
+    throw new Error("Brick: this is not an app made with Brick.App().");
+  return hosting;
+}
+
 /** What each app was made from, so `layer()` can run it in a host. Shared by name with another copy of the package. */
 const DEFINED = Symbol.for("brickkit.core.app.defined");
 
@@ -800,7 +839,18 @@ export function createApp(
     services.flatMap((service) => installedPlugins(service)),
     options.plugins ?? [],
   );
-  const localDirs = localFileDirs(options.files ?? []);
+  const files = new Map<string, AnyFiles>();
+  for (const service of services)
+    for (const named of service.files) {
+      const other = files.get(named.name);
+      if (other && other !== named)
+        throw new DuplicateNameError(
+          `Brick: two files are named "${named.name}". Give each Brick.Files(name) its own, or share one between the services.`,
+        );
+      files.set(named.name, named);
+    }
+  const placed = [...files.values()].filter(({ driver }) => driver);
+  const localDirs = localFileDirs([...(options.files ?? []), ...placed]);
 
   // Routes the app serves, by key; `true` marks a plugin's. Built-ins first, so nothing shadows them.
   const claimed = new Map<string, boolean>();
@@ -995,6 +1045,7 @@ export function createApp(
       ...handles.values(),
       ...storages,
       ...(options.files ?? []),
+      ...placed,
       broker,
     ].flatMap(configsOf),
   ];
@@ -1007,6 +1058,7 @@ export function createApp(
     ),
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
+    ...placed.map(({ Driver, driver }) => Layer.succeed(Driver)(driver!)),
     ...(telemetry
       ? [
           telemetryLayerOf(
@@ -1047,6 +1099,9 @@ export function createApp(
       ...hosted
         .filter((database) => !has(database.Client))
         .map(({ name }) => `the Postgres client of the database "${name}"`),
+      ...[...files.values()]
+        .filter(({ driver, Driver }) => !driver && !has(Driver))
+        .map(({ name }) => `the driver of the files "${name}"`),
     ];
   };
   const refuseMissing = (missing: readonly string[]) => {
@@ -1313,18 +1368,17 @@ export function createApp(
     return undefined;
   };
 
+  const storageOfEndpoint = (def: EndpointDefinition) =>
+    (typeof def.service === "string"
+      ? services.find((item) => item.name === def.service)
+      : def.service
+    )?.storage;
   const endpointRoute = (def: EndpointDefinition) => {
     // A generator handler runs as `Effect.fn("endpoint <METHOD> <path>")`.
     const run = handler(`endpoint ${def.method} ${def.path}`, def.handler);
     const database =
       def.database ?? resolveEndpointDatabase(def.service, services);
-    const limit = endpointRateLimit(
-      def,
-      (typeof def.service === "string"
-        ? services.find((item) => item.name === def.service)
-        : def.service
-      )?.storage,
-    );
+    const limit = endpointRateLimit(def, storageOfEndpoint(def));
     return HttpRouter.route(
       def.method,
       def.path as `/${string}`,
@@ -1732,9 +1786,12 @@ export function createApp(
       ),
     ),
   );
-  // The layer is the app's only source of services, as for actions.
+  // The layer is the app's only source of services, as for actions. A callback of a socket answers no request of the
+  // host, so there it has a scope of its own, as a listener has: a client that opens per scope needs one.
   const run = (effect: Effect.Effect<any, any, any>) =>
-    runtime.runPromiseExit(effect as Effect.Effect<any, any, never>);
+    runtime.runPromiseExit(
+      (host ? Effect.scoped(effect) : effect) as Effect.Effect<any, any, never>,
+    );
   const raw = mountRawSockets({
     services,
     prefix,
@@ -1960,6 +2017,33 @@ export function createApp(
     value: (): AppOptions => ({
       ...options,
       endpoints: [...(options.endpoints ?? []), ...added],
+    }),
+  });
+  Object.defineProperty(app, HOSTING, {
+    get: (): Hosting => ({
+      needs: {
+        configs: configs(),
+        databases: hosted,
+        files: [...files.values()].filter(({ driver }) => !driver),
+        listeners,
+        schedules,
+        sockets: definition.sockets.length + raw.paths.length > 0,
+        storage:
+          !options.storage &&
+          (services.some(
+            (service) =>
+              !service.storage &&
+              service
+                .listActions()
+                .some(({ config, webhook }) =>
+                  Boolean(config.rateLimit || webhook?.replay),
+                ),
+          ) ||
+            endpointDefs.some(
+              (def) => def.rateLimit && !storageOfEndpoint(def),
+            )),
+      },
+      sockets,
     }),
   });
   const mounts = hostMounts(prefix, !!cors);

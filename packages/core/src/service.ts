@@ -47,6 +47,7 @@ import type { RateLimits } from "./rate-limit";
 import type { Reveal } from "./sensitive";
 import { createWebhook, isWebhook, type WebhookConfig } from "./webhook";
 import type { KeyValueStorage } from "./storage";
+import type { AnyFiles, Files, FilesIn } from "./files";
 import { defineServiceSocket } from "./socket";
 import {
   defineRawSocket,
@@ -107,6 +108,21 @@ type UsedBy<TUses extends readonly AnyKey[]> = TUses[number] extends infer K
     : never
   : never;
 
+/** The keys of the listed files' drivers. */
+type FilesOf<TFiles extends readonly AnyFiles[]> =
+  TFiles[number] extends infer F
+    ? F extends Files<infer Name, any>
+      ? FilesIn<Name>
+      : never
+    : never;
+/** What the listed files need of the host: the drivers of those without one. */
+type HostedOf<TFiles extends readonly AnyFiles[]> =
+  TFiles[number] extends infer F
+    ? F extends { readonly "~host"?: infer H }
+      ? Exclude<H, undefined>
+      : never
+    : never;
+
 export interface ServiceOptions<
   TDb,
   TMiddleware extends readonly AnyMiddleware[] = readonly [],
@@ -114,6 +130,7 @@ export interface ServiceOptions<
   TUses = readonly AnyKey[],
   TClient = never,
   TConfig = {},
+  TFiles = readonly AnyFiles[],
 > {
   /** From `Brick.Database`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any, TClient>;
@@ -152,6 +169,12 @@ export interface ServiceOptions<
    * that is missing or wrong.
    */
   readonly config?: TConfig;
+  /**
+   * The files that the service's parts use, from `Brick.Files`:
+   * `files: [receipts]`. An action, a webhook, a listener or a schedule that uses
+   * others is a type error that names them.
+   */
+  readonly files?: TFiles;
 }
 
 type InputType<S> = S extends AnySchema ? S["Type"] : undefined;
@@ -180,10 +203,11 @@ export interface Service<
   TMiddleware extends readonly AnyMiddleware[] = any,
   TUses = any,
   TClient = never,
+  TFiles = any,
 > {
   /** What the app's layer must provide for this service: its `uses`, and what its middleware needs. Only for the type. */
   readonly "~uses"?: TUses | Needed<TMiddleware>;
-  /** The Postgres client its database needs of the host, when it has no URL. Only for the type. */
+  /** What it needs of the host: the Postgres client of a database without a URL, and the drivers of files without one. Only for the type. */
   readonly "~client"?: TClient;
   readonly name: TName;
   /** The declared events: `service.events.<name>`, for `service.listener({ on })` and `emitEvent`. */
@@ -195,6 +219,8 @@ export interface Service<
   readonly config: ConfigRecord;
   /** The services its parts call, from `uses`. */
   readonly uses: readonly AnyKey[];
+  /** The files its parts use, from `files`. */
+  readonly files: readonly AnyFiles[];
   /** Its own key-value storage, if it has one; else the app's serves it. */
   readonly storage: KeyValueStorage | undefined;
   /** What runs before each of its calls, in order. */
@@ -239,7 +265,8 @@ export interface Service<
       } & {
         readonly execute: UsesCheck<
           R | RG | Effect.Services<G | GG>,
-          TUses | Supplied<TMiddleware> | Needed<TMiddleware>
+          TUses | Supplied<TMiddleware> | Needed<TMiddleware>,
+          TFiles
         >;
       },
   ): Action<
@@ -286,7 +313,8 @@ export interface Service<
       } & NoneOf<R | RG | Effect.Services<G | GG>, Provided<TMiddleware>> & {
         readonly execute: UsesCheck<
           R | RG | Effect.Services<G | GG>,
-          TUses | Supplied<TMiddleware> | Needed<TMiddleware>
+          TUses | Supplied<TMiddleware> | Needed<TMiddleware>,
+          TFiles
         >;
       },
   ): Action<
@@ -331,7 +359,8 @@ export interface Service<
       > & {
         readonly execute: UsesCheck<
           R | V | Effect.Services<G> | Effect.Services<VG>,
-          TUses | Supplied<TMiddleware> | Needed<TMiddleware>
+          TUses | Supplied<TMiddleware> | Needed<TMiddleware>,
+          TFiles
         >;
       },
   ): Action<
@@ -398,8 +427,8 @@ export interface Service<
       TErrors,
       PartContext<TCtx>,
       Handled<void, E, R, G>,
-      RunCheck<R | Effect.Services<G>, TUses>,
-      WorkflowRunCheck<R | Effect.Services<G>, TUses>
+      RunCheck<R | Effect.Services<G>, TUses, TFiles>,
+      WorkflowRunCheck<R | Effect.Services<G>, TUses, TFiles>
     >,
   ): EventListener<EventPayload<TOn>>;
   listListeners(): EventListener[];
@@ -433,8 +462,8 @@ export interface Service<
     config: ScheduleConfig<
       PartContext<TCtx>,
       Handled<void, E, R, G>,
-      RunCheck<R | Effect.Services<G>, TUses>,
-      WorkflowRunCheck<R | Effect.Services<G>, TUses>
+      RunCheck<R | Effect.Services<G>, TUses, TFiles>,
+      WorkflowRunCheck<R | Effect.Services<G>, TUses, TFiles>
     >,
   ): Schedule;
   listSchedules(): Schedule[];
@@ -582,7 +611,7 @@ export interface Service<
   ): Effect.Effect<TCtx, unknown, any>;
 }
 
-export type AnyService = Service<string, any, any, any, any, any, any>;
+export type AnyService = Service<string, any, any, any, any, any, any, any>;
 
 /**
  * Declare a service. Its name is its segment of every action route
@@ -609,6 +638,7 @@ export function Service<
   const TUses extends readonly AnyKey[] = readonly AnyKey[],
   TClient = never,
   TConfig extends ConfigRecord = {},
+  const TFiles extends readonly AnyFiles[] = readonly [],
 >(
   name: TName,
   options: ServiceOptions<
@@ -617,7 +647,8 @@ export function Service<
     TEvents,
     TUses,
     TClient,
-    TConfig
+    TConfig,
+    TFiles
   > = {},
 ): Service<
   TName,
@@ -626,7 +657,8 @@ export function Service<
   TEvents,
   TMiddleware,
   UsedBy<TUses>,
-  TClient
+  TClient | HostedOf<TFiles>,
+  FilesOf<TFiles>
 > {
   const actions = new Map<string, AnyAction>();
   const sockets = new Map<string, RegisteredSocket>();
@@ -753,6 +785,7 @@ export function Service<
     database,
     config,
     uses: options.uses ?? [],
+    files: options.files ?? [],
     storage: options.storage,
     middleware,
     hasContext: middleware.length > 0,

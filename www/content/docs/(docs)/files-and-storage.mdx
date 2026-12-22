@@ -53,6 +53,32 @@ export const attach = crm.action({
 
 Provide the handle in the app's layer with `Layer.succeed(Files, files)`, and pass it to `Brick.App({ files: [files] })` so the app serves the links of [local mode](#local-mode-writes-to-a-directory).
 
+## Name files that a service uses
+
+`Brick.Files(name, { driver })` needs no service class and no layer. A service lists the files that its handlers use, and the app serves their local links by itself:
+
+```ts title="src/receipts.ts"
+import * as Brick from "@brickkit/core";
+import { Schema } from "effect";
+
+export const receipts = Brick.Files("receipts", {
+  driver: Brick.s3({ bucket: "acme-receipts" }),
+});
+
+const orders = Brick.Service("orders", { files: [receipts] });
+
+export const receiptLink = orders.action({
+  name: "receipt-link",
+  input: Schema.Struct({ id: Schema.String }),
+  output: Schema.String,
+  execute: ({ input }) => receipts.in("acme").url(input.id),
+});
+```
+
+It has the methods of the table below. An action, a webhook, a listener or a schedule that uses files its service does not list is a type error that names them.
+
+Leave the driver out, and the host of the app places the files: [Cloudflare](/docs/guides/run-on-cloudflare) puts them in R2. Without a host, provide a driver in the app's layer: `Layer.succeed(receipts.Driver)(Brick.s3({ bucket }))`.
+
 ## Files belong to a tenant
 
 Every file lives under a tenant, and every method goes through `in(tenant)`:

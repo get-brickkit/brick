@@ -22,10 +22,11 @@ import {
   makeSlots,
   type Deliverable,
   type Dispatcher,
+  earliest,
   type DeadDelivery,
   type OutboxCounts,
 } from "./dispatcher";
-import { executionContext } from "./execution";
+import { Execution, executionContext } from "./execution";
 import { newEventId } from "./id";
 import { RecordingHooks } from "./recording-hooks";
 import { traceListenerDelivery, traceScheduleRun } from "../telemetry";
@@ -111,6 +112,12 @@ export interface EventsHub {
   readonly retryDead: (deliveryId?: string) => Effect.Effect<number>;
   readonly listDead: (limit?: number) => Effect.Effect<DeadDelivery[]>;
   readonly scheduler: Scheduler | undefined;
+  /** For a host whose own queue and cron drive the app: see `@brickkit/core/host`. */
+  readonly host: {
+    readonly drain: Effect.Effect<number>;
+    readonly fire: (name: string, at: Date) => Effect.Effect<boolean>;
+    readonly nextAt: Effect.Effect<Date | undefined>;
+  };
 }
 
 /** The events of the app, as an Effect service. */
@@ -411,6 +418,8 @@ export function createEvents(
         {
           table: OutboxTable;
           dispatcher: Dispatcher;
+          /** A dispatcher that lives as long as one platform event. */
+          forEvent: (scope: Scope.Scope) => Dispatcher;
           owners: readonly EventChecker[];
           /** What runs after a commit. One value, so a transaction queues it once. */
           notify: Effect.Effect<void>;
@@ -418,20 +427,27 @@ export function createEvents(
       >();
       for (const { handle, table, owners } of recording) {
         const db = yield* (handle as any).Database;
-        const dispatcher = makeDispatcher({
+        const shared = {
           db,
           table,
           listener: deliverable,
           names: () => byName.keys(),
-          slots,
+          purge: { last: 0 },
           options: dispatch || {},
           context,
-          scope,
-        });
+        };
+        const dispatcher = makeDispatcher({ ...shared, slots, scope });
         recorders.set(db, {
           table,
           owners,
           dispatcher,
+          // Only the counts are shared: a wake would run in the event that made the other dispatcher.
+          forEvent: (scope) =>
+            makeDispatcher({
+              ...shared,
+              slots: { running: slots.running, wake: new Set() },
+              scope,
+            }),
           // After the outermost commit, also of a transaction the app opened itself.
           notify: afterCommitOn(
             db,
@@ -444,11 +460,39 @@ export function createEvents(
       }
       const dispatchers = [...recorders.values()].map((r) => r.dispatcher);
 
+      /**
+       * The dispatchers and the scheduler for the current fiber. A platform event has its own, in its own scope:
+       * on Workers a fiber resumed by another event (a shared lock, a shared set of runs) goes on in that event,
+       * and its connection is refused there.
+       */
+      const forFiber = <A>(
+        run: (
+          dispatchers: readonly Dispatcher[],
+          scheduler: Scheduler | undefined,
+        ) => Effect.Effect<A>,
+      ): Effect.Effect<A> =>
+        Effect.flatMap(Execution, (execution) => {
+          const event = Option.getOrUndefined(
+            Context.getOption(execution as Context.Context<any>, Scope.Scope),
+          );
+          return event
+            ? run(
+                [...recorders.values()].map((r) => r.forEvent(event)),
+                schedulerIn?.(event),
+              )
+            : run(dispatchers, scheduler);
+        });
+      const total = (drains: readonly Effect.Effect<number>[]) =>
+        Effect.map(Effect.all(drains), (ran) =>
+          ran.reduce((sum, count) => sum + count, 0),
+        );
+
       let scheduler: Scheduler | undefined;
+      let schedulerIn: ((scope: Scope.Scope) => Scheduler) | undefined;
       if (scheduleSource) {
         const db = yield* (scheduleSource.handle as any).Database;
         const settings = dispatch || {};
-        scheduler = makeScheduler({
+        const shared: Omit<Parameters<typeof makeScheduler>[0], "scope"> = {
           db,
           table: scheduleSource.table,
           schedules,
@@ -478,9 +522,19 @@ export function createEvents(
             intervalMs: settings.intervalMs ?? 1_000,
             claimTimeoutMs: settings.claimTimeoutMs ?? 60_000,
           },
+          state: { synced: false },
           context,
-          scope,
-        });
+        };
+        schedulerIn = (scope) => makeScheduler({ ...shared, scope });
+        const own = schedulerIn(scope);
+        scheduler = {
+          ...own,
+          // As after a commit: a host that polls nothing has to be told.
+          trigger: (name) =>
+            Effect.tap(own.trigger(name), (set) =>
+              set ? (hooks.onRecorded ?? Effect.void) : Effect.void,
+            ),
+        };
       }
 
       let started = false;
@@ -606,12 +660,9 @@ export function createEvents(
             );
           }),
         ),
-        drain: Effect.gen(function* () {
-          let total = 0;
-          for (const dispatcher of dispatchers)
-            total += yield* dispatcher.drain;
-          return total;
-        }),
+        drain: forFiber((dispatchers) =>
+          total(dispatchers.map(({ drain }) => drain)),
+        ),
         counts: Effect.gen(function* () {
           const total = Object.fromEntries(
             OUTBOX_STATUSES.map((status) => [status, 0]),
@@ -637,9 +688,31 @@ export function createEvents(
             let total = 0;
             for (const dispatcher of dispatchers)
               total += yield* dispatcher.retryDead(deliveryId);
+            if (total && hooks.onRecorded) yield* hooks.onRecorded;
             return total;
           }),
         scheduler,
+        host: {
+          drain: forFiber((dispatchers, scheduler) =>
+            total([
+              ...dispatchers.map(({ drain }) => drain),
+              ...(scheduler ? [scheduler.drainRetries] : []),
+            ]),
+          ),
+          fire: (name, at) =>
+            forFiber((_, scheduler) =>
+              scheduler
+                ? scheduler.fire(name, at)
+                : Effect.die(new Error(`No schedule named '${name}'`)),
+            ),
+          nextAt: Effect.map(
+            Effect.all([
+              ...dispatchers.map(({ nextAt }) => nextAt),
+              ...(scheduler ? [scheduler.nextRetryAt] : []),
+            ]),
+            earliest,
+          ),
+        },
       };
       context = Context.add(context, Events, hub);
       yield* Effect.addFinalizer(() => hub.stop);

@@ -1,0 +1,113 @@
+---
+title: BrickCloudflare.Worker
+description: What @brickkit/alchemy creates on Cloudflare for a Brick app, its options, its limits, and what it does not cover.
+snippets: checked
+---
+
+`Worker(id, props)` from `@brickkit/alchemy/cloudflare` returns an Alchemy Worker that runs a Brick app. [Run on Cloudflare](/docs/guides/run-on-cloudflare) shows it in a project.
+
+## Options
+
+| Option         | Type                                              | Meaning                                                                                                                |
+| -------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `main`         | `string`                                          | `import.meta.url` of the file that exports the Worker.                                                                 |
+| `app`          | `Brick.App`                                       | The app, from `Brick.App()`.                                                                                           |
+| `databases`    | a Hyperdrive connection per database              | Required for each database without a URL, by its name. Each needs `caching: { disabled: true }`.                       |
+| `layer`        | `Layer`                                           | Provides the services in the `uses` of the app's services. Required when there are any.                                |
+| `files`        | an R2 bucket per name                             | Buckets that exist already, by the name given to `Brick.Files`. The others are created.                                |
+| `recoverAfter` | a Duration, at most 12 hours. Default: 15 minutes | How long after an event is recorded the queue looks for it again. See [Lost messages](#a-lost-message-loses-no-event). |
+| `placement`    | Cloudflare's placement. Default: near the caller  | Where the Worker runs, such as `{ region: "aws:us-east-2" }`. Give the region of the database.                         |
+
+## What it creates
+
+Only what the app uses is created:
+
+| The app has                                                         | Cloudflare gets                                                    |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| a listener or a schedule                                            | one Queue, `<id>Events`, and its consumer                          |
+| a schedule                                                          | a Cron Trigger. Schedules of the same times share one.             |
+| files without a driver                                              | an R2 bucket, `<id>-<name>`, and an API token that signs its links |
+| a rate limit, or a webhook with replay, and no `storage` of its own | a Durable Object class, `<id>Storage`, with one object per key     |
+| a socket                                                            | a Durable Object class, `<id>Sockets`, with one object             |
+| a workflow listener or schedule                                     | a Durable Object class per workflow, with one object per run       |
+| `config` on a service or a plugin                                   | a secret of the Worker per variable                                |
+
+An app with `events: { dispatch: false }` or the `api` role only records events, so it gets no queue and no cron.
+
+## Events
+
+The outbox table holds the events, as it does elsewhere. A queue message only says that there is work.
+
+### A lost message loses no event
+
+- Before a transaction that records events commits, a message is sent that arrives after `recoverAfter`. It finds the event when the Worker dies right after the commit. When it cannot be sent, the transaction still commits, and the failure is logged.
+- After the commit, a message for now is sent.
+- After each batch, Brick asks the outbox when the next open delivery is due, and sends one delayed message for then.
+
+`recoverAfter` has to be longer than your longest transaction. A message that comes while the transaction is still open finds nothing, and does not come again. The default is 15 minutes because Cloudflare ends a queue or cron handler after that time. A shorter one finds a lost event sooner.
+
+A queue holds a message for at most 12 hours. For a retry that is further away, a message comes every 12 hours until it is due.
+
+### Batches run beside each other
+
+Cloudflare delivers batches at the same time, also to one isolate. A listener's `concurrency` counts within an isolate, and not over all of them.
+
+Each batch opens connections of its own, at most five over all of the app's databases, because Cloudflare allows six per event.
+
+## Schedules
+
+Cron Triggers fire in UTC, on whole minutes. Brick translates each schedule:
+
+- A `cron` in a time zone moves to UTC. With daylight saving, the trigger fires at the hours of both offsets, and Brick runs the schedule only when the local time is due.
+- A `cron` that restricts both day fields fires each day, and Brick runs it on the days that match.
+- An `every` counts from the whole hour or day in UTC, and not from the end of the last run: `every: "6h"` runs at 00:00, 06:00, 12:00 and 18:00.
+- A schedule with `enabled: false` gets no trigger.
+- `jitter` has no effect on the first try.
+
+The row in the schedule table keeps a run single: Cloudflare can deliver a cron twice, and a due time still runs once. A run that fails is tried again through the queue.
+
+The deploy stops, and names the schedule, for:
+
+- an interval under a minute, or one that does not divide an hour or a day evenly, such as `7m`, `90m` or `2d`;
+- a `cron` with a seconds field other than 0.
+
+Cloudflare limits how many Cron Triggers an account has, and the free plan allows few.
+
+## Files
+
+`Brick.Files` works as it does on S3: streams go up in parts of 8 MiB, and a link shows a file inline only when its type is safe to show. Links are signed for R2's S3 endpoint.
+
+## Storage
+
+Each key is a Durable Object, which deletes its data when the value expires. A rate limit therefore counts exactly, over all of Cloudflare.
+
+## Sockets
+
+One Durable Object holds all of the app's connections. Its handlers have the services, databases and config of the app. An emit from an action, a listener or a schedule waits until that object has it.
+
+One object has limits:
+
+- It runs on one thread, in one place. Cloudflare advises at most about 1,000 requests a second for one object.
+- It has 128 MB of memory for the connections and the replay history.
+- A deploy restarts it. Clients reconnect, and a room with `replay` tells them that there is a gap.
+- It cannot sleep while a connection is open, so Cloudflare bills its time.
+
+## What it does not cover
+
+- The Brick dashboard, and its Workflows view.
+- SQLite, and a Postgres database with a URL: the deploy stops and names the database.
+- `s3()`, `redis()` and `redisBroker()`, which use clients of Bun.
+- `app.events` as Promises. Use the `Brick.Events` service in a handler: `Brick.Events.use((hub) => hub.scheduler!.trigger("daily-report"))`.
+- Workflows that your own `layer` registers.
+- Other Worker settings, such as a custom domain.
+- Clouds other than Cloudflare.
+
+## Errors at deploy
+
+| Message starts with                                                   | Cause                                                                                                               |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `Missing required config:`                                            | A variable of the app's `config` is not in the environment. Lists them all.                                         |
+| `Brick: the schedule '…' cannot be a Cloudflare Cron Trigger:`        | See [Schedules](#schedules).                                                                                        |
+| `Brick: the database "…" of the service "…" opens its own connection` | The database has a URL. Use `engine: "postgres"` without one.                                                       |
+| `Brick: the Hyperdrive connection of the database "…" caches reads`   | Give the connection `caching: { disabled: true }`. One from `Connection.lookup` or `Connection.ref` is not checked. |
+| `Brick: recoverAfter must be`                                         | It is 0, or longer than 12 hours.                                                                                   |

@@ -1,0 +1,66 @@
+{
+  "name": "@brickkit/alchemy",
+  "version": "0.17.1",
+  "description": "Runs a Brick app on Cloudflare through Alchemy: a Worker, a Queue, Cron Triggers, R2 and Durable Objects, created from the app itself",
+  "homepage": "https://brickkit.dev",
+  "keywords": [
+    "typescript",
+    "effect",
+    "backend-framework",
+    "alchemy",
+    "cloudflare",
+    "cloudflare-workers",
+    "durable-objects"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/get-brickkit/brick.git",
+    "directory": "packages/alchemy"
+  },
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    "./cloudflare": {
+      "types": "./dist/cloudflare.d.ts",
+      "import": "./dist/cloudflare.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test",
+    "proof": "bun proof/run.ts",
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check ."
+  },
+  "peerDependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@alchemy.run/sql": "2.0.0-beta.88",
+    "@brickkit/core": "^0.17.1",
+    "@effect/sql-pg": "~4.2.1",
+    "alchemy": "2.0.0-beta.88",
+    "effect": "~4.2.1"
+  },
+  "devDependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@alchemy.run/sql": "2.0.0-beta.88",
+    "@brickkit/core": "workspace:*",
+    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "@effect/sql-pg": "4.2.1",
+    "@types/bun": "^1.4.4",
+    "alchemy": "2.0.0-beta.88",
+    "drizzle-orm": "1.0.0-rc.6",
+    "effect": "4.2.1",
+    "tsdown": "^0.23.7",
+    "typescript": "^7.0.2"
+  }
+}

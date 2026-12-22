@@ -1,0 +1,6 @@
+{
+  // Alchemy bundles by the nearest tsconfig: without the repository's `paths`, the Worker holds one copy of @brickkit/core, as a user's does.
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "paths": {} },
+  "include": ["."]
+}

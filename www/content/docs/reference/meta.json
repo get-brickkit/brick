@@ -10,6 +10,7 @@
     "wire-format",
     "configuration",
     "cli",
+    "cloudflare-worker",
     "glossary",
     "api"
   ]

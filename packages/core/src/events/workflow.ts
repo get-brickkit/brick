@@ -43,6 +43,27 @@ export const requireEngine = (
       )
     : Effect.void;
 
+const definitionOf = (
+  kind: "Listener" | "Schedule",
+  name: string,
+  fields: Schema.Struct.Fields,
+  key: (input: any) => string,
+) =>
+  Workflow.make(`Brick${kind}/${name}`, {
+    payload: fields,
+    idempotencyKey: key as never,
+  });
+
+/** The workflow of a `workflow: true` listener or schedule, without its run: a host that declares each one before the app runs registers it by this. */
+export const workflowDefinition = (
+  part: EventListener | Schedule,
+): ReturnType<typeof definitionOf> =>
+  "on" in part
+    ? definitionOf("Listener", part.name, EventFields, listenerKey)
+    : definitionOf("Schedule", part.name, RunFields, scheduleKey);
+const listenerKey = (event: { deliveryId: string }) => event.deliveryId;
+const scheduleKey = (run: { runKey: string }) => `schedule:${run.runKey}`;
+
 /**
  * Registers `run` as a durable workflow on the app's `WorkflowEngine`, for the
  * listener or schedule `kind`/`name`. The run is named after `key`, so a delivery
@@ -63,10 +84,7 @@ function register<A extends object>(
 ): Effect.Effect<WorkflowStarter<A>, never, any> {
   return Effect.gen(function* () {
     yield* requireEngine(kind, name, context());
-    const workflow = Workflow.make(`Brick${kind}/${name}`, {
-      payload: fields,
-      idempotencyKey: key as never,
-    }) as any;
+    const workflow = definitionOf(kind, name, fields, key) as any;
     const handler = (input: A) =>
       Effect.suspend(() => run(input)).pipe(
         // The workflow's own services stay: only the app's are added.
@@ -103,7 +121,7 @@ export const listenerWorkflow = (
     "Listener",
     listener.name,
     EventFields,
-    (event) => event.deliveryId,
+    listenerKey,
     (event) => listener.run(event as EventDelivery),
     context,
   );
@@ -117,7 +135,7 @@ export const scheduleWorkflow = (
     "Schedule",
     schedule.name,
     RunFields,
-    (run) => `schedule:${run.runKey}`,
+    scheduleKey,
     (run) => schedule.run(run as ScheduleRun),
     context,
   );

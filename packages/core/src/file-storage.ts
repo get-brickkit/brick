@@ -217,7 +217,7 @@ function relativeKey(id: unknown, local: boolean): string | undefined {
 }
 
 /** Stops iterating `source` when `signal` aborts, even while it waits for the next chunk. */
-async function* abortable(
+export async function* abortable(
   source: AsyncIterable<Uint8Array>,
   signal: AbortSignal | undefined,
 ): AsyncGenerator<Uint8Array> {
@@ -292,7 +292,7 @@ const attempt = <T>(run: () => Promise<T>) =>
       }),
   });
 
-function scoped(
+export function scoped(
   given: FileDriver,
   tenant: string,
   ids: "uuid" | "key",
@@ -475,22 +475,32 @@ const drivers: WeakMap<object, FileDriver> = ((globalThis as any)[
   Symbol.for("brickkit.core.storage.files")
 ] ??= new WeakMap());
 
-export function fileStorage(driver: FileDriver): FileStorage {
-  const handle: FileStorage = Object.freeze({
-    kind: "file",
-    in: (tenant: string, options?: FileIdOptions) => {
-      tenantKey(tenant);
-      const ids = options?.ids ?? "uuid";
-      if (ids !== "uuid" && ids !== "key")
-        throw new Error(
-          `File storage: ids must be "uuid" or "key", got ${JSON.stringify(ids)}`,
-        );
-      return scoped(driver, tenant, ids);
-    },
-  });
+/** How `in(tenant, options)` names files. Throws for a tenant or an option that is not valid. */
+export function idsOf(tenant: string, options?: FileIdOptions): "uuid" | "key" {
+  tenantKey(tenant);
+  const ids = options?.ids ?? "uuid";
+  if (ids !== "uuid" && ids !== "key")
+    throw new Error(
+      `File storage: ids must be "uuid" or "key", got ${JSON.stringify(ids)}`,
+    );
+  return ids;
+}
+
+/** Notes the driver of a handle, for `localFileDirs` and the config check at start. */
+export function holdDriver<T extends object>(handle: T, driver: FileDriver): T {
   drivers.set(handle, driver);
   return holdConfigs(handle, configsOf(driver));
 }
+
+export const fileStorage = (driver: FileDriver): FileStorage =>
+  holdDriver(
+    Object.freeze({
+      kind: "file",
+      in: (tenant: string, options?: FileIdOptions) =>
+        scoped(driver, tenant, idsOf(tenant, options)),
+    }),
+    driver,
+  );
 
 const warned = new WeakSet<FileDriver>();
 
@@ -499,7 +509,7 @@ const warned = new WeakSet<FileDriver>();
  * it was given (`Brick.App({ files })`), and no others. Checks each driver, and
  * warns once about a local one in production.
  */
-export function localFileDirs(storages: readonly FileStorage[]): Set<string> {
+export function localFileDirs(storages: readonly object[]): Set<string> {
   const dirs = new Set<string>();
   for (const storage of storages) {
     const driver = drivers.get(storage);
