@@ -27,6 +27,7 @@
     "test-against-postgres",
     "---Deploy---",
     "deploy-with-docker",
+    "run-on-cloudflare",
     "run-api-and-worker-separately",
     "---Integrations---",
     "add-brick-to-an-effect-app",

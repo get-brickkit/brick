@@ -7,6 +7,7 @@
 export const apiReference = [
   "core",
   "core-client",
+  "alchemy-cloudflare",
   "core-host",
   "core-tanstack-query",
   "core-testing",

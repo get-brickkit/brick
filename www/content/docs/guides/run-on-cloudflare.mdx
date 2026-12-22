@@ -1,0 +1,176 @@
+---
+title: Run on Cloudflare
+description: Run a Brick app as a Cloudflare Worker through Alchemy, which creates the queue, the crons, the buckets and the Durable Objects that the app uses.
+snippets: checked
+---
+
+You have a Brick app on Postgres and want it on Cloudflare. `@brickkit/alchemy` turns the app into a Worker. It reads the app and creates what the app uses, so you list no queue, cron or bucket yourself.
+
+It deploys through [Alchemy](https://alchemy.run), which describes infrastructure in TypeScript. Alchemy 2 is a beta, so install the exact versions:
+
+```sh
+bun add @brickkit/alchemy @brickkit/core effect@4.2.1 @effect/sql-pg@4.2.1 drizzle-orm@1.0.0-rc.6
+bun add alchemy@2.0.0-beta.88 @alchemy.run/cloudflare@2.0.0-beta.88 @alchemy.run/sql@2.0.0-beta.88
+bun add @effect/platform-node@4.2.1
+```
+
+## Write the app without a place to run
+
+The app names what it needs, and leaves out where that is. A database has `engine: "postgres"` and no URL. Files have a name and no driver.
+
+```ts title="src/app.ts"
+import * as Brick from "@brickkit/core";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { Config, Context, Effect, Schema } from "effect";
+
+export class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (to: string, link: string) => Effect.Effect<void> }
+>()("shop/Mailer") {}
+
+const orderTable = pgTable("orders", {
+  id: text().primaryKey(),
+  email: text().notNull(),
+});
+
+export const receipts = Brick.Files("receipts");
+export const shopDb = Brick.Database("shop", {
+  engine: "postgres",
+  tables: {
+    orders: orderTable,
+    outbox: Brick.outboxTable("postgres"),
+    schedules: Brick.scheduleTable("postgres"),
+  },
+});
+
+const Order = Schema.Struct({ id: Schema.String, email: Schema.String });
+export const orders = Brick.Service("orders", {
+  database: shopDb,
+  uses: [Mailer],
+  files: [receipts],
+  config: { stripeKey: Config.Redacted("STRIPE_KEY") },
+  events: { placed: Order },
+});
+
+orders.action({
+  name: "place",
+  input: Order,
+  output: Order,
+  execute: ({ input, ctx }) =>
+    Brick.runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        yield* tx.insert(orderTable).values(input);
+        yield* Brick.emitEvent(orders.events.placed, input);
+        return input;
+      }),
+    ),
+});
+
+orders.listener({
+  name: "send-receipt",
+  on: orders.events.placed,
+  run: function* ({ payload }) {
+    const files = receipts.in("shop", { ids: "key" });
+    yield* files.put(new Blob(["Paid"], { type: "text/plain" }), {
+      id: payload.id,
+    });
+    yield* (yield* Mailer).send(payload.email, yield* files.url(payload.id));
+  },
+});
+
+orders.schedule({
+  name: "daily-report",
+  cron: "0 9 * * 1-5",
+  timeZone: "Europe/Berlin",
+  run: () => Effect.log("Good morning"),
+});
+
+export const app = Brick.App({ services: [orders] });
+```
+
+## Give the app to a Worker
+
+Cloudflare reaches Postgres through Hyperdrive, which keeps the connections. Make one connection per database, and pass it under the name of the database:
+
+```ts title="worker.ts"
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as BrickCloudflare from "@brickkit/alchemy/cloudflare";
+import { Effect, Layer, Redacted } from "effect";
+import { app, Mailer } from "./src/app";
+
+const ShopHyperdrive = Cloudflare.Hyperdrive.Connection("ShopDb", {
+  origin: {
+    scheme: "postgres",
+    host: "db.example.com",
+    port: 5432,
+    database: "shop",
+    user: "shop",
+    password: Redacted.make(process.env.SHOP_DB_PASSWORD ?? ""),
+  },
+});
+
+const MailerLive = Layer.succeed(Mailer)({
+  send: (to, link) => Effect.log(`mail to ${to}: ${link}`),
+});
+
+export default BrickCloudflare.Worker("Shop", {
+  main: import.meta.url,
+  app,
+  databases: { shop: ShopHyperdrive },
+  layer: MailerLive,
+});
+```
+
+The compiler checks the hand-over. A database that is missing or misspelled is an error that names it, and so is a service in a `uses` that `layer` does not provide.
+
+Put the Worker in a stack:
+
+```ts title="alchemy.run.ts"
+import * as Alchemy from "alchemy";
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import { Effect } from "effect";
+import Shop from "./worker";
+
+export default Alchemy.Stack(
+  "shop",
+  { providers: Cloudflare.providers(), state: Alchemy.localState() },
+  Effect.gen(function* () {
+    const shop = yield* Shop;
+    return { url: shop.url };
+  }),
+);
+```
+
+`Alchemy.localState()` keeps what was deployed in a folder of this machine. Read Alchemy's docs for a store that a team shares.
+
+## Run it on your machine
+
+`alchemy dev` runs the Worker, the queue, the crons, the bucket and the Durable Objects locally. It needs a Postgres it can reach: add `dev` to the connection, with the same fields as `origin`.
+
+```sh
+STRIPE_KEY=sk_test_1 bunx alchemy dev alchemy.run.ts
+```
+
+Brick creates no tables. Apply your migrations to the database first, as [a database without a URL](/docs/database#run-on-a-postgres-client-you-already-have) shows.
+
+The local queue lives in memory, so it forgets its messages when you stop it. On Cloudflare it does not.
+
+## Deploy
+
+```sh
+STRIPE_KEY=sk_live_1 SHOP_DB_PASSWORD=... bunx alchemy deploy alchemy.run.ts
+```
+
+The deploy reads each `config` of the app from the environment and stores it as a secret of the Worker. When some are missing it stops, with all of them in one error. A `Config` that only your `layer` reads is not seen: list it in the `config` of a service too.
+
+## Know what it costs while nobody calls
+
+- **Open sockets** keep a Durable Object running, and Cloudflare bills its time for as long as one connection is open.
+- **A schedule that runs every minute** wakes the Worker and the database every minute.
+- **An event** costs two queue messages, one to deliver it and one that checks on it later, and one more for each retry.
+- **A Worker with no traffic, no sockets and no schedules** runs nothing.
+
+## Read next
+
+- [`BrickCloudflare.Worker`](/docs/reference/cloudflare-worker) lists what is created, each option, each limit, and what is not covered.
+- [Events and listeners](/docs/events-and-listeners) says why a listener has to tolerate a second delivery.
