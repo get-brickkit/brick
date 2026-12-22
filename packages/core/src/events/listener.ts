@@ -38,9 +38,9 @@ export type ListenerConfig<
   | {
       run: ((delivery: EventDelivery<TPayload> & TExtra) => TRun) & TCheck;
       workflow?: false;
-      /** Most deliveries of this listener that run at once in this process, across all its outboxes. A delivery past its claim timeout is interrupted to free its slot. Default: only `dispatch.batchSize` limits them. */
+      /** Most deliveries of this listener that run at once in this process, across all its outboxes. Default: only `dispatch.batchSize` limits them. */
       concurrency?: number;
-      /** How long a delivery may run before another dispatcher claims it again (`"5 minutes"`). Default: the dispatcher's `claimTimeoutMs`, 60 seconds. */
+      /** How long a delivery may run before it is interrupted and can be claimed again (`"5 minutes"`). Default: the dispatcher's `claimTimeoutMs`, 60 seconds. */
       claimTimeout?: Duration.Input;
     }
   | {

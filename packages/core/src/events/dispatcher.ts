@@ -55,7 +55,7 @@ export interface DeadDelivery {
 /** What the dispatcher runs for a delivery: the listener, with the app's services already provided. */
 export interface Deliverable {
   readonly maxAttempts?: number;
-  /** Most deliveries of this listener that run at once in this process. One that runs past its claim timeout is interrupted. */
+  /** Most deliveries of this listener that run at once in this process. */
   readonly concurrency?: number;
   /** Replaces the dispatcher's claim timeout for this listener, in milliseconds. */
   readonly claimTimeoutMs?: number;
@@ -63,6 +63,12 @@ export interface Deliverable {
   readonly retry?: EventListener["retry"];
   readonly run: (delivery: EventDelivery) => Effect.Effect<void, unknown>;
 }
+
+/** An outbox row this process claimed. */
+type ClaimedRow = OutboxRow & {
+  /** Whether an earlier claim of it ran out: that attempt ended without an outcome. */
+  readonly takenOver: boolean;
+};
 
 export interface Dispatcher {
   /** Start looking for due deliveries on a timer. Does nothing if it already is, or `timer` is off. */
@@ -183,7 +189,8 @@ const logged = (write: Effect.Effect<unknown, unknown>) =>
  * A listener that fails is retried later with a growing delay, and parked as
  * dead after its attempts run out. Several dispatchers can share a table: on
  * Postgres they claim with `FOR UPDATE SKIP LOCKED`, and a claim that is not
- * finished within `claimTimeoutMs` (the process died) is taken by another.
+ * finished within `claimTimeoutMs` (the process died) is taken by another. A
+ * delivery still running then is interrupted. Each claim counts as an attempt.
  * Delivery is at least once, so a listener should tolerate running twice for the
  * same `deliveryId`.
  *
@@ -324,7 +331,7 @@ export function makeDispatcher(config: {
         const picked = [...taken.values()]
           .sort((a, b) => a.seq - b.seq)
           .slice(0, limit);
-        if (!picked.length) return [] as OutboxRow[];
+        if (!picked.length) return [] as ClaimedRow[];
         yield* query(
           tx
             .update(table)
@@ -345,13 +352,14 @@ export function makeDispatcher(config: {
           status: "claimed" as const,
           claimedAt: now,
           attempts: row.attempts + 1,
+          takenOver: row.status === "claimed",
         }));
       }),
     ).pipe(
       Effect.onExit((exit) =>
-        release(Exit.isSuccess(exit) ? (exit.value as OutboxRow[]) : []),
+        release(Exit.isSuccess(exit) ? (exit.value as ClaimedRow[]) : []),
       ),
-    ) as Effect.Effect<OutboxRow[]>;
+    ) as Effect.Effect<ClaimedRow[]>;
   };
 
   const purgeDelivered = Effect.flatMap(nowDate, (date) => {
@@ -381,7 +389,12 @@ export function makeDispatcher(config: {
     logged(
       db
         .update(table)
-        .set({ status: "dead", lastError: message, claimedAt: null })
+        .set({
+          status: "dead",
+          attempts: row.attempts,
+          lastError: message,
+          claimedAt: null,
+        })
         .where(held(row)),
     );
 
@@ -433,30 +446,44 @@ export function makeDispatcher(config: {
     ms: number,
     run: Effect.Effect<void, unknown>,
   ) =>
-    Effect.timeoutOrElse(run, {
-      duration: ms,
-      orElse: () =>
-        Effect.flatMap(nowDate, (now) =>
-          Effect.andThen(
-            Effect.logWarning(
-              `[Brick events] Listener '${row.listener}' ran past its claim timeout of ${ms} ms on event ${row.eventId} (${now.getTime() - row.claimedAt!.getTime()} ms since claimed). It was interrupted to free its slot, and the delivery is claimed again.`,
-            ),
-            Effect.interrupt,
-          ),
+    Effect.flatMap(nowDate, (began) =>
+      Effect.timeoutOrElse(run, {
+        // From the claim, not from here: another dispatcher counts from it too, and would start a second run first.
+        duration: Math.max(
+          0,
+          ms - (began.getTime() - row.claimedAt!.getTime()),
         ),
-    });
+        orElse: () =>
+          Effect.flatMap(nowDate, (now) =>
+            Effect.andThen(
+              Effect.logWarning(
+                `[Brick events] Listener '${row.listener}' ran past its claim timeout of ${ms} ms on event ${row.eventId} (${now.getTime() - row.claimedAt!.getTime()} ms since claimed). It was interrupted to free its slot. The delivery is tried again while it has attempts left.`,
+              ),
+              Effect.interrupt,
+            ),
+          ),
+      }),
+    );
 
-  const deliver = (row: OutboxRow): Effect.Effect<void> => {
+  const deliver = (row: ClaimedRow): Effect.Effect<void> => {
     const listener = listenerOf(row.listener);
     if (!listener)
       return park(row, `No listener named '${row.listener}' is registered`);
-    const run = Effect.suspend(() => listener.run(deliveryOf(row)));
-    // A capped listener holds a slot until its run ends, so a run that never
-    // returns would stop the listener for good: free the slot when the claim runs out.
-    return (
-      listener.concurrency === undefined
-        ? run
-        : pastClaim(row, listener.claimTimeoutMs ?? options.claimTimeoutMs, run)
+    const maxAttempts = listener.maxAttempts ?? options.maxAttempts;
+    // Attempts count at the claim. The last one ended without an outcome: its
+    // process died, or it was interrupted, and would again for as long as it is claimed.
+    if (row.takenOver && row.attempts > maxAttempts)
+      return park(
+        // This claim runs nothing, so it is no attempt.
+        { ...row, attempts: row.attempts - 1 },
+        "Its last attempt never finished: the process stopped, or the listener ran past its claim timeout",
+      );
+    // A run holds a slot of the batch until it ends, so runs that never return
+    // would stop delivery for good: free the slot when the claim runs out.
+    return pastClaim(
+      row,
+      listener.claimTimeoutMs ?? options.claimTimeoutMs,
+      Effect.suspend(() => listener.run(deliveryOf(row))),
     ).pipe(
       Effect.matchCauseEffect({
         onFailure: (cause) => {
@@ -469,7 +496,7 @@ export function makeDispatcher(config: {
           return fail(
             row,
             error,
-            listener.maxAttempts ?? options.maxAttempts,
+            maxAttempts,
             decideRetry(row.listener, listener, error),
           );
         },
