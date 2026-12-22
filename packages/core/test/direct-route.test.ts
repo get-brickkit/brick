@@ -253,3 +253,62 @@ describe("the scope of a request", () => {
     expect(seen).toEqual(["interrupted"]);
   });
 });
+
+describe("a client that leaves before its body is read", () => {
+  const make = async () => {
+    const ran: string[] = [];
+    const posted = Brick.Service("posted");
+    posted.action({
+      name: "create",
+      input: Schema.Struct({ name: Schema.String }),
+      execute: ({ input }) => Effect.sync(() => ran.push(input.name)),
+    });
+    const app = track(Brick.App({ services: [posted], requestLogging: false }));
+    await app.start();
+    const post = (body: BodyInit, signal: AbortSignal) =>
+      app.fetch(
+        new Request("http://localhost/api/posted/create", {
+          method: "POST",
+          body,
+          signal,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    return { ran, post };
+  };
+
+  it("gets 499 when it had left already, and the action does not run", async () => {
+    const { ran, post } = await make();
+    const answer = await post('{"name":"a"}', AbortSignal.abort());
+    expect(answer.status).toBe(499);
+    await Bun.sleep(5);
+    expect(ran).toEqual([]);
+  });
+
+  it("gets 499 at once when it leaves while the body stalls, and the action does not run", async () => {
+    const { ran, post } = await make();
+    const leave = new AbortController();
+    let stalled!: ReadableStreamDefaultController<Uint8Array>;
+    const answer = post(
+      new ReadableStream({
+        start(controller) {
+          stalled = controller;
+          controller.enqueue(new TextEncoder().encode('{"name":'));
+        },
+      }),
+      leave.signal,
+    );
+    await Bun.sleep(5);
+    leave.abort();
+    const first = await Promise.race([answer, Bun.sleep(500)]);
+    expect(first?.status).toBe(499);
+    try {
+      stalled.enqueue(new TextEncoder().encode('"a"}'));
+      stalled.close();
+    } catch {
+      // The abort may have closed the body.
+    }
+    await Bun.sleep(5);
+    expect(ran).toEqual([]);
+  });
+});

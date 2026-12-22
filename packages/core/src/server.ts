@@ -618,17 +618,6 @@ const readInput = (
   return readActionBody(route, action, web, matched);
 };
 
-/** Whether the action's input is in a body that `readActionBody` reads as text. */
-const readsText = (route: RouteIR, action: AnyAction, web: Request) =>
-  route.inputSource === "body" &&
-  route.bodyLimit === undefined &&
-  Boolean(action.config.input) &&
-  !action.deliver &&
-  !web.headers
-    .get("content-type")
-    ?.toLowerCase()
-    .startsWith("multipart/form-data");
-
 const readActionBody = (
   { bodyLimit }: RouteIR,
   action: AnyAction,
@@ -1796,89 +1785,79 @@ export function createApp(
     const route = routes[found.handler]!;
     markDashboardArrival(web);
     const started = Date.now();
-    const notRead = (cause: unknown) =>
-      new HttpServerError.HttpServerError({
-        reason: new HttpServerError.RequestParseError({ request, cause }),
-      });
-    const run = (text: Matched["text"]) => {
-      const scope = Scope.makeUnsafe();
-      const context = services.pipe(
-        Context.add(HttpServerRequest.HttpServerRequest, request),
-        Context.add(Scope.Scope, scope),
-      );
-      const respond = (ids: ReturnType<typeof requestIds>) =>
-        callAction(found.handler, ids, web, {
-          params: definedParams(found.params),
-          search: found.searchParams,
-          text,
-        });
-      const toAnswer = answerOf(found.handler);
-      const fiber = Effect.runForkWith(context)(
-        telemetry
-          ? traceRequest(web, route.method, route.path, (span) =>
-              exchange(web, respond, toAnswer, span),
-            )
-          : exchange(web, respond, toAnswer),
-      );
-      const send = (exit: Exit.Exit<Answer>) => {
-        const answer = Exit.isSuccess(exit)
-          ? exit.value
-          : unanswered(exit.cause);
-        if (Exit.isSuccess(exit)) logRequest(web, answer.status, started);
-        if (!isPlain(answer) && answer.body._tag === "Stream")
-          // The body outlives the call, and closes the scope when it ends.
-          return HttpServerResponse.toWeb(
-            Effect.runSyncWith(context)(
-              Effect.sync(() => HttpEffect.scopeTransferToStream(answer)),
-            ),
-            { context, signal: web.signal },
-          );
-        const closing = Scope.closeUnsafe(scope, exit);
-        if (closing) Effect.runFork(closing);
-        return isPlain(answer)
-          ? new Response(answer.text, {
-              status: answer.status,
-              headers: answer.headers,
-            })
-          : HttpServerResponse.toWeb(answer);
-      };
-      const finish = (exit: Exit.Exit<Answer>) => {
-        try {
-          return send(exit);
-        } catch (error) {
-          // A request logger that throws, or a status no response can have.
-          return HttpServerResponse.toWeb(unanswered(Cause.die(error)));
-        }
-      };
-      const exit = fiber.pollUnsafe();
-      if (exit) return finish(exit);
-      return new Promise<Response>((resolve) => {
-        const { signal } = web;
-        const leave = () =>
-          fiber.interruptUnsafe(
-            undefined,
-            HttpServerError.ClientAbort.annotation,
-          );
-        fiber.addObserver((ended) => {
-          signal.removeEventListener("abort", leave);
-          resolve(finish(ended));
-        });
-        if (signal.aborted) leave();
-        else signal.addEventListener("abort", leave, { once: true });
-      });
-    };
-    // Read before the fiber, a body does not suspend it. A span has to hold the read, so with telemetry it is in the call.
-    if (telemetry || !readsText(route, bindings[found.handler]!.action, web))
-      return run(() =>
-        Effect.tryPromise({ try: () => web.text(), catch: notRead }),
-      );
-    return web.text().then(
-      (text) => run(() => Effect.succeed(text)),
-      (cause) =>
-        web.signal.aborted
-          ? new Response(null, { status: 499 })
-          : run(() => Effect.fail(notRead(cause))),
+    const scope = Scope.makeUnsafe();
+    const context = services.pipe(
+      Context.add(HttpServerRequest.HttpServerRequest, request),
+      Context.add(Scope.Scope, scope),
     );
+    const respond = (ids: ReturnType<typeof requestIds>) =>
+      callAction(found.handler, ids, web, {
+        params: definedParams(found.params),
+        search: found.searchParams,
+        text: () =>
+          Effect.tryPromise({
+            try: () => web.text(),
+            catch: (cause) =>
+              new HttpServerError.HttpServerError({
+                reason: new HttpServerError.RequestParseError({
+                  request,
+                  cause,
+                }),
+              }),
+          }),
+      });
+    const toAnswer = answerOf(found.handler);
+    const fiber = Effect.runForkWith(context)(
+      telemetry
+        ? traceRequest(web, route.method, route.path, (span) =>
+            exchange(web, respond, toAnswer, span),
+          )
+        : exchange(web, respond, toAnswer),
+    );
+    const send = (exit: Exit.Exit<Answer>) => {
+      const answer = Exit.isSuccess(exit) ? exit.value : unanswered(exit.cause);
+      if (Exit.isSuccess(exit)) logRequest(web, answer.status, started);
+      if (!isPlain(answer) && answer.body._tag === "Stream")
+        // The body outlives the call, and closes the scope when it ends.
+        return HttpServerResponse.toWeb(
+          Effect.runSyncWith(context)(
+            Effect.sync(() => HttpEffect.scopeTransferToStream(answer)),
+          ),
+          { context, signal: web.signal },
+        );
+      const closing = Scope.closeUnsafe(scope, exit);
+      if (closing) Effect.runFork(closing);
+      return isPlain(answer)
+        ? new Response(answer.text, {
+            status: answer.status,
+            headers: answer.headers,
+          })
+        : HttpServerResponse.toWeb(answer);
+    };
+    const finish = (exit: Exit.Exit<Answer>) => {
+      try {
+        return send(exit);
+      } catch (error) {
+        // A request logger that throws, or a status no response can have.
+        return HttpServerResponse.toWeb(unanswered(Cause.die(error)));
+      }
+    };
+    const exit = fiber.pollUnsafe();
+    if (exit) return finish(exit);
+    return new Promise((resolve) => {
+      const { signal } = web;
+      const leave = () =>
+        fiber.interruptUnsafe(
+          undefined,
+          HttpServerError.ClientAbort.annotation,
+        );
+      fiber.addObserver((ended) => {
+        signal.removeEventListener("abort", leave);
+        resolve(finish(ended));
+      });
+      if (signal.aborted) leave();
+      else signal.addEventListener("abort", leave, { once: true });
+    });
   };
   const answerRoute = (request: Request) =>
     direct(request) ?? router().handler(request);
