@@ -91,6 +91,23 @@ type Message =
 /** How long after a failure of the database itself to look again. */
 const OUTAGE_SECONDS = 30;
 
+/**
+ * Hyperdrive caches reads unless told not to, and then a page shows old data after
+ * a write, and the outbox seems to have no retry due. One that was looked up has no
+ * `props` to check.
+ *
+ * @throws When it caches.
+ */
+export const checkCache = (
+  name: string,
+  props: Cloudflare.Hyperdrive.Connection["Props"] | undefined,
+) => {
+  if (props && props.caching?.disabled !== true)
+    throw new Error(
+      `Brick: the Hyperdrive connection of the database "${name}" caches reads, so an app would read what was there up to a minute ago, and a retry could be missed. Give it caching: { disabled: true }.`,
+    );
+};
+
 /** How long a run's claim is held by default. Under a longer one the look finds the claim, and comes back for its end. */
 const CLAIM_MS = 60_000;
 
@@ -101,9 +118,9 @@ const CLAIM_MS = 60_000;
  * `config` of the app becomes a secret of the Worker, read at deploy from the environment.
  *
  * @param id - Names the Worker in your Alchemy stack, and starts the names of what it creates.
- * @throws At deploy, when config is missing (naming all of it), when a schedule cannot be a Cron Trigger, or when a database has a URL of its own.
+ * @throws At deploy, when config is missing (naming all of it), when a schedule cannot be a Cron Trigger, when a database has a URL of its own, or when its Hyperdrive connection caches reads.
  * @example
- * const ShopHyperdrive = Cloudflare.Hyperdrive.Connection("ShopDb", { origin });
+ * const ShopHyperdrive = Cloudflare.Hyperdrive.Connection("ShopDb", { origin, caching: { disabled: true } });
  * export default BrickCloudflare.Worker("Shop", {
  *   main: import.meta.url,
  *   app,
@@ -157,9 +174,9 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
     // One event may hold six connections open at a time, and one is for the queue and the objects.
     const maxConnections = Math.max(1, Math.floor(5 / needs.databases.length));
     for (const { name, Client } of needs.databases) {
-      const hyperdrive = yield* Cloudflare.Hyperdrive.Connect(
-        yield* databases[name]!,
-      );
+      const connection = yield* databases[name]!;
+      if (!running) checkCache(name, connection.Props);
+      const hyperdrive = yield* Cloudflare.Hyperdrive.Connect(connection);
       clients.push(
         Layer.effect(Client)(PgClient.PgClient).pipe(
           Layer.provide(

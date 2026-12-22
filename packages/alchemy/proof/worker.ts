@@ -14,10 +14,13 @@ const on = (database: string) => ({
 });
 const ShopHyperdrive = Cloudflare.Hyperdrive.Connection("ShopDb", {
   origin: on("shop"),
+  // The first start of the proof checks that a connection with a cache is refused.
+  caching: { disabled: process.env.HYPERDRIVE_CACHE !== "on" },
   dev: on("shop"),
 });
 const LedgerHyperdrive = Cloudflare.Hyperdrive.Connection("LedgerDb", {
   origin: on("ledger"),
+  caching: { disabled: true },
   dev: on("ledger"),
 });
 const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
