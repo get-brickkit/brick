@@ -79,6 +79,12 @@ export type WorkerProps<TNeeds, TOut = never> = {
    * Cloudflare lets a queue or cron handler run.
    */
   readonly recoverAfter?: Duration.Input;
+  /**
+   * Where the Worker runs, such as `{ region: "aws:us-east-2" }`. Give the region of the
+   * database: a request makes several queries, and each one pays the way there. Default:
+   * near the caller.
+   */
+  readonly placement?: Cloudflare.WorkerProps["placement"];
 } & DatabasesPart<TNeeds> &
   LayerPart<TNeeds, TOut>;
 
@@ -132,7 +138,7 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
   id: TId,
   props: WorkerProps<TNeeds, TOut>,
 ) {
-  const { main, app, recoverAfter = "15 minutes" } = props;
+  const { main, app, recoverAfter = "15 minutes", placement } = props;
   const databases = (props.databases ?? {}) as Record<string, Connection>;
   const givenBuckets = (props.files ?? {}) as Record<
     string,
@@ -398,7 +404,11 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
   );
   return Cloudflare.Worker(
     id,
-    { main, compatibility: { flags: ["nodejs_compat"] } },
+    {
+      main,
+      compatibility: { flags: ["nodejs_compat"] },
+      ...(placement && { placement }),
+    },
     program as unknown as Effect.Effect<{ fetch: HttpEffect }>,
   );
 }
