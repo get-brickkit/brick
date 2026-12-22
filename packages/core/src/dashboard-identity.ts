@@ -54,7 +54,8 @@ const arrivedAt = new WeakMap<Request, number>();
 
 /** Note when `request` arrived, before its body is read. */
 export function markDashboardArrival(request: Request): void {
-  arrivedAt.set(request, Date.now());
+  if (request.headers.has(DASHBOARD_IDENTITY_HEADER))
+    arrivedAt.set(request, Date.now());
 }
 
 const mac = (payload: string) =>
