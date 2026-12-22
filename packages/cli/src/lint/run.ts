@@ -72,6 +72,8 @@ export function runFileRules(options: {
   settings: BrickSettings;
   ignore?: string[];
   fix?: boolean;
+  /** The one file to lint, instead of the project. */
+  file?: string;
 }): LintMessage[] {
   const rules = Object.fromEntries(
     Object.entries(options.rules).filter(([, severity]) => severity !== "off"),
@@ -104,7 +106,7 @@ export function runFileRules(options: {
           "--ignore-pattern",
           pattern,
         ]),
-        ".",
+        options.file ?? ".",
       ],
       { cwd: options.root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
     );
