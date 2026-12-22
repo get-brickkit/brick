@@ -469,6 +469,17 @@ export interface App<ROut = any, TNeeds = never> {
   };
 }
 
+/** What Effect's own server keeps for a request while it is answered. */
+interface RequestState {
+  preResponseHandler: HttpEffect.PreResponseHandler | undefined;
+  redactedUrlParamNames: readonly (string | RegExp)[];
+  redactedHeaderNames: readonly (string | RegExp)[];
+}
+/** Where `HttpEffect.appendPreResponseHandler` leaves its handler. Effect does not export the key, so `direct-route.test.ts` checks that it is still this one. */
+const RequestState = Context.Service<RequestState>(
+  "effect/http/HttpEffect/CurrentRequestState",
+);
+
 /** An answer of text or of nothing, as almost every one is: sent as it is, or as Effect's response where its router sends it. */
 interface Plain {
   readonly status: number;
@@ -1808,6 +1819,11 @@ export function createApp(
     markDashboardArrival(web);
     const started = Date.now();
     const scope = Scope.makeUnsafe();
+    const state: RequestState = {
+      preResponseHandler: undefined,
+      redactedUrlParamNames: [],
+      redactedHeaderNames: [],
+    };
     const context = services.pipe(
       Context.add(HttpServerRequest.HttpServerRequest, request),
       Context.add(HttpServerRequest.ParsedSearchParams, found.searchParams),
@@ -1816,6 +1832,7 @@ export function createApp(
         params: found.params,
       }),
       Context.add(Scope.Scope, scope),
+      Context.add(RequestState, state),
     );
     const respond = (ids: ReturnType<typeof requestIds>) =>
       callAction(found.handler, ids, web, {
@@ -1824,15 +1841,20 @@ export function createApp(
         text: () => bodyText(web, request),
       });
     const toAnswer = answerOf(found.handler);
+    const answered = telemetry
+      ? traceRequest(web, route.method, route.path, (span) =>
+          exchange(web, respond, toAnswer, span),
+        )
+      : exchange(web, respond, toAnswer);
     const fiber = Effect.runForkWith(context)(
-      telemetry
-        ? traceRequest(web, route.method, route.path, (span) =>
-            exchange(web, respond, toAnswer, span),
-          )
-        : exchange(web, respond, toAnswer),
+      Effect.flatMap(answered, (answer) =>
+        state.preResponseHandler
+          ? state.preResponseHandler(request, toHttp(answer))
+          : Effect.succeed(answer),
+      ),
     );
-    const finish = (exit: Exit.Exit<Answer>) => {
-      let ended: Exit.Exit<unknown> | undefined = exit;
+    const finish = (exit: Exit.Exit<Answer, unknown>) => {
+      let ended: Exit.Exit<unknown, unknown> | undefined = exit;
       try {
         const answer = Exit.isSuccess(exit)
           ? exit.value

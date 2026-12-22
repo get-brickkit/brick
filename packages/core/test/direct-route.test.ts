@@ -1,6 +1,11 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Effect, Schema, Scope } from "effect";
-import { HttpRouter, HttpServerRequest } from "effect/http";
+import {
+  HttpEffect,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import * as Brick from "../src";
 import { track } from "./helpers";
 
@@ -73,6 +78,19 @@ describe("an action answered without the router", () => {
           search: yield* HttpServerRequest.ParsedSearchParams,
           path: (yield* HttpRouter.RouteContext).route.path,
         };
+      },
+    });
+    things.action({
+      name: "cookie",
+      method: "GET",
+      path: "/as/cookie",
+      execute: function* () {
+        yield* HttpEffect.appendPreResponseHandler((_, response) =>
+          Effect.succeed(
+            HttpServerResponse.setHeader(response, "set-cookie", "seen=1"),
+          ),
+        );
+        return { ok: true };
       },
     });
     things.action({
@@ -167,6 +185,12 @@ describe("an action answered without the router", () => {
       search: { tag: ["1", "2"] },
       path: "/things/:id/routed",
     });
+    expect(direct).toEqual(routed);
+  });
+
+  it("runs what a handler appends for its response", async () => {
+    const { routed, direct } = await ask(get("/things/as/cookie"));
+    expect(direct.headers).toContainEqual(["set-cookie", "seen=1"]);
     expect(direct).toEqual(routed);
   });
 
