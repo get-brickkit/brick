@@ -689,21 +689,27 @@ export function Service<
     throw new Error(
       `Service "${name}": its database holds an audit table, but no middleware of the service declares an identity, so the log would not say who. Add identity: (actor) => ({ id: actor.id }) to the middleware in Brick.Service("${name}", { middleware: [...] }).`,
     );
-  const resolveContext = (call?: CallContext) =>
+  const contextOf = (call: CallContext | undefined, parts: object) => {
+    const ctx: Record<string, any> = { ...baseContext(call), ...parts };
+    carryClientRequest(ctx, call);
+    resolved.add(ctx);
+    if (auditTable) bindAuditTarget(ctx, name, auditTable);
+    return ctx;
+  };
+  const resolveContext = (
+    call?: CallContext,
+  ): Effect.Effect<unknown, unknown, any> =>
     call && resolved.has(call)
       ? Effect.succeed(call)
-      : Effect.gen(function* () {
-          const db = database && (yield* database.Database);
-          const ctx: Record<string, any> = {
-            ...baseContext(call),
-            ...(database && { db }),
-            ...(hasConfig && { config: yield* readRecord(config) }),
-          };
-          carryClientRequest(ctx, call);
-          resolved.add(ctx);
-          if (auditTable) bindAuditTarget(ctx, name, auditTable);
-          return ctx;
-        });
+      : database || hasConfig
+        ? Effect.gen(function* () {
+            const db = database && (yield* database.Database);
+            return contextOf(call, {
+              ...(database && { db }),
+              ...(hasConfig && { config: yield* readRecord(config) }),
+            });
+          })
+        : Effect.sync(() => contextOf(call, {}));
   // A socket's callbacks run long after the upgrade: they run with what the middleware provided then.
   const resolveRequest = (call: CallContext & { request: Request }) =>
     Effect.gen(function* () {
