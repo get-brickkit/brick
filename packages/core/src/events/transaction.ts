@@ -8,6 +8,13 @@ class OpenTransaction extends Context.Service<
   { readonly commits: Effect.Effect<void, unknown, any>[] }
 >()("@brickkit/core/OpenTransaction") {}
 
+/** The transaction that drizzle opens on `TDb`: a database like it, on which drizzle sets no `$client`. */
+type TransactionOf<TDb> = TDb extends {
+  transaction(fn: (tx: infer TTx) => any): any;
+}
+  ? TTx
+  : TDb;
+
 /**
  * Run `fn` in a database transaction: everything it writes through `db` or the
  * `tx` it is given is committed together when it returns, or undone if it
@@ -15,14 +22,15 @@ class OpenTransaction extends Context.Service<
  * drizzle's own `db.transaction`) joins it as a savepoint: a nested failure
  * undoes only the nested work, and the outer transaction decides the commit.
  * Both drivers keep one connection per transaction, so a write made elsewhere
- * waits for it.
+ * waits for it. `tx` has no `$client`: a statement on `db.$client` runs in the
+ * transaction too.
  *
  * @param db - A drizzle database, such as `ctx.db`.
  * @param fn - Receives the transaction handle to run queries on.
  */
 export const runInTransaction = <TDb, A, E, R>(
   db: TDb,
-  fn: (tx: TDb) => Effect.Effect<A, E, R>,
+  fn: (tx: TransactionOf<TDb>) => Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E | InfrastructureError, R> =>
   Effect.gen(function* () {
     const outer = yield* Effect.serviceOption(OpenTransaction);

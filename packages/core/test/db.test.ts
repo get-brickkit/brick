@@ -140,3 +140,31 @@ it("fails with a typed error naming the package when a driver is not installed",
   expect(result.exit).toBe("Failure");
   expect(result.message).toContain("@effect/sql-pg");
 });
+
+it("has the client on the database and none on a transaction, whose queries it joins", async () => {
+  const seen = await Effect.runPromise(
+    Effect.gen(function* () {
+      const db = yield* database.Database;
+      const { $client } = db;
+      yield* $client`create table notes (id integer primary key, body text)`;
+      const count = Effect.map(
+        $client<{ n: number }>`select count(*) as n from notes`,
+        ([row]) => row!.n,
+      );
+      let within = 0;
+      let onTx = true;
+      yield* Effect.exit(
+        Brick.runInTransaction(db, (tx) =>
+          Effect.gen(function* () {
+            onTx = "$client" in tx;
+            yield* $client`insert into notes (body) values (${"a"})`;
+            within = yield* count;
+            return yield* Effect.fail("undo");
+          }),
+        ),
+      );
+      return { onTx, within, after: yield* count };
+    }).pipe(Effect.provide(database.layer), Effect.scoped),
+  );
+  expect(seen).toEqual({ onTx: false, within: 1, after: 0 });
+});

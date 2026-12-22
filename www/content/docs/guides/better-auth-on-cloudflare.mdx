@@ -155,7 +155,6 @@ Write the migration with `bunx brick db generate`, and apply it with your script
 ```ts title="src/auth/index.ts"
 import * as Brick from "@brickkit/core";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import type { PgClient } from "@effect/sql-pg/PgClient";
 import { betterAuth } from "better-auth/minimal";
 import { effectPgCodecs } from "drizzle-orm/effect-postgres";
 import { drizzle } from "drizzle-orm/pg-proxy";
@@ -170,9 +169,7 @@ export const authConfig = {
 };
 
 const promiseDb = Effect.gen(function* () {
-  const { $client } = (yield* shopDb.Database) as unknown as {
-    $client: PgClient;
-  };
+  const { $client } = yield* shopDb.Database;
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
   return drizzle(
     (text, params, method): Promise<{ rows: unknown[] }> => {

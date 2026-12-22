@@ -73,6 +73,8 @@ export const orders = Brick.Service("orders", { database });
 
 Two different databases of one app cannot have the same name. The app throws when you create it.
 
+The database now has a type for `$client`, the Effect SQL client that it runs on, and the `tx` of `runInTransaction` has none. A helper that you give both `ctx.db` and `tx`, with a parameter of the type `typeof database.Database.Service`, no longer compiles for `tx`. Give the parameter the type `Omit<typeof database.Database.Service, "$client">`.
+
 ## Move listeners and schedules onto a service
 
 Every action, tool, resource, listener and schedule now belongs to a service. These functions and options are gone:
