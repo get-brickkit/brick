@@ -11,7 +11,7 @@ my-app/
 ├── brick.config.ts                       # paths, dev and build settings, lint
 ├── src/
 │   ├── app.ts                            # the one Brick.App() call
-│   ├── secrets.ts                        # the only place that reads the environment
+│   ├── secrets.ts                        # the environment variables, as Effect Config
 │   └── services/
 │       ├── orders/
 │       │   ├── orders.service.ts         # Brick.Service("orders", { database, ... })

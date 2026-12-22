@@ -1,0 +1,346 @@
+---
+title: Put a front end beside the API on Cloudflare
+description: Run TanStack Start and a Brick app as two Cloudflare Workers behind one address, with a service binding, local development, and migrations.
+snippets: checked
+---
+
+Run the site and the API as two Workers. The browser talks only to the site. The site passes every path under `/api/` to the API through a service binding, so there is one address, no CORS, and cookies that work without extra settings.
+
+```ts title="src/server.ts" nocheck="imports cloudflare:workers, a module that only a Worker has"
+import {
+  createStartHandler,
+  defaultStreamHandler,
+} from "@tanstack/react-start/server";
+import { createServerEntry } from "@tanstack/react-start/server-entry";
+import { env } from "cloudflare:workers";
+
+const pages = createStartHandler(defaultStreamHandler);
+
+export default createServerEntry({
+  fetch: (request) =>
+    new URL(request.url).pathname.startsWith("/api/")
+      ? env.API.fetch(request)
+      : pages(request),
+});
+```
+
+You need a TanStack Start app on Vite, such as the one that [TanStack Start's guide to building a project from scratch](https://tanstack.com/start/latest/docs/framework/react/build-from-scratch) sets up, and a Postgres database. [Run on Cloudflare](/docs/guides/run-on-cloudflare) explains the API Worker by itself.
+
+## Install the packages
+
+Add Brick, Alchemy, and the Postgres driver to the TanStack Start app. Alchemy 2 is a beta, so install the exact versions:
+
+```sh
+bun add @brickkit/core @brickkit/alchemy effect@4.2.1 @effect/sql-pg@4.2.1 drizzle-orm@1.0.0-rc.6
+bun add alchemy@2.0.0-beta.88 @alchemy.run/cloudflare@2.0.0-beta.88 @alchemy.run/sql@2.0.0-beta.88
+bun add @effect/platform-node@4.2.1 @effect/platform-bun@4.2.1
+bun add -d @brickkit/cli
+```
+
+## Write the API
+
+Put the Brick app in a folder of its own. This one is a guestbook. Its database has no URL, because the Worker gives it a connection:
+
+```ts title="src/api/app.ts"
+import * as Brick from "@brickkit/core";
+import { desc } from "drizzle-orm";
+import { pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { Schema } from "effect";
+
+const entries = pgTable("entries", {
+  id: text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  message: text("message").notNull(),
+  signedAt: timestamp("signed_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+export const guestbookDb = Brick.Database("guestbook", {
+  engine: "postgres",
+  tables: { entries },
+});
+
+const Entry = Schema.Struct({ id: Schema.String, message: Schema.String });
+const guestbook = Brick.Service("guestbook", { database: guestbookDb });
+
+guestbook.action({
+  name: "list",
+  method: "GET",
+  public: true,
+  output: Schema.Array(Entry),
+  execute: ({ ctx }) =>
+    ctx.db.select().from(entries).orderBy(desc(entries.signedAt)).limit(20),
+});
+
+guestbook.action({
+  name: "sign",
+  public: true,
+  rateLimit: { per: "ip", max: 5, windowMs: 60_000 },
+  input: Schema.Struct({
+    message: Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(200),
+    ),
+  }),
+  output: Entry,
+  execute: function* ({ input, ctx }) {
+    const [entry] = yield* ctx.db.insert(entries).values(input).returning();
+    return entry!;
+  },
+});
+
+export const app = Brick.App({
+  services: [guestbook],
+});
+```
+
+### Schema
+
+export const entryFields = [
+  { name: "id", type: "text", description: "Entry ID.", isPrimaryKey: true },
+  { name: "message", type: "text", description: "What the visitor wrote." },
+  {
+    name: "signed_at",
+    type: "timestamptz",
+    description: "When the entry was written.",
+    defaultValue: "now()",
+  },
+];
+
+<DatabaseTable name="entries" fields={entryFields} />
+
+## Make the API Worker
+
+`BrickCloudflare.Worker` runs the app. It takes a Hyperdrive connection for the database, under the database's name:
+
+```ts title="worker.ts"
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as BrickCloudflare from "@brickkit/alchemy/cloudflare";
+import { Redacted } from "effect";
+import { app } from "./src/api/app";
+
+// Read when Alchemy runs. The Worker loads this file too, and has no
+// DATABASE_URL, so the line needs a stand-in that is a valid URL.
+const url = new URL(
+  process.env.DATABASE_URL ?? "postgres://localhost/guestbook",
+);
+const origin = {
+  scheme: "postgres" as const,
+  host: url.hostname,
+  port: Number(url.port || 5432),
+  database: url.pathname.slice(1),
+  user: decodeURIComponent(url.username),
+  password: Redacted.make(decodeURIComponent(url.password)),
+};
+
+const GuestbookHyperdrive = Cloudflare.Hyperdrive.Connection("GuestbookDb", {
+  origin,
+  caching: { disabled: true },
+  // What `alchemy dev` connects to. A Postgres on your machine has no TLS.
+  dev: { ...origin, sslmode: "disable" },
+});
+
+export default BrickCloudflare.Worker("Api", {
+  main: import.meta.url,
+  app,
+  databases: { guestbook: GuestbookHyperdrive },
+  placement: { region: "aws:us-east-2" },
+});
+```
+
+- **`caching: { disabled: true }` is required.** Hyperdrive caches reads for a minute by default, so a new entry would be missing from the list. The deploy stops without this setting.
+- **`placement` runs the API beside its database.** A request can make several queries, and each one travels to the database and back. Give the region of your database. Leave the option out for a database that is close to all of your users.
+
+## Make the site a second Worker
+
+`Cloudflare.Website.Vite` builds the TanStack Start app and runs it as a Worker. `env: { API: api }` is the service binding. It gives the site a way to call the API Worker directly, without a public address:
+
+```ts title="alchemy.run.ts"
+import * as Alchemy from "alchemy";
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import { Effect } from "effect";
+import Api from "./worker";
+
+export default Alchemy.Stack(
+  "guestbook",
+  { providers: Cloudflare.providers(), state: Alchemy.localState() },
+  Effect.gen(function* () {
+    const api = yield* Api;
+    const web = yield* Cloudflare.Website.Vite("Web", {
+      env: { API: api },
+      dev: { port: 5174, strictPort: true },
+    });
+    return { web: web.url };
+  }),
+);
+```
+
+TanStack Start uses `src/server.ts` as its server entry when the file exists. Create it with the code at the top of this page. Then tell TypeScript about the binding:
+
+```ts title="src/env.d.ts" nocheck="declares a module, which the checker cannot load beside the other files"
+declare module "cloudflare:workers" {
+  export const env: { readonly API: { readonly fetch: typeof fetch } };
+}
+```
+
+To pass other paths of the API through, such as `/openapi.json` or a webhook with an `absolutePath`, add them to the condition in `src/server.ts`.
+
+## Call the API from a page
+
+Add the `brickClient` plugin before TanStack Start's. It writes the typed contract to `_brick/contract.ts`, and writes it again when the API changes:
+
+```ts title="vite.config.ts"
+import { brickClient } from "@brickkit/cli/vite";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import viteReact from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [
+    brickClient({ entry: "src/api/app.ts", dashboard: false }),
+    tanstackStart(),
+    viteReact(),
+  ],
+});
+```
+
+`dashboard: false` turns off the local dashboard. It would stay empty, because the API does not run inside Vite here.
+
+The browser calls the page's own address. The first render runs in the site's Worker, where the client uses the binding instead:
+
+```ts title="src/lib/api.ts" nocheck="imports the generated contract, and cloudflare:workers, a module that only a Worker has"
+import { createBrickClient } from "@brickkit/core/client";
+import { createIsomorphicFn } from "@tanstack/react-start";
+import { env } from "cloudflare:workers";
+import { contract, type AppContract } from "../../_brick/contract";
+
+const transport = createIsomorphicFn()
+  .server(() => ({
+    // The binding ignores the host, but a URL needs one.
+    baseUrl: "http://api",
+    fetch: ((input, init) => env.API.fetch(input, init)) as typeof fetch,
+  }))
+  .client(() => ({ baseUrl: window.location.origin }));
+
+export const api = createBrickClient<AppContract>({ contract, ...transport() });
+```
+
+TanStack Start removes the `.server` part, and the import it needs, from the browser's code.
+
+```tsx title="src/routes/index.tsx" nocheck="imports files the Vite plugins generate: the contract or the route tree"
+import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { api } from "../lib/api";
+
+export const Route = createFileRoute("/")({
+  loader: () => api.guestbook.list(),
+  component: Guestbook,
+});
+
+function Guestbook() {
+  const entries = Route.useLoaderData();
+  const router = useRouter();
+  return (
+    <main>
+      <form
+        action={async (form) => {
+          await api.guestbook.sign({ message: String(form.get("message")) });
+          await router.invalidate();
+        }}
+      >
+        <input name="message" required maxLength={200} />
+        <button type="submit">Sign</button>
+      </form>
+      <ul>
+        {entries.map((entry) => (
+          <li key={entry.id}>{entry.message}</li>
+        ))}
+      </ul>
+    </main>
+  );
+}
+```
+
+A call during the first render carries no cookies. For a page that needs the signed-in user, set `ssr: false` on its route, so that the loader runs in the browser.
+
+## Apply the migrations
+
+`brick db generate` writes the migrations without a database. `brick db migrate` cannot apply them, because the database has no URL in the app. A small script opens a client and applies them:
+
+```ts title="scripts/migrate.ts"
+import { migrateDatabase } from "@brickkit/core";
+import * as PgClient from "@effect/sql-pg/PgClient";
+import { Config, Effect, Layer } from "effect";
+import { guestbookDb } from "../src/api/app";
+
+const ClientLive = Layer.effect(guestbookDb.Client)(PgClient.PgClient).pipe(
+  Layer.provide(PgClient.layerConfig({ url: Config.Redacted("DATABASE_URL") })),
+);
+
+await Effect.runPromise(
+  migrateDatabase(guestbookDb, "drizzle/guestbook").pipe(
+    Effect.provide(guestbookDb.layer.pipe(Layer.provide(ClientLive))),
+  ),
+);
+console.log("Migrated.");
+```
+
+Set `DATABASE_URL` in `.env` to a Postgres on your machine. Then write the first migration and apply it:
+
+```sh
+bunx brick db generate src/api/app.ts --name init
+bun scripts/migrate.ts
+```
+
+Run both again after each change to a table.
+
+## Run both Workers on your machine
+
+```sh
+bunx alchemy dev alchemy.run.ts
+```
+
+```txt
+[Api] ready at http://localhost:1337
+[Web] ready at http://localhost:5174
+```
+
+Sign the guestbook through the site's address:
+
+```sh
+curl localhost:5174/api/guestbook/sign \
+	-H 'content-type: application/json' \
+	-d '{"message":"Hello"}'
+```
+
+```json
+{ "id": "f0a89ef4-f8bd-42e7-88af-62512fc2dc65", "message": "Hello" }
+```
+
+Open `http://localhost:5174`. The list shows `Hello`, which the server rendered. Write a message and press **Sign**, and it joins the list. Alchemy logs each call of the API Worker:
+
+```txt
+[Api] GET /api/guestbook/list → 200 (20ms)
+[Api] POST /api/guestbook/sign → 200 (15ms)
+```
+
+An edit under `src/api` updates the API Worker and the contract. An edit to a page reloads the page.
+
+## Deploy
+
+Give `DATABASE_URL` the direct address of the production database, not the address of a pooler. Hyperdrive is the pooler. Apply the migrations first, so that the new version never runs on the old tables:
+
+```sh
+export DATABASE_URL=postgres://...
+bun scripts/migrate.ts
+bunx alchemy deploy alchemy.run.ts
+```
+
+The deploy prints the address of the site. The API Worker has a public address too, so protect each action with a guard or a rate limit, and not by what the site shows.
+
+## Next
+
+- [Add Better Auth on Cloudflare](/docs/guides/better-auth-on-cloudflare) adds sign-in to this setup.
+- [`BrickCloudflare.Worker`](/docs/reference/cloudflare-worker) lists what the API Worker creates and its limits.
+- [Calls and errors](/docs/client/calls-and-errors) lists what a failed call rejects with.

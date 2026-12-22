@@ -14,7 +14,7 @@ import { Effect } from "effect";
 
 export const stamp = Brick.Plugin({
   name: "@acme/brick-stamp",
-  brick: "^0.17.0",
+  brick: "^0.18.0",
   resource: ({ hooks }) => {
     hooks.afterCreate(({ row }) => Effect.log(`created ${String(row.id)}`));
     return {};
@@ -41,7 +41,7 @@ One plugin can have a part for each kind of host. The part that runs depends on 
 | ------------------------------- | -------------- | ----------------------------------------------------- |
 | `resource.use(plugin())`        | `resource`     | One resource: its table, its CRUD writes, its routes. |
 | `service.use(plugin())`         | `service`      | A service and the CRUD writes of all its resources.   |
-| `Brick.App({ plugins: [...] })` | `app` only     | The app: start and stop, middleware, listeners.       |
+| `Brick.App({ plugins: [...] })` | `app` only     | The app: start and stop, and request middleware.      |
 
 The `app` part also runs for an instance that you install on a resource or a service, once per instance, when `Brick.App()` creates the app. A plugin with tables or events cannot go in `Brick.App({ plugins })`, because it needs a host database and a host event catalog.
 

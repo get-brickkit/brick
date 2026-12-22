@@ -1,10 +1,10 @@
 ---
 title: Plugin directory
-description: The plugins that work with Brick 0.17, and how a published plugin package is found.
+description: The plugins that work with this version of Brick, and how a published plugin package is found.
 snippets: checked
 ---
 
-Brick 0.17 has one plugin you install from a package, and two that you copy from a recipe. The list grows as plugins move to the Effect API.
+Brick has one plugin you install from a package, and two that you copy from a recipe. The list grows as plugins move to the Effect API.
 
 | Plugin                | Where it comes from                                  | What it adds                                                                         |
 | --------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -14,11 +14,11 @@ Brick 0.17 has one plugin you install from a package, and two that you copy from
 
 The recipes are plugins that you copy into your app and change. They are not published to npm.
 
-## Packages from 0.16 do not work with 0.17
+## Packages for Brick 0.16 do not work
 
-These packages are on npm, but they are built for the 0.16 API. Do not install them in a 0.17 app.
+These packages are on npm, but they are built for the 0.16 API. Do not install them.
 
-| Package                  | In 0.17                                                              |
+| Package                  | Now                                                                  |
 | ------------------------ | -------------------------------------------------------------------- |
 | `@brickkit/crud`         | Part of `@brickkit/core` as `crud()`.                                |
 | `@brickkit/effect`       | Part of `@brickkit/core`, which is now Effect only.                  |
@@ -39,7 +39,7 @@ A published plugin is an npm package that exports the factory from `Brick.Plugin
   "keywords": ["brick-plugin"],
   "exports": { ".": "./dist/index.js" },
   "peerDependencies": {
-    "@brickkit/core": "^0.17.0",
+    "@brickkit/core": "^0.18.0",
     "effect": "^4.2.1"
   }
 }
@@ -57,7 +57,7 @@ import * as Brick from "@brickkit/core";
 const notes = Brick.Plugin({
   name: "@acme/brick-notes",
   description: "Notes on any record.",
-  brick: "^0.17.0",
+  brick: "^0.18.0",
   resource: () => ({}),
 });
 // ---cut---
@@ -65,7 +65,7 @@ notes.info;
 // {
 //   name: "@acme/brick-notes",
 //   description: "Notes on any record.",
-//   brick: "^0.17.0",
+//   brick: "^0.18.0",
 //   requires: [],
 //   options: undefined,
 //   config: [],

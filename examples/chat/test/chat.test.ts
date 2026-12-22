@@ -325,6 +325,25 @@ describe("live socket", () => {
       }),
     ));
 
+  it("refuses typing in a room the socket did not join", () =>
+    inChat((running) =>
+      Effect.gen(function* () {
+        const server = running.app.listen(0).url;
+        const lobby = yield* createRoom(running, "lobby");
+        const bob = connect(running, "bob", server);
+        const refused = new Promise((resolve) => bob.onHandlerError(resolve));
+
+        yield* Effect.promise(() => bob.ready);
+        bob.send("typing", { roomId: lobby.id });
+
+        expect(yield* Effect.promise(() => refused)).toMatchObject({
+          event: "typing",
+          code: "FORBIDDEN",
+        });
+        bob.close();
+      }),
+    ));
+
   it("closes a socket that types into a room id that is not a UUID", () =>
     inChat((running) =>
       Effect.gen(function* () {

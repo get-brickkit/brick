@@ -10,12 +10,12 @@ You need a Brick app on PostgreSQL with `@brickkit/cli` and `@effect/sql-pg` in 
 
 ## Read the database URL from the environment
 
-The image is the same in every environment, so the app reads its database URL from `DATABASE_URL`.
+The image is the same in every environment, so the app reads its database URL from `DATABASE_URL`. A container without the variable stops when it starts, with an error that names it.
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
-import { Schema } from "effect";
+import { Config, Schema } from "effect";
 
 const notes = pgTable("notes", {
   id: text("id").primaryKey(),
@@ -23,7 +23,7 @@ const notes = pgTable("notes", {
 });
 
 const database = Brick.Database("notebook", {
-  postgres: process.env.DATABASE_URL ?? "postgres://localhost:5432/notes",
+  postgres: Config.Redacted("DATABASE_URL"),
   tables: { notes },
 });
 
@@ -49,7 +49,7 @@ export default Brick.App({ services: [notebook] });
 Write the SQL for the tables into `drizzle/`. The image copies that folder.
 
 ```sh
-DATABASE_URL=postgres://localhost:5432/notes brick db generate src/app.ts --name create_notes
+brick db generate src/app.ts --name create_notes
 ```
 
 ```txt

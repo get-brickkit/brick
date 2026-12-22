@@ -51,13 +51,15 @@ A query can fail with a database error. You do not declare it in the action's `e
 `Brick.Database` returns a handle. Nothing connects when you call it. The connection opens when the app builds its layer, and closes when the app stops.
 
 ```ts
-import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
 
 const users = pgTable("users", { id: text("id").primaryKey() });
 // ---cut---
+import * as Brick from "@brickkit/core";
+import { Config } from "effect";
+
 export const database = Brick.Database("accounts", {
-  postgres: process.env.DATABASE_URL!,
+  postgres: Config.Redacted("DATABASE_URL"),
   tables: { users },
   max: 10,
   ssl: true,
@@ -74,7 +76,9 @@ The engine follows the key you pass:
 
 Brick loads only the driver of the engine in use, so install only that one. Durations are Effect durations, such as `"30 seconds"`. Set `prepare: false` behind a pooler in transaction mode, such as Supavisor on port 6543.
 
-`name` names the folder that [`brick db`](/docs/cli/db) keeps this database's migrations in. Without it, the folder takes the name of the first service that uses the database. Give a `name` to a handle that several services share.
+The first argument is the database's name, and it is required. [`brick db`](/docs/cli/db) keeps the migrations in the folder of that name, such as `drizzle/accounts`. Two databases of one app cannot share a name. Several services can share one database: pass the same handle to each of them.
+
+`sqlite` and `postgres` take a string or an Effect [`Config`](/docs/configuration-and-secrets), as here. The app then refuses to start when the variable is missing.
 
 ## Run on a Postgres client you already have
 
@@ -84,7 +88,7 @@ An app that runs inside your own Effect app can use a Postgres client that you o
 import * as Brick from "@brickkit/core";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { pgTable, text } from "drizzle-orm/pg-core";
-import { Layer, Redacted } from "effect";
+import { Config, Layer } from "effect";
 
 const orders = pgTable("orders", { id: text("id").primaryKey() });
 
@@ -95,9 +99,7 @@ export const database = Brick.Database("shop", {
 const shop = Brick.Service("shop", { database });
 
 const ShopClientLive = Layer.effect(database.Client)(PgClient.PgClient).pipe(
-  Layer.provide(
-    PgClient.layer({ url: Redacted.make(process.env.DATABASE_URL!) }),
-  ),
+  Layer.provide(PgClient.layerConfig({ url: Config.Redacted("DATABASE_URL") })),
 );
 
 export const app = Brick.App({ services: [shop] });
@@ -107,11 +109,11 @@ export const BrickLive = Brick.layer(app).pipe(Layer.provide(ShopClientLive));
 
 The name ties the client to the database: two such databases use two clients. A layer that misses one is a type error. You configure the connection on your client, so the options in the table above do not apply.
 
-[`Brick.layer(app)`](/docs/guides/add-brick-to-an-effect-app) serves such an app. To run it without a host, provide `database.Client` in the `layer` of `Brick.App()`. `brick db generate` works without a URL. `migrate` and `push` cannot connect, so apply the migrations with `migrateDatabase(database, folder)` in your app.
+[`Brick.layer(app)`](/docs/guides/add-brick-to-an-effect-app) serves such an app. To run it without a host, provide `database.Client` in the `layer` of `Brick.App()`. `brick db generate` works without a URL. `migrate` and `push` cannot connect, so apply the migrations with `migrateDatabase(database, folder)`, in your app or in [a small script](/docs/migrations#a-database-without-a-url-migrates-from-a-script).
 
 ## Reach the database outside an action
 
-The handle carries a `Database` service. `ctx.db` reads it inside an action, and any other Effect reads it with `yield*`. A listener, a schedule, a layer, or a helper that an action calls all work this way:
+Actions, listeners, and schedules read the database as `ctx.db`. Code without a `ctx`, such as a layer, a middleware, or a helper that an action calls, reads the handle's `Database` service with `yield*`:
 
 ```ts
 import * as Brick from "@brickkit/core";

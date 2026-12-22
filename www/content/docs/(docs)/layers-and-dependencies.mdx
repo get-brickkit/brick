@@ -28,7 +28,10 @@ const MailerLive = Layer.succeed(Mailer)({
   send: (to, text) => Effect.log(`mail to ${to}: ${text}`),
 });
 
-const accounts = Brick.Service("accounts", { middleware: [Authenticated] });
+const accounts = Brick.Service("accounts", {
+  middleware: [Authenticated],
+  uses: [Mailer],
+});
 
 const invite = accounts.action({
   name: "invite",
@@ -42,37 +45,35 @@ const invite = accounts.action({
 
 export default Brick.App({
   services: [accounts],
-  actions: [invite],
   layer: MailerLive,
 });
 ```
 
-`Authenticated` is a [middleware](#the-middleware-provides-the-caller) that refuses a caller who is not signed in, so `invite` is not public.
+`uses` lists what the service calls, so [the compiler checks](#the-compiler-can-check-the-layer) that `layer` provides it. `Authenticated` is a [middleware](#the-middleware-provides-the-caller) that refuses a caller who is not signed in, so `invite` is not public.
 
 ## A dependency is a `Context.Service`
 
 `Context.Service<Mailer, Shape>()("app/Mailer")` declares a key and the shape of its value. The key string must be unique in the app, so prefix it with the app's name. The class is both the type and the tag you `yield*`.
 
-A layer builds the value. `Layer.succeed(Mailer)(value)` wraps a value you already have. `Layer.effect(Mailer, effect)` builds it with an Effect, which may read a secret, open a connection or need another service. `Layer.mergeAll(a, b, c)` combines layers. Brick builds the layer once, when the app starts, and releases it when the app stops.
+A layer builds the value. `Layer.succeed(Mailer)(value)` wraps a value you already have. `Layer.effect(Mailer, effect)` builds it with an Effect, which may read a [`Config`](/docs/configuration-and-secrets), open a connection or need another service. `Layer.mergeAll(a, b, c)` combines layers. Brick builds the layer once, when the app starts, and releases it when the app stops.
 
 Any callback can `yield*` a service from the layer: actions, guards, middleware, listeners, schedules, webhooks, socket handlers, and tools.
 
 ## The compiler can check the layer
 
-An action's type records each service it reads. Give `Brick.App()` the actions in a literal array, and a layer that misses one is a type error that names it:
+A service declares what its code calls in [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls). `Brick.App()` checks the layer against each service in `services`, and a layer that misses one is a type error that names it:
 
 ```ts nocheck="shows the type error the compiler reports, on purpose"
 export default Brick.App({
   services: [accounts],
-  actions: [invite],
   layer: Layer.empty,
-  // Type error: the layer does not provide a service the actions need: Mailer
+  // Type error: the layer does not provide a service in a service's `uses`: Mailer
 });
 ```
 
-The check is opt-in and has no effect at run time. Without `actions`, a missing service fails the first call that reads it, with a `500`.
+The app checks it again when it starts, and does not start without the service. An action that reads a service its `uses` does not list is a type error too.
 
-A service can also declare what it calls in [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls). `Brick.App()` then checks the layer against each service in `services`, and you list no actions.
+Without `uses`, the service's actions are not checked, and a missing service fails the first call that reads it, with a `500`. For such a service, give `Brick.App()` its actions in a literal array, `actions: [invite]`. The compiler then checks the layer against what those actions read. It has no effect at run time.
 
 Brick provides some services itself, so the layer never needs them: the databases, the app's `storage` and `events`, `ProcessRole`, `BackgroundScope`, and whatever the service's middleware provides.
 
@@ -141,8 +142,9 @@ The second thing `execute` receives, `ctx`, holds the call itself rather than de
 | `traceId`   | The trace id, from the `x-trace-id` header or a new one.                        |
 | `requestId` | The request id, from the `x-request-id` header or a new one.                    |
 | `caller`    | The name of the calling service, for calls through `useService`.                |
+| `config`    | The values of the service's [`config`](/docs/configuration-and-secrets).        |
 
-A listener or a schedule of a service has a `ctx` too, which holds only `db`. Other code outside an action reads the database as a service instead: `yield* database.Database`.
+A listener or a schedule has no call to describe, so its `ctx` holds only `db` and `config`. Code without a `ctx` reads the database as a service instead: `yield* database.Database`.
 
 ## A test swaps the layer
 

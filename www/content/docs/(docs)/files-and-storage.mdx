@@ -4,18 +4,15 @@ description: How Brick stores uploaded files per tenant in S3, and keeps keys an
 snippets: checked
 ---
 
-`Brick.Storage` declares a store, and its driver decides the kind. `s3()` makes file storage, kept per tenant. `redis()` and `memory()` make key-value storage, which rate limits and webhooks count in.
+`Brick.Files` names a place where handlers put files, kept per tenant. `Brick.Storage` with `redis()` or `memory()` makes key-value storage, which rate limits and webhooks count in.
 
 ```ts title="src/attachments.ts"
 import * as Brick from "@brickkit/core";
 import { Context, Effect, Schema } from "effect";
 
-export const files = Brick.Storage({
+export const attachments = Brick.Files("attachments", {
   driver: Brick.s3({ bucket: "acme-uploads", prefix: "files/" }),
 });
-export class Files extends Context.Service<Files, Brick.FileStorage>()(
-  "app/Files",
-) {}
 
 class Actor extends Context.Service<Actor, { tenant: string }>()("app/Actor") {}
 
@@ -32,7 +29,10 @@ const Authenticated = Brick.Middleware({
   identity: (actor) => ({ id: actor.tenant, tenant: actor.tenant }),
 });
 
-const crm = Brick.Service("crm", { middleware: [Authenticated] });
+const crm = Brick.Service("crm", {
+  middleware: [Authenticated],
+  files: [attachments],
+});
 
 export const attach = crm.action({
   name: "attach",
@@ -45,39 +45,21 @@ export const attach = crm.action({
   output: Schema.Struct({ id: Schema.String, size: Schema.Number }),
   execute: function* ({ input }) {
     const { tenant } = yield* Actor;
-    const stored = yield* (yield* Files).in(tenant).put(input.file);
+    const stored = yield* attachments.in(tenant).put(input.file);
     return { id: stored.id, size: stored.size };
   },
 });
 ```
 
-Provide the handle in the app's layer with `Layer.succeed(Files, files)`, and pass it to `Brick.App({ files: [files] })` so the app serves the links of [local mode](#local-mode-writes-to-a-directory).
+A service lists the files that its handlers use in `files`. An action, a webhook, a listener or a schedule that uses files its service does not list is a type error that names them. The app provides the driver, and serves the links of [local mode](#local-mode-writes-to-a-directory), with no layer.
 
-## Name files that a service uses
+## The driver says where the files are
 
-`Brick.Files(name, { driver })` needs no service class and no layer. A service lists the files that its handlers use, and the app serves their local links by itself:
+`s3()` stores files in S3 or a compatible store, or in a local directory. Pass it as `driver`, as above.
 
-```ts title="src/receipts.ts"
-import * as Brick from "@brickkit/core";
-import { Schema } from "effect";
+Leave the driver out, and the host of the app places the files: `Brick.Files("attachments")`. [Cloudflare](/docs/guides/run-on-cloudflare) puts them in R2. Without a host, provide a driver in the app's layer, such as `Layer.succeed(attachments.Driver)(Brick.s3({ bucket }))`. A test can provide `Brick.s3({ local })` that way.
 
-export const receipts = Brick.Files("receipts", {
-  driver: Brick.s3({ bucket: "acme-receipts" }),
-});
-
-const orders = Brick.Service("orders", { files: [receipts] });
-
-export const receiptLink = orders.action({
-  name: "receipt-link",
-  input: Schema.Struct({ id: Schema.String }),
-  output: Schema.String,
-  execute: ({ input }) => receipts.in("acme").url(input.id),
-});
-```
-
-It has the methods of the table below. An action, a webhook, a listener or a schedule that uses files its service does not list is a type error that names them.
-
-Leave the driver out, and the host of the app places the files: [Cloudflare](/docs/guides/run-on-cloudflare) puts them in R2. Without a host, provide a driver in the app's layer: `Layer.succeed(receipts.Driver)(Brick.s3({ bucket }))`.
+`Brick.Storage({ driver: Brick.s3({ ... }) })` makes a handle of the type `FileStorage`, with the same methods and no name. Use it when the storage is chosen at run time. A service does not list it, so provide it to your handlers in a layer, and pass it to `Brick.App({ files: [files] })` to serve its local links.
 
 ## Files belong to a tenant
 
@@ -102,14 +84,10 @@ Methods fail with `StorageError`. You do not declare it in the action's `errors`
 A link downloads the file by default: it is served with `Content-Disposition: attachment`. To let the browser show a PDF or an image, ask for `inline`:
 
 ```ts title="src/previews.ts"
-import type * as Brick from "@brickkit/core";
+import { attachments } from "./attachments";
 
-export const previewLink = (
-  files: Brick.FileStorage,
-  tenant: string,
-  id: string,
-) =>
-  files.in(tenant).url(id, {
+export const previewLink = (tenant: string, id: string) =>
+  attachments.in(tenant).url(id, {
     disposition: "inline",
     download: "Q3 report.pdf", // the name the browser offers if the user saves it
     expiresInMs: 60_000,
@@ -137,12 +115,12 @@ Over HTTP, a client's file gets the type of its file name's extension, so a clie
 By default an id is a UUID that `put` made. To keep ids of your own, or to read objects that are already in the bucket, name the tenant with `ids: "key"`:
 
 ```ts title="src/adopt.ts"
-import type * as Brick from "@brickkit/core";
 import { Effect } from "effect";
+import { attachments } from "./attachments";
 
-export const adopt = (files: Brick.FileStorage, tenant: string, blob: Blob) =>
+export const adopt = (tenant: string, blob: Blob) =>
   Effect.gen(function* () {
-    const mine = files.in(tenant, { ids: "key" });
+    const mine = attachments.in(tenant, { ids: "key" });
     yield* mine.put(blob, { id: "invoices/2024/0042.pdf" });
     return yield* mine.get("legacy/Report 1.pdf"); // an object that was there before
   });
@@ -170,8 +148,8 @@ Local mode keeps a key as a path: it cannot hold `x` and `x/child` together, and
 `put` takes a `Blob`, which holds the whole file in memory. For a large body, give `putStream` an Effect `Stream` of `Uint8Array` and the most bytes you accept:
 
 ```ts title="src/upload.ts"
-import type * as Brick from "@brickkit/core";
 import { Data, Stream } from "effect";
+import { attachments } from "./attachments";
 
 class UploadAborted extends Data.TaggedError("UploadAborted")<{
   readonly cause: unknown;
@@ -179,12 +157,8 @@ class UploadAborted extends Data.TaggedError("UploadAborted")<{
 
 const MAX_UPLOAD = 2 * 1024 ** 3; // 2 GiB
 
-export const saveUpload = (
-  files: Brick.FileStorage,
-  tenant: string,
-  request: Request,
-) =>
-  files.in(tenant).putStream(
+export const saveUpload = (tenant: string, request: Request) =>
+  attachments.in(tenant).putStream(
     Stream.fromReadableStream({
       evaluate: () => request.body!,
       onError: (cause) => new UploadAborted({ cause }),
@@ -231,7 +205,7 @@ A signed link is a bearer credential until it expires, so do not log it. Brick's
 
 ## Local mode writes to a directory
 
-With `s3({ local: "./data/files" })`, files go to that directory instead of S3, with the same tenant and id checks. `url` then returns a link to `/_brick/files?token=...`, which the app serves for the storages in `Brick.App({ files })`. The link is a path. For a frontend on another origin, set `publicUrl` to the app's public URL, such as `s3({ local: "./data/files", publicUrl: "https://api.example.com" })`, and links are absolute on its origin. Brick never takes the origin from the request's `Host` or `X-Forwarded-*` headers, because a client sets those.
+With `s3({ local: "./data/files" })`, files go to that directory instead of S3, with the same tenant and id checks. `url` then returns a link to `/_brick/files?token=...`, which the app serves for the `Brick.Files` of its services and the storages in `Brick.App({ files })`. The link is a path. For a frontend on another origin, set `publicUrl` to the app's public URL, such as `s3({ local: "./data/files", publicUrl: "https://api.example.com" })`, and links are absolute on its origin. Brick never takes the origin from the request's `Host` or `X-Forwarded-*` headers, because a client sets those.
 
 The token is signed with a key that Brick keeps in the directory, in `.brick-link-key`, so links keep working after a restart. The key is a secret: whoever has it can sign a link to any file in the directory. Keep the directory out of git (add it to `.gitignore`), and back the key up with the files. To rotate the key, delete the file: Brick makes a new one, and every link made before stops working. Brick refuses a key file that does not hold exactly 32 bytes, and names the file in the error.
 

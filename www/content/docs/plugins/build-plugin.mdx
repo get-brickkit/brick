@@ -14,7 +14,7 @@ import { Effect, Schema } from "effect";
 export const notes = Brick.Plugin({
   name: "@acme/brick-notes",
   description: "Notes on any record.",
-  brick: "^0.17.0",
+  brick: "^0.18.0",
   options: Schema.Struct({
     maxLength: Schema.Int.pipe(
       Schema.withDecodingDefault(Effect.succeed(2000)),
@@ -76,21 +76,21 @@ On the `page` resource of the `cms` service, `page.use(notes())` adds the `page_
 
 The factory checks the rest when the app calls it, before anything is installed:
 
-- `brick` is a semver range for `@brickkit/core`. Outside it, the factory throws `@acme/brick-notes supports Brick ^0.17.0; this app runs 0.18.0`.
+- `brick` is a semver range for `@brickkit/core`. Outside it, the factory throws `@acme/brick-notes supports Brick ^0.18.0; this app runs 0.19.0`.
 - `options` is decoded with `Schema.decodeUnknownSync`. Defaults come from `Schema.withDecodingDefault`. A plugin without `options` refuses any option.
 
 `use()` checks the host: that the plugin has a part for it, that each name in `requires` is installed on the same resource or service first, and that the plugin's tables and returned keys do not clash. [Use a plugin](/docs/plugins/use-a-plugin) lists these errors.
 
 ### The version range
 
-The `brick` range takes `^0.17.0`, `~0.17.2`, `>=0.17 <0.19`, `0.17.x`, `*`, and `||` between alternatives. Brick ignores prerelease tags, so `0.17.0-beta.2` is in `^0.17.0`. A partial version stands for its whole minor or major: `>0.17` means `>=0.18.0`. `satisfiesRange` is the same check, exported for scripts and tests:
+The `brick` range takes `^0.18.0`, `~0.18.2`, `>=0.18 <0.20`, `0.18.x`, `*`, and `||` between alternatives. Brick ignores prerelease tags, so `0.18.0-beta.2` is in `^0.18.0`. A partial version stands for its whole minor or major: `>0.18` means `>=0.19.0`. `satisfiesRange` is the same check, exported for scripts and tests:
 
 ```ts
 import * as Brick from "@brickkit/core";
 
-Brick.satisfiesRange("0.17.4", "^0.17.0"); // true
-Brick.satisfiesRange("0.18.0", "^0.17.0"); // false
-Brick.satisfiesRange("0.18.1", "^0.17.0 || ^0.18.0"); // true
+Brick.satisfiesRange("0.18.4", "^0.18.0"); // true
+Brick.satisfiesRange("0.19.0", "^0.18.0"); // false
+Brick.satisfiesRange("0.19.1", "^0.18.0 || ^0.19.0"); // true
 ```
 
 ### Required plugins
@@ -107,7 +107,7 @@ Brick prefixes the table names with the host's name and adds the tables to the s
 
 Each key of `events` is a plain name with a `Schema` payload. On the `cms` service, the `added` event of `@acme/brick-notes` is named `cms.notes.added`. Brick takes the middle part from the package name, without its scope and a `brick-` prefix or `-plugin` suffix. The same plugin on two resources of one service shares the event.
 
-The setup context hands the plugin the event references as `events`. Pass one to `emitEvent`, or to a listener's `on`. The payload is checked against the schema on emit. Emitting needs the service database to have an outbox table, which `use()` checks, and the app to have `events`, which `Brick.App()` checks. [Events and listeners](/docs/events-and-listeners) covers both. A payload cannot hold a `Sensitive` field yet. Carry an ID and load the secret in the listener.
+The setup context hands the plugin the event references as `events`. Pass one to `emitEvent`, or to a listener's `on`. The payload is checked against the schema on emit. Emitting needs the service database to have an outbox table, which `use()` checks. The app must also deliver events: one of its services has a listener or a schedule, or the app sets `events`. `Brick.App()` checks that. [Events and listeners](/docs/events-and-listeners) covers both. A payload cannot hold a `Sensitive` field yet. Carry an ID and load the secret in the listener.
 
 ## Routes mount under the host
 
@@ -148,7 +148,7 @@ import { Effect } from "effect";
 // ---cut---
 export const activity = Brick.Plugin({
   name: "@acme/brick-activity",
-  brick: "^0.17.0",
+  brick: "^0.18.0",
   service: ({ service }) => {
     service.listener({
       name: `activity-${service.name}`,
@@ -172,7 +172,7 @@ import { Config, Effect } from "effect";
 
 export const heartbeat = Brick.Plugin({
   name: "@acme/brick-heartbeat",
-  brick: "^0.17.0",
+  brick: "^0.18.0",
   config: { url: Config.String("ACME_HEARTBEAT_URL") },
   app: ({ on, config }) => {
     on("start", function* () {

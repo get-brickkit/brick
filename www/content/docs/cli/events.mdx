@@ -15,7 +15,7 @@ DELIVERY                                   ATTEMPTS  OCCURRED                  L
 evt_01M98S5FP3FGS4GRFSGZN0NQGC:add-to-crm  1         2026-12-08T09:12:03.411Z  CRM rejected bob@example.invalid
 ```
 
-When no delivery is dead, it prints `No dead deliveries.`
+When no delivery is dead, it prints `No dead deliveries.` An app has events when a service has a listener or a schedule, or when `Brick.App()` gets the `events` option.
 
 ## The table comes from the database
 
@@ -56,10 +56,10 @@ If no dead delivery has that ID, the command prints `No dead delivery '<id>'.` a
 
 ## Exit codes
 
-| Code | When                                                     |
-| :--- | :------------------------------------------------------- |
-| `0`  | The table was printed, or the retry ran.                 |
-| `1`  | The entry is missing, or the app has no `events` option. |
+| Code | When                                            |
+| :--- | :---------------------------------------------- |
+| `0`  | The table was printed, or the retry ran.        |
+| `1`  | The entry is missing, or the app has no events. |
 
 ```text
 Brick: this app has no events. Declare a listener with service.listener({ name, on, run }).

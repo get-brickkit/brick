@@ -1,0 +1,311 @@
+---
+title: Add Better Auth on Cloudflare
+description: Run Better Auth on the database connection that Brick opens for each request, so sign-in works in a Cloudflare Worker.
+snippets: checked
+---
+
+Use Better Auth in a Brick app that runs [as a Cloudflare Worker](/docs/guides/run-on-cloudflare). Two things differ from [Better Auth on Bun](/docs/guides/add-better-auth):
+
+- **Better Auth has no connection of its own.** The database has no URL in the app. Better Auth wants a Drizzle database that returns promises, so you make one that sends its queries through Brick's connection.
+- **You make the instance once per request.** A Worker may not use a connection that another request opened, so an instance at the top of a module fails on the second request.
+
+```ts
+import type { betterAuth } from "better-auth/minimal";
+import { Effect } from "effect";
+declare const makeAuth: Effect.Effect<ReturnType<typeof betterAuth>>;
+// ---cut---
+export const authRoute = ({ request }: { request: Request }) =>
+  Effect.flatMap(makeAuth, (auth) =>
+    Effect.promise(() => auth.handler(request)),
+  );
+```
+
+You need the app and the Worker from [Run on Cloudflare](/docs/guides/run-on-cloudflare), and [a script that applies migrations](/docs/migrations#a-database-without-a-url-migrates-from-a-script).
+
+## Add the sign-in tables
+
+Install Better Auth, its Drizzle adapter, and its CLI:
+
+```sh
+bun add better-auth @better-auth/drizzle-adapter
+bun add -d auth
+```
+
+The CLI writes the tables from a Better Auth config. It cannot load the real one, which needs a request, so keep what decides the tables in a file that both use. Plugins go there too:
+
+```ts title="src/auth/options.ts"
+import type { BetterAuthOptions } from "better-auth/minimal";
+
+export const authOptions = {
+  emailAndPassword: { enabled: true },
+} satisfies BetterAuthOptions;
+```
+
+The CLI gets a config of its own:
+
+```ts title="src/auth/cli.ts" nocheck="imports a package that the docs site does not install"
+import { drizzleAdapter } from "@better-auth/drizzle-adapter/relations-v2";
+import { betterAuth } from "better-auth/minimal";
+import { authOptions } from "./options";
+
+export const auth = betterAuth({
+  ...authOptions,
+  database: drizzleAdapter({}, { provider: "pg" }),
+  secret: "only-used-to-write-the-schema-file",
+});
+```
+
+```sh
+bunx auth generate --config src/auth/cli.ts --output src/auth/schema.ts -y
+```
+
+It writes the four tables of email and password sign-in, starting with `user`:
+
+```ts title="src/auth/schema.ts"
+import { boolean, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+export const session = pgTable(
+  "session",
+  {
+    id: text("id").primaryKey(),
+    expiresAt: timestamp("expires_at").notNull(),
+    token: text("token").notNull().unique(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+  },
+  (table) => [index("session_userId_idx").on(table.userId)],
+);
+export const account = pgTable(
+  "account",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: timestamp("access_token_expires_at"),
+    refreshTokenExpiresAt: timestamp("refresh_token_expires_at"),
+    scope: text("scope"),
+    password: text("password"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [index("account_userId_idx").on(table.userId)],
+);
+export const verification = pgTable(
+  "verification",
+  {
+    id: text("id").primaryKey(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [index("verification_identifier_idx").on(table.identifier)],
+);
+// ---cut---
+export const user = pgTable("user", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").default(false).notNull(),
+  image: text("image"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at")
+    .defaultNow()
+    .$onUpdate(() => /* @__PURE__ */ new Date())
+    .notNull(),
+});
+```
+
+Pass them to the database, beside your own tables:
+
+```ts title="src/db.ts"
+import * as Brick from "@brickkit/core";
+import { account, session, user, verification } from "./auth/schema";
+
+export const shopDb = Brick.Database("shop", {
+  engine: "postgres",
+  tables: { user, session, account, verification },
+});
+```
+
+Write the migration with `bunx brick db generate`, and apply it with your script.
+
+## Make Better Auth for each request
+
+`drizzle-orm/pg-proxy` makes a Drizzle database out of a function that runs one SQL statement and returns a promise. Here that function uses the client that Brick opened for the request. `makeAuth` builds Better Auth on it:
+
+```ts title="src/auth/index.ts"
+import * as Brick from "@brickkit/core";
+import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import type { PgClient } from "@effect/sql-pg/PgClient";
+import { betterAuth } from "better-auth/minimal";
+import { effectPgCodecs } from "drizzle-orm/effect-postgres";
+import { drizzle } from "drizzle-orm/pg-proxy";
+import { Config, Context, Effect, Redacted } from "effect";
+import { shopDb } from "../db";
+import { authOptions } from "./options";
+import * as schema from "./schema";
+
+export const authConfig = {
+  baseUrl: Config.String("BETTER_AUTH_URL"),
+  secret: Config.Redacted("BETTER_AUTH_SECRET"),
+};
+
+const promiseDb = Effect.gen(function* () {
+  const { $client } = (yield* shopDb.Database) as unknown as {
+    $client: PgClient;
+  };
+  const run = Effect.runPromiseWith(yield* Effect.context<never>());
+  return drizzle(
+    (text, params, method): Promise<{ rows: unknown[] }> => {
+      const query = $client.unsafe(text, params);
+      if (method === "all")
+        return run(Effect.map(query.values, (rows) => ({ rows: [...rows] })));
+      return run(
+        Effect.map(query.raw, (result) => {
+          const { rows, rowCount } = result as {
+            rows: unknown[];
+            rowCount: number | null;
+          };
+          // Better Auth reads how many rows a write changed from `count`.
+          return { rows: Object.assign(rows, { count: rowCount ?? 0 }) };
+        }),
+      );
+    },
+    { codecs: effectPgCodecs },
+  );
+});
+
+const makeAuth = Effect.gen(function* () {
+  return betterAuth({
+    ...authOptions,
+    baseURL: yield* authConfig.baseUrl,
+    secret: Redacted.value(yield* authConfig.secret),
+    database: drizzleAdapter(yield* promiseDb, { provider: "pg", schema }),
+    advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },
+    // It would count in the memory of one isolate. The endpoint has a limit instead.
+    rateLimit: { enabled: false },
+  });
+}).pipe(Effect.orDie);
+
+export const authRoute = ({ request }: { request: Request }) =>
+  Effect.flatMap(makeAuth, (auth) =>
+    Effect.promise(() => auth.handler(request)),
+  );
+
+export class Actor extends Context.Service<
+  Actor,
+  { id: string; email: string }
+>()("app/Actor") {}
+
+export const Authenticated = Brick.Middleware({
+  provides: Actor,
+  resolve: function* ({ request }) {
+    const auth = yield* makeAuth;
+    const session = yield* Effect.promise(() =>
+      auth.api.getSession({ headers: request.headers }),
+    );
+    if (!session)
+      return yield* new Brick.Unauthorized({ message: "Sign in first" });
+    return { id: session.user.id, email: session.user.email };
+  },
+  identity: (actor) => ({ id: actor.id, label: actor.email }),
+});
+```
+
+Keep these parts as they are:
+
+- **`codecs: effectPgCodecs`** makes Drizzle read dates and other values the way Brick's client returns them.
+- **`count`** is where Better Auth looks for the number of rows that a write changed.
+- **`rateLimit: { enabled: false }`** turns off Better Auth's own limit, which counts in the memory of one copy of the Worker. The next step adds a limit that counts across all of them.
+
+## Mount the routes
+
+The service lists `authConfig`, so the deploy checks both variables and stores them as secrets of the Worker. The `POST` route gets a rate limit, because a password can be guessed there:
+
+```ts title="src/app.ts"
+import * as Brick from "@brickkit/core";
+import { Schema } from "effect";
+import { Actor, authConfig, Authenticated, authRoute } from "./auth";
+import { shopDb } from "./db";
+
+const account = Brick.Service("account", {
+  database: shopDb,
+  middleware: [Authenticated],
+  config: authConfig,
+});
+
+account.action({
+  name: "me",
+  method: "GET",
+  output: Schema.Struct({ id: Schema.String, email: Schema.String }),
+  execute: function* () {
+    return yield* Actor;
+  },
+});
+
+export const app = Brick.App({
+  services: [account],
+  endpoints: [
+    { method: "GET", path: "/api/auth/*", handler: authRoute },
+    {
+      method: "POST",
+      path: "/api/auth/*",
+      handler: authRoute,
+      rateLimit: { per: "ip", max: 30, windowMs: 60_000 },
+    },
+  ],
+});
+```
+
+Do not name a Brick service `auth`. Its routes would also start with `/api/auth`.
+
+## Sign up and call the action
+
+Give the Worker its two variables. `BETTER_AUTH_URL` is the address that the browser uses. Behind [a front end Worker](/docs/guides/front-end-on-cloudflare), that is the address of the site:
+
+```txt title=".env"
+BETTER_AUTH_SECRET=<output of: openssl rand -base64 32>
+BETTER_AUTH_URL=http://localhost:1337
+```
+
+Start the Worker. In a second terminal, sign up, then call the action with the cookie:
+
+```sh
+bunx alchemy dev alchemy.run.ts
+curl -s localhost:1337/api/auth/sign-up/email \
+	-H 'content-type: application/json' \
+	-c cookies.txt \
+	-d '{"name":"Ada","email":"ada@example.com","password":"correct horse battery"}'
+curl -s localhost:1337/api/account/me -b cookies.txt
+```
+
+```json
+{ "id": "S3gl7vvHo1vuQ1U3fOFzliUoYCBnXZEv", "email": "ada@example.com" }
+```
+
+The same call without the cookie answers 401 with the code `UNAUTHORIZED`. Each call to a guarded action makes its own Better Auth instance and reads the session from the database.
+
+## Next
+
+- [Put a front end beside the API](/docs/guides/front-end-on-cloudflare) serves the site and these routes from one address.
+- [Authentication](/docs/authentication) explains the middleware and the actor.
+- [Rate limits](/docs/rate-limits) covers the limit on the sign-in route.

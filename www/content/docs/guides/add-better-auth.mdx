@@ -23,7 +23,7 @@ BETTER_AUTH_URL=http://localhost:4000
 
 ## Create the auth instance
 
-Better Auth keeps its own tables for users, sessions, and accounts. This example stores them in a SQLite file with the `bun:sqlite` driver. See [Better Auth's database docs](https://better-auth.com/docs/concepts/database) for PostgreSQL and other databases.
+Better Auth keeps its own tables for users, sessions, and accounts. This example stores them in a SQLite file with the `bun:sqlite` driver. See [Better Auth's database docs](https://better-auth.com/docs/concepts/database) for PostgreSQL and other databases. In a Cloudflare Worker, Better Auth needs another setup: see [Add Better Auth on Cloudflare](/docs/guides/better-auth-on-cloudflare).
 
 ```ts title="src/auth.ts"
 import { Database } from "bun:sqlite";

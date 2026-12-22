@@ -31,7 +31,11 @@ chat.socket({
   output: { message: Message },
   join: ({ room }) => Effect.succeed(room.startsWith("room:")),
   handlers: {
-    say: ({ input, socket }) => socket.emit(input.room, "message", input),
+    say: function* ({ input, socket }) {
+      if (!socket.rooms.has(input.room))
+        return yield* new Brick.Forbidden({ message: "Join the room first" });
+      yield* socket.emit(input.room, "message", input);
+    },
   },
 });
 
@@ -41,10 +45,9 @@ export default Brick.App({ services: [chat] });
 The socket serves `GET /api/chat/live`. Its options do the following:
 
 - `join` decides each room a client asks to join. This one allows any room name that starts with `room:`. Without `join`, Brick refuses every join.
-- `socket.emit` sends an event to every connection in the room, the sender included. It reaches the other processes too when you set a shared broker, such as `sockets: { broker: redisBroker() }` on `brick`.
+- `socket.rooms` holds the rooms this connection joined. The handler refuses a message to any other room, so a client cannot post to a room it did not join. The connection stays open, and the client receives the error.
+- `socket.emit` sends an event to every connection in the room, the sender included. It reaches the other processes too when you set a shared broker, such as `sockets: { broker: redisBroker() }` on `Brick.App()`.
 - `public: true` lets anyone connect. To know who is talking, remove it and give the service an auth middleware. Then `join` and the handlers can read the actor with `yield* Actor`. [Authentication](/docs/authentication) shows the middleware.
-
-A handler does not see which rooms its connection joined. In this example, a client can post to a room it did not join. To prevent that, check the room against the actor in the handler, as `join` does.
 
 ## Write a client
 

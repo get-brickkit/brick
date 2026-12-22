@@ -110,6 +110,8 @@ const Authenticated = Brick.Middleware({
 
 export const accounts = Brick.Service("accounts", {
   middleware: [Authenticated],
+  uses: [Mailer],
+  config: { resendKey },
 });
 
 export const invite = accounts.action({
@@ -197,7 +199,7 @@ HTTP/1.1 502 Bad Gateway
 
 A test must not send email. `TestApp.layer` from `@brickkit/core/testing` builds the app with the layer you give it, so pass a `Mailer` that keeps each email in an array. It refuses one address, so the test also covers the error path.
 
-`TestApp.layer` does not check secrets, so the test needs no Resend key.
+`TestApp.layer` does not check the config, so the test needs no Resend key.
 
 ```ts title="test/app.test.ts"
 import { expect, test } from "bun:test";

@@ -33,7 +33,7 @@ Several workers can share one database. Each schedule runs once per due time acr
 
 Both `brick worker` and `brick start --role worker` set `BRICK_ROLE=worker`, so the app runs in the `worker` role and serves no HTTP. They differ in how they treat the app:
 
-- `brick worker` needs an app with `events`, and stops with an error if the app only records them. It prints the listeners and schedules it runs.
+- `brick worker` needs an app with a listener or a schedule, and stops with an error if the app only records events. It prints the listeners and schedules it runs.
 - `brick start --role worker` starts any app, including one with only `background` layers and no events. It serves the app's production dashboard if the app asks for one.
 
 Use `brick start --role` to deploy one command with a different role per process. Use `brick worker` to have the CLI refuse an app with nothing to deliver.
@@ -51,11 +51,11 @@ Use `brick start --role` to deploy one command with a different role per process
 
 ## Exit codes
 
-| Code         | When                                                                                         |
-| :----------- | :------------------------------------------------------------------------------------------- |
-| `0`          | The process stopped on `SIGINT` or `SIGTERM` after it finished the deliveries in flight.     |
-| `1`          | The entry is missing, it exports no app, the app has no `events`, or it only records events. |
-| `130`, `143` | A second `SIGINT` or `SIGTERM` arrived before the shutdown finished.                         |
+| Code         | When                                                                                       |
+| :----------- | :----------------------------------------------------------------------------------------- |
+| `0`          | The process stopped on `SIGINT` or `SIGTERM` after it finished the deliveries in flight.   |
+| `1`          | The entry is missing, it exports no app, the app has no events, or it only records events. |
+| `130`, `143` | A second `SIGINT` or `SIGTERM` arrived before the shutdown finished.                       |
 
 The two refusals print one line each:
 

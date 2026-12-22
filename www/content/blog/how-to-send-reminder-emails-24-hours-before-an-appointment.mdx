@@ -32,7 +32,7 @@ bunx @brickkit/cli new my-app
 cd my-app
 ```
 
-To start from the finished code instead, run `bunx @brickkit/cli new my-app --example booking`. That example also has hosts, event types and slot checks.
+The [booking example](/examples/booking) is a finished app with the same reminder. It also has hosts, event types and slot checks.
 
 Delete the template's `todos` service and its migrations:
 
@@ -45,7 +45,6 @@ The template reads the database path in `src/secrets.ts`, and `.env.test` sets i
 ```ts title="src/secrets.ts"
 import { Config } from "effect";
 
-// The only place that reads the environment.
 export const databasePath = Config.String("DATABASE_PATH").pipe(
   Config.withDefault("app.db"),
 );

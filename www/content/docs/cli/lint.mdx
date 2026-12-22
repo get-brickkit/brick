@@ -491,13 +491,13 @@ In the `plugin` preset. `Brick.Plugin` has a scoped package name, a `brick` vers
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Give the plugin a scoped package name, such as "@acme/brick-comments".
-// Flagged: Declare the Brick versions this plugin supports: brick: "^0.17.0".
+// Flagged: Declare the Brick versions this plugin supports: brick: "^0.18.0".
 export default Brick.Plugin({ name: "comments" /* ... */ });
 
 // Correct:
 export default Brick.Plugin({
   name: "@acme/brick-comments",
-  brick: "^0.17.0",
+  brick: "^0.18.0",
   options: Schema.Struct({
     maxLength: Schema.Int.annotate({
       description: "Longest comment, in characters.",

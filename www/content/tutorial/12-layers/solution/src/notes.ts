@@ -2,7 +2,7 @@ import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 import { Mailer } from "./mailer";
 
-export const notesService = Brick.Service("notes");
+export const notesService = Brick.Service("notes", { uses: [Mailer] });
 
 export const share = notesService.action({
   name: "share",

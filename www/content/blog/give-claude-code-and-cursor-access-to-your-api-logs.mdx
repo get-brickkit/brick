@@ -36,7 +36,7 @@ The last line deletes the template's `todos` service and its migrations, because
 
 `brick new` asks "Set up a coding agent?", and with `--yes` the answer is yes. It writes three files for the agent:
 
-- `AGENTS.md`, which Cursor and most other agents read, and a `CLAUDE.md` that imports it for Claude Code. It lists the commands to run after each change and the rules Brick code follows: schemas from `effect/Schema`, callbacks that never `throw`, one definition per file, secrets only through `src/secrets.ts`.
+- `AGENTS.md`, which Cursor and most other agents read, and a `CLAUDE.md` that imports it for Claude Code. It lists the commands to run after each change and the rules Brick code follows: schemas from `effect/Schema`, callbacks that never `throw`, one definition per file, configuration declared in `src/secrets.ts` and never read from `process.env`.
 - `.agents/skills/brick/SKILL.md`, the Brick skill: one file of rules for the installed version, covering how actions, errors, layers and tests look. `bun install` links it from `node_modules/@brickkit/core`, so it always matches the version you installed.
 - `.mcp.json`, which connects the dashboard's MCP server. More on that below.
 
@@ -69,7 +69,6 @@ The app is a waitlist with one table and one public action. The action lowercase
 ```ts title="src/secrets.ts"
 import { Config } from "effect";
 
-// The only place that reads the environment.
 export const databasePath = Config.String("DATABASE_PATH").pipe(
   Config.withDefault("app.db"),
 );

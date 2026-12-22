@@ -28,14 +28,13 @@ rm -rf src/services/todos drizzle
 
 The last line deletes the template's `todos` service and its migrations, because the chat service below replaces it. The template's `brick.config.ts` turns on the `layout` lint preset, so `brick lint` checks where each file goes.
 
-## Read the environment in one place
+## Declare the settings in one place
 
-The template keeps the one place that reads the environment in `src/secrets.ts`. Add the folder the archive writes to:
+The template declares the app's environment variables in one file, `src/secrets.ts`. Add the folder the archive writes to:
 
 ```ts title="src/secrets.ts"
 import { Config } from "effect";
 
-// The only place that reads the environment.
 export const databasePath = Config.String("DATABASE_PATH").pipe(
   Config.withDefault("app.db"),
 );

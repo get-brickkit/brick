@@ -32,14 +32,12 @@ rm -rf src/services/todos drizzle
 
 The last line deletes the template's `todos` service and its migrations, because the bookings service below replaces it. The template's `brick.config.ts` turns on the `layout` lint preset, so `brick lint` checks where each file goes.
 
-## Read the environment in one place
+## Declare the settings in one place
 
 The app needs two settings from the environment: where Redis is, and which proxies may tell it the client's address. Both are optional. This app has no database, so replace the template's `src/secrets.ts` with them:
 
 ```ts title="src/secrets.ts"
 import { Config, Schema } from "effect";
-
-// The only place that reads the environment.
 
 // Empty counts in this process's memory. Set it when more than one process serves the app.
 export const redisUrl = Config.schema(
