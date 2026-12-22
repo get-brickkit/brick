@@ -70,13 +70,13 @@ The type is `BrickOptions`. Nested option types link to the [`@brickkit/core` AP
 
 ### Events, sockets, and storage
 
-| Option           | Type                                                          | Default                         | Description                                                                                                                   |
-| ---------------- | ------------------------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `events`         | [`EventsOptions`](/docs/reference/api/core#eventsoptions)     | None                            | Listeners, schedules, and delivery settings. Recording an event needs an `outboxTable()` in the service's database.           |
-| `sockets`        | [`SocketsOptions`](/docs/reference/api/core#socketsoptions)   | Local delivery                  | A broker that reaches other processes, such as `redisBroker()`, and the secret that signs replay sequences.                   |
-| `drainTimeoutMs` | `number`                                                      | `30000`                         | How long `app.drain()` waits for open raw sockets before it closes them with 1001.                                            |
-| `storage`        | [`KeyValueStorage`](/docs/reference/api/core#keyvaluestorage) | None                            | The app's key-value storage from `defineStorage`, for rate limits and webhook replay in services without their own `storage`. |
-| `secrets`        | `{ source?: SecretSource; validate?: boolean }`               | `process.env`, `validate: true` | Where `defineSecret` reads values, and whether every secret is checked at startup.                                            |
+| Option           | Type                                                          | Default                         | Description                                                                                                                                                                                                   |
+| ---------------- | ------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `events`         | [`EventsOptions`](/docs/reference/api/core#eventsoptions)     | None                            | Listeners and schedules of no service, and delivery settings. An app whose services have listeners or schedules has events without it. Recording an event needs an `outboxTable()` in the service's database. |
+| `sockets`        | [`SocketsOptions`](/docs/reference/api/core#socketsoptions)   | Local delivery                  | A broker that reaches other processes, such as `redisBroker()`, and the secret that signs replay sequences.                                                                                                   |
+| `drainTimeoutMs` | `number`                                                      | `30000`                         | How long `app.drain()` waits for open raw sockets before it closes them with 1001.                                                                                                                            |
+| `storage`        | [`KeyValueStorage`](/docs/reference/api/core#keyvaluestorage) | None                            | The app's key-value storage from `defineStorage`, for rate limits and webhook replay in services without their own `storage`.                                                                                 |
+| `secrets`        | `{ source?: SecretSource; validate?: boolean }`               | `process.env`, `validate: true` | Where `defineSecret` reads values, and whether every secret is checked at startup.                                                                                                                            |
 
 ### Monitoring
 

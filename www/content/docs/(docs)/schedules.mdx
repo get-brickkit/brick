@@ -16,7 +16,6 @@ const sessions = sqliteTable("sessions", {
 import {
   brick,
   defineDatabase,
-  defineSchedule,
   defineService,
   scheduleTable,
 } from "@brickkit/core";
@@ -29,22 +28,20 @@ const database = defineDatabase({
 });
 const auth = defineService("auth", { database });
 
-const cleanup = defineSchedule({
+auth.schedule({
   name: "delete-expired-sessions",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
-  run: function* () {
-    const db = yield* database.Database;
-    yield* db.delete(sessions).where(lt(sessions.expiresAt, Date.now()));
+  run: function* ({ ctx }) {
+    yield* ctx.db.delete(sessions).where(lt(sessions.expiresAt, Date.now()));
     yield* Effect.log("Expired sessions deleted");
   },
 });
 
-export default brick({
-  services: [auth],
-  events: { schedules: [cleanup] },
-});
+export default brick({ services: [auth] });
 ```
+
+`service.schedule` declares a schedule on a service. An app that serves the service runs it, so there is no list to add it to. An app with a schedule needs no `events` option, which only tunes delivery. `ctx.db` is the service's database. What else `run` reads from the app's `layer` goes in the service's [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls).
 
 ## The schedule table holds the state
 
@@ -68,10 +65,11 @@ Times are wall-clock times in `timeZone`, which defaults to `"UTC"`. Brick handl
 `every` takes a duration such as `"15m"`, `"6h"`, or `"1h30m"`, or a number of milliseconds. The next run is due that long after the last run finished. The first run is due as soon as a process starts the schedules. Use `every` when the time between runs matters more than the time of day. An hourly cron schedule runs 23 times on the day the clocks go forward.
 
 ```ts
-import { defineSchedule } from "@brickkit/core";
+import { defineService } from "@brickkit/core";
 import { Effect } from "effect";
+const rates = defineService("rates");
 // ---cut---
-const refreshRates = defineSchedule({
+rates.schedule({
   name: "refresh-exchange-rates",
   every: "6h",
   jitter: "5m",
@@ -79,13 +77,13 @@ const refreshRates = defineSchedule({
 });
 ```
 
-A schedule takes `cron` or `every`, never both. `defineSchedule` throws at startup for an invalid expression, an unknown time zone, or a cron expression that never fires.
+A schedule takes `cron` or `every`, never both. Brick throws at startup for an invalid expression, an unknown time zone, or a cron expression that never fires.
 
 ## A due time is done only when its run succeeds
 
 When `run` fails, Brick retries the same due time. The first retry waits `backoff` (one minute by default), and each later one waits twice as long. After `maxAttempts` tries (three by default), Brick records the failure, logs the full cause, and waits for the next due time.
 
-`run` receives a `ScheduleRun`:
+`run` receives these fields, beside `ctx`:
 
 | Field      | Meaning                                                             |
 | ---------- | ------------------------------------------------------------------- |
@@ -96,6 +94,39 @@ When `run` fails, Brick retries the same due time. The first retry waits `backof
 | `runKey`   | `<schedule>:<slot>`. The same on every retry, for idempotency keys. |
 
 A run can repeat after a crash. To make a run that sends something idempotent, pass `runKey` to the provider, or store it with a unique constraint.
+
+## `defineSchedule` makes a schedule of no service
+
+Make a schedule that belongs to no service with `defineSchedule`, and pass it to `brick({ events: { schedules } })`:
+
+```ts
+import {
+  brick,
+  defineDatabase,
+  defineSchedule,
+  defineService,
+  scheduleTable,
+} from "@brickkit/core";
+import { Effect } from "effect";
+const database = defineDatabase({
+  sqlite: "./app.db",
+  tables: { schedules: scheduleTable("sqlite") },
+});
+const auth = defineService("auth", { database });
+// ---cut---
+const heartbeat = defineSchedule({
+  name: "heartbeat",
+  every: "5m",
+  run: () => Effect.log("Still here"),
+});
+
+export default brick({
+  services: [auth],
+  events: { schedules: [heartbeat] },
+});
+```
+
+It takes the same options as `service.schedule`. Its `run` receives no `ctx`, and the compiler does not check which services it needs. It reads a database with `yield* database.Database`.
 
 ## Missed due times run once
 

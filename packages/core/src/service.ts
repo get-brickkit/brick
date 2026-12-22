@@ -1,6 +1,7 @@
 import type { ErrorClasses } from "./errors";
-import { Effect } from "effect";
-import { type Yielded } from "./handler";
+import { type Context, Effect } from "effect";
+import type { RunCheck, UsesCheck, WorkflowRunCheck } from "./app-requirements";
+import { type Handled, type Yielded } from "./handler";
 import {
   createAction,
   type Action,
@@ -31,6 +32,17 @@ import { DuplicateNameError } from "./errors";
 import { claimName, definitionSite } from "./definition-site";
 import { auditTableOf, bindAuditTarget, type AuditOptions } from "./audit";
 import { defineEvents, type EventRef, type EventRefs } from "./events/catalog";
+import {
+  defineListener,
+  type ListenerConfig,
+  type PayloadOf,
+} from "./events/listener";
+import type { EventListener } from "./events/types";
+import {
+  defineSchedule,
+  type Schedule,
+  type ScheduleConfig,
+} from "./schedules/schedule";
 import type { RateLimits } from "./rate-limit";
 import type { Reveal } from "./sensitive";
 import { createWebhook, isWebhook, type WebhookConfig } from "./webhook";
@@ -77,10 +89,31 @@ type DbRequirement<TDb> = [TDb] extends [undefined]
 /** The `ctx` of an action: the request fields, and `db` when the service has a database. */
 export type ServiceContext<TDb> = BaseContext & DbPart<TDb>;
 
+/** What a listener or a schedule of a service receives beside its delivery or run: `ctx.db`, when the service has a database. */
+type PartContext<TCtx> = {
+  readonly ctx: Pick<TCtx, keyof TCtx & "db">;
+};
+
+/** The payload of the events in a listener's `on`: `unknown` once one is a plain name. */
+type EventPayload<TOn> = [TOn] extends [
+  EventRef<any> | readonly EventRef<any>[],
+]
+  ? PayloadOf<TOn>
+  : unknown;
+
+type AnyKey = Context.Key<any, any>;
+/** The identifiers of the listed service classes; `any` without a list. */
+type UsedBy<TUses extends readonly AnyKey[]> = TUses[number] extends infer K
+  ? K extends Context.Key<infer Id, any>
+    ? Id
+    : never
+  : never;
+
 export interface ServiceOptions<
   TDb,
   TMiddleware extends readonly AnyMiddleware[] = readonly [],
   TEvents = {},
+  TUses = readonly AnyKey[],
 > {
   /** From `defineDatabase`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any>;
@@ -99,6 +132,16 @@ export interface ServiceOptions<
    * service records only these events (and the CRUD events of its resources).
    */
   readonly events?: TEvents;
+  /**
+   * The Effect services that the service's parts call: `uses: [Mailer, Stripe]`.
+   * A declaration for the compiler, which nothing reads at run time. An action, a
+   * webhook, a listener or a schedule that needs a service not listed is a type
+   * error that names it, and `brick({ services, layer })` checks that the layer
+   * provides the listed ones. The database, what the middleware provides and
+   * Brick's own services are not listed. Without `uses`, actions and webhooks
+   * are not checked, and listeners and schedules may need nothing.
+   */
+  readonly uses?: TUses;
 }
 
 type InputType<S> = S extends AnySchema ? S["Type"] : undefined;
@@ -125,7 +168,10 @@ export interface Service<
   TRequirement,
   TEvents extends Record<string, AnySchema> = any,
   TMiddleware extends readonly AnyMiddleware[] = any,
+  TUses = any,
 > {
+  /** What the app's layer must provide for this service: its `uses`, and what its middleware needs. Only for the type. */
+  readonly "~uses"?: TUses | Needed<TMiddleware>;
   readonly name: TName;
   /** The declared events: `service.events.<name>`, for `defineListener({ on })` and `emitEvent`. */
   readonly events: EventRefs<TEvents>;
@@ -173,7 +219,14 @@ export interface Service<
       RG,
       GG
     > &
-      ActionFeatures<TInput, TOutput, TCtx> & { readonly public?: false },
+      ActionFeatures<TInput, TOutput, TCtx> & {
+        readonly public?: false;
+      } & {
+        readonly execute: UsesCheck<
+          R | RG | Effect.Services<G | GG>,
+          TUses | Supplied<TMiddleware> | Needed<TMiddleware>
+        >;
+      },
   ): Action<
     TInput,
     TOutput,
@@ -215,7 +268,12 @@ export interface Service<
       ActionFeatures<TInput, TOutput, TCtx> & {
         // Optional so `Parameters<typeof service.action>[0]`, which reads the last overload, does not demand it. A config without `public` always resolves to the overload above.
         readonly public?: true;
-      } & NoneOf<R | RG | Effect.Services<G | GG>, Provided<TMiddleware>>,
+      } & NoneOf<R | RG | Effect.Services<G | GG>, Provided<TMiddleware>> & {
+        readonly execute: UsesCheck<
+          R | RG | Effect.Services<G | GG>,
+          TUses | Supplied<TMiddleware> | Needed<TMiddleware>
+        >;
+      },
   ): Action<
     TInput,
     TOutput,
@@ -255,7 +313,12 @@ export interface Service<
       NoneOf<
         R | V | Effect.Services<G> | Effect.Services<VG>,
         Provided<TMiddleware>
-      >,
+      > & {
+        readonly execute: UsesCheck<
+          R | V | Effect.Services<G> | Effect.Services<VG>,
+          TUses | Supplied<TMiddleware> | Needed<TMiddleware>
+        >;
+      },
   ): Action<
     TInput,
     undefined,
@@ -263,6 +326,67 @@ export interface Service<
     A,
     R | V | Effect.Services<G> | Effect.Services<VG> | TRequirement
   >;
+  /**
+   * Declare a listener of the service: it runs for each event in `on`, whichever
+   * service records it, with this service's `ctx.db`. It takes what
+   * `defineListener` takes, and an app that serves the service delivers to it:
+   * there is no list to add it to. `ctx` is not a request's: it has no
+   * `traceId`, which the delivery carries. What `run` needs from the app's layer goes in the
+   * service's `uses`. The payload is typed by a declared event, and `unknown`
+   * for an event name.
+   *
+   * @example
+   * export const addToReport = reports.listener({
+   *   name: "add-to-report",
+   *   on: orders.events.shipped,
+   *   run: ({ payload, deliveryId, ctx }) =>
+   *     ctx.db.insert(lines).values({ id: deliveryId, order: payload.id }).onConflictDoNothing(),
+   * });
+   */
+  listener<
+    const TOn extends
+      | string
+      | EventRef<any>
+      | readonly (string | EventRef<any>)[],
+    const TErrors extends ErrorClasses = readonly [],
+    E = never,
+    R = never,
+    G extends Yielded = never,
+  >(
+    config: ListenerConfig<
+      EventPayload<TOn>,
+      TOn,
+      TErrors,
+      PartContext<TCtx>,
+      Handled<void, E, R, G>,
+      RunCheck<R | Effect.Services<G>, TUses>,
+      WorkflowRunCheck<R | Effect.Services<G>, TUses>
+    >,
+  ): EventListener<EventPayload<TOn>>;
+  listListeners(): EventListener[];
+  /**
+   * Declare a schedule of the service: it runs on a `cron` or an interval, with
+   * this service's `ctx.db`. It takes what `defineSchedule` takes, and an app
+   * that serves the service runs it: there is no list to add it to. What `run`
+   * needs from the app's layer goes in the service's `uses`.
+   *
+   * @example
+   * export const prune = reports.schedule({
+   *   name: "prune-reports",
+   *   cron: "0 3 * * *",
+   *   run: ({ slot, ctx }) =>
+   *     ctx.db.delete(lines).where(lt(lines.createdAt, dayBefore(slot))),
+   * });
+   */
+  schedule<E = never, R = never, G extends Yielded = never>(
+    config: ScheduleConfig<
+      PartContext<TCtx>,
+      Handled<void, E, R, G>,
+      RunCheck<R | Effect.Services<G>, TUses>,
+      WorkflowRunCheck<R | Effect.Services<G>, TUses>
+    >,
+  ): Schedule;
+  listSchedules(): Schedule[];
   getAction(name: string): AnyAction | undefined;
   listActions(): AnyAction[];
   /**
@@ -407,7 +531,7 @@ export interface Service<
   ): Effect.Effect<TCtx, unknown, any>;
 }
 
-export type AnyService = Service<string, any, any, any, any>;
+export type AnyService = Service<string, any, any, any, any, any>;
 
 /**
  * Declare a service. Its name is its segment of every action route
@@ -431,21 +555,25 @@ export function defineService<
   TDb = undefined,
   const TMiddleware extends readonly AnyMiddleware[] = readonly [],
   const TEvents extends Record<string, AnySchema> = {},
+  const TUses extends readonly AnyKey[] = readonly AnyKey[],
 >(
   name: TName,
-  options: ServiceOptions<TDb, TMiddleware, TEvents> = {},
+  options: ServiceOptions<TDb, TMiddleware, TEvents, TUses> = {},
 ): Service<
   TName,
   ServiceContext<TDb>,
   DbRequirement<TDb>,
   TEvents,
-  TMiddleware
+  TMiddleware,
+  UsedBy<TUses>
 > {
   const actions = new Map<string, AnyAction>();
   const sockets = new Map<string, RegisteredSocket>();
   const rawSockets = new Map<string, RegisteredRawSocket>();
   const tools = new Map<string, AnyTool>();
   const resources = new Map<string, AnyResource>();
+  const listeners = new Map<string, EventListener>();
+  const schedules = new Map<string, Schedule>();
   const resolved = new WeakSet<object>();
   rejectRemoved(`Service "${name}"`, options, ["context", "identity"]);
   const { database } = options;
@@ -512,6 +640,40 @@ export function defineService<
     touch();
     return action;
   };
+  // As `sites`: a listener, a schedule and an action may share a name.
+  const listenerSites: typeof sites = new Map();
+  const scheduleSites: typeof sites = new Map();
+  /** Keeps a listener or a schedule, made to run with the service's `ctx`. */
+  const attach = <
+    T extends {
+      readonly name: string;
+      readonly run: (given: any) => Effect.Effect<void, unknown, any>;
+    },
+  >(
+    kind: "listener" | "schedule",
+    parts: Map<string, T>,
+    partSites: typeof sites,
+    made: T,
+  ): T => {
+    claimName(
+      partSites,
+      `${kind} "${made.name}" in service "${name}"`,
+      made.name,
+      definitionSite(),
+    );
+    const part = Object.freeze({
+      ...made,
+      run: (given: object) =>
+        database
+          ? Effect.flatMap(database.Database, (db) =>
+              made.run({ ...given, ctx: { db } }),
+            )
+          : made.run({ ...given, ctx: {} }),
+    });
+    parts.set(part.name, part);
+    touch();
+    return part;
+  };
   const service = {
     name,
     database,
@@ -536,6 +698,12 @@ export function defineService<
       return existing ? service : action;
     },
     webhook: (config: any) => register(config, createWebhook),
+    listener: (config: any) =>
+      attach("listener", listeners, listenerSites, defineListener(config)),
+    listListeners: () => [...listeners.values()],
+    schedule: (config: any) =>
+      attach("schedule", schedules, scheduleSites, defineSchedule(config)),
+    listSchedules: () => [...schedules.values()],
     getAction: (actionName: string) => actions.get(actionName),
     listActions: () => [...actions.values()],
     socket(config: SocketConfig<any, any, any, any>) {
@@ -628,7 +796,11 @@ export function defineService<
         rawSockets,
         tools,
         resources,
+        listeners,
+        schedules,
         sites,
+        listenerSites,
+        scheduleSites,
       ] as Map<unknown, unknown>[];
       const saved = maps.map((map) => new Map(map));
       const tables = database && new Set(Object.keys(database.tables));

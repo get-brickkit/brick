@@ -22,7 +22,6 @@ const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
 import {
   brick,
   defineDatabase,
-  defineListener,
   defineService,
   emitEvent,
   outboxTable,
@@ -38,6 +37,7 @@ const database = defineDatabase({
 
 const ordersService = defineService("orders", {
   database,
+  uses: [Mailer],
   events: {
     shipped: Schema.Struct({ id: Schema.String, email: Schema.String }),
   },
@@ -59,7 +59,7 @@ ordersService.action({
     ),
 });
 
-const sendShippedEmail = defineListener({
+ordersService.listener({
   name: "send-shipped-email",
   on: ordersService.events.shipped,
   run: function* ({ payload }) {
@@ -71,7 +71,6 @@ const sendShippedEmail = defineListener({
 export default brick({
   services: [ordersService],
   layer: MailerLive,
-  events: { listeners: [sendShippedEmail] },
 });
 ```
 
@@ -90,7 +89,7 @@ The `events` option of `defineService` declares the events the service emits, ea
 A declared event gives you two checks:
 
 - `emitEvent(ordersService.events.shipped, payload)` checks the payload against the schema and fails as a defect when it does not match.
-- `defineListener({ on: ordersService.events.shipped })` types `payload` and decodes it with the schema before `run` sees it.
+- A listener with `on: ordersService.events.shipped` gets a typed `payload`, which Brick decodes with the schema before `run` sees it.
 
 A service that declares events records only those events and the CRUD events of its resources. A service without a declaration records any name. A payload cannot mark a field `Sensitive`. Carry an id instead, and load the secret in the listener.
 
@@ -119,7 +118,7 @@ const queueEmail = (to: string) =>
   app.runPromise(emitEvent("email.queued", { to }));
 ```
 
-`emitEvent` fails as a defect when the app has no `events` option, or when no database with an outbox table can take the event.
+`emitEvent` fails as a defect when the app has no events, or when no database with an outbox table can take the event.
 
 ## Group writes and events in one transaction
 
@@ -129,17 +128,68 @@ On its own, `emitEvent` commits the event in a transaction of its own. Inside `r
 
 ## A listener runs after the commit
 
-`defineListener({ name, on, run })` makes a listener. Pass it to `brick({ events: { listeners } })`.
+`service.listener({ name, on, run })` declares a listener on a service. An app that serves the service delivers to it, so there is no list to add it to. An app with a listener needs no `events` option, which only tunes delivery.
 
 - `name` is unique among the app's listeners, and cannot contain `:`.
-- `on` is a declared event, an event name, or a list of either. A trailing `*` matches a prefix, as in `orders.*`, and `*` alone matches every event.
-- `run` is a generator function or a function that returns an Effect. It may read any service of the app's `layer`.
+- `on` is a declared event of any service, an event name, or a list of either. A trailing `*` matches a prefix, as in `orders.*`, and `*` alone matches every event.
+- `run` is a generator function or a function that returns an Effect. It may read the services of the app's `layer` that the service lists in [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls).
 
-`run` receives the delivery: `id`, `name`, `payload`, `occurredAt`, `traceId`, `source`, `listener`, `deliveryId`, and `attempt`. `traceId` is the trace of the request that recorded the event, so you can find that request. The delivery runs in a trace of its own.
+`run` receives the delivery: `id`, `name`, `payload`, `occurredAt`, `traceId`, `source`, `listener`, `deliveryId`, and `attempt`. The payload of a declared event is typed. The payload of an event name is `unknown`. `traceId` is the trace of the request that recorded the event, so you can find that request. The delivery runs in a trace of its own.
+
+`run` also receives `ctx`. `ctx.db` is the database of the listener's own service, even when another service records the event:
+
+```ts
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { defineDatabase, defineService } from "@brickkit/core";
+import { Schema } from "effect";
+const shipments = sqliteTable("shipments", {
+  id: text("id").primaryKey(),
+  orderId: text("order_id").notNull(),
+});
+const ordersService = defineService("orders", {
+  events: { shipped: Schema.Struct({ id: Schema.String }) },
+});
+const database = defineDatabase({
+  sqlite: "./reports.db",
+  tables: { shipments },
+});
+// ---cut---
+const reports = defineService("reports", { database });
+
+reports.listener({
+  name: "record-shipment",
+  on: ordersService.events.shipped,
+  run: function* ({ payload, deliveryId, ctx }) {
+    yield* ctx.db
+      .insert(shipments)
+      .values({ id: deliveryId, orderId: payload.id })
+      .onConflictDoNothing();
+  },
+});
+```
 
 Delivery is at least once. A listener that times out or fails after its side effect can run again for the same event. `deliveryId` is `<event id>:<listener>` and stays the same on every retry. Pass it to the email or payment provider as an idempotency key, or store it with a unique constraint.
 
 A listener runs without a request, also when that request's commit started it. No middleware provides an actor, `DashboardIdentity` is `undefined`, and an event the listener emits has no `traceId`. Read what you need from the delivery. To call an action that needs one, provide a system actor of your app's type: `ship.run(input).pipe(Effect.provideService(Actor, systemActor))`.
+
+## `defineListener` makes a listener of no service
+
+Some listeners belong to no service, such as one that forwards every event to an analytics tool. Make one with `defineListener`, and pass it to `brick({ events: { listeners } })`:
+
+```ts
+import { brick, defineListener } from "@brickkit/core";
+import { Effect } from "effect";
+// ---cut---
+const logEvents = defineListener({
+  name: "log-every-event",
+  on: "*",
+  run: ({ name, id }) => Effect.log("event", { name, id }),
+});
+
+export default brick({ events: { listeners: [logEvents] } });
+```
+
+It takes the same options as `service.listener`. Its `run` receives no `ctx`, and the compiler does not check which services it needs. It reads a database with `yield* database.Database`.
 
 ## Failed deliveries retry, then park as dead
 
@@ -148,15 +198,16 @@ When `run` fails or dies, Brick schedules the delivery again. The wait starts at
 A listener can decide what to do for each error. Declare `errors`, as an action does, and return `"retry"` or `"dead"` from `retry`:
 
 ```ts
-import { defineListener } from "@brickkit/core";
+import { defineService } from "@brickkit/core";
 import { Effect, Schema } from "effect";
+const accounts = defineService("accounts");
 // ---cut---
 class AddressRejected extends Schema.TaggedError<AddressRejected>()(
   "AddressRejected",
   { message: Schema.String },
 ) {}
 
-const welcome = defineListener({
+accounts.listener({
   name: "welcome-email",
   on: "user.create",
   errors: [AddressRejected],
@@ -190,13 +241,14 @@ Several processes can share one outbox. Each one claims rows before it runs them
 
 ## Cap a listener's concurrency and claim time
 
-Two options on `defineListener` change how one listener is delivered. Both are off by default, and a listener that sets neither behaves as the `dispatch` options describe.
+Two options of a listener change how it is delivered. Both are off by default, and a listener that sets neither behaves as the `dispatch` options describe.
 
 ```ts
-import { defineListener } from "@brickkit/core";
+import { defineService } from "@brickkit/core";
 import { Effect } from "effect";
+const contacts = defineService("contacts");
 // ---cut---
-const importContacts = defineListener({
+contacts.listener({
   name: "import-contacts",
   on: "import.requested",
   concurrency: 2,
@@ -215,8 +267,8 @@ A delivery of a listener with `concurrency` is interrupted when its claim times 
 
 Brick reads both options from the listener definition of the process that claims, so they add no column to the outbox. Every process that delivers from the outbox must therefore run the same definitions. During a rolling deploy that adds or raises a `claimTimeout`, a process still on the old definition applies the old timeout (60 seconds by default) and takes over a longer delivery early, so it can run twice until the old processes are gone.
 
-Neither option applies to a listener with `workflow: true`: its delivery ends once the run has started, so there is nothing to cap or to time. `defineListener` throws when a workflow listener sets either one.
+Neither option applies to a listener with `workflow: true`: its delivery ends once the run has started, so there is nothing to cap or to time. Brick throws when a workflow listener sets either one.
 
 ## Listeners can be durable workflows
 
-With `workflow: true`, a listener's `run` is a durable workflow. It can split its work into activities that do not repeat after a restart, and it can sleep for days. See [Workflows](/docs/workflows).
+With `workflow: true`, a listener's `run` is a durable workflow. It can split its work into activities that do not repeat after a restart, and it can sleep for days. A service whose listener uses activities or durable sleeps lists `WorkflowEngine.WorkflowEngine` in `uses`. See [Workflows](/docs/workflows).

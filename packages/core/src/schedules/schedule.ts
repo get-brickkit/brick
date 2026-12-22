@@ -51,8 +51,13 @@ type When =
       timeZone?: never;
     };
 
-/** What `defineSchedule` takes. */
-export type ScheduleConfig = When & {
+/** What `defineSchedule` takes. `TExtra` is what `run` receives beside the run, `TRun` what it returns, and the checks what else its type must be. */
+export type ScheduleConfig<
+  TExtra = unknown,
+  TRun = AnyHandled<void>,
+  TCheck = unknown,
+  TWorkflowCheck = unknown,
+> = When & {
   /** Unique among the app's schedules, and the key its state is stored under: renaming it starts it afresh. */
   name: string;
   /**
@@ -75,7 +80,7 @@ export type ScheduleConfig = When & {
          * Runs in the process that claims the due time, with the services of the
          * app's layer. Failing retries it. An Effect, or a generator that yields them.
          */
-        run: (run: ScheduleRun) => AnyHandled<void>;
+        run: ((run: ScheduleRun & TExtra) => TRun) & TCheck;
         workflow?: false;
       }
     | {
@@ -87,7 +92,7 @@ export type ScheduleConfig = When & {
          * logged and does not retry the due time.
          */
         workflow: true;
-        run: (run: WorkflowScheduleRun) => AnyHandled<void>;
+        run: ((run: WorkflowScheduleRun & TExtra) => TRun) & TWorkflowCheck;
       }
   );
 
@@ -112,7 +117,9 @@ export interface Schedule {
 
 /**
  * Define a schedule: an Effect that runs at set times, in one process among all
- * those that run the app. Pass it to `brick({ events: { schedules } })`.
+ * those that run the app. Pass it to `brick({ events: { schedules } })`. A
+ * schedule that belongs to a service is declared with `service.schedule`
+ * instead, which needs no such list.
  *
  * It runs either on a `cron` expression, at fixed wall-clock times in a time
  * zone, or `every` so long, counted from the end of the last run (a run that

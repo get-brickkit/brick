@@ -32,18 +32,71 @@ export const getBook = library.action({
 
 ## A service owns its data
 
-`defineService(name, options)` takes four options, all optional:
+`defineService(name, options)` takes five options, all optional:
 
-| Option       | What it does                                                                                        |
-| ------------ | --------------------------------------------------------------------------------------------------- |
-| `database`   | A handle from `defineDatabase`. Every action of the service reads it as `ctx.db`.                   |
-| `middleware` | What runs before each action, in order: usually the one that resolves the caller.                   |
-| `events`     | The event catalog: a payload schema per event name, used as `service.events.<name>`.                |
-| `storage`    | Where the service's rate limits and webhook replay keep their counts, instead of the app's storage. |
+| Option       | What it does                                                                                              |
+| ------------ | --------------------------------------------------------------------------------------------------------- |
+| `database`   | A handle from `defineDatabase`. Every action, listener, and schedule of the service reads it as `ctx.db`. |
+| `middleware` | What runs before each action, in order: usually the one that resolves the caller.                         |
+| `events`     | The event catalog: a payload schema per event name, used as `service.events.<name>`.                      |
+| `storage`    | Where the service's rate limits and webhook replay keep their counts, instead of the app's storage.       |
+| `uses`       | The Effect services that the service calls, for the compiler to check.                                    |
 
 The name is the first segment of every route, and it names the service in traces, the dashboard, and the client: `api.library.getBook()`.
 
 A service is the boundary of its tables. Other services call its actions or listen to its events, and never query its tables. The [project structure](/docs/project-structure) page explains the rule and the lint that enforces it.
+
+A service also holds its [listeners](/docs/events-and-listeners) and [schedules](/docs/schedules): `service.listener({ ... })` and `service.schedule({ ... })`. An app that serves the service runs them.
+
+## `uses` lists what a service calls
+
+List the Effect services that the service's code reads with `yield*`, such as a mailer or a payment client:
+
+```ts
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import {
+  brick,
+  defineDatabase,
+  defineService,
+  outboxTable,
+} from "@brickkit/core";
+import { Context, Effect, Layer, Schema } from "effect";
+
+class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (to: string, text: string) => Effect.Effect<void> }
+>()("app/Mailer") {}
+const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
+const database = defineDatabase({
+  sqlite: "./app.db",
+  tables: { outbox: outboxTable("sqlite") },
+});
+// ---cut---
+const members = defineService("members", {
+  database,
+  uses: [Mailer],
+  events: { joined: Schema.Struct({ email: Schema.String }) },
+});
+
+members.listener({
+  name: "welcome-member",
+  on: members.events.joined,
+  run: function* ({ payload }) {
+    yield* (yield* Mailer).send(payload.email, "Welcome");
+  },
+});
+
+export default brick({ services: [members], layer: MailerLive });
+```
+
+The compiler then makes two checks. Neither has an effect at run time.
+
+- An action, a webhook, a listener, or a schedule that reads a service missing from `uses` is a type error. The error names the service: ``"add this to the service's `uses`": Mailer``.
+- `brick({ services, layer })` is a type error when `layer` does not provide a service that `uses` lists, or one that the service's middleware needs. Write `services` as a literal array. A list typed `AnyService[]` is not checked.
+
+Do not list the database, the services that the middleware provides, or [the ones Brick provides](/docs/layers-and-dependencies#the-compiler-can-check-the-layer). Tools, sockets, and CRUD callbacks are not checked.
+
+Without `uses`, Brick does not check the service's actions and webhooks. It always checks listeners and schedules: without `uses`, they can read no service from the layer.
 
 ## An action declares its whole contract
 

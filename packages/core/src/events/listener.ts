@@ -11,17 +11,22 @@ import type {
 } from "./types";
 
 type EventOn = EventRef<any> | readonly EventRef<any>[];
-type PayloadOf<O> =
+export type PayloadOf<O> =
   O extends EventRef<infer P>
     ? P
     : O extends readonly EventRef<infer P>[]
       ? P
       : never;
 
-type ListenerConfig<
+/** `TExtra` is what `run` receives beside the delivery, `TRun` what it returns, and the checks what else its type must be. */
+export type ListenerConfig<
   TPayload,
   TOn = string | readonly string[],
   TErrors extends ErrorClasses = readonly [],
+  TExtra = unknown,
+  TRun = AnyHandled<void>,
+  TCheck = unknown,
+  TWorkflowCheck = unknown,
 > = {
   name: string;
   on: TOn;
@@ -32,7 +37,7 @@ type ListenerConfig<
   retry?: (error: ListenerFailure<TErrors>) => RetryDecision;
 } & (
   | {
-      run: (delivery: EventDelivery<TPayload>) => AnyHandled<void>;
+      run: ((delivery: EventDelivery<TPayload> & TExtra) => TRun) & TCheck;
       workflow?: false;
       /** Most deliveries of this listener that run at once in this process, across all its outboxes. A delivery past its claim timeout is interrupted to free its slot. Default: only `dispatch.batchSize` limits them. */
       concurrency?: number;
@@ -42,7 +47,7 @@ type ListenerConfig<
   | {
       /** `run` is a durable workflow: see `EventListener.workflow`. It takes neither `concurrency` nor `claimTimeout`: its delivery ends once the run has started. */
       workflow: true;
-      run: (event: WorkflowEvent<TPayload>) => AnyHandled<void>;
+      run: ((event: WorkflowEvent<TPayload> & TExtra) => TRun) & TWorkflowCheck;
       concurrency?: never;
       claimTimeout?: never;
     }
@@ -51,7 +56,8 @@ type ListenerConfig<
 /**
  * Define a listener: an Effect that runs for each event it listens for, after
  * the write that caused the event has been committed. Pass it to
- * `brick({ events: { listeners } })`.
+ * `brick({ events: { listeners } })`. A listener that belongs to a service is
+ * declared with `service.listener` instead, which needs no such list.
  *
  * It runs in the process that delivers events, with the services of the app's
  * layer. Delivery is at least once. A listener that fails is retried later with
