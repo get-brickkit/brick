@@ -1,4 +1,4 @@
-import { describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { Config, Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { heapStats } from "bun:jsc";
@@ -17,6 +17,18 @@ import { replayScenario } from "./socket-replay";
 const url = requireService("REDIS_URL", "redis broker");
 if (url && !(await redisReachable(url)))
   throw new Error(`REDIS_URL is set, but no Redis answers at ${url}`);
+
+const open: Brick.SocketBroker[] = [];
+/** A broker that is closed after the current test. One left open reconnects into a later test, as these drop every connection. */
+const connected = (address: Brick.Setting = url!) => {
+  const broker = Brick.redisBroker({ url: address });
+  open.push(broker);
+  return broker;
+};
+// `track` does not do it: its hook runs only for the first file that imports it when all run in one process.
+afterEach(() => {
+  for (const broker of open.splice(0)) broker.close!();
+});
 
 class Actor extends Context.Service<Actor, { id: string }>()(
   "test/socket-redis/Actor",
@@ -46,7 +58,7 @@ function process_(address: Brick.Setting = url!) {
       services: [service],
       docs: false,
       requestLogging: false,
-      sockets: { broker: Brick.redisBroker({ url: address }) },
+      sockets: { broker: connected(address) },
     }),
   );
   const port = app.listen(0).port;
@@ -127,39 +139,35 @@ describe.skipIf(!url)("redis broker", () => {
   });
 
   it("replays missed emits from the Redis stream", () =>
-    replayScenario(Brick.redisBroker({ url: url! })));
+    replayScenario(connected()));
 
   it("publishes the emits of every process in the order it keeps them", async () => {
     const topic = `room-${crypto.randomUUID()}`;
     const replay = { keep: 10_000, maxAgeMs: 60_000 };
-    const brokers = [1, 2, 3].map(() => Brick.redisBroker({ url: url! }));
+    const brokers = [1, 2, 3].map(() => connected());
     const [reader, ...writers] = brokers;
-    try {
-      const seqs: string[] = [];
-      reader!.subscribe(
-        topic,
-        (message) => void (message.type === "emit" && seqs.push(message.seq!)),
-        replay,
-      );
-      await reader!.ready!(topic);
-      await Promise.all(writers.map((writer) => writer.head!(topic)));
-      for (let n = 0; n < 200; n++) {
-        for (const writer of writers)
-          writer.publish({ type: "emit", topic, frame: String(n) }, replay);
-        // Gives each its turn, so their commands meet in Redis.
-        await Bun.sleep(0);
-      }
-      await waitFor(() => seqs.length === 400);
-      const kept = await reader!.history!(topic, "0-0", {
-        ...replay,
-        maxAgeMs: Number.MAX_SAFE_INTEGER,
-      });
-      expect(seqs).toEqual(
-        kept!.map((message) => (message as { seq: string }).seq),
-      );
-    } finally {
-      for (const broker of brokers) broker.close!();
+    const seqs: string[] = [];
+    reader!.subscribe(
+      topic,
+      (message) => void (message.type === "emit" && seqs.push(message.seq!)),
+      replay,
+    );
+    await reader!.ready!(topic);
+    await Promise.all(writers.map((writer) => writer.head!(topic)));
+    for (let n = 0; n < 200; n++) {
+      for (const writer of writers)
+        writer.publish({ type: "emit", topic, frame: String(n) }, replay);
+      // Gives each its turn, so their commands meet in Redis.
+      await Bun.sleep(0);
     }
+    await waitFor(() => seqs.length === 400);
+    const kept = await reader!.history!(topic, "0-0", {
+      ...replay,
+      maxAgeMs: Number.MAX_SAFE_INTEGER,
+    });
+    expect(seqs).toEqual(
+      kept!.map((message) => (message as { seq: string }).seq),
+    );
   });
 
   it("sends connected clients what they missed while Redis was away, or tells them there is a gap", async () => {
@@ -174,7 +182,7 @@ describe.skipIf(!url)("redis broker", () => {
         join: () => Effect.succeed(true),
         handlers: {},
       });
-      const broker = Brick.redisBroker({ url: url! });
+      const broker = connected();
       return {
         live,
         baseUrl: start({

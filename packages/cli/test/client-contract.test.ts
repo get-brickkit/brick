@@ -533,7 +533,8 @@ api.files.upload({ file: "a.txt", name: "a" });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-});
+  // It runs the TypeScript compiler, which takes about 4 of the default 5 seconds on CI.
+}, 30_000);
 
 it("leaves webhooks out of the browser contract and the useService types", () => {
   const service = Brick.Service("billing");
