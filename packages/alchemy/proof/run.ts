@@ -530,7 +530,7 @@ try {
   );
 } finally {
   await stop();
-  cpSync(log, "/tmp/brick-alchemy-proof.log");
+  cpSync(log, join(import.meta.dir, ".alchemy/proof.log"));
   await shop.end();
   await ledger.end();
   rmSync(home, { recursive: true, force: true });
