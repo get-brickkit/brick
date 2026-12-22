@@ -107,14 +107,16 @@ const boot = async (env: Record<string, string>) => {
   );
   const text = () =>
     readFileSync(file, "utf8") + readFileSync(`${file}.err`, "utf8");
+  // Before the wait, so a start that fails is stopped and its log is kept.
+  log = file;
+  const running = (dev = { child, text });
   const started = Date.now();
   while (!/Done: |run failed/.test(text())) {
     if (Date.now() - started > 90_000 || child.exitCode !== null)
       throw new Error(`alchemy dev did not start:\n${text().slice(-3000)}`);
     await Bun.sleep(200);
   }
-  log = file;
-  return (dev = { child, text });
+  return running;
 };
 /** The processes below `root`, which this script started. */
 const below = (root: number): { pid: number; command: string }[] => {
@@ -305,12 +307,15 @@ try {
     type: "application/zip",
     megabytes: 41,
   });
-  const kept = await receipt({ id: "2024/a.txt", type: "text/plain" });
+  const still = new Uint8Array(await (await fetch(big.url)).arrayBuffer());
   check(
-    "a stream over maxBytes fails",
-    long.status === 500 && kept.missing === true,
-    long.status,
+    "a stream over maxBytes fails, and leaves the file that was there",
+    long.status === 500 &&
+      still.length === 20 * 1024 * 1024 &&
+      still.at(-1) === 20,
+    { status: long.status, kept: still.length },
   );
+  check("a file that is not there reads as none", big.missing === true);
 
   // ── sockets ──────────────────────────────────────────────────────────
   const connect = async () => {
@@ -530,7 +535,7 @@ try {
   );
 } finally {
   await stop();
-  cpSync(log, join(import.meta.dir, ".alchemy/proof.log"));
+  if (log) cpSync(log, join(import.meta.dir, ".alchemy/proof.log"));
   await shop.end();
   await ledger.end();
   rmSync(home, { recursive: true, force: true });
