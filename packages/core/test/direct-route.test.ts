@@ -129,6 +129,40 @@ describe("an action answered without the router", () => {
   });
 });
 
+it("answers 500 when the request logger throws, now or after a wait, as the router does", async () => {
+  const ask = bothWays(() => {
+    const slow = Brick.Service("slow");
+    slow.action({
+      name: "now",
+      method: "GET",
+      execute: () => Effect.succeed({ ok: true }),
+    });
+    slow.action({
+      name: "later",
+      method: "GET",
+      execute: () => Effect.as(Effect.sleep(1), { ok: true }),
+    });
+    return Brick.App({
+      services: [slow],
+      requestLogging: {
+        logger: () => {
+          throw new Error("no disk");
+        },
+      },
+    });
+  });
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const path of ["/api/slow/now", "/api/slow/later"]) {
+      const { routed, direct } = await ask(get(path));
+      expect(direct.status).toBe(500);
+      expect(direct).toEqual(routed);
+    }
+  } finally {
+    errors.mockRestore();
+  }
+});
+
 describe("the scope of a request", () => {
   const events: string[] = [];
   const opened = (name: string) =>

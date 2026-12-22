@@ -1735,6 +1735,9 @@ export function createApp(
     }
     return web;
   };
+  /** What Effect's own server answers when a request ends without an answer: 499 when the client left. */
+  const unanswered = (cause: Cause.Cause<unknown>) =>
+    Effect.runSync(HttpServerError.causeResponse(cause))[0];
   let matching: FindMyWay.Router<number> | undefined;
   let matcherLate = 0;
   /** Which of `allRoutes` a request is for: the index of an action's route, or -1 for one that `router` serves. Effect's own matcher, so both read a path alike. */
@@ -1804,11 +1807,8 @@ export function createApp(
           )
         : exchange(web, respond, toAnswer),
     );
-    const finish = (exit: Exit.Exit<Answer>) => {
-      const answer = Exit.isSuccess(exit)
-        ? exit.value
-        : // Only what interrupts the request ends here: a call's own failure is answered above.
-          Effect.runSync(HttpServerError.causeResponse(exit.cause))[0];
+    const send = (exit: Exit.Exit<Answer>) => {
+      const answer = Exit.isSuccess(exit) ? exit.value : unanswered(exit.cause);
       if (Exit.isSuccess(exit)) logRequest(web, answer.status, started);
       if (!isPlain(answer) && answer.body._tag === "Stream")
         // The body outlives the call, and closes the scope when it ends.
@@ -1826,6 +1826,14 @@ export function createApp(
             headers: answer.headers,
           })
         : HttpServerResponse.toWeb(answer);
+    };
+    const finish = (exit: Exit.Exit<Answer>) => {
+      try {
+        return send(exit);
+      } catch (error) {
+        // A request logger that throws, or a status no response can have.
+        return HttpServerResponse.toWeb(unanswered(Cause.die(error)));
+      }
     };
     const exit = fiber.pollUnsafe();
     if (exit) return finish(exit);
