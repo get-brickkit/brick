@@ -324,7 +324,10 @@ async function declaredConfig(check: AppCheck, app: Brick.App, add: Add) {
     packages: "external",
     sourcemap: "external",
     // Bun would pick a side of `NODE_ENV === "production" ? Live : Dev`, and what depends on it is not certain.
-    define: { "process.env.NODE_ENV": "process.env.NODE_ENV" },
+    define: {
+      "process.env.NODE_ENV": "process.env.NODE_ENV",
+      "process.env.BUN_ENV": "process.env.BUN_ENV",
+    },
     throw: false,
   });
   const [output] = bundle.outputs;
