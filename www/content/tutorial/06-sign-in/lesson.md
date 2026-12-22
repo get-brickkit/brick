@@ -11,10 +11,10 @@ export class Actor extends Context.Service<Actor, { readonly id: string }>()(
 ) {}
 ```
 
-The middleware's `resolve` reads the request and returns the actor. When it fails, the call is refused with `401` before any of your code runs. Fail with `Unauthorized`, the standard error for a caller who is not signed in:
+The middleware's `resolve` reads the request and returns the actor. When it fails, the call is refused with `401` before any of your code runs. Fail with `Brick.Unauthorized`, the standard error for a caller who is not signed in:
 
 ```ts
-Effect.fail(new Unauthorized({ message: "Sign in first" }));
+Effect.fail(new Brick.Unauthorized({ message: "Sign in first" }));
 ```
 
 Give the middleware to the service, and the service's actions require it. A resource with `access: "public"` skips it. Otherwise `access` has two parts. The `guard` refuses calls. The `scope` returns a SQL condition that every statement of the call carries, so a caller never reaches a row it does not own.
@@ -27,7 +27,7 @@ authorization: Bearer alice-token
 
 ## Assignment
 
-1. In `src/auth.ts`, finish `resolve`. Read `request.headers.get("authorization")` and remove the `Bearer ` prefix. Look the token up in `users`. Succeed with `{ id }` for a user, and fail with `Unauthorized` otherwise.
+1. In `src/auth.ts`, finish `resolve`. Read `request.headers.get("authorization")` and remove the `Bearer ` prefix. Look the token up in `users`. Succeed with `{ id }` for a user, and fail with `Brick.Unauthorized` otherwise.
 2. In `src/notes.ts`, give the service `middleware: [Authenticated]`.
 3. Replace `access: "public"` with an object. The `guard` is `() => Effect.void`. The `scope` returns `eq(notes.ownerId, actor.id)` for every operation except `create`.
 4. Add a `beforeCreate` hook that sets `data.ownerId` to the caller's id, and let callers `read` the `ownerId`.

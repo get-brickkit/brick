@@ -24,14 +24,18 @@ export const get = notesService.action({
 When the note does not exist, do not return `null` and do not `throw`. Fail with an error class instead:
 
 ```ts
-if (!note) return yield * new NotFound({ message: "No such note" });
+execute: function* ({ input, ctx }) {
+  // ...
+  if (!note) return yield* new Brick.NotFound({ message: "No such note" });
+  return note;
+},
 ```
 
-`NotFound` is one of the standard errors. Brick turns it into a `404` answer with a stable body: `name`, `code`, `message`, `status` and a `requestId`. A caller can read `code` without parsing the message. The page [Errors](/docs/errors) lists the others, such as `Forbidden` and `Conflict`.
+`Brick.NotFound` is one of the standard errors. Brick turns it into a `404` answer with a stable body: `name`, `code`, `message`, `status` and a `requestId`. A caller can read `code` without parsing the message. The page [Errors](/docs/errors) lists the others, such as `Forbidden` and `Conflict`.
 
 ## Assignment
 
 1. In `src/notes.ts`, add a `GET` action named `get`. It is `public` and takes `id`, a string.
-2. Select the note with `eq(notes.id, input.id)`. Import `eq` from `drizzle-orm` and `NotFound` from `@brickkit/core`.
-3. Return the note, or fail with `NotFound` and the message `No such note`.
+2. Select the note with `eq(notes.id, input.id)`. Import `eq` from `drizzle-orm`.
+3. Return the note, or fail with `Brick.NotFound` and the message `No such note`.
 4. Create a note, copy its `id`, and send `GET /api/notes/get?id=` with it. Then send an id that does not exist.

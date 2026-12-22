@@ -15,7 +15,7 @@ export const purgeOldNotes = notesService.schedule({
 });
 ```
 
-A schedule has no request. Its `ctx` holds only `db`, the database of its service, as a listener's does.
+A schedule has no request, so its `ctx` describes none. It holds the database of its service as `ctx.db`, as a listener's does.
 
 `every` takes a duration such as `"15m"` or `"6h"`. `cron` takes a cron expression such as `"0 3 * * *"`, every day at 03:00 UTC. A real purge runs once a night. This lesson runs it every second and expires notes after two seconds, so you can watch it work.
 
@@ -28,10 +28,14 @@ A schedule has no request. Its `ctx` holds only `db`, the database of its servic
 3. In `run`, delete the notes created more than two seconds ago and log how many it deleted when that is more than zero:
 
    ```ts
-   const cutoff = new Date(Date.now() - 2000);
-   const deleted =
-     yield *
-     ctx.db.delete(notes).where(lt(notes.createdAt, cutoff)).returning();
+   run: function* ({ ctx }) {
+     const cutoff = new Date(Date.now() - 2000);
+     const deleted = yield* ctx.db
+       .delete(notes)
+       .where(lt(notes.createdAt, cutoff))
+       .returning();
+     // ...
+   },
    ```
 
 4. Create a note as Alice, list the notes at once, and list them again a few seconds later. Open the Console tab to see the line the schedule logged.
