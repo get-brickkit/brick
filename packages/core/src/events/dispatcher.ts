@@ -446,18 +446,24 @@ export function makeDispatcher(config: {
     ms: number,
     run: Effect.Effect<void, unknown>,
   ) =>
-    Effect.timeoutOrElse(run, {
-      duration: ms,
-      orElse: () =>
-        Effect.flatMap(nowDate, (now) =>
-          Effect.andThen(
-            Effect.logWarning(
-              `[Brick events] Listener '${row.listener}' ran past its claim timeout of ${ms} ms on event ${row.eventId} (${now.getTime() - row.claimedAt!.getTime()} ms since claimed). It was interrupted to free its slot. The delivery is tried again while it has attempts left.`,
-            ),
-            Effect.interrupt,
-          ),
+    Effect.flatMap(nowDate, (began) =>
+      Effect.timeoutOrElse(run, {
+        // From the claim, not from here: another dispatcher counts from it too, and would start a second run first.
+        duration: Math.max(
+          0,
+          ms - (began.getTime() - row.claimedAt!.getTime()),
         ),
-    });
+        orElse: () =>
+          Effect.flatMap(nowDate, (now) =>
+            Effect.andThen(
+              Effect.logWarning(
+                `[Brick events] Listener '${row.listener}' ran past its claim timeout of ${ms} ms on event ${row.eventId} (${now.getTime() - row.claimedAt!.getTime()} ms since claimed). It was interrupted to free its slot. The delivery is tried again while it has attempts left.`,
+              ),
+              Effect.interrupt,
+            ),
+          ),
+      }),
+    );
 
   const deliver = (row: ClaimedRow): Effect.Effect<void> => {
     const listener = listenerOf(row.listener);

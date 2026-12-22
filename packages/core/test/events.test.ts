@@ -866,8 +866,9 @@ describe("delivering events", () => {
     await waitFor(() => calls.stuck === 2);
     await ctx.record("item.update");
     await waitFor(async () => (await ctx.hub.counts()).dead === 1);
+    // The last run ends as its claim does, so it may be a moment behind the row.
+    await waitFor(() => interrupted === 3);
     expect(calls).toEqual({ stuck: 3, mail: 1 });
-    expect(interrupted).toBe(3);
     const [dead] = await ctx.hub.listDead();
     expect(dead!.lastError).toContain("ran past its claim timeout");
   });
