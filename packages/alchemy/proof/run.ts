@@ -165,6 +165,12 @@ try {
     without.text().includes("Missing required config: STRIPE_KEY"),
   );
   await stop();
+  const cached = await boot({ STRIPE_KEY: "sk_proof", HYPERDRIVE_CACHE: "on" });
+  check(
+    "a Hyperdrive connection that caches reads stops the deploy, by name",
+    cached.text().includes('the database "shop" caches reads'),
+  );
+  await stop();
 
   await boot({ STRIPE_KEY: "sk_proof" });
 

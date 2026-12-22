@@ -4,6 +4,7 @@ import { pgTable, text } from "drizzle-orm/pg-core";
 import { type Cause, Context, Effect, Layer, Schema } from "effect";
 import { HttpRouter } from "effect/http";
 import * as Brick from "../src";
+import type { ContextOf, RequirementOf } from "../src/plugin-types";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -181,3 +182,12 @@ Brick.Database({ engine: "postgres", tables: { orders } });
 Brick.Database("x", { engine: "sqlite", tables: { orders } });
 // The CLI reads the app of a service whose database has no URL.
 Brick.App({ services: [bare] });
+// Its services take `crud` and plugins like any other.
+Brick.crud(shop, {
+  name: "order",
+  table: orders,
+  access: "public",
+  fields: { id: { read: true, create: true } },
+});
+assert<Equal<ContextOf<typeof shop>["db"], ContextOf<typeof plain>["db"]>>();
+assert<Equal<Extract<RequirementOf<typeof shop>, Sessions>, Sessions>>();

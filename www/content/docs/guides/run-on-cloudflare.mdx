@@ -11,7 +11,7 @@ It deploys through [Alchemy](https://alchemy.run), which describes infrastructur
 ```sh
 bun add @brickkit/alchemy @brickkit/core effect@4.2.1 @effect/sql-pg@4.2.1 drizzle-orm@1.0.0-rc.6
 bun add alchemy@2.0.0-beta.88 @alchemy.run/cloudflare@2.0.0-beta.88 @alchemy.run/sql@2.0.0-beta.88
-bun add @effect/platform-node@4.2.1
+bun add @effect/platform-node@4.2.1 @effect/platform-bun@4.2.1
 ```
 
 ## Write the app without a place to run
@@ -107,6 +107,7 @@ const ShopHyperdrive = Cloudflare.Hyperdrive.Connection("ShopDb", {
     user: "shop",
     password: Redacted.make(process.env.SHOP_DB_PASSWORD ?? ""),
   },
+  caching: { disabled: true },
 });
 
 const MailerLive = Layer.succeed(Mailer)({
@@ -120,6 +121,10 @@ export default BrickCloudflare.Worker("Shop", {
   layer: MailerLive,
 });
 ```
+
+Hyperdrive caches reads for a minute by default. A page would then show old data after a write, and Brick could miss a retry that is due, so the deploy stops when `caching` is not disabled. For reads that may be old, make a second connection with a cache and use it in your `layer`.
+
+Give Hyperdrive the direct address of the database, not the address of a pooler such as PgBouncer. Hyperdrive is the pooler.
 
 The compiler checks the hand-over. A database that is missing or misspelled is an error that names it, and so is a service in a `uses` that `layer` does not provide.
 

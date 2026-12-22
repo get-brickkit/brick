@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { writeAppContract } from "./client-contract-file";
 import { CONTRACT_FILE, PROJECT_DEFAULTS } from "./config";
 import { ownModule } from "./own-module";
@@ -6,9 +6,11 @@ import {
   createServer,
   isRunnableDevEnvironment,
   normalizePath,
+  type DevEnvironment,
+  type EnvironmentModuleNode,
   type Plugin,
   type ResolvedConfig,
-  type EnvironmentModuleNode,
+  type ViteDevServer,
 } from "vite";
 import { dashboardKey, GLOBAL_SYMBOL } from "./protocol";
 import { exportedApp, requireBrickApp } from "./app-guard";
@@ -39,6 +41,32 @@ export interface BrickClientPluginOptions {
     | false;
 }
 
+/** Off in the loader: it would replace what the project's own server pre-bundled, in the same cache folder. */
+const noPrebundling = { noDiscovery: true, include: [] };
+
+/** A Vite server without the project's plugins, which only loads the entry through Vite's TypeScript and alias resolver. */
+const createLoader = (config: ResolvedConfig) =>
+  createServer({
+    configFile: false,
+    root: config.root,
+    mode: config.mode,
+    envDir: config.envDir,
+    base: config.base,
+    define: config.define,
+    logLevel: "silent",
+    resolve: { alias: config.resolve.alias },
+    optimizeDeps: noPrebundling,
+    ssr: {
+      ...config.ssr,
+      optimizeDeps: noPrebundling,
+      // Bundling every dependency is for the place the app is deployed to. Here Node loads them.
+      noExternal:
+        config.ssr.noExternal === true ? undefined : config.ssr.noExternal,
+    },
+    // Without a socket, which would hold Vite's default port for as long as the project runs.
+    server: { middlewareMode: true, watch: null, ws: false },
+  });
+
 /** Load an app through Vite's server module graph, including dependency HMR. */
 export function brickClient(options: BrickClientPluginOptions): Plugin {
   const virtualId = "virtual:brick-app";
@@ -52,6 +80,11 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
   let config: ResolvedConfig;
   let buildGeneration: Promise<void> | undefined;
   let runner: ModuleRunner | undefined;
+  /** Where the app is loaded from: the project's own server environment, or that of `loader`. */
+  let source: DevEnvironment | undefined;
+  let loader: ViteDevServer | undefined;
+  /** Vite watches a file outside the root once its own server loads it, which it does not when `loader` does. */
+  let watch: ((file: string) => void) | undefined;
   let dashboard: ViteDashboard | undefined;
   let reload = Promise.resolve();
   const dependencies = new Set<string>();
@@ -64,7 +97,10 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
   ) {
     if (!node || seen.has(node)) return;
     seen.add(node);
-    if (node.file) dependencies.add(node.file);
+    if (node.file) {
+      dependencies.add(node.file);
+      watch?.(node.file);
+    }
     for (const imported of node.importedModules)
       collectDependencies(imported, seen);
   }
@@ -88,13 +124,21 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
         throw new Error(
           "Brick: client generation requires a Vite SSR environment.",
         );
+      // An environment that pre-bundles dependencies, as Cloudflare's plugin sets up, does so
+      // once the server listens, and the server listens after this hook: the app would never load.
+      if (environment.depsOptimizer) {
+        loader = await createLoader(config);
+        watch = (file) => {
+          if (isAbsolute(file) && !file.startsWith(`${config.root}/`))
+            server.watcher.add(file);
+        };
+      }
+      const from = (source = loader?.environments.ssr ?? environment);
       // Frameworks such as Start own their SSR runner. Use an independent runner
       // on the same transform graph to read app metadata without changing theirs.
       runner = new ModuleRunner({
         hmr: false,
-        transport: {
-          invoke: (payload) => environment.hot.handleInvoke(payload),
-        },
+        transport: { invoke: (payload) => from.hot.handleInvoke(payload) },
       });
       // The dashboard starts before the app is evaluated, so its tracer is
       // registered before the app's first request can be made.
@@ -126,7 +170,7 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
       await writeAppContract(app, entry, output);
       dashboard?.architecture(requireBrickApp(app));
       dependencies.clear();
-      collectDependencies(environment.moduleGraph.getModuleById(entry));
+      collectDependencies(from.moduleGraph.getModuleById(entry));
       dependencies.add(entry);
     },
     async hotUpdate(context) {
@@ -136,8 +180,9 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
         context.file === output
       )
         return;
-      if (!runner) return;
+      if (!runner || !source) return;
       const currentRunner = runner;
+      const { moduleGraph } = source;
       const currentRevision = ++revision;
       changedFiles.add(context.file);
       reload = reload
@@ -145,8 +190,9 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
         .then(async () => {
           await new Promise((done) => setTimeout(done, 30));
           if (currentRevision !== revision) return;
-          for (const module of context.modules)
-            this.environment.moduleGraph.invalidateModule(module);
+          for (const file of changedFiles)
+            for (const module of moduleGraph.getModulesByFile(file) ?? [])
+              moduleGraph.invalidateModule(module);
           const graph = currentRunner.evaluatedModules;
           const seen = new Set<string>();
           const invalidate = (id: string) => {
@@ -171,39 +217,24 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
             await writeAppContract(app, entry, output);
             dashboard?.architecture(requireBrickApp(app));
           } finally {
-            collectDependencies(
-              this.environment.moduleGraph.getModuleById(entry),
-            );
+            collectDependencies(moduleGraph.getModuleById(entry));
           }
           dependencies.clear();
-          collectDependencies(
-            this.environment.moduleGraph.getModuleById(entry),
-          );
+          collectDependencies(moduleGraph.getModuleById(entry));
           dependencies.add(entry);
         });
       await reload;
     },
     async closeBundle() {
       await runner?.close();
+      await loader?.close();
       dashboard?.stop();
     },
     async buildStart() {
       if (config.command !== "build") return;
       buildGeneration ??= (async () => {
-        // Evaluate the server entry through Vite's TS/alias resolver before client compilation.
-        // This loader has no app plugins, so it cannot recursively trigger generation.
-        const loader = await createServer({
-          configFile: false,
-          root: config.root,
-          mode: config.mode,
-          envDir: config.envDir,
-          base: config.base,
-          define: config.define,
-          logLevel: "silent",
-          resolve: { alias: config.resolve.alias },
-          ssr: config.ssr,
-          server: { middlewareMode: true, watch: null },
-        });
+        // The contract comes before client compilation. The loader has no app plugins, so it cannot recursively trigger generation.
+        const loader = await createLoader(config);
         try {
           const environment = loader.environments.ssr;
           if (!environment || !isRunnableDevEnvironment(environment))

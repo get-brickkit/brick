@@ -1,7 +1,9 @@
 // Compile-time checks for a service's `files`: `bun run typecheck` fails when one regresses.
+import { pgTable, text } from "drizzle-orm/pg-core";
 import { Context, Effect, Layer } from "effect";
 import type { HttpRouter } from "effect/http";
 import * as Brick from "../src";
+import type { ContextOf, RequirementOf } from "../src/plugin-types";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -102,4 +104,32 @@ void placed.start();
 void Brick.App({
   services: [Brick.Service("own", { files: [exports] })],
 }).start();
+
+// ── files beside a database without a URL ──────────────────────────────
+const invoices = pgTable("invoices", { id: text().primaryKey() });
+const books = Brick.Database("books", {
+  engine: "postgres",
+  tables: { invoices },
+});
+const billing = Brick.Service("billing", {
+  database: books,
+  files: [receipts],
+});
+const unfiled = Brick.Service("unfiled", { database: books });
+// `crud` and plugins take the service all the same.
+Brick.crud(billing, {
+  name: "invoice",
+  table: invoices,
+  access: "public",
+  fields: { id: { read: true, create: true } },
+});
+const tagged = Brick.ResourcePlugin<typeof billing, any, { tag: string }>({
+  name: "tagged",
+  setup: () => ({ tag: "x" }),
+});
+billing.resource({ name: "tagged", table: invoices }).use(tagged)
+  .tag satisfies string;
+assert<Equal<ContextOf<typeof billing>, ContextOf<typeof unfiled>>>();
+assert<Equal<RequirementOf<typeof billing>, RequirementOf<typeof unfiled>>>();
+assert<Equal<[ContextOf<typeof billing>] extends [never] ? 1 : 0, 0>>();
 void Effect.void;

@@ -12,7 +12,7 @@ snippets: checked
 | -------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `main`         | `string`                                          | `import.meta.url` of the file that exports the Worker.                                                                 |
 | `app`          | `Brick.App`                                       | The app, from `Brick.App()`.                                                                                           |
-| `databases`    | a Hyperdrive connection per database              | Required for each database without a URL, by its name.                                                                 |
+| `databases`    | a Hyperdrive connection per database              | Required for each database without a URL, by its name. Each needs `caching: { disabled: true }`.                       |
 | `layer`        | `Layer`                                           | Provides the services in the `uses` of the app's services. Required when there are any.                                |
 | `files`        | an R2 bucket per name                             | Buckets that exist already, by the name given to `Brick.Files`. The others are created.                                |
 | `recoverAfter` | a Duration, at most 12 hours. Default: 15 minutes | How long after an event is recorded the queue looks for it again. See [Lost messages](#a-lost-message-loses-no-event). |
@@ -103,9 +103,10 @@ One object has limits:
 
 ## Errors at deploy
 
-| Message starts with                                                   | Cause                                                                       |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `Missing required config:`                                            | A variable of the app's `config` is not in the environment. Lists them all. |
-| `Brick: the schedule '…' cannot be a Cloudflare Cron Trigger:`        | See [Schedules](#schedules).                                                |
-| `Brick: the database "…" of the service "…" opens its own connection` | The database has a URL. Use `engine: "postgres"` without one.               |
-| `Brick: recoverAfter must be`                                         | It is 0, or longer than 12 hours.                                           |
+| Message starts with                                                   | Cause                                                                                                               |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `Missing required config:`                                            | A variable of the app's `config` is not in the environment. Lists them all.                                         |
+| `Brick: the schedule '…' cannot be a Cloudflare Cron Trigger:`        | See [Schedules](#schedules).                                                                                        |
+| `Brick: the database "…" of the service "…" opens its own connection` | The database has a URL. Use `engine: "postgres"` without one.                                                       |
+| `Brick: the Hyperdrive connection of the database "…" caches reads`   | Give the connection `caching: { disabled: true }`. One from `Connection.lookup` or `Connection.ref` is not checked. |
+| `Brick: recoverAfter must be`                                         | It is 0, or longer than 12 hours.                                                                                   |
