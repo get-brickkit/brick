@@ -73,14 +73,15 @@ brick gen openapi src/app.ts --output openapi.json
 brick info src/app.ts
 ```
 
-The entry module must export the app, as its default export or as `app`, and must not call `.listen()` inside it. Keep the listener in a separate bootstrap file. The CLI reference is in `packages/cli/README.md`.
+The entry module must export the app, as its default export or as `app`, and must not call `.listen()` inside it. Keep the listener in a separate bootstrap file. The [CLI reference](https://www.brickkit.dev/docs/cli) covers every command.
 
 ## Packages
 
-| Package          | Directory        | What it holds                                                                                                                                                                         |
-| ---------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@brickkit/core` | `packages/core/` | Services, actions, CRUD, events, schedules, workflows, sockets, the `Brick.App()` server and testing helpers. The browser client is at `@brickkit/core/client` and `/tanstack-query`. |
-| `@brickkit/cli`  | `packages/cli/`  | The `brick` binary: `dev`, `start`, `build`, `worker`, `gen`, `lint`, `db` and `info`, plus the Vite client plugin and the dev dashboard.                                             |
+| Package             | Directory           | What it holds                                                                                                                                                                         |
+| ------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@brickkit/core`    | `packages/core/`    | Services, actions, CRUD, events, schedules, workflows, sockets, the `Brick.App()` server and testing helpers. The browser client is at `@brickkit/core/client` and `/tanstack-query`. |
+| `@brickkit/cli`     | `packages/cli/`     | The `brick` binary: `new`, `add`, `dev`, `start`, `build`, `worker`, `gen`, `lint`, `db`, `events`, `schedules` and `info`, plus the Vite client plugin and the dev dashboard.        |
+| `@brickkit/alchemy` | `packages/alchemy/` | Runs an app on Cloudflare through Alchemy: a Worker, a queue, crons, buckets and Durable Objects, made from the app itself.                                                           |
 
 The docs site is in `www/`, with content in `www/content/docs`. Example apps are in `examples/`.
 

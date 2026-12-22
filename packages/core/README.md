@@ -41,7 +41,7 @@ curl "localhost:3000/api/pages/get?id=home"
 # {"id":"home","title":"Home"}
 ```
 
-Every callback returns an Effect, and `Brick.App({ layer })` gives them the services your app needs.
+Every callback returns an Effect, and `Brick.App({ layer })` gives them the services your app needs. In an Effect app of your own, `Brick.layer(app)` runs the same app as a `Layer` on your `HttpRouter`. See [Add Brick to an Effect app](https://www.brickkit.dev/docs/guides/add-brick-to-an-effect-app).
 
 Auth is a middleware. It resolves the caller from the request and provides it as an Effect service of your own, which actions read with `yield* Actor`. A `guard` fails to refuse a call, and `public: true` skips the middleware:
 
@@ -74,4 +74,4 @@ admin.action({
 });
 ```
 
-See [Access Control](https://brickkit.dev/docs/guards).
+See [Guards](https://www.brickkit.dev/docs/guards).

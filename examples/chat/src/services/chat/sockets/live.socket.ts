@@ -1,3 +1,4 @@
+import { Forbidden } from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Schema } from "effect";
 import { chat } from "../chat.service";
@@ -30,6 +31,8 @@ export const live = chat.socket({
   },
   handlers: {
     typing: function* ({ input, socket }) {
+      if (!socket.rooms.has(roomChannel(input.roomId)))
+        return yield* new Forbidden({ message: "Join the room first" });
       const { nickname } = yield* Chatter;
       yield* socket.emit(roomChannel(input.roomId), "typing", {
         roomId: input.roomId,

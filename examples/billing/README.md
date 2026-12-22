@@ -8,7 +8,7 @@ The code is the companion to [Verify Stripe webhooks](https://www.brickkit.dev/d
 
 | Part                                                       | File                                                                                                   |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| The signing secret, read from the environment              | `src/secrets.ts`                                                                                       |
+| The signing secret, declared as an Effect `Config`         | `src/secrets.ts`                                                                                       |
 | The webhook, verified with `stripeSignature`               | `src/services/billing/webhooks/stripe.webhook.ts`                                                      |
 | Payloads checked with Effect Schema                        | `src/services/billing/stripe/stripe-event.ts`                                                          |
 | `customer.subscription.created`, `.updated` and `.deleted` | `src/services/billing/stripe/record-subscription.ts` upserts the subscription, and drops a stale event |
