@@ -32,7 +32,7 @@ Processes that migrate one database at the same time take turns, whether they ru
 - **Postgres.** An advisory lock holds the turn. A process that has to wait logs `waiting for another process to finish setting up the database`, then waits until the other process finishes, with no time limit.
 - **SQLite.** The database's write lock holds the turn. A process waits up to 5 seconds for it, then fails with `database is locked`.
 
-You can apply migrations in two places:
+You can apply migrations in one of two places:
 
 - **A deploy step.** Run `brick db migrate` before the new version starts. It opens its own connection from what `Brick.Database` was given, so set the same environment variables for it. Choose this by default. One process migrates, and the app starts only on a schema that is ready.
 - **The app's layer.** `migrateDatabase(database, folder)` applies the folder when the app builds its layer, before it serves a request.
@@ -40,12 +40,12 @@ You can apply migrations in two places:
 ```ts
 import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
-import { Layer } from "effect";
+import { Config, Layer } from "effect";
 
 const users = pgTable("users", { id: text("id").primaryKey() });
 
 const database = Brick.Database("accounts", {
-  postgres: process.env.DATABASE_URL!,
+  postgres: Config.Redacted("DATABASE_URL"),
   tables: { users },
 });
 
@@ -61,6 +61,48 @@ Both read the folder that `brick db generate` writes, in the layout of Drizzle K
 On Postgres, `migrateDatabase` also accepts a hand-written file that holds several statements without `--> statement-breakpoint` lines between them.
 
 On SQLite, Drizzle Kit writes some changes as a rebuild of the table, such as a column that drops `NOT NULL` or changes type. The rebuild creates a new table, copies the rows, drops the old table, and renames the new one. When a pending migration holds `PRAGMA foreign_keys=OFF`, as a rebuild does, Brick turns foreign keys off for the migrations. So dropping the old table does not delete or change the rows that reference it. Before the migrations commit, Brick runs `PRAGMA foreign_key_check`. If a row then references a row that does not exist, the migrations roll back and `migrateDatabase` fails with the table and the row.
+
+## A database without a URL migrates from a script
+
+A database declared with `engine: "postgres"` [has no URL](/docs/database#run-on-a-postgres-client-you-already-have), so `brick db migrate` cannot connect to it. `brick db generate` still writes its migrations. Apply them from a script that opens a client and gives it to the database:
+
+```ts title="src/db.ts"
+import * as Brick from "@brickkit/core";
+import { pgTable, text } from "drizzle-orm/pg-core";
+
+const orders = pgTable("orders", { id: text("id").primaryKey() });
+
+export const shopDb = Brick.Database("shop", {
+  engine: "postgres",
+  tables: { orders },
+});
+```
+
+```ts title="scripts/migrate.ts"
+import { migrateDatabase } from "@brickkit/core";
+import * as PgClient from "@effect/sql-pg/PgClient";
+import { Config, Effect, Layer } from "effect";
+import { shopDb } from "../src/db";
+
+const ClientLive = Layer.effect(shopDb.Client)(PgClient.PgClient).pipe(
+  Layer.provide(PgClient.layerConfig({ url: Config.Redacted("DATABASE_URL") })),
+);
+
+await Effect.runPromise(
+  migrateDatabase(shopDb, "drizzle/shop").pipe(
+    Effect.provide(shopDb.layer.pipe(Layer.provide(ClientLive))),
+  ),
+);
+console.log("Migrated.");
+```
+
+Run it as the deploy step:
+
+```sh
+DATABASE_URL=postgres://localhost:5432/shop bun scripts/migrate.ts
+```
+
+It takes the same lock and keeps the same record as `brick db migrate`, so a second run changes nothing.
 
 ## Development and tests skip the files
 

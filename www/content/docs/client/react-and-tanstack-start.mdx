@@ -1,10 +1,10 @@
 ---
 title: React and TanStack Start
-description: The two ways to run Brick behind a React frontend, on its own server or inside TanStack Start, and what each one changes.
+description: The ways to run Brick behind a React frontend, on its own server, inside TanStack Start, or as a second Cloudflare Worker, and what each one changes.
 snippets: checked
 ---
 
-A React app talks to Brick through the same client either way. What changes is where Brick runs: as its own server on its own port, or inside the TanStack Start server on the same origin as the pages.
+A React app talks to Brick through the same client either way. What changes is where Brick runs: as its own server on its own port, inside the TanStack Start server on the same origin as the pages, or on Cloudflare as a Worker beside the site.
 
 ```ts title="src/api.ts"
 import { createBrickQueryClient } from "@brickkit/core/tanstack-query";
@@ -106,3 +106,7 @@ During `vite dev`, an edit to any file that the entry imports reloads the app an
 When `app.fetch` serves the first request of an app that has events or plugin start hooks and nothing called `app.start()`, Brick prints one warning that names what does not run.
 
 One process and one origin make deploys and cookies plain. The price is the list above, and the API restarts whenever the frontend server does.
+
+## On Cloudflare, two Workers share one address
+
+The site and the API are two Workers there. The site passes `/api/` to the API through a service binding, so the browser sees one origin, and events and schedules run in the API's Worker. See [Put a front end beside the API on Cloudflare](/docs/guides/front-end-on-cloudflare).

@@ -158,11 +158,13 @@ export default Alchemy.Stack(
 STRIPE_KEY=sk_test_1 bunx alchemy dev alchemy.run.ts
 ```
 
-Brick creates no tables. Apply your migrations to the database first, as [a database without a URL](/docs/database#run-on-a-postgres-client-you-already-have) shows.
+Brick creates no tables. Apply your migrations to the database first, [from a small script](/docs/migrations#a-database-without-a-url-migrates-from-a-script). `brick db migrate` cannot connect to a database without a URL.
 
 The local queue lives in memory, so it forgets its messages when you stop it. On Cloudflare it does not.
 
 ## Deploy
+
+Apply the migrations to the production database first. Then deploy:
 
 ```sh
 STRIPE_KEY=sk_live_1 SHOP_DB_PASSWORD=... bunx alchemy deploy alchemy.run.ts
@@ -177,7 +179,8 @@ The deploy reads each `config` of the app from the environment and stores it as 
 - **An event** costs two queue messages, one to deliver it and one that checks on it later, and one more for each retry.
 - **A Worker with no traffic, no sockets and no schedules** runs nothing.
 
-## Read next
+## Next
 
+- [Put a front end beside the API](/docs/guides/front-end-on-cloudflare) adds a site as a second Worker, behind one address.
 - [`BrickCloudflare.Worker`](/docs/reference/cloudflare-worker) lists what is created, each option, each limit, and what is not covered.
 - [Events and listeners](/docs/events-and-listeners) says why a listener has to tolerate a second delivery.
