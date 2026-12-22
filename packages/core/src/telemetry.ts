@@ -602,24 +602,18 @@ export function traceAction<A, E, R>(
   wire: boolean,
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> {
-  return Effect.flatMap(
-    Effect.all([
-      Effect.serviceOption(Telemetry),
-      Effect.withFiber((fiber) =>
-        Effect.succeed(fiber.cache.span !== undefined),
-      ),
-    ]),
-    ([telemetry, traced]) =>
-      Option.isNone(telemetry) || (!wire && !traced)
-        ? effect
-        : Effect.withSpan(
-            `${wire ? SPAN.actionPrefix : SPAN.rpcPrefix}${service}.${action}`,
-            {
-              attributes: { [ATTR.service]: service, [ATTR.action]: action },
-            },
-            { captureStackTrace: false },
-          )(effect),
-  );
+  return Effect.withFiber((fiber) => {
+    const untraced =
+      Option.isNone(Context.getOption(fiber.context, Telemetry)) ||
+      (!wire && fiber.cache.span === undefined);
+    return untraced
+      ? effect
+      : Effect.withSpan(
+          `${wire ? SPAN.actionPrefix : SPAN.rpcPrefix}${service}.${action}`,
+          { attributes: { [ATTR.service]: service, [ATTR.action]: action } },
+          { captureStackTrace: false },
+        )(effect);
+  });
 }
 
 /**

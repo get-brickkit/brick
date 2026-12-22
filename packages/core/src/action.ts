@@ -331,8 +331,9 @@ export function stagesOf(
       options?: Parameters<typeof issuesOf>[2],
     ) =>
       Effect.fail(invalid(name, "input", issuesOf(error, call.input, options)));
-    return run(strictInput).pipe(
-      Effect.catch((error: Schema.SchemaError) =>
+    return Effect.catchEager(
+      run(strictInput) as Effect.Effect<unknown, Schema.SchemaError>,
+      (error) =>
         !strictRoot
           ? reject(error)
           : run(all).pipe(
@@ -348,7 +349,6 @@ export function stagesOf(
                     : Effect.succeed(value),
               }),
             ),
-      ),
     );
   };
   return [
@@ -385,8 +385,8 @@ export function stagesOf(
           {
             name: "input",
             run: (call, next) =>
-              decodeInput(call).pipe(
-                Effect.flatMap((decoded) => next({ ...call, input: decoded })),
+              Effect.flatMapEager(decodeInput(call), (decoded) =>
+                next({ ...call, input: decoded }),
               ),
           } satisfies Stage,
         ]
@@ -434,18 +434,20 @@ export function stagesOf(
       ? [
           {
             name: "output",
-            run: (call, next) =>
-              next(call).pipe(
-                Effect.flatMap((result) =>
-                  omittingUndefined<unknown, Schema.SchemaError, never>(
-                    (value) => check[call.wire ? "json" : "value"](value, all),
-                  )(result).pipe(
-                    Effect.mapError((error: Schema.SchemaError) =>
-                      invalid(name, "output", issuesOf(error, result)),
-                    ),
-                  ),
+            run: (call, next) => {
+              const encode = omittingUndefined<
+                unknown,
+                Schema.SchemaError,
+                never
+              >((value) => check[call.wire ? "json" : "value"](value, all));
+              return Effect.flatMap(next(call), (result) =>
+                Effect.mapErrorEager(
+                  encode(result),
+                  (error: Schema.SchemaError) =>
+                    invalid(name, "output", issuesOf(error, result)),
                 ),
-              ),
+              );
+            },
           } satisfies Stage,
         ]
       : []),
@@ -453,12 +455,16 @@ export function stagesOf(
   ];
 }
 
-/** Runs a call through its stages. */
-export const runStages = (stages: readonly Stage[], call: Call) =>
+/** The stages as one function of a call. */
+const composeStages = (stages: readonly Stage[]) =>
   stages.reduceRight<Next>(
     (next, stage) => (current) => stage.run(current, next),
     () => Effect.die("A call needs a final stage"),
-  )(call);
+  );
+
+/** Runs a call through its stages. */
+export const runStages = (stages: readonly Stage[], call: Call) =>
+  composeStages(stages)(call);
 
 /** What an action needs of the service it was declared on. */
 export interface ActionHost {
@@ -497,14 +503,14 @@ export function createAction(
     throw new Error(
       `Service '${host.name}' action '${config.name}': status must be a 2xx integer, got ${config.status}`,
     );
-  const stages = stagesOf(config, host, () => action);
+  const runCall = composeStages(stagesOf(config, host, () => action));
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
     Effect.flatMap(host.resolveContext(callContext), (ctx) =>
       traceAction(
         host.name,
         config.name,
         wire !== undefined,
-        inCall(ctx, runStages(stages, { input, ctx, wire })),
+        inCall(ctx, runCall({ input, ctx, wire })),
       ),
     ).pipe(
       normalizeFailures({

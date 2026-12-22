@@ -1,4 +1,4 @@
-import { Context, Effect } from "effect";
+import { Context, Effect, References } from "effect";
 import { DashboardIdentity, dashboardIdentity } from "./dashboard-identity";
 import { logLine } from "./telemetry";
 
@@ -121,18 +121,37 @@ export const inCall = <A, E, R>(
   ctx: unknown,
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> => {
-  const { db, traceId, requestId } = (ctx ?? {}) as Partial<CurrentCallValue>;
+  const { db, traceId, requestId, dashboard } = (ctx ??
+    {}) as Partial<CurrentCallValue> & Partial<BaseContext>;
   const provided = provisions.get(ctx as object);
   const inside =
     typeof traceId === "string" && typeof requestId === "string"
-      ? effect.pipe(
-          Effect.provideService(CurrentCall, { db, traceId, requestId }),
-          Effect.provideService(
-            DashboardIdentity,
-            (ctx as Partial<BaseContext>).dashboard,
-          ),
-          Effect.annotateLogs({ requestId, traceId }),
-        )
+      ? Effect.updateContext(effect, (context: Context.Context<R>) => {
+          const call = Context.get(context, CurrentCall);
+          const annotations = Context.get(
+            context,
+            References.CurrentLogAnnotations,
+          );
+          // Each callback of a call comes through here: all but the first find it entered.
+          if (
+            call?.db === db &&
+            call?.traceId === traceId &&
+            call.requestId === requestId &&
+            annotations.requestId === requestId &&
+            annotations.traceId === traceId &&
+            Context.get(context, DashboardIdentity) === dashboard
+          )
+            return context;
+          return context.pipe(
+            Context.add(CurrentCall, { db, traceId, requestId }),
+            Context.add(DashboardIdentity, dashboard),
+            Context.add(References.CurrentLogAnnotations, {
+              ...annotations,
+              requestId,
+              traceId,
+            }),
+          ) as Context.Context<R>;
+        })
       : effect;
   return provided ? Effect.provideContext(inside, provided) : inside;
 };

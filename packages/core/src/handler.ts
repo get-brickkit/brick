@@ -45,7 +45,8 @@ export function handler<F extends (...args: any[]) => unknown>(
     const ctx = args[0]?.ctx ?? args[0];
     if (Effect.isEffect(result)) return inCall(ctx, result) as never;
     // `Effect.fn` runs any iterator its body returns, as it does a generator's.
-    traced ??= Effect.fn(name)(
+    // The place of the call is this line every time, so it is not captured.
+    traced ??= Effect.fn(name, { captureStackTrace: false })(
       ((iterator: unknown) => iterator) as never,
     ) as never;
     return inCall(ctx, traced!(result) as Effect.Effect<unknown>) as never;
