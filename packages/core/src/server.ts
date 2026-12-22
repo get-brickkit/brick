@@ -9,6 +9,7 @@ import {
   Layer,
   Logger,
   ManagedRuntime,
+  identity,
   Option,
   Result,
   Scope,
@@ -595,20 +596,28 @@ const readInput = (
   action: AnyAction,
   web: Request,
   matched: Matched,
+) => {
+  const { bodyLimit } = route;
+  // A body over what the action's files can fill is refused before it is read.
+  if (bodyLimit !== undefined && declaresOver(web, bodyLimit))
+    return Effect.fail(payloadTooLarge(bodyLimit));
+  if (!action.config.input)
+    return Effect.succeed({ input: undefined, wire: "json" as Wire });
+  if (route.inputSource === "query")
+    return Effect.succeed({
+      input: { ...matched.search, ...matched.params },
+      wire: "query" as Wire,
+    });
+  return readActionBody(route, action, web, matched);
+};
+
+const readActionBody = (
+  { bodyLimit }: RouteIR,
+  action: AnyAction,
+  web: Request,
+  { params, text: readText }: Matched,
 ) =>
   Effect.gen(function* () {
-    const { input } = action.config;
-    // A body over what the action's files can fill is refused before it is read.
-    const { bodyLimit } = route;
-    if (bodyLimit !== undefined && declaresOver(web, bodyLimit))
-      return yield* payloadTooLarge(bodyLimit);
-    if (!input) return { input: undefined, wire: "json" as Wire };
-    const { params } = matched;
-    if (route.inputSource === "query")
-      return {
-        input: { ...matched.search, ...params },
-        wire: "query" as Wire,
-      };
     // A body with no Content-Length is counted as it is read.
     const bounded =
       bodyLimit !== undefined && web.body
@@ -639,7 +648,7 @@ const readInput = (
     }
     const text = bounded
       ? new TextDecoder().decode(bounded)
-      : yield* matched.text();
+      : yield* readText();
     let body: unknown;
     // As core reads it: JSON only when the content type says so and there is text, a form as its fields, a text type as the text itself, and any other type or no type as no body.
     if (type.includes("json"))
@@ -656,7 +665,7 @@ const readInput = (
     const merged =
       Object.keys(params).length && (body === undefined || isPlainObject(body))
         ? { ...body, ...params }
-        : body === undefined && isObjectSchema(input)
+        : body === undefined && isObjectSchema(action.config.input)
           ? {}
           : body;
     return { input: merged, wire: "json" as Wire };
@@ -1286,13 +1295,14 @@ export function createApp(
     );
   };
 
-  /** What `respond` answers, or the error JSON of its failure, with the trace ids echoed. */
-  const exchange = <R>(
+  /** What `respond` answers, as `toAnswer` makes it, or the error JSON of its failure, with the trace ids echoed. */
+  const exchange = <A, R>(
     web: Request,
     respond: (
       ids: ReturnType<typeof requestIds>,
       web: Request,
-    ) => Effect.Effect<Answer, unknown, R>,
+    ) => Effect.Effect<A, unknown, R>,
+    toAnswer: (result: A) => Answer,
     span?: Tracer.Span,
   ): Effect.Effect<Answer, never, R> => {
     const ids = requestIds(web.headers, span?.traceId);
@@ -1311,28 +1321,42 @@ export function createApp(
       Object.assign(answer.headers, echoed);
       return answer;
     };
-    return Effect.matchCause(respond(ids, web), {
-      onSuccess: (answer) => answered(answer),
-      onFailure: (cause) => {
-        const envelope = toErrorResponse(cause, {
-          logger,
-          requestId: ids.requestId,
-        });
-        noteFailure(web, cause, envelope);
-        const { status, details } = envelope;
-        const retry = (details as { retryAfterSeconds?: unknown })
-          ?.retryAfterSeconds;
-        const answer = plain(
-          JSON.stringify(envelope),
-          "application/json",
-          status,
+    const failed = (cause: Cause.Cause<unknown>) => {
+      const envelope = toErrorResponse(cause, {
+        logger,
+        requestId: ids.requestId,
+      });
+      noteFailure(web, cause, envelope);
+      const { status, details } = envelope;
+      const retry = (details as { retryAfterSeconds?: unknown })
+        ?.retryAfterSeconds;
+      const answer = plain(
+        JSON.stringify(envelope),
+        "application/json",
+        status,
+      );
+      if ((status === 429 || status === 503) && Number.isFinite(retry))
+        answer.headers["retry-after"] = String(
+          Math.max(1, Math.ceil(retry as number)),
         );
-        if ((status === 429 || status === 503) && Number.isFinite(retry))
-          answer.headers["retry-after"] = String(
-            Math.max(1, Math.ceil(retry as number)),
-          );
-        return answered(answer, envelope);
+      return answered(answer, envelope);
+    };
+    let run: Effect.Effect<A, unknown, R>;
+    try {
+      run = respond(ids, web);
+    } catch (error) {
+      run = Effect.die(error);
+    }
+    return Effect.matchCause(run, {
+      onSuccess: (result) => {
+        try {
+          return answered(toAnswer(result));
+        } catch (error) {
+          // A result that cannot be sent, such as a BigInt without an output schema.
+          return failed(Cause.die(error));
+        }
       },
+      onFailure: failed,
     });
   };
   const logRequest = (web: Request, status: number, started: number) =>
@@ -1344,17 +1368,18 @@ export function createApp(
    * The route's response, with the trace ids echoed and the request logged.
    * With `trace`, and `telemetry` on, the request is a span.
    */
-  const serve = (
+  const serve = <A>(
     respond: (
       ids: ReturnType<typeof requestIds>,
       web: Request,
     ) => Effect.Effect<
-      Answer,
+      A,
       unknown,
       | HttpServerRequest.HttpServerRequest
       | HttpServerRequest.ParsedSearchParams
       | HttpRouter.RouteContext
     >,
+    toAnswer: (result: A) => Answer,
     trace?: { method: string; path: string },
   ) =>
     Effect.gen(function* () {
@@ -1369,10 +1394,10 @@ export function createApp(
         trace && telemetry
           ? yield* inApp(
               traceRequest(web, trace.method, trace.path, (span) =>
-                exchange(web, respond, span),
+                exchange(web, respond, toAnswer, span),
               ),
             )
-          : yield* exchange(web, respond);
+          : yield* exchange(web, respond, toAnswer);
       logRequest(web, response.status, started);
       return toHttp(response);
     });
@@ -1387,15 +1412,16 @@ export function createApp(
     const route = routes[index]!;
     const { action } = bindings[index]!;
     const call = { request: web, traceId, requestId };
-    const { status } = action.config;
-    if (action.deliver)
-      return Effect.map(action.deliver(web, call, matched.params), (result) =>
-        success(result, status),
-      );
-    return readInput(route, action, web, matched).pipe(
-      Effect.flatMap((input) => action.execute({ ...input, ctx: call })),
-      Effect.map((result) => success(result, status)),
-    );
+    return action.deliver
+      ? action.deliver(web, call, matched.params)
+      : Effect.flatMapEager(
+          readInput(route, action, web, matched),
+          ({ input, wire }) => action.execute({ input, wire, ctx: call }),
+        );
+  };
+  const answerOf = (index: number) => {
+    const { status } = bindings[index]!.action.config;
+    return (result: unknown) => success(result, status);
   };
   const actionRoutes = routes.map((route, index) =>
     HttpRouter.route(
@@ -1413,6 +1439,7 @@ export function createApp(
               }),
             );
           }),
+        answerOf(index),
         { method: route.method, path: route.path },
       ),
     ),
@@ -1520,6 +1547,7 @@ export function createApp(
             );
             return HttpServerResponse.fromWeb(answer(result, set));
           }),
+        identity,
         { method: def.method, path: def.path },
       ),
     );
@@ -1580,7 +1608,7 @@ export function createApp(
     HttpRouter.route(
       "GET",
       path,
-      serve(() => Effect.sync(response)),
+      serve(() => Effect.sync(response), identity),
     );
   const page = (path: string, html: string) =>
     get(path as `/${string}`, () =>
@@ -1626,16 +1654,18 @@ export function createApp(
     HttpRouter.route(
       "POST",
       DASHBOARD_MCP_ROUTE,
-      serve((_, web) =>
-        Effect.gen(function* () {
-          const caller = dashboardMcpCaller(web);
-          if (!caller)
-            return HttpServerResponse.text("Unauthorized", { status: 401 });
-          const response = yield* mcpHandlers[caller.write ? 1 : 0]!(web, {
-            dashboard: caller.user ? { user: caller.user } : {},
-          }).pipe(inApp);
-          return HttpServerResponse.fromWeb(response);
-        }),
+      serve(
+        (_, web) =>
+          Effect.gen(function* () {
+            const caller = dashboardMcpCaller(web);
+            if (!caller)
+              return HttpServerResponse.text("Unauthorized", { status: 401 });
+            const response = yield* mcpHandlers[caller.write ? 1 : 0]!(web, {
+              dashboard: caller.user ? { user: caller.user } : {},
+            }).pipe(inApp);
+            return HttpServerResponse.fromWeb(response);
+          }),
+        identity,
       ),
     ),
     ...(localDirs.size
@@ -1643,16 +1673,18 @@ export function createApp(
           HttpRouter.route(
             "GET",
             LOCAL_FILES_ROUTE,
-            serve((_, web) =>
-              Effect.gen(function* () {
-                // The app's own clock, which a test replaces with a `TestClock`.
-                const now = yield* inApp(Clock.currentTimeMillis);
-                return HttpServerResponse.fromWeb(
-                  yield* Effect.promise(() =>
-                    localFilesRoute(localDirs)(web, now),
-                  ),
-                );
-              }),
+            serve(
+              (_, web) =>
+                Effect.gen(function* () {
+                  // The app's own clock, which a test replaces with a `TestClock`.
+                  const now = yield* inApp(Clock.currentTimeMillis);
+                  return HttpServerResponse.fromWeb(
+                    yield* Effect.promise(() =>
+                      localFilesRoute(localDirs)(web, now),
+                    ),
+                  );
+                }),
+              identity,
             ),
           ),
         ]
@@ -1764,37 +1796,36 @@ export function createApp(
               }),
           }),
       });
-    const answered = telemetry
-      ? traceRequest(web, route.method, route.path, (span) =>
-          exchange(web, respond, span),
-        )
-      : exchange(web, respond);
-    // A streamed body outlives the call, and the scope with it.
-    let streams = false;
+    const toAnswer = answerOf(found.handler);
     const fiber = Effect.runForkWith(context)(
-      Effect.map(answered, (response) => {
-        logRequest(web, response.status, started);
-        if (isPlain(response))
-          return new Response(response.text, {
-            status: response.status,
-            headers: response.headers,
-          });
-        streams = response.body._tag === "Stream";
-        return HttpServerResponse.toWeb(
-          streams ? HttpEffect.scopeTransferToStream(response) : response,
-          streams ? { context, signal: web.signal } : undefined,
-        );
-      }) as Effect.Effect<Response>,
+      telemetry
+        ? traceRequest(web, route.method, route.path, (span) =>
+            exchange(web, respond, toAnswer, span),
+          )
+        : exchange(web, respond, toAnswer),
     );
-    const finish = (exit: Exit.Exit<Response>) => {
-      const closing = streams ? undefined : Scope.closeUnsafe(scope, exit);
-      if (closing) Effect.runFork(closing);
-      // Only what interrupts the request, or a failure to send, ends here: a call's own failure is answered above.
-      return Exit.isSuccess(exit)
+    const finish = (exit: Exit.Exit<Answer>) => {
+      const answer = Exit.isSuccess(exit)
         ? exit.value
-        : HttpServerResponse.toWeb(
-            Effect.runSync(HttpServerError.causeResponse(exit.cause))[0],
-          );
+        : // Only what interrupts the request ends here: a call's own failure is answered above.
+          Effect.runSync(HttpServerError.causeResponse(exit.cause))[0];
+      if (Exit.isSuccess(exit)) logRequest(web, answer.status, started);
+      if (!isPlain(answer) && answer.body._tag === "Stream")
+        // The body outlives the call, and closes the scope when it ends.
+        return HttpServerResponse.toWeb(
+          Effect.runSyncWith(context)(
+            Effect.sync(() => HttpEffect.scopeTransferToStream(answer)),
+          ),
+          { context, signal: web.signal },
+        );
+      const closing = Scope.closeUnsafe(scope, exit);
+      if (closing) Effect.runFork(closing);
+      return isPlain(answer)
+        ? new Response(answer.text, {
+            status: answer.status,
+            headers: answer.headers,
+          })
+        : HttpServerResponse.toWeb(answer);
     };
     const exit = fiber.pollUnsafe();
     if (exit) return finish(exit);
