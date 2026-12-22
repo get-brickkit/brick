@@ -302,6 +302,7 @@ ordersService.action({ name: "ship", emits: ["orders.shiped"] /* ... */ });
 An app rule. Every `Config` that the app needs is in the `config` of the app, a service or a plugin, or in an option of Brick such as `postgres`. The app [checks those at startup](/docs/configuration-and-secrets#the-app-checks-its-config-at-startup). A variable that only a layer, a middleware, or a handler reads is not in that check, so a missing value can surface on the first request. On Cloudflare such a variable is not bound to the Worker at all.
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
+// Flagged: The app reads MAIL_KEY, but its check at startup does not know of it.
 export const mailKey = Config.Redacted("MAIL_KEY");
 
 const MailerLive = Layer.effect(Mailer)(
@@ -311,7 +312,6 @@ const MailerLive = Layer.effect(Mailer)(
   }),
 );
 
-// Flagged: The app reads MAIL_KEY, but its check at startup does not know of it.
 export default Brick.App({ services: [accounts], layer: MailerLive });
 
 // Fix: list it on the app. The layer stays as it is. What a handler reads goes in the `config` of its service.

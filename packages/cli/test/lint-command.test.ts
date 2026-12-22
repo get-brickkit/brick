@@ -364,6 +364,15 @@ it("reports a Config the app needs and Brick is not given, where it is declared"
   }
 });
 
+it("reports the same Config from a folder inside the project", async () => {
+  const root = await project({
+    "brick.config.ts": "export default {};\n",
+    ...MAIL_APP,
+  });
+  const found = await lint(join(root, "src"));
+  expect(found.stdout).toContain("The app reads LINT_MAIL_KEY");
+});
+
 // The bundler would keep one side of each, and make a layer for some environments look like one for all.
 it.each(["NODE_ENV", "BUN_ENV"])(
   "does not report a Config of a layer that %s picks",
