@@ -356,6 +356,18 @@ try {
     one.got("counted")[0]?.data === 200,
     one.got("counted")[0],
   );
+  one.send("order", "from-socket");
+  const receiptOf = async (id: string) =>
+    (await shop`select receipt from shop_orders where id = ${id}`)[0]?.receipt;
+  await until(
+    "a socket's event is delivered",
+    async () => (await receiptOf("from-socket")) === "attempt 1",
+    10,
+  );
+  check(
+    "an event that a socket records is delivered",
+    (await receiptOf("from-socket")) === "attempt 1",
+  );
   const last = one.got("said").filter(({ room }) => room === "room:kept")[2];
   const late = await connect();
   late.send("$join", { room: "room:kept", since: last.seq });

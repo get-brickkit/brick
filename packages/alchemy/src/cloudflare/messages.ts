@@ -1,3 +1,24 @@
+import type { RecordingHooks } from "@brickkit/core/host";
+import { type Context, Effect } from "effect";
+
+/** Logs a failure and goes on. */
+export const logged = (what: string) =>
+  Effect.catchCause((cause) => Effect.logError(`[Brick] ${what}`, cause));
+
+/** The messages around the commit of a transaction that records events. */
+export const recordingHooks = (send: {
+  readonly recover: Effect.Effect<void>;
+  readonly now: Effect.Effect<void>;
+}): Context.Service.Shape<typeof RecordingHooks> => ({
+  // Before the commit, so it is there if the Worker dies right after. Its own failure must not undo the user's writes.
+  onRecording: send.recover.pipe(
+    logged("The recover message of an event was not sent"),
+  ),
+  onRecorded: send.now.pipe(
+    logged("The queue was not told of an event, and finds it later"),
+  ),
+});
+
 /** The longest a Cloudflare Queue holds a message back. */
 export const MAX_DELAY_SECONDS = 12 * 60 * 60;
 

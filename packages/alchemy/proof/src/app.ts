@@ -97,6 +97,17 @@ const counted = <A, E, R>(run: (events: number) => Effect.Effect<A, E, R>) =>
     );
   });
 
+const place = (
+  db: Context.Service.Shape<typeof shopDb.Database>,
+  order: typeof Order.Type,
+) =>
+  Brick.runInTransaction(db, (tx) =>
+    Effect.gen(function* () {
+      yield* tx.insert(orderTable).values(order);
+      yield* Brick.emitEvent(orders.events.placed, order);
+      return order;
+    }),
+  );
 const kick = (room: string): Effect.Effect<void> =>
   chat.kick(room, { reason: "asked" });
 export const chat = orders.socket({
@@ -105,7 +116,7 @@ export const chat = orders.socket({
   replay: { keep: 50, maxAgeMs: 60_000 },
   rooms: () => Effect.succeed(["room:all"]),
   join: () => Effect.succeed(true),
-  input: { count: Schema.String, leave: Schema.String },
+  input: { count: Schema.String, leave: Schema.String, order: Schema.String },
   output: { said: Schema.String, counted: Schema.Number },
   handlers: {
     // The database, the config and the services of the app, in the object of the connections.
@@ -116,6 +127,9 @@ export const chat = orders.socket({
       yield* socket.send("counted", known ? rows.length : -1);
     },
     leave: ({ input }) => kick(input),
+    // An event recorded in the object of the connections reaches the queue too.
+    order: ({ input, ctx }) =>
+      place(ctx.db, { id: input, email: "socket@b.c" }).pipe(Effect.asVoid),
   },
 });
 
@@ -123,15 +137,7 @@ orders.action({
   name: "place",
   input: Order,
   output: Order,
-  execute: function* ({ input, ctx }) {
-    return yield* Brick.runInTransaction(ctx.db, (tx) =>
-      Effect.gen(function* () {
-        yield* tx.insert(orderTable).values(input);
-        yield* Brick.emitEvent(orders.events.placed, input);
-        return input;
-      }),
-    );
-  },
+  execute: ({ input, ctx }) => place(ctx.db, input),
 });
 orders.action({
   name: "list",

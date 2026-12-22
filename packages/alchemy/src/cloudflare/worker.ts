@@ -17,7 +17,12 @@ import { Context, Duration, Effect, Layer, Stream } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest } from "effect/http";
 import { cronTriggers, isDue, slotOf } from "./cron";
 import { r2Driver } from "./files";
-import { makeFollowUps, MAX_DELAY_SECONDS } from "./follow-up";
+import {
+  logged,
+  makeFollowUps,
+  MAX_DELAY_SECONDS,
+  recordingHooks,
+} from "./messages";
 import { CONNECTIONS, remoteBroker, SocketsObject } from "./sockets";
 import { storageDriver, StorageObject } from "./storage";
 
@@ -88,9 +93,6 @@ const OUTAGE_SECONDS = 30;
 
 /** How long a run's claim is held by default. Under a longer one the look finds the claim, and comes back for its end. */
 const CLAIM_MS = 60_000;
-
-const logged = (what: string) =>
-  Effect.catchCause((cause) => Effect.logError(`[Brick] ${what}`, cause));
 
 /**
  * A Cloudflare Worker that runs a Brick app, with what the app uses and nothing
@@ -198,15 +200,10 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
         : Effect.void;
     const hooks = Layer.succeed(RecordingHooks)(
       queue
-        ? {
-            // A failure here must not roll the user's transaction back.
-            onRecording: send({ reason: "recover" }, recoverSeconds).pipe(
-              logged("The recover message of an event was not sent"),
-            ),
-            onRecorded: send({ reason: "now" }, 0).pipe(
-              logged("The queue was not told of an event, and finds it later"),
-            ),
-          }
+        ? recordingHooks({
+            recover: send({ reason: "recover" }, recoverSeconds),
+            now: send({ reason: "now" }, 0),
+          })
         : {},
     );
 
