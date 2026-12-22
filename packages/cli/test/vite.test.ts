@@ -64,6 +64,51 @@ export default Brick.App({ services: [service], requestLogging: false });
   }
 }, 10000);
 
+it("loads the app beside a server environment that pre-bundles its dependencies, as Cloudflare's does", async () => {
+  const root = await tempProject("vite-prebundled");
+  const actions = (field: string) => `import { Effect, Schema } from "effect";
+import * as Brick from "@brickkit/core";
+const service = Brick.Service("prebundled");
+service.action({ name: "value", input: Schema.Struct({ ${field}: Schema.String }), execute: () => Effect.succeed("ok") });
+export default service;
+`;
+  await Bun.write(join(root, "actions.ts"), actions("before"));
+  await Bun.write(
+    join(root, "app.ts"),
+    `import * as Brick from "@brickkit/core";
+import service from "./actions";
+export default Brick.App({ services: [service], requestLogging: false });
+`,
+  );
+  const server = await createServer({
+    configFile: false,
+    root,
+    logLevel: "silent",
+    environments: {
+      ssr: {
+        optimizeDeps: { noDiscovery: false },
+        resolve: { noExternal: true },
+      },
+    },
+    plugins: [brickClient({ entry: "./app.ts", dashboard: false })],
+    server: { middlewareMode: true },
+  });
+  try {
+    expect(server.environments.ssr!.depsOptimizer).toBeDefined();
+    const contract = () => Bun.file(join(root, "_brick/contract.ts")).text();
+    expect(await contract()).toContain('"before": string');
+    await Bun.write(join(root, "actions.ts"), actions("after"));
+    await waitFor(
+      async () => (await contract()).includes('"after": string'),
+      5000,
+    );
+    expect(await contract()).not.toContain('"before": string');
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15000);
+
 it("loads an @brickkit/core app, writes its contract, and serves it through the virtual module", async () => {
   const root = await tempProject("vite-effect");
   await Bun.write(

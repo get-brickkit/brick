@@ -6,9 +6,11 @@ import {
   createServer,
   isRunnableDevEnvironment,
   normalizePath,
+  type DevEnvironment,
+  type EnvironmentModuleNode,
   type Plugin,
   type ResolvedConfig,
-  type EnvironmentModuleNode,
+  type ViteDevServer,
 } from "vite";
 import { dashboardKey, GLOBAL_SYMBOL } from "./protocol";
 import { exportedApp, requireBrickApp } from "./app-guard";
@@ -39,6 +41,21 @@ export interface BrickClientPluginOptions {
     | false;
 }
 
+/** A Vite server without the project's plugins, which only loads the entry through Vite's TypeScript and alias resolver. */
+const createLoader = (config: ResolvedConfig) =>
+  createServer({
+    configFile: false,
+    root: config.root,
+    mode: config.mode,
+    envDir: config.envDir,
+    base: config.base,
+    define: config.define,
+    logLevel: "silent",
+    resolve: { alias: config.resolve.alias },
+    ssr: config.ssr,
+    server: { middlewareMode: true, watch: null },
+  });
+
 /** Load an app through Vite's server module graph, including dependency HMR. */
 export function brickClient(options: BrickClientPluginOptions): Plugin {
   const virtualId = "virtual:brick-app";
@@ -52,6 +69,9 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
   let config: ResolvedConfig;
   let buildGeneration: Promise<void> | undefined;
   let runner: ModuleRunner | undefined;
+  /** Where the app is loaded from: the project's own server environment, or that of `loader`. */
+  let source: DevEnvironment | undefined;
+  let loader: ViteDevServer | undefined;
   let dashboard: ViteDashboard | undefined;
   let reload = Promise.resolve();
   const dependencies = new Set<string>();
@@ -88,13 +108,15 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
         throw new Error(
           "Brick: client generation requires a Vite SSR environment.",
         );
+      // An environment that pre-bundles dependencies, as Cloudflare's plugin sets up, does so
+      // once the server listens, and the server listens after this hook: the app would never load.
+      if (environment.depsOptimizer) loader = await createLoader(config);
+      const from = (source = loader?.environments.ssr ?? environment);
       // Frameworks such as Start own their SSR runner. Use an independent runner
       // on the same transform graph to read app metadata without changing theirs.
       runner = new ModuleRunner({
         hmr: false,
-        transport: {
-          invoke: (payload) => environment.hot.handleInvoke(payload),
-        },
+        transport: { invoke: (payload) => from.hot.handleInvoke(payload) },
       });
       // The dashboard starts before the app is evaluated, so its tracer is
       // registered before the app's first request can be made.
@@ -126,7 +148,7 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
       await writeAppContract(app, entry, output);
       dashboard?.architecture(requireBrickApp(app));
       dependencies.clear();
-      collectDependencies(environment.moduleGraph.getModuleById(entry));
+      collectDependencies(from.moduleGraph.getModuleById(entry));
       dependencies.add(entry);
     },
     async hotUpdate(context) {
@@ -136,8 +158,9 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
         context.file === output
       )
         return;
-      if (!runner) return;
+      if (!runner || !source) return;
       const currentRunner = runner;
+      const { moduleGraph } = source;
       const currentRevision = ++revision;
       changedFiles.add(context.file);
       reload = reload
@@ -145,8 +168,9 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
         .then(async () => {
           await new Promise((done) => setTimeout(done, 30));
           if (currentRevision !== revision) return;
-          for (const module of context.modules)
-            this.environment.moduleGraph.invalidateModule(module);
+          for (const file of changedFiles)
+            for (const module of moduleGraph.getModulesByFile(file) ?? [])
+              moduleGraph.invalidateModule(module);
           const graph = currentRunner.evaluatedModules;
           const seen = new Set<string>();
           const invalidate = (id: string) => {
@@ -171,39 +195,24 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
             await writeAppContract(app, entry, output);
             dashboard?.architecture(requireBrickApp(app));
           } finally {
-            collectDependencies(
-              this.environment.moduleGraph.getModuleById(entry),
-            );
+            collectDependencies(moduleGraph.getModuleById(entry));
           }
           dependencies.clear();
-          collectDependencies(
-            this.environment.moduleGraph.getModuleById(entry),
-          );
+          collectDependencies(moduleGraph.getModuleById(entry));
           dependencies.add(entry);
         });
       await reload;
     },
     async closeBundle() {
       await runner?.close();
+      await loader?.close();
       dashboard?.stop();
     },
     async buildStart() {
       if (config.command !== "build") return;
       buildGeneration ??= (async () => {
-        // Evaluate the server entry through Vite's TS/alias resolver before client compilation.
-        // This loader has no app plugins, so it cannot recursively trigger generation.
-        const loader = await createServer({
-          configFile: false,
-          root: config.root,
-          mode: config.mode,
-          envDir: config.envDir,
-          base: config.base,
-          define: config.define,
-          logLevel: "silent",
-          resolve: { alias: config.resolve.alias },
-          ssr: config.ssr,
-          server: { middlewareMode: true, watch: null },
-        });
+        // The contract comes before client compilation. The loader has no app plugins, so it cannot recursively trigger generation.
+        const loader = await createLoader(config);
         try {
           const environment = loader.environments.ssr;
           if (!environment || !isRunnableDevEnvironment(environment))
