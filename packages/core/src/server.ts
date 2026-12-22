@@ -133,6 +133,7 @@ import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
 import { rejectRemoved } from "./guard";
 import { checkRecordAccess } from "./resource";
 import type { AnyDatabaseHandle, HostedDatabase } from "./db";
+import type { AnyFiles } from "./files";
 import type { PluginInstance } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
 import {
@@ -800,7 +801,18 @@ export function createApp(
     services.flatMap((service) => installedPlugins(service)),
     options.plugins ?? [],
   );
-  const localDirs = localFileDirs(options.files ?? []);
+  const files = new Map<string, AnyFiles>();
+  for (const service of services)
+    for (const named of service.files) {
+      const other = files.get(named.name);
+      if (other && other !== named)
+        throw new DuplicateNameError(
+          `Brick: two files are named "${named.name}". Give each Brick.Files(name) its own, or share one between the services.`,
+        );
+      files.set(named.name, named);
+    }
+  const placed = [...files.values()].filter(({ driver }) => driver);
+  const localDirs = localFileDirs([...(options.files ?? []), ...placed]);
 
   // Routes the app serves, by key; `true` marks a plugin's. Built-ins first, so nothing shadows them.
   const claimed = new Map<string, boolean>();
@@ -995,6 +1007,7 @@ export function createApp(
       ...handles.values(),
       ...storages,
       ...(options.files ?? []),
+      ...placed,
       broker,
     ].flatMap(configsOf),
   ];
@@ -1007,6 +1020,7 @@ export function createApp(
     ),
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
+    ...placed.map(({ Driver, driver }) => Layer.succeed(Driver)(driver!)),
     ...(telemetry
       ? [
           telemetryLayerOf(
@@ -1047,6 +1061,9 @@ export function createApp(
       ...hosted
         .filter((database) => !has(database.Client))
         .map(({ name }) => `the Postgres client of the database "${name}"`),
+      ...[...files.values()]
+        .filter(({ driver, Driver }) => !driver && !has(Driver))
+        .map(({ name }) => `the driver of the files "${name}"`),
     ];
   };
   const refuseMissing = (missing: readonly string[]) => {

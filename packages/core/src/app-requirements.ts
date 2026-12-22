@@ -4,6 +4,7 @@ import type { AnyAction } from "./action";
 import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
 import type { Events } from "./events/hub";
+import type { FilesIn } from "./files";
 import type { Via, ViaOf } from "./middleware";
 import type { ProcessRole } from "./role";
 import type { AnyService } from "./service";
@@ -16,6 +17,7 @@ export type Infrastructure =
   | ProcessRole
   | BackgroundScope
   | AppStorage
+  | FilesIn<any>
   | Events
   | Telemetry;
 
@@ -82,7 +84,7 @@ export type MissingUses<S extends readonly AnyService[], L> = Exclude<
   LayerOut<L> | Infrastructure
 >;
 
-/** The Postgres clients that the services' databases without a URL need. */
+/** The Postgres clients and file drivers that the services' databases without a URL and files without a driver need. */
 type ClientsOf<S extends readonly AnyService[]> = S[number] extends infer X
   ? X extends { readonly "~client"?: infer C }
     ? NeededBy<Exclude<C, undefined>>
@@ -95,7 +97,7 @@ export type NeededFromHost<
   A extends readonly AnyAction[],
 > = Exclude<UsesOf<S> | RequirementsOf<A>, Infrastructure> | ClientsOf<S>;
 
-/** What an app without a `layer`, or whose layer leaves out a Postgres client, still needs before it can run. */
+/** What an app without a `layer`, or whose layer leaves out a Postgres client or a file driver, still needs before it can run. */
 export type StillNeeded<
   S extends readonly AnyService[],
   A extends readonly AnyAction[],
@@ -132,25 +134,42 @@ type Unlisted<R, TListed> =
       ? never
       : Exclude<R, TListed | Infrastructure>;
 
+/** The named files in `R` that are not in `TFiles`. */
+type UnlistedFiles<R, TFiles> =
+  IsAny<R> extends true
+    ? never
+    : unknown extends R
+      ? never
+      : Exclude<Extract<R, FilesIn<any>>, TFiles>;
+
 /**
  * Intersected with a callback of a service's part: nothing when `TListed` and
- * Brick cover what the callback needs (`R`), else a type that names what they
- * do not. `any` in `TListed`, or an `R` that is not known, checks nothing.
+ * Brick cover what the callback needs (`R`), and `TFiles` the files it uses, else
+ * a type that names what they do not. `any` in `TListed` or `TFiles`, or an `R`
+ * that is not known, checks nothing.
  */
-export type UsesCheck<R, TListed> = [Unlisted<R, TListed>] extends [never]
-  ? unknown
+export type UsesCheck<R, TListed, TFiles = any> = [
+  Unlisted<R, TListed>,
+] extends [never]
+  ? [UnlistedFiles<R, TFiles>] extends [never]
+    ? unknown
+    : {
+        readonly "add this to the service's `files`": UnlistedFiles<R, TFiles>;
+      }
   : {
       readonly "add this to the service's `uses`": Unlisted<R, TListed>;
     };
 
 /** `UsesCheck` for the `run` of a listener or a schedule, where no `uses` lists nothing. */
-export type RunCheck<R, TUses> = UsesCheck<
+export type RunCheck<R, TUses, TFiles = any> = UsesCheck<
   R,
-  IsAny<TUses> extends true ? never : TUses
+  IsAny<TUses> extends true ? never : TUses,
+  TFiles
 >;
 
 /** `RunCheck` for a workflow, whose run is given its `WorkflowInstance`. */
-export type WorkflowRunCheck<R, TUses> = RunCheck<
+export type WorkflowRunCheck<R, TUses, TFiles = any> = RunCheck<
   Exclude<R, WorkflowEngine.WorkflowInstance>,
-  TUses
+  TUses,
+  TFiles
 >;

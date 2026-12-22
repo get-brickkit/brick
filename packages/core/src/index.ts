@@ -441,6 +441,7 @@ export {
   LOCAL_FILES_ROUTE,
   s3,
 } from "./file-storage";
+export { Files, type FilesIn, type NamedFiles } from "./files";
 export {
   WORKFLOW_TABLE,
   Activity,
