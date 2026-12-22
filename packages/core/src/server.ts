@@ -15,8 +15,11 @@ import {
   type Tracer,
 } from "effect";
 import {
+  FindMyWay,
+  HttpEffect,
   type HttpMethod,
   HttpRouter,
+  HttpServerError,
   HttpServerRequest,
   HttpServerRespondable,
   HttpServerResponse,
@@ -528,14 +531,14 @@ const answer = (
         },
       );
 
+/** The path parameters of a matched route, without the optional ones it did not have. */
+const definedParams = (params: Readonly<Record<string, string | undefined>>) =>
+  Object.fromEntries(
+    Object.entries(params).filter(([, value]) => value !== undefined),
+  ) as Record<string, string>;
+
 /** The path parameters of the matched route, decoded. */
-const pathParams = Effect.map(
-  HttpRouter.params,
-  (params) =>
-    Object.fromEntries(
-      Object.entries(params).filter(([, value]) => value !== undefined),
-    ) as Record<string, string>,
-);
+const pathParams = Effect.map(HttpRouter.params, definedParams);
 
 /** A multipart form as an object: a field sent twice is a list. */
 const formObject = (form: FormData | URLSearchParams) =>
@@ -546,11 +549,23 @@ const formObject = (form: FormData | URLSearchParams) =>
     }),
   );
 
+/** What a request brings beside its `Request`: what the router read from its URL, and its body as text. */
+interface Matched {
+  readonly params: Record<string, string>;
+  readonly search: Readonly<Record<string, string | readonly string[]>>;
+  readonly text: () => Effect.Effect<string, unknown>;
+}
+
 /**
  * The action's input and how it arrived: the query string, a multipart form, or
  * the JSON body, with the path parameters on top.
  */
-const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
+const readInput = (
+  route: RouteIR,
+  action: AnyAction,
+  web: Request,
+  matched: Matched,
+) =>
   Effect.gen(function* () {
     const { input } = action.config;
     // A body over what the action's files can fill is refused before it is read.
@@ -558,10 +573,10 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
     if (bodyLimit !== undefined && declaresOver(web, bodyLimit))
       return yield* payloadTooLarge(bodyLimit);
     if (!input) return { input: undefined, wire: "json" as Wire };
-    const params = yield* pathParams;
+    const { params } = matched;
     if (route.inputSource === "query")
       return {
-        input: { ...(yield* HttpServerRequest.ParsedSearchParams), ...params },
+        input: { ...matched.search, ...params },
         wire: "query" as Wire,
       };
     // A body with no Content-Length is counted as it is read.
@@ -592,10 +607,9 @@ const readInput = (route: RouteIR, action: AnyAction, web: Request) =>
         wire: "form" as Wire,
       };
     }
-    const request = yield* HttpServerRequest.HttpServerRequest;
     const text = bounded
       ? new TextDecoder().decode(bounded)
-      : yield* request.text;
+      : yield* matched.text();
     let body: unknown;
     // As core reads it: JSON only when the content type says so and there is text, a form as its fields, a text type as the text itself, and any other type or no type as no body.
     if (type.includes("json"))
@@ -1242,6 +1256,60 @@ export function createApp(
     );
   };
 
+  /** What `respond` answers, or the error JSON of its failure, with the trace ids echoed. */
+  const exchange = <R>(
+    web: Request,
+    respond: (
+      ids: ReturnType<typeof requestIds>,
+      web: Request,
+    ) => Effect.Effect<HttpServerResponse.HttpServerResponse, unknown, R>,
+    span?: Tracer.Span,
+  ) => {
+    const ids = requestIds(web.headers, span?.traceId);
+    const answered = (
+      response: HttpServerResponse.HttpServerResponse,
+      failure?: ReturnType<typeof toErrorResponse>,
+    ) => {
+      const sent = HttpServerResponse.setHeaders(response, {
+        "x-trace-id": ids.traceId,
+        "x-request-id": ids.requestId,
+        ...(span && { traceparent: traceparentOf(span) }),
+      });
+      if (span) recordResponse(span, sent, ids.traceId, failure);
+      return sent;
+    };
+    return Effect.matchCause(respond(ids, web), {
+      onSuccess: (response) => answered(response),
+      onFailure: (cause) => {
+        const envelope = toErrorResponse(cause, {
+          logger,
+          requestId: ids.requestId,
+        });
+        noteFailure(web, cause, envelope);
+        const retry = (envelope.details as { retryAfterSeconds?: unknown })
+          ?.retryAfterSeconds;
+        return answered(
+          HttpServerResponse.jsonUnsafe(envelope, {
+            status: envelope.status,
+            ...((envelope.status === 429 || envelope.status === 503) &&
+              Number.isFinite(retry) && {
+                headers: {
+                  "retry-after": String(
+                    Math.max(1, Math.ceil(retry as number)),
+                  ),
+                },
+              }),
+          }),
+          envelope,
+        );
+      },
+    });
+  };
+  const logRequest = (web: Request, status: number, started: number) =>
+    log?.(
+      `${web.method} ${new URL(web.url).pathname} → ${status} (${Date.now() - started}ms)`,
+    );
+
   /**
    * The route's response, with the trace ids echoed and the request logged.
    * With `trace`, and `telemetry` on, the request is a span.
@@ -1267,77 +1335,58 @@ export function createApp(
           : yield* HttpServerRequest.toWeb(request);
       markDashboardArrival(web);
       const started = Date.now();
-      const build = (span?: Tracer.Span) =>
-        Effect.gen(function* () {
-          const ids = requestIds(web.headers, span?.traceId);
-          let failure: ReturnType<typeof toErrorResponse> | undefined;
-          const response = HttpServerResponse.setHeaders(
-            yield* respond(ids, web).pipe(
-              Effect.catchCause((cause) =>
-                Effect.sync(() => {
-                  const envelope = toErrorResponse(cause, {
-                    logger,
-                    requestId: ids.requestId,
-                  });
-                  failure = envelope;
-                  noteFailure(web, cause, envelope);
-                  const retry = (
-                    envelope.details as { retryAfterSeconds?: unknown }
-                  )?.retryAfterSeconds;
-                  return HttpServerResponse.jsonUnsafe(envelope, {
-                    status: envelope.status,
-                    ...((envelope.status === 429 || envelope.status === 503) &&
-                      Number.isFinite(retry) && {
-                        headers: {
-                          "retry-after": String(
-                            Math.max(1, Math.ceil(retry as number)),
-                          ),
-                        },
-                      }),
-                  });
-                }),
-              ),
-            ),
-            {
-              "x-trace-id": ids.traceId,
-              "x-request-id": ids.requestId,
-              ...(span && { traceparent: traceparentOf(span) }),
-            },
-          );
-          if (span) recordResponse(span, response, ids.traceId, failure);
-          return response;
-        });
       const response =
         trace && telemetry
-          ? yield* inApp(traceRequest(web, trace.method, trace.path, build))
-          : yield* build();
-      log?.(
-        `${web.method} ${new URL(web.url).pathname} → ${response.status} (${Date.now() - started}ms)`,
-      );
+          ? yield* inApp(
+              traceRequest(web, trace.method, trace.path, (span) =>
+                exchange(web, respond, span),
+              ),
+            )
+          : yield* exchange(web, respond);
+      logRequest(web, response.status, started);
       return response;
     });
 
-  const actionRoutes = routes.map((route, index) => {
+  /** Runs an action for a request. What it needs of the app is for the caller to provide. */
+  const callAction = (
+    index: number,
+    { traceId, requestId }: ReturnType<typeof requestIds>,
+    web: Request,
+    matched: Matched,
+  ) => {
+    const route = routes[index]!;
     const { action } = bindings[index]!;
-    return HttpRouter.route(
+    const call = { request: web, traceId, requestId };
+    const { status } = action.config;
+    if (action.deliver)
+      return Effect.map(action.deliver(web, call, matched.params), (result) =>
+        success(result, status),
+      );
+    return readInput(route, action, web, matched).pipe(
+      Effect.flatMap((input) => action.execute({ ...input, ctx: call })),
+      Effect.map((result) => success(result, status)),
+    );
+  };
+  const actionRoutes = routes.map((route, index) =>
+    HttpRouter.route(
       route.method,
       route.path as `/${string}`,
       serve(
-        ({ traceId, requestId }, web) =>
+        (ids, web) =>
           Effect.gen(function* () {
-            const call = { request: web, traceId, requestId };
-            const run = action.deliver
-              ? action.deliver(web, call, yield* pathParams)
-              : action.execute({
-                  ...(yield* readInput(route, action, web)),
-                  ctx: call,
-                });
-            return success(yield* inApp(run), action.config.status);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            return yield* inApp(
+              callAction(index, ids, web, {
+                params: yield* pathParams,
+                search: yield* HttpServerRequest.ParsedSearchParams,
+                text: () => request.text,
+              }),
+            );
           }),
         { method: route.method, path: route.path },
       ),
-    );
-  });
+    ),
+  );
 
   const brokenLimitHooks = new Set<EndpointDefinition>();
   /** What `onRateLimited` answers, or `undefined`, after one log line per endpoint, when it does not return a `Response` at once: the request then gets the 429 error. */
@@ -1624,6 +1673,113 @@ export function createApp(
     }
     return web;
   };
+  let matching: FindMyWay.Router<number> | undefined;
+  let matcherLate = 0;
+  /** Which of `allRoutes` a request is for: the index of an action's route, or -1 for one that `router` serves. Effect's own matcher, so both read a path alike. */
+  const matcher = () => {
+    if (matcherLate === lateRoutes.length && matching) return matching;
+    matcherLate = lateRoutes.length;
+    matching = FindMyWay.make<number>();
+    const taken = new Set<string>();
+    const on = (method: string, path: string, index: number) => {
+      if (method === "*") matching!.all(path as `/${string}`, index);
+      else matching!.on(method, path as `/${string}`, index);
+      taken.add(routeKey(method, path).toLowerCase());
+    };
+    const others = [...builtIns, ...endpointRoutes, ...lateRoutes];
+    for (const [index, { method, path }] of routes.entries())
+      on(method, path, index);
+    for (const { method, path } of others) on(method, path, -1);
+    // The router serves the bare prefix of a wildcard too, unless it has a route of its own.
+    for (const { method, path } of others) {
+      const bare = path.endsWith("/*") ? path.slice(0, -2) || "/" : undefined;
+      if (bare && !taken.has(routeKey(method, bare).toLowerCase()))
+        on(method, bare, -1);
+    }
+    return matching;
+  };
+  /**
+   * Answers a request for an action in one fiber that has the app's services,
+   * with plain code around it: the router, its request scope and its runtime
+   * entry cost more than a small action does. `undefined` for anything else,
+   * and until the app's layer is built: `router` answers those.
+   */
+  const direct = (web: Request): Response | Promise<Response> | undefined => {
+    const services = runtime.cachedContext;
+    if (!services) return undefined;
+    const request = HttpServerRequest.fromWeb(web);
+    const found = matcher().find(request.method, request.url);
+    if (!found || found.handler < 0) return undefined;
+    const route = routes[found.handler]!;
+    markDashboardArrival(web);
+    const started = Date.now();
+    const scope = Scope.makeUnsafe();
+    const context = services.pipe(
+      Context.add(HttpServerRequest.HttpServerRequest, request),
+      Context.add(Scope.Scope, scope),
+    );
+    const respond = (ids: ReturnType<typeof requestIds>) =>
+      callAction(found.handler, ids, web, {
+        params: definedParams(found.params),
+        search: found.searchParams,
+        text: () =>
+          Effect.tryPromise({
+            try: () => web.text(),
+            catch: (cause) =>
+              new HttpServerError.HttpServerError({
+                reason: new HttpServerError.RequestParseError({
+                  request,
+                  cause,
+                }),
+              }),
+          }),
+      });
+    const answered = telemetry
+      ? traceRequest(web, route.method, route.path, (span) =>
+          exchange(web, respond, span),
+        )
+      : exchange(web, respond);
+    // A streamed body outlives the call, and the scope with it.
+    let streams = false;
+    const fiber = Effect.runForkWith(context)(
+      Effect.map(answered, (response) => {
+        logRequest(web, response.status, started);
+        streams = response.body._tag === "Stream";
+        return HttpServerResponse.toWeb(
+          streams ? HttpEffect.scopeTransferToStream(response) : response,
+          streams ? { context, signal: web.signal } : undefined,
+        );
+      }) as Effect.Effect<Response>,
+    );
+    const finish = (exit: Exit.Exit<Response>) => {
+      const closing = streams ? undefined : Scope.closeUnsafe(scope, exit);
+      if (closing) Effect.runFork(closing);
+      // Only what interrupts the request, or a failure to send, ends here: a call's own failure is answered above.
+      return Exit.isSuccess(exit)
+        ? exit.value
+        : HttpServerResponse.toWeb(
+            Effect.runSync(HttpServerError.causeResponse(exit.cause))[0],
+          );
+    };
+    const exit = fiber.pollUnsafe();
+    if (exit) return finish(exit);
+    return new Promise((resolve) => {
+      const { signal } = web;
+      const leave = () =>
+        fiber.interruptUnsafe(
+          undefined,
+          HttpServerError.ClientAbort.annotation,
+        );
+      fiber.addObserver((ended) => {
+        signal.removeEventListener("abort", leave);
+        resolve(finish(ended));
+      });
+      if (signal.aborted) leave();
+      else signal.addEventListener("abort", leave, { once: true });
+    });
+  };
+  const answerRoute = (request: Request) =>
+    direct(request) ?? router().handler(request);
   /** What a plugin's middleware answers with, or `undefined` to let the request through. `carried` collects the headers each one set, for the response either way. */
   const intercept = (request: Request, carried: Record<string, string>) =>
     Effect.gen(function* () {
@@ -1716,19 +1872,28 @@ export function createApp(
       }
       return yield* hooked(request, response);
     });
-  const fetch: Fetch = async (input, init) => {
-    const request =
+  const peer = () => server;
+  // With nothing around the routes there is no Effect to run around them either.
+  const bare =
+    !cors && !plugins.middleware.length && !onError && !options.onResponse;
+  const respondTo = (request: Request): Response | Promise<Response> => {
+    if (!bare)
+      return Effect.runPromise(
+        respond(
+          request,
+          peer,
+          Effect.promise(async () => answerRoute(request)),
+        ),
+      );
+    markAddressSource(request, { clientIp: options.clientIp, server: peer });
+    return answerRoute(request);
+  };
+  const fetch: Fetch = async (input, init) =>
+    respondTo(
       input instanceof Request && init === undefined
         ? input
-        : new Request(input, init);
-    return Effect.runPromise(
-      respond(
-        request,
-        () => server,
-        Effect.promise(() => router().handler(request)),
-      ),
+        : new Request(input, init),
     );
-  };
 
   // In a host the routes run in the request's own fiber, so they keep its scope and services.
   let hostRoutes:
@@ -1879,14 +2044,21 @@ export function createApp(
         );
       refuseMissing(missing);
       const ready = start();
+      let isReady = false;
+      const handle = (request: Request, bun: Bun.Server<any>) =>
+        sockets?.matches(request)
+          ? sockets.upgrade(request, bun)
+          : respondTo(request);
       void server?.stop(true);
       server = Bun.serve({
         port,
-        fetch: async (request, bun) => {
-          await ready;
-          if (sockets?.matches(request)) return sockets.upgrade(request, bun);
-          return fetch(request);
-        },
+        fetch: (request, bun) =>
+          isReady
+            ? handle(request, bun)
+            : ready.then(() => {
+                isReady = true;
+                return handle(request, bun);
+              }),
         websocket: sockets?.websocket ?? { message() {} },
       });
       ready.then(startEvents).catch((error) => {
