@@ -325,7 +325,21 @@ orders.schedule({
   },
 });
 
+/** Only an endpoint reads it, so only the app can list it. */
+const mailKey = Config.Redacted("MAIL_KEY");
+
 export const app = Brick.App({
   services: [orders, billing],
+  config: { mailKey },
+  endpoints: [
+    {
+      method: "GET",
+      path: "/mail-key",
+      handler: () =>
+        Effect.map(Effect.orDie(mailKey), (key) =>
+          Redacted.value(key) === "mail_proof" ? "known" : "wrong",
+        ),
+    },
+  ],
   requestLogging: false,
 });

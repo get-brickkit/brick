@@ -128,7 +128,7 @@ A listener that belongs to no service in particular, such as one that hears `*`,
 
 ## Replace secrets with `Config`
 
-`defineSecret` is gone. Brick reads Effect's own `Config`, and a service lists the ones it reads:
+`defineSecret` is gone. Brick reads Effect's own `Config`, and a service lists the ones its handlers read:
 
 ```ts
 // 0.17
@@ -159,7 +159,7 @@ const key = Redacted.value(ctx.config.stripeKey);
 
 [Configuration and secrets](/docs/configuration-and-secrets) lists the options that take a `Config`. Three things differ:
 
-- **The app checks what you list.** In 0.17 it checked every `defineSecret` of the modules it imported. Now it checks the `config` of its services and plugins, and each `Config` in an option of Brick. List a `Config` that only a layer or a middleware reads in the `config` of a service too, so that a missing value is in the one error at startup.
+- **The app checks what you list.** In 0.17 it checked every `defineSecret` of the modules it imported. Now it checks the `config` of the app, its services and its plugins, and each `Config` in an option of Brick. List a `Config` that only a layer, a middleware or an endpoint reads in `Brick.App({ config })`, so that a missing value is in the one error at startup.
 - **An empty variable is a missing one.** In 0.17, `KEY=` in `.env` gave the empty string. Now it gives the default, or the error of a missing value. Look for a `KEY=` that you use to turn something off. With a default, it no longer does. A `.env.test` that empties `DATABASE_URL` to keep tests away from a real database is one example: with a default URL in the app, the tests now reach that database.
 - **The check has no off switch.** `secrets: { validate: false }` is gone. `Brick.App()`, `brick gen`, `brick build` and `TestApp` need no values.
 

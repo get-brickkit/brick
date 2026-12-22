@@ -65,6 +65,10 @@ plain.action({
 // @ts-expect-error a value is not a Config
 Brick.Service("wrong", { config: { key: "sk_live" } });
 
+Brick.App({ config: { stripeKey: Config.Redacted("STRIPE_KEY") } });
+// @ts-expect-error a value is not a Config
+Brick.App({ config: { key: "sk_live" } });
+
 // ── the options that take one ──────────────────────────────────────────
 Brick.Database("a", { sqlite: Config.String("FILE"), tables: {} });
 // @ts-expect-error an address is text
