@@ -116,6 +116,22 @@ describe("an action answered without the router", () => {
     expect(direct).toEqual(routed);
   });
 
+  it("answers a body that breaks off as the router does", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { routed, direct } = await ask(() =>
+        send(
+          new ReadableStream({
+            pull: (controller) => controller.error(new Error("cut")),
+          }),
+        )(),
+      );
+      expect(direct).toEqual(routed);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("answers a result that cannot be sent with the hidden 500, as the router does", async () => {
     const errors = spyOn(console, "error").mockImplementation(() => {});
     try {
