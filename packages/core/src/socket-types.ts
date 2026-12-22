@@ -153,9 +153,13 @@ export type SocketBrokerMessage =
 export interface SocketBroker {
   /**
    * Sends to every subscriber of `message.topic`, in every process, this one
-   * included. With `replay`, also keeps the emit and gives it a `seq`.
+   * included. With `replay`, also keeps the emit and gives it a `seq`. An `emit`
+   * waits for a promise it returns, so emits made one after the other arrive so.
    */
-  publish(message: SocketBrokerMessage, replay?: SocketReplay): void;
+  publish(
+    message: SocketBrokerMessage,
+    replay?: SocketReplay,
+  ): void | Promise<void>;
   /** The current position of a room, below every later `seq`. Needed for replay. */
   head?(topic: string): string | Promise<string>;
   /** Kept emits after `since`, or undefined when the history no longer covers it. Needed for replay. */

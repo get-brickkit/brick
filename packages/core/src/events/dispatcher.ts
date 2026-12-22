@@ -6,6 +6,7 @@ import {
   inArray,
   lt,
   lte,
+  min,
   notInArray,
   or,
   sql,
@@ -77,6 +78,8 @@ export interface Dispatcher {
   readonly retryDead: (deliveryId?: string) => Effect.Effect<number>;
   /** The newest `limit` dead deliveries, newest first. */
   readonly listDead: (limit: number) => Effect.Effect<DeadDelivery[]>;
+  /** When the next unsettled row can be claimed: a waiting one, or one whose claim runs out. In the past when that is now. */
+  readonly nextAt: Effect.Effect<Date | undefined>;
 }
 
 /**
@@ -94,6 +97,11 @@ export const makeSlots = (): Slots => ({
   running: new Map(),
   wake: new Set(),
 });
+
+/** When an outbox was last purged. Shared by the dispatchers of one outbox in a process. */
+export interface Purge {
+  last: number;
+}
 
 const PURGE_INTERVAL_MS = 60_000;
 
@@ -114,6 +122,15 @@ export function resolveDispatchOptions(
 export function backoffMs(attempt: number, maxBackoffMs: number): number {
   return Math.min(1_000 * 2 ** Math.max(0, attempt - 1), maxBackoffMs);
 }
+
+/** The first of `dates`, or `undefined` when there is none. */
+export const earliest = (
+  dates: readonly (Date | null | undefined)[],
+): Date | undefined =>
+  dates.reduce<Date | undefined>(
+    (first, date) => (date && (!first || date < first) ? date : first),
+    undefined,
+  );
 
 /** Listeners whose `retry` threw, logged once each. */
 const brokenRetry = new WeakSet<Deliverable>();
@@ -183,6 +200,7 @@ export function makeDispatcher(config: {
   names: () => Iterable<string>;
   /** Shared by the process's dispatchers, so a listener's `concurrency` counts every outbox. Default: this dispatcher's own. */
   slots?: Slots;
+  purge?: Purge;
   options: DispatchOptions;
   context: Context.Context<never>;
   scope: Scope.Scope;
@@ -201,7 +219,7 @@ export function makeDispatcher(config: {
   const inFlight = new Set<Fiber.Fiber<void>>();
   const turn = Semaphore.makeUnsafe(1);
   let worker: Fiber.Fiber<number> | undefined;
-  let lastPurge = 0;
+  const purge = config.purge ?? { last: 0 };
 
   // What the listeners ask for, read from their definitions: nothing is stored on a row.
   const caps = new Map<string, number>();
@@ -338,9 +356,9 @@ export function makeDispatcher(config: {
 
   const purgeDelivered = Effect.flatMap(nowDate, (date) => {
     const now = date.getTime();
-    if (options.retainDeliveredMs === 0 || now - lastPurge < PURGE_INTERVAL_MS)
+    if (options.retainDeliveredMs === 0 || now - purge.last < PURGE_INTERVAL_MS)
       return Effect.void;
-    lastPurge = now;
+    purge.last = now;
     return db
       .delete(table)
       .where(
@@ -575,6 +593,32 @@ export function makeDispatcher(config: {
             traceId: row.traceId,
           })),
       ).pipe(Effect.orDie),
+    nextAt: Effect.gen(function* () {
+      const [waiting] = yield* query<{ at: Date | null }[]>(
+        db
+          .select({ at: min(table.availableAt) })
+          .from(table)
+          .where(eq(table.status, "pending")),
+      );
+      const claimed = yield* query<{ listener: string; at: Date }[]>(
+        db
+          .select({ listener: table.listener, at: min(table.claimedAt) })
+          .from(table)
+          .where(eq(table.status, "claimed"))
+          .groupBy(table.listener),
+      );
+      return earliest([
+        waiting?.at,
+        ...claimed.map(
+          ({ listener, at }) =>
+            new Date(
+              at.getTime() +
+                (listenerOf(listener)?.claimTimeoutMs ??
+                  options.claimTimeoutMs),
+            ),
+        ),
+      ]);
+    }).pipe(Effect.orDie),
     retryDead: (deliveryId) =>
       Effect.gen(function* () {
         const rows = yield* query<{ id: string }[]>(

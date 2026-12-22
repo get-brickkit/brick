@@ -1,0 +1,407 @@
+// What a platform adapter relies on, on either engine: drains that share no fiber, schedules fired by a cron, and the next due time.
+import { expect, it } from "bun:test";
+import { eq } from "drizzle-orm";
+import { Context, Effect, Exit, Layer, Scope } from "effect";
+import { HttpRouter, HttpServer } from "effect/http";
+import { TestClock } from "effect/testing";
+import * as Brick from "../src";
+import { drainDue, fireSchedule, nextDueAt, RecordingHooks } from "../src/host";
+import { unique } from "./postgres";
+
+class Platform extends Context.Service<Platform, { readonly id: number }>()(
+  "test/host/Platform",
+) {}
+
+const MINUTE = 60_000;
+
+export function hostSuite(
+  engine: "sqlite" | "postgres",
+  open: (tables: Record<string, unknown>) => ReturnType<typeof Brick.Database>,
+) {
+  /** An app in a host that polls nothing, on a `TestClock` at a whole minute. */
+  const setup = async (
+    define: (service: Brick.Service<string, any, any>) => void,
+    dispatch: Brick.DispatchOptions = {},
+  ) => {
+    const id = unique();
+    const outbox = Brick.outboxTable(engine as "sqlite", {
+      name: `host_outbox_${id}`,
+    });
+    const schedules = Brick.scheduleTable(engine as "sqlite", {
+      name: `host_schedules_${id}`,
+    });
+    const database = open({ outbox, schedules });
+    const service = Brick.Service(`host_${id}`, { database, uses: [Platform] });
+    define(service as never);
+    const seen = { recorded: 0 };
+    const app = Brick.App({
+      services: [service],
+      requestLogging: false,
+      events: { dispatch: { ...dispatch, timer: false } },
+    });
+    const scope = Effect.runSync(Scope.make());
+    const start = Date.UTC(2027, 0, 4, 9);
+    const context = await Effect.runPromise(
+      Effect.gen(function* () {
+        const clock = yield* Layer.build(TestClock.layer());
+        yield* Effect.provideContext(TestClock.setTime(start), clock);
+        return yield* Layer.build(
+          Brick.layer(app).pipe(
+            Layer.provideMerge(HttpRouter.layer),
+            Layer.provide(HttpServer.layerServices),
+            Layer.provide(Layer.succeed(Platform)({ id: 0 })),
+            Layer.provide(
+              Layer.succeed(RecordingHooks)({
+                onRecorded: Effect.sync(() => void seen.recorded++),
+              }),
+            ),
+            Layer.provideMerge(Layer.succeedContext(clock)),
+          ),
+        );
+      }).pipe(Scope.provide(scope)) as Effect.Effect<Context.Context<any>>,
+    );
+    const running = Context.get(context, Brick.RunningApp);
+    let events = 0;
+    /** Runs `effect` as a platform event: in a fiber and a scope of its own. */
+    const event = <A>(effect: Effect.Effect<A, unknown, any>) =>
+      Effect.runPromise(
+        Effect.scoped(running.run(effect)).pipe(
+          Effect.provideService(Platform, { id: ++events }),
+          Effect.provideContext(context),
+        ) as Effect.Effect<A>,
+      );
+    await event(Brick.syncSchema(database as never));
+    const db: any = await event(database.Database as never);
+    return {
+      app,
+      db,
+      event,
+      outbox: outbox as any,
+      schedules: schedules as any,
+      name: service.name,
+      seen,
+      start: new Date(start),
+      /** Emits `count` events in one transaction. */
+      emit: (count = 1) =>
+        event(
+          Brick.runInTransaction(
+            db,
+            () =>
+              Effect.forEach(
+                Array.from({ length: count }, (_, n) => n),
+                (n) => Brick.emitEvent("thing.happened", { n }),
+                { discard: true },
+              ) as Effect.Effect<void, unknown, any>,
+          ),
+        ),
+      pass: (ms: number) => event(TestClock.adjust(ms)),
+      at: (ms: number) => new Date(start + ms),
+      runs: async (name: string) =>
+        (
+          (await event(
+            db
+              .select()
+              .from(schedules)
+              .where(eq((schedules as any).name, name)),
+          )) as any[]
+        )[0],
+      close: () => Effect.runPromise(Scope.close(scope, Exit.void)),
+    };
+  };
+
+  it("drains many platform events at once, each with its own services", async () => {
+    const ran: { n: number; platform: number }[] = [];
+    const host = await setup(
+      (service) =>
+        service.listener({
+          name: "note",
+          on: "thing.happened",
+          run: function* ({ payload }: any) {
+            const { id } = yield* Platform;
+            yield* Effect.promise(() => Bun.sleep(2));
+            ran.push({ n: payload.n, platform: id });
+          } as any,
+        }),
+      { batchSize: 5 },
+    );
+    await host.emit(60);
+    const counts = await Promise.all(
+      Array.from({ length: 8 }, () => host.event(drainDue)),
+    );
+    expect(counts.reduce((a, b) => a + b)).toBe(60);
+    expect(new Set(ran.map(({ n }) => n)).size).toBe(60);
+    expect(ran).toHaveLength(60);
+    // Never the services the app was built with: each delivery saw the event that claimed it.
+    expect(ran.every(({ platform }) => platform > 0)).toBe(true);
+    if (engine === "postgres")
+      expect(new Set(ran.map(({ platform }) => platform)).size).toBeGreaterThan(
+        1,
+      );
+    expect(await host.event(nextDueAt)).toBeUndefined();
+    await host.close();
+  });
+
+  it("counts a listener's concurrency over the platform events, and says what is left is due now", async () => {
+    let live = 0;
+    let most = 0;
+    let ran = 0;
+    const host = await setup((service) =>
+      service.listener({
+        name: "one-by-one",
+        on: "thing.happened",
+        concurrency: 1,
+        run: () =>
+          Effect.promise(async () => {
+            most = Math.max(most, ++live);
+            await Bun.sleep(5);
+            live--;
+            ran++;
+          }),
+      }),
+    );
+    await host.emit(6);
+    const drains = Promise.all(
+      Array.from({ length: 3 }, () => host.event(drainDue)),
+    );
+    await Bun.sleep(2);
+    if (ran < 6)
+      expect((await host.event(nextDueAt))!.getTime()).toBeLessThanOrEqual(
+        host.start.getTime() + MINUTE,
+      );
+    await drains;
+    await host.event(drainDue);
+    expect({ most, ran }).toEqual({ most: 1, ran: 6 });
+    // The slot is free again: nothing was left behind by the events that ended.
+    await host.emit(1);
+    expect(await host.event(drainDue)).toBe(1);
+    await host.close();
+  });
+
+  it("tells the next due time: a retry that waits, a claim that runs out, and what is due now", async () => {
+    let fails = 1;
+    const host = await setup((service) =>
+      service.listener({
+        name: "flaky",
+        on: "thing.happened",
+        claimTimeout: "5 minutes",
+        run: () => (fails-- > 0 ? Effect.die(new Error("down")) : Effect.void),
+      }),
+    );
+    expect(await host.event(nextDueAt)).toBeUndefined();
+    await host.emit();
+    expect(await host.event(nextDueAt)).toEqual(host.start);
+    await host.event(drainDue);
+    expect(await host.event(nextDueAt)).toEqual(host.at(1000));
+    // Another process claims it, and dies.
+    await host.event(
+      host.db
+        .update(host.outbox)
+        .set({ status: "claimed", claimedAt: host.start }),
+    );
+    expect(await host.event(nextDueAt)).toEqual(host.at(5 * MINUTE));
+    expect(await host.event(drainDue)).toBe(0);
+    await host.pass(5 * MINUTE + 1);
+    expect(await host.event(drainDue)).toBe(1);
+    expect(await host.event(nextDueAt)).toBeUndefined();
+    await host.close();
+  });
+
+  it("fires a due time once, however often and however at once it is delivered", async () => {
+    const ran: Brick.ScheduleRun[] = [];
+    const host = await setup((service) => {
+      service.schedule({
+        name: "every",
+        every: "15m",
+        run: (run: any) =>
+          Effect.promise(async () => {
+            ran.push(run);
+            await Bun.sleep(2);
+          }),
+      });
+      service.schedule({
+        name: "daily",
+        cron: "0 9 * * *",
+        run: (run: any) => Effect.sync(() => void ran.push(run)),
+      });
+      service.schedule({
+        name: "off",
+        every: "15m",
+        enabled: false,
+        run: (run: any) => Effect.sync(() => void ran.push(run)),
+      });
+    });
+    const fire = (name: string, at: Date) => host.event(fireSchedule(name, at));
+    expect(
+      (
+        await Promise.all(
+          Array.from({ length: 6 }, () => fire("every", host.start)),
+        )
+      ).filter(Boolean),
+    ).toHaveLength(1);
+    expect(await fire("every", host.start)).toBe(false);
+    expect(ran).toMatchObject([
+      {
+        slot: host.start.toISOString(),
+        trigger: "schedule",
+        attempt: 1,
+        runKey: `every:${host.start.toISOString()}`,
+      },
+    ]);
+    // The row counts the interval from the end of the last run, so it is not due yet when the next cron comes.
+    await host.pass(15 * MINUTE - 5);
+    expect(await fire("every", host.at(15 * MINUTE))).toBe(true);
+    // One that comes late, after a newer one, is not run.
+    expect(await fire("every", host.at(5 * MINUTE))).toBe(false);
+    // Its first due time, on a day the row says the next is tomorrow.
+    expect(await fire("daily", host.start)).toBe(true);
+    expect(await fire("daily", host.start)).toBe(false);
+    expect(await fire("off", host.start)).toBe(false);
+    expect(ran).toHaveLength(3);
+    await expect(fire("nope", host.start)).rejects.toThrow("nope");
+    await host.close();
+  });
+
+  it("does not overlap a live run, and skips a missed time when told to", async () => {
+    let release!: () => void;
+    let ran = 0;
+    const host = await setup((service) => {
+      service.schedule({
+        name: "slow",
+        every: "1m",
+        run: () =>
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                ran++;
+                release = resolve;
+              }),
+          ),
+      });
+      service.schedule({
+        name: "strict",
+        cron: "0 * * * *",
+        catchUp: "skip",
+        run: () => Effect.sync(() => void ran++),
+      });
+    });
+    const first = host.event(fireSchedule("slow", host.start));
+    while (!release) await Bun.sleep(1);
+    expect(await host.event(fireSchedule("slow", host.at(MINUTE)))).toBe(false);
+    release();
+    expect(await first).toBe(true);
+    await host.pass(2 * MINUTE);
+    await host.event(fireSchedule("strict", host.start));
+    expect((await host.runs("strict")).runs).toMatchObject([
+      { outcome: "skipped" },
+    ]);
+    expect(ran).toBe(1);
+    await host.close();
+  });
+
+  it("leaves a failed run to the drain, at its retry time, and never drains a new due time", async () => {
+    const attempts: number[] = [];
+    const host = await setup((service) => {
+      service.schedule({
+        name: "flaky",
+        every: "1h",
+        backoff: "30s",
+        run: ({ attempt }: any) =>
+          Effect.suspend(() => {
+            attempts.push(attempt);
+            return attempt === 1 ? Effect.die(new Error("no")) : Effect.void;
+          }),
+      });
+    });
+    // The row of an interval is due from the start, and that is for the cron.
+    expect(await host.event(drainDue)).toBe(0);
+    expect(await host.event(nextDueAt)).toBeUndefined();
+    await host.event(fireSchedule("flaky", host.start));
+    expect(await host.event(fireSchedule("flaky", host.start))).toBe(false);
+    expect(await host.event(nextDueAt)).toEqual(host.at(30_000));
+    expect(await host.event(drainDue)).toBe(0);
+    await host.pass(30_000);
+    expect(await host.event(drainDue)).toBe(1);
+    expect(attempts).toEqual([1, 2]);
+    expect(await host.event(nextDueAt)).toBeUndefined();
+    await host.pass(3 * 60 * MINUTE);
+    expect(await host.event(drainDue)).toBe(0);
+    await host.close();
+  });
+
+  it("takes over a run whose process died, in the drain or at the next fire", async () => {
+    const ran: string[] = [];
+    const host = await setup((service) => {
+      service.schedule({
+        name: "job",
+        every: "1h",
+        run: ({ slot, attempt }: any) =>
+          Effect.sync(() => void ran.push(`${slot} ${attempt}`)),
+      });
+    });
+    const die = (slot: Date) =>
+      host.event(
+        host.db.update(host.schedules).set({
+          slot,
+          nextAt: slot,
+          attempts: 1,
+          trigger: "schedule",
+          runId: "dead",
+          startedAt: slot,
+          leaseUntil: new Date(slot.getTime() + MINUTE),
+        }),
+      );
+    await host.event(fireSchedule("job", host.start));
+    ran.length = 0;
+    // On Postgres a lease is timed by the database's clock, which is long past or long before these.
+    const past = new Date(Date.UTC(2020, 0, 1));
+    if (engine === "postgres") {
+      await die(past);
+      expect(await host.event(nextDueAt)).toEqual(
+        new Date(past.getTime() + MINUTE),
+      );
+      expect(await host.event(drainDue)).toBe(1);
+      expect(ran).toEqual([`${past.toISOString()} 2`]);
+      await die(past);
+    } else {
+      await die(host.at(60 * MINUTE));
+      await host.pass(60 * MINUTE);
+      expect(await host.event(fireSchedule("job", host.at(60 * MINUTE)))).toBe(
+        false,
+      );
+      await host.pass(MINUTE + 1);
+      expect(await host.event(drainDue)).toBe(1);
+      expect(ran).toEqual([`${host.at(60 * MINUTE).toISOString()} 2`]);
+      await die(host.at(61 * MINUTE));
+      await host.pass(MINUTE * 2);
+    }
+    // The next due time does not wait for the drain, and the dead run is kept as a failure.
+    expect(await host.event(fireSchedule("job", host.at(120 * MINUTE)))).toBe(
+      true,
+    );
+    const { runs } = await host.runs("job");
+    expect(runs.slice(0, 2)).toMatchObject([
+      { outcome: "succeeded", slot: host.at(120 * MINUTE).toISOString() },
+      { outcome: "failed" },
+    ]);
+    await host.close();
+  });
+
+  it("tells the host about a run asked for by hand, and drains it", async () => {
+    let ran = 0;
+    const host = await setup((service) => {
+      service.schedule({
+        name: "job",
+        cron: "0 0 1 1 *",
+        enabled: false,
+        run: () => Effect.sync(() => void ran++),
+      });
+    });
+    const trigger = Brick.Events.use((hub) => hub.scheduler!.trigger("job"));
+    expect(await host.event(trigger)).toBe(true);
+    expect(host.seen.recorded).toBe(1);
+    expect(await host.event(nextDueAt)).toEqual(host.start);
+    expect(await host.event(drainDue)).toBe(1);
+    expect(ran).toBe(1);
+    await host.close();
+  });
+}
