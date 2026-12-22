@@ -39,18 +39,18 @@ export const getSummary = orders.action({
 
 The folders and suffixes come from the same constants as the lint rules, so a file that `brick add` writes passes `brick lint`. Paths start at the `services` folder, `src/services` by default.
 
-| Kind       | Writes                                                                 | Registered in                                            |
-| :--------- | :--------------------------------------------------------------------- | :------------------------------------------------------- |
-| `service`  | `<name>/<name>.service.ts`                                             | `services` of `Brick.App({ ... })`                       |
-| `action`   | `<service>/actions/<name>.action.ts` and a test                        | The manifest                                             |
-| `resource` | `<service>/resources/<name>/<name>.resource.ts` and `<name>.table.ts`  | `tables` of the service's `Brick.Database({ ... })`      |
-| `command`  | `<service>/resources/<resource>/commands/<name>.command.ts` and a test | The manifest                                             |
-| `listener` | `<service>/listeners/<name>.listener.ts`                               | The manifest                                             |
-| `schedule` | `<service>/schedules/<name>.schedule.ts`                               | The manifest                                             |
-| `workflow` | `<service>/workflows/<name>.workflow.ts`                               | Nowhere: the command prints the line to add to the layer |
-| `socket`   | `<service>/sockets/<name>.socket.ts`                                   | The manifest                                             |
-| `tool`     | `<service>/tools/<name>.tool.ts`                                       | The manifest                                             |
-| `webhook`  | `<service>/webhooks/<name>.webhook.ts`                                 | The manifest                                             |
+| Kind       | Writes                                                                 | Registered in                                             |
+| :--------- | :--------------------------------------------------------------------- | :-------------------------------------------------------- |
+| `service`  | `<name>/<name>.service.ts`                                             | `services` of `Brick.App({ ... })`                        |
+| `action`   | `<service>/actions/<name>.action.ts` and a test                        | The manifest                                              |
+| `resource` | `<service>/resources/<name>/<name>.resource.ts` and `<name>.table.ts`  | `tables` of the service's `Brick.Database(name, { ... })` |
+| `command`  | `<service>/resources/<resource>/commands/<name>.command.ts` and a test | The manifest                                              |
+| `listener` | `<service>/listeners/<name>.listener.ts`                               | The manifest                                              |
+| `schedule` | `<service>/schedules/<name>.schedule.ts`                               | The manifest                                              |
+| `workflow` | `<service>/workflows/<name>.workflow.ts`                               | Nowhere: the command prints the line to add to the layer  |
+| `socket`   | `<service>/sockets/<name>.socket.ts`                                   | The manifest                                              |
+| `tool`     | `<service>/tools/<name>.tool.ts`                                       | The manifest                                              |
+| `webhook`  | `<service>/webhooks/<name>.webhook.ts`                                 | The manifest                                              |
 
 A definition file registers itself on its service when it runs, and the [manifest](/docs/project-structure#the-manifest-imports-every-definition) imports every definition file. When the project has a `brick.config.ts`, `brick add` refreshes the manifest after it writes the files.
 
@@ -114,7 +114,7 @@ create src/services/billing/billing.service.ts
 add this yourself: In src/app.ts, add import { billing } from "./services/billing/billing.service"; and put billing in the services of Brick.App({ ... }).
 ```
 
-A new `resource` needs a database in its service. When the service file has no `Brick.Database({ tables })` call, `brick add` prints the line to add. A table is written for SQLite, or for Postgres when a `Brick.Database` call in the service's folder has a `postgres:` option, in the service file or in a file beside it. When the folder has no such call, the table is written for SQLite and a `note:` says so.
+A new `resource` needs a database in its service. When the service file has no `Brick.Database(name, { tables })` call, `brick add` prints the line to add. A table is written for SQLite, or for Postgres when a `Brick.Database` call in the service's folder has a `postgres:` option, in the service file or in a file beside it. When the folder has no such call, the table is written for SQLite and a `note:` says so.
 
 ## The file is never overwritten
 

@@ -99,7 +99,8 @@ it("generates a typed browser contract from two services without an action list"
     expect(bundle.success).toBe(true);
     const browserSource = await bundle.outputs[0]!.text();
     expect(browserSource).not.toContain("__backend_only__");
-    expect(browserSource).not.toContain("Brick.Service");
+    // The bundler drops the namespace, so look for the function it would call.
+    expect(browserSource).not.toMatch(/function Service\b/);
     expect(browserSource).not.toContain("bun:sqlite");
 
     await checkTypes(

@@ -644,7 +644,7 @@ The `LAST RUN` column is the check. The terminal running `brick dev` prints the 
 A test runs the app in process, with an in-memory database. First make the database path configurable. In `src/notes.ts`, read it with an Effect `Config`, which falls back to `notes.sqlite`:
 
 ```ts title="src/notes.ts" nocheck="part of src/notes.ts, which the page does not show whole"
-export const database = Brick.Database("main", {
+export const database = Brick.Database("notes", {
   sqlite: Config.String("DATABASE_PATH").pipe(
     Config.withDefault("notes.sqlite"),
   ),

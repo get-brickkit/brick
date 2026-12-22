@@ -164,7 +164,7 @@ Brick answers these paths, and every other path stays yours:
 
 Two routes with the same method and path fail the layer when it is built. If your `HttpApi` serves its own `/docs` or `/openapi.json`, pass `docs: false`, or move Brick's pages with `docsPath` and `openApiPath`.
 
-The app keeps the options you gave `Brick.App()`. Two of its features listen on a port of their own, so your router does not serve them: the WebSockets of your services, and the `dashboard`.
+The app keeps the options you gave `Brick.App()`. Your router does not serve the WebSockets of your services: call `RunningApp.app.listen(port)` to serve them on a port of their own. Nor does it serve the `dashboard`, which only `brick start` does.
 
 ## Share a database with your own code
 

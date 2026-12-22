@@ -417,7 +417,7 @@ export const broadcastMessage = chat.listener({
 
 Delivery has two halves, and they differ. The listener runs at least once, because Brick retries it when it fails. The push is at most once. A client that is offline when it goes out never gets it. So a client that reconnects reads `history` to catch up, and skips message ids it already shows. One process holds all the sockets here. With several, set `sockets: { broker: redisBroker() }` on the app so an emit reaches the connections on the others.
 
-The app has to run the listener, so `src/app.ts` gets an `events` entry:
+The listener belongs to the `chat` service, so the app runs it without a list. `src/app.ts` only needs the storage for the rate limits:
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";

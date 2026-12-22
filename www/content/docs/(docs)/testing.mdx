@@ -142,7 +142,7 @@ import "../_brick/services.gen";
 
 A callback reads a service with `yield* Carrier`. In a test, give `TestApp.layer` a different layer for that service, such as `CarrierTest` above. The action code stays the same in production and in the test.
 
-For a database, use SQLite in memory: `Brick.Database({ tables, sqlite: ":memory:" })`, with `syncSchema(database)` in the test's layer to create the tables. Each test that builds its own layer gets a fresh database. To test against Postgres, see [Test against Postgres](/docs/guides/test-against-postgres).
+For a database, use SQLite in memory: `Brick.Database("test", { tables, sqlite: ":memory:" })`, with `syncSchema(database)` in the test's layer to create the tables. Each test that builds its own layer gets a fresh database. To test against Postgres, see [Test against Postgres](/docs/guides/test-against-postgres).
 
 ## One test clock runs the app and the test
 

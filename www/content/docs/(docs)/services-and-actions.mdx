@@ -32,15 +32,16 @@ export const getBook = library.action({
 
 ## A service owns its data
 
-`Brick.Service(name, options)` takes five options, all optional:
+`Brick.Service(name, options)` takes six options, all optional:
 
-| Option       | What it does                                                                                              |
-| ------------ | --------------------------------------------------------------------------------------------------------- |
-| `database`   | A handle from `Brick.Database`. Every action, listener, and schedule of the service reads it as `ctx.db`. |
-| `middleware` | What runs before each action, in order: usually the one that resolves the caller.                         |
-| `events`     | The event catalog: a payload schema per event name, used as `service.events.<name>`.                      |
-| `storage`    | Where the service's rate limits and webhook replay keep their counts, instead of the app's storage.       |
-| `uses`       | The Effect services that the service calls, for the compiler to check.                                    |
+| Option       | What it does                                                                                                        |
+| ------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `database`   | A handle from `Brick.Database`. Every action, listener, and schedule of the service reads it as `ctx.db`.           |
+| `middleware` | What runs before each action, in order: usually the one that resolves the caller.                                   |
+| `events`     | The event catalog: a payload schema per event name, used as `service.events.<name>`.                                |
+| `storage`    | Where the service's rate limits and webhook replay keep their counts, instead of the app's storage.                 |
+| `uses`       | The Effect services that the service calls, for the compiler to check.                                              |
+| `config`     | The Effect `Config` values the service reads as `ctx.config`. See [Configuration](/docs/configuration-and-secrets). |
 
 The name is the first segment of every route, and it names the service in traces, the dashboard, and the client: `api.library.getBook()`.
 

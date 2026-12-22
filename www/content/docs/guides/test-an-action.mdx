@@ -95,7 +95,7 @@ Each test that builds the app opens its own connection, so each test starts with
 
 ## Write the tests
 
-`TestApp.layer` from `@brickkit/core/testing` takes the same options as `brick` and builds the app for one test. Pass a layer with the fake mailer in place of `MailerLive`. The app starts when the layer is built and stops when the test's Effect ends.
+`TestApp.layer` from `@brickkit/core/testing` takes the same options as `Brick.App()` and builds the app for one test. Pass a layer with the fake mailer in place of `MailerLive`. The app starts when the layer is built and stops when the test's Effect ends.
 
 ```ts title="test/shop.test.ts"
 import { expect, test } from "bun:test";

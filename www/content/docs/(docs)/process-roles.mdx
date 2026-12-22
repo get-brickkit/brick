@@ -52,7 +52,7 @@ In the `worker` role, `app.listen()` throws. `app.serve()` and `brick start` sta
 
 In the `api` and `all` roles, `app.listen(port)`, `app.serve({ port })`, and `brick start` serve HTTP. In the `all` role, they also start delivery and schedules.
 
-`brick worker src/app.ts` runs in the `worker` role, as `brick start --role worker` does. It also needs the app's `events` option, and refuses to start when `events.dispatch` is `false`.
+`brick worker src/app.ts` runs in the `worker` role, as `brick start --role worker` does. It needs an app with a listener or a schedule, and refuses to start when `events.dispatch` is `false`.
 
 ## Split the roles when traffic and work scale apart
 

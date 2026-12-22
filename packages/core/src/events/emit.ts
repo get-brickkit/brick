@@ -20,9 +20,9 @@ import { Events } from "./hub";
  * transaction has committed (never before it, never when it rolls back).
  * Nothing is recorded when no listener wants the event.
  *
- * Needs the app's `events` option. It fails as a defect when no database with an
- * outbox table can take the event, when the app has no `events`, or when the
- * payload does not match the schema of a declared event.
+ * It fails as a defect when no database with an outbox table can take the event,
+ * when the app has no listener, schedule or `events` option, or when the payload
+ * does not match the schema of a declared event.
  *
  * @param event - A declared event, such as `orderEvents.shipped`, whose payload
  * is typed and checked against its schema; or an event name such as

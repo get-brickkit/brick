@@ -8,9 +8,9 @@ Test two things that wait for time to pass: a schedule that runs at 03:00 every 
 
 You need a Brick app with a SQLite database. [Test an action](/docs/guides/test-an-action) shows the test setup this guide builds on.
 
-## Export the schedule and the listener
+## Declare the schedule and the listener
 
-The app below deletes expired sessions at 03:00 Berlin time and sends a welcome email when someone signs up. The test passes the schedule and the listener to `TestApp.layer`, so export them with the tables and the `Mailer` service.
+The app below deletes expired sessions at 03:00 Berlin time and sends a welcome email when someone signs up. Both are declared on the `accounts` service, so `TestApp.layer` runs them with it. Export the service, the tables, and the `Mailer`.
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";

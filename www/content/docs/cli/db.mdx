@@ -22,7 +22,7 @@ uptime (sqlite): no schema changes
 
 `brick db` reads the tables from the loaded app, not from a schema file. For each database it collects:
 
-- The tables passed to `Brick.Database({ tables })`, including `outboxTable()`, `scheduleTable()`, and `auditTable()`.
+- The tables passed to `Brick.Database(name, { tables })`, including `outboxTable()`, `scheduleTable()`, and `auditTable()`.
 - The table of every resource and every `crud()` call.
 - The tables that plugins own.
 
@@ -30,7 +30,7 @@ A table you define but never hand to the app is not part of any database. Postgr
 
 ## Each database has its own migrations folder
 
-Migrations go under `drizzle/`, beside `brick.config.ts` or in the working folder when there is no config. Each database gets a subfolder named after `Brick.Database({ name })`, or after the first service that uses it when it has no name:
+Migrations go under `drizzle/`, beside `brick.config.ts` or in the working folder when there is no config. Each database gets a subfolder named after the first argument of `Brick.Database("uptime", { ... })`:
 
 ```text
 drizzle/
@@ -43,10 +43,10 @@ drizzle/
 			snapshot.json
 ```
 
-This is the layout of drizzle-kit 1.0. Each migration is a folder named after the time it was made, in UTC, and its name. The layout is the same for one database or several, so adding a second database never moves the first one's migrations. `brick db` refuses two handles with the same name, and a handle without a name that several services share, because the folder would then depend on service order:
+This is the layout of drizzle-kit 1.0. Each migration is a folder named after the time it was made, in UTC, and its name. The layout is the same for one database or several, so adding a second database never moves the first one's migrations. An app refuses two databases with the same name, because they would share a folder:
 
 ```text
-Brick: services share a database without a name, so its migrations folder would follow service order; give it `Brick.Database("main", { name })`.
+Brick: two databases are named "main". The name is the folder of a database's migrations, so give each Brick.Database(name, { ... }) its own, or share one between the services.
 ```
 
 ## generate writes a migration
