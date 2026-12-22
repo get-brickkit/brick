@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { writeAppContract } from "./client-contract-file";
 import { CONTRACT_FILE, PROJECT_DEFAULTS } from "./config";
 import { ownModule } from "./own-module";
@@ -41,6 +41,9 @@ export interface BrickClientPluginOptions {
     | false;
 }
 
+/** Off in the loader: it would replace what the project's own server pre-bundled, in the same cache folder. */
+const noPrebundling = { noDiscovery: true, include: [] };
+
 /** A Vite server without the project's plugins, which only loads the entry through Vite's TypeScript and alias resolver. */
 const createLoader = (config: ResolvedConfig) =>
   createServer({
@@ -52,8 +55,16 @@ const createLoader = (config: ResolvedConfig) =>
     define: config.define,
     logLevel: "silent",
     resolve: { alias: config.resolve.alias },
-    ssr: config.ssr,
-    server: { middlewareMode: true, watch: null },
+    optimizeDeps: noPrebundling,
+    ssr: {
+      ...config.ssr,
+      optimizeDeps: noPrebundling,
+      // Bundling every dependency is for the place the app is deployed to. Here Node loads them.
+      noExternal:
+        config.ssr.noExternal === true ? undefined : config.ssr.noExternal,
+    },
+    // Without a socket, which would hold Vite's default port for as long as the project runs.
+    server: { middlewareMode: true, watch: null, ws: false },
   });
 
 /** Load an app through Vite's server module graph, including dependency HMR. */
@@ -72,6 +83,8 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
   /** Where the app is loaded from: the project's own server environment, or that of `loader`. */
   let source: DevEnvironment | undefined;
   let loader: ViteDevServer | undefined;
+  /** Vite watches a file outside the root once its own server loads it, which it does not when `loader` does. */
+  let watch: ((file: string) => void) | undefined;
   let dashboard: ViteDashboard | undefined;
   let reload = Promise.resolve();
   const dependencies = new Set<string>();
@@ -84,7 +97,10 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
   ) {
     if (!node || seen.has(node)) return;
     seen.add(node);
-    if (node.file) dependencies.add(node.file);
+    if (node.file) {
+      dependencies.add(node.file);
+      watch?.(node.file);
+    }
     for (const imported of node.importedModules)
       collectDependencies(imported, seen);
   }
@@ -110,7 +126,13 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
         );
       // An environment that pre-bundles dependencies, as Cloudflare's plugin sets up, does so
       // once the server listens, and the server listens after this hook: the app would never load.
-      if (environment.depsOptimizer) loader = await createLoader(config);
+      if (environment.depsOptimizer) {
+        loader = await createLoader(config);
+        watch = (file) => {
+          if (isAbsolute(file) && !file.startsWith(`${config.root}/`))
+            server.watcher.add(file);
+        };
+      }
       const from = (source = loader?.environments.ssr ?? environment);
       // Frameworks such as Start own their SSR runner. Use an independent runner
       // on the same transform graph to read app metadata without changing theirs.
