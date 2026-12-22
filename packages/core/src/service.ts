@@ -398,10 +398,9 @@ export interface Service<
    * declared event such as `orders.events.shipped`, which types the payload, or an event
    * name, whose payload is `unknown`; or a list of either; a trailing `*` matches a prefix, as in
    * `user.*`, and `*` alone every event), `run` (an Effect, or a generator that yields them), and optionally
-   * `maxAttempts`, `concurrency` (most deliveries running at once in this process; a delivery
-   * past its claim timeout is interrupted), `claimTimeout` (how long a delivery
-   * may run before another dispatcher claims it again; a Duration, default 60
-   * seconds), `errors` and `retry`. A `workflow: true` listener takes neither
+   * `maxAttempts`, `concurrency` (most deliveries running at once in this process),
+   * `claimTimeout` (how long a delivery may run before it is interrupted and can
+   * be claimed again; a Duration, default 60 seconds), `errors` and `retry`. A `workflow: true` listener takes neither
    * `concurrency` nor `claimTimeout`.
    * @example
    * export const addToReport = reports.listener({

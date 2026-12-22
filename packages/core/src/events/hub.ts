@@ -522,7 +522,7 @@ export function createEvents(
             intervalMs: settings.intervalMs ?? 1_000,
             claimTimeoutMs: settings.claimTimeoutMs ?? 60_000,
           },
-          state: { synced: false },
+          state: { unsynced: new Set(scheduleNames) },
           context,
         };
         schedulerIn = (scope) => makeScheduler({ ...shared, scope });

@@ -183,13 +183,24 @@ export function makeSchedule(config: ScheduleConfig): Schedule {
   });
 }
 
+/** What decides the due times of a schedule. */
+type Timetable = Pick<Schedule, "cron" | "timeZone" | "every">;
+
+/** The timetable a stored `spec` stands for, which may be that of another version of the app. */
+export function timetableOf(spec: string): Timetable {
+  const [kind, ...rest] = spec.split(" ");
+  if (kind === "every") return { every: Number(rest[0]) };
+  const timeZone = rest.pop()!;
+  return { cron: parseCron(rest.join(" ")), timeZone };
+}
+
 /**
- * The first due time of `schedule` after `after`, before jitter: the next
+ * The first due time of `timetable` after `after`, before jitter: the next
  * cron time, or `after` plus the interval. `undefined` when the cron
  * expression fires no more.
  */
-export function nextDue(schedule: Schedule, after: Date): Date | undefined {
-  return schedule.cron
-    ? nextCron(schedule.cron, after, schedule.timeZone)
-    : new Date(after.getTime() + schedule.every!);
+export function nextDue(timetable: Timetable, after: Date): Date | undefined {
+  return timetable.cron
+    ? nextCron(timetable.cron, after, timetable.timeZone)
+    : new Date(after.getTime() + timetable.every!);
 }
