@@ -20,6 +20,7 @@ import {
   type Scope,
 } from "effect";
 import { nowDate } from "../clock";
+import { executionContext } from "../events/execution";
 import { query } from "../events/query";
 import { pollUnref, unref } from "../events/unref";
 import { nextDue, type Schedule, type ScheduleRun } from "./schedule";
@@ -122,6 +123,11 @@ export function makeScheduler(config: {
   const { db, runner, options, scope } = config;
   const fork = <A>(effect: Effect.Effect<A>) =>
     Effect.forkIn(Effect.setContext(effect, config.context), scope);
+  /** `fork` for a run, which also sees the services of the platform event that drains. */
+  const forkRun = <A>(effect: Effect.Effect<A>) =>
+    Effect.flatMap(executionContext(config.context), (context) =>
+      Effect.forkIn(Effect.setContext(effect, context), scope),
+    );
   const table = config.table as any;
   const postgres = scheduleEngine(config.table) === "postgres";
   const byName = new Map(config.schedules.map((s) => [s.name, s]));
@@ -465,7 +471,7 @@ export function makeScheduler(config: {
       );
       if (!row) continue; // Another process won it, or changed it.
       started++;
-      const fiber = yield* fork(
+      const fiber = yield* forkRun(
         Effect.interruptible(
           execute(
             schedule,

@@ -61,6 +61,8 @@ interface DatabaseHandle {
   engine: "sqlite" | "postgres";
   tables: Record<string, unknown>;
   connection: DatabaseConnection;
+  /** Set on a database without a URL: the key its host provides the client under. */
+  Client?: unknown;
 }
 
 /** A database the app's services use, with every table Brick knows on it. */
@@ -205,6 +207,12 @@ export async function runDbCommand(
   const databases = appDatabases(app);
   if (!databases.length)
     throw new ConfigError("Brick: the app has no database with tables.");
+  // `generate` reads only the tables; the other two connect.
+  const hosted = databases.find((entry) => "Client" in entry.handle);
+  if (hosted && command !== "generate")
+    throw new ConfigError(
+      `Brick: the database "${hosted.name}" has no URL (\`engine: "postgres"\` in defineDatabase), so \`brick db ${command}\` cannot connect to it. Apply its migrations with \`migrateDatabase(database, folder)\` where the host provides its client, or load an app here whose defineDatabase has a \`postgres\` URL.`,
+    );
   // All or nothing: a folder without migrations stops migrate before any database moves.
   if (command === "migrate")
     for (const entry of databases) {

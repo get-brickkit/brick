@@ -4,6 +4,7 @@ export default defineConfig({
     index: "src/index.ts",
     client: "src/client/index.ts",
     "tanstack-query": "src/client/tanstack-query.ts",
+    host: "src/host.ts",
     testing: "src/testing.ts",
   },
   dts: true,

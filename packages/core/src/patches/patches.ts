@@ -1,9 +1,9 @@
 import { eq, getTableName, sql } from "drizzle-orm";
 import { Cause, Clock, Effect } from "effect";
-import type { Scope } from "effect";
+import type { Pool, Scope } from "effect";
 import { syncSchema } from "../db-schema";
 import { handler, type Handled, type Yielded } from "../handler";
-import type { AnyDatabaseHandle, DatabaseHandle, DatabaseService } from "../db";
+import type { DatabaseHandle, DatabaseService } from "../db";
 import { runInTransaction } from "../events/transaction";
 import { isPatchTable, patchTable, type PatchTable } from "./table";
 
@@ -89,7 +89,7 @@ export interface RunPatchesOptions {
 /** The key of the Postgres advisory lock one runner holds while it runs patches. */
 const RUN_LOCK = 7_240_815_303;
 
-const tableOf = (database: AnyDatabaseHandle): PatchTable =>
+const tableOf = (database: DatabaseHandle<any, any, any>): PatchTable =>
   (Object.values(database.tables).find(isPatchTable) as
     | PatchTable
     | undefined) ??
@@ -221,7 +221,7 @@ const apply = (
  * yield* runPatches(database, [backfillSlugs, installRoles], { retired: ["2026-11-01 old fix"] });
  */
 export const runPatches = <TDb, R = never>(
-  database: DatabaseHandle<TDb, any>,
+  database: DatabaseHandle<TDb, any, any>,
   patches: readonly Patch<R>[],
   options: RunPatchesOptions = {},
 ): Effect.Effect<string[], unknown, DatabaseService<TDb> | R> =>
@@ -257,10 +257,14 @@ export const runPatches = <TDb, R = never>(
       return names.filter((name) => !applied.has(name));
     }
 
-    if (postgres && (database.connection as { max?: number }).max === 1)
+    // The pool's own count, since the host opens the pool of a database without a URL.
+    if (
+      postgres &&
+      (yield* db.$client.poolStats as Effect.Effect<Pool.Stats>).max === 1
+    )
       return yield* Effect.fail(
         new Error(
-          "runPatches: a Postgres pool of one connection cannot hold the run's lock and run a patch; set `max` to 2 or more",
+          "runPatches: a Postgres pool of one connection cannot hold the run's lock and run a patch; set `max` (`maxConnections` on a client you provide) to 2 or more",
         ),
       );
     return yield* Effect.scoped(

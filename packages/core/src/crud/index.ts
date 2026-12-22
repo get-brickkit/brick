@@ -146,7 +146,7 @@ export function crud<
   const O extends Operations = {},
   TId extends Column | undefined = undefined,
 >(
-  service: Service<string, TCtx, TReq, any, TMiddleware>,
+  service: Service<string, TCtx, TReq, any, TMiddleware, any, any>,
   options: CrudOptions<T, TCtx, F, O, A, H, TId>,
 ): CrudAPI<
   T,

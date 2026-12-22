@@ -191,7 +191,7 @@ Replay positions are signed with a secret. By default the secret is random per p
 
 ## Several processes need a shared broker
 
-`emit` and `kick` go through a broker. The default, `localBroker()`, reaches only the connections of the current process. With more than one process, set `redisBroker()` so an emit on one process reaches clients connected to all of them:
+`emit` and `kick` go through a broker. The default, `localBroker()`, reaches only the connections of the running app in the current process. With more than one process, set `redisBroker()` so an emit on one process reaches clients connected to all of them:
 
 ```ts
 import { brick, redisBroker } from "@brickkit/core";

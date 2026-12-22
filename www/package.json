@@ -66,6 +66,7 @@
   "devDependencies": {
     "@brickkit/cli": "workspace:*",
     "@brickkit/core": "workspace:*",
+    "@effect/sql-pg": "4.2.1",
     "@effect/sql-sqlite-bun": "4.2.1",
     "@effect/sql-sqlite-wasm": "4.2.1",
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c",

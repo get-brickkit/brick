@@ -335,7 +335,13 @@ export interface Resource<
   TRequirement = never,
 > {
   /** Installs a plugin on the resource. It returns the resource, with the API the plugin contributed. */
-  use<P extends ResourcePlugin<Service<any, TCtx, any>, this, any>>(
+  use<
+    P extends ResourcePlugin<
+      Service<any, TCtx, any, any, any, any, any>,
+      this,
+      any
+    >,
+  >(
     plugin: P,
   ): this & ResourcePluginAPI<P, TTable, TCtx, this>;
   readonly name: string;

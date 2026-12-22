@@ -1,6 +1,7 @@
 import {
   Cause,
   Clock,
+  Context,
   Effect,
   Exit,
   type Fiber,
@@ -12,7 +13,13 @@ import {
   Scope,
   type Tracer,
 } from "effect";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  type HttpMethod,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerRespondable,
+  HttpServerResponse,
+} from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
 import { handler } from "./handler";
 import type {
@@ -136,7 +143,7 @@ import { workflowRuns, type WorkflowRuns } from "./workflow-runs";
 import { BackgroundScope } from "./background";
 import { ProcessRole, resolveRole, type Role } from "./role";
 import { WorkflowState } from "./workflows";
-import { socketPath } from "./socket";
+import { AppBroker, localBroker, socketPath } from "./socket";
 
 export type { RequestLoggingOptions };
 
@@ -609,6 +616,34 @@ function cachedJson(
   };
 }
 
+/** What `layer()` gives the app it builds: the Effect app around it. */
+export interface Host {
+  /** The host's services, without the scope they were built in. */
+  readonly context: Context.Context<never>;
+  /** Where the host's layers are built, so the app finds the ones they share. */
+  readonly memoMap: Layer.MemoMap | undefined;
+  /** Sends more routes of the host's router to the app: those of an endpoint that `app.endpoint()` adds. */
+  readonly mount: (routes: HostedApp["mounts"]) => void;
+}
+
+/** An app as `layer()` mounts it. */
+export interface HostedApp {
+  readonly app: BrickApp<never>;
+  /** The routes the host's router must send to `answer`. Its other paths stay the host's. */
+  readonly mounts: readonly {
+    readonly method: HttpMethod.HttpMethod | "*";
+    readonly path: HttpRouter.PathInput;
+  }[];
+  /** Answers the request of the current fiber, with that fiber's services. */
+  readonly answer: Effect.Effect<
+    HttpServerResponse.HttpServerResponse,
+    never,
+    HttpServerRequest.HttpServerRequest | Scope.Scope
+  >;
+  /** The app's services, over those of the current fiber. */
+  readonly services: Effect.Effect<Context.Context<never>>;
+}
+
 /**
  * Create the app: a fetch handler that serves every service's actions, plus
  * `/_health`, an OpenAPI document at `/openapi.json` and Scalar at `/docs`.
@@ -632,6 +667,11 @@ export function brick<
     LayerCheck<TActions, TLayer> &
     UsesLayerCheck<TServices, TLayer> = {},
 ): BrickApp<LayerOut<TLayer>> {
+  return createApp(options).app;
+}
+
+/** The app behind `brick()`, and behind `layer()` when it has a `host`. */
+export function createApp(options: BrickOptions, host?: Host): HostedApp {
   const {
     prefix = DEFAULT_PREFIX,
     title = OPENAPI_DEFAULTS.title,
@@ -826,11 +866,13 @@ export function brick<
     ),
   ]);
   const backgroundScope = Scope.makeUnsafe();
+  const broker = options.sockets?.broker ?? localBroker();
   // A logger the app's own layer provides replaces this one.
   const loggerLayer = Logger.layer([brickLogger]);
   const infrastructure = [
     Layer.succeed(ProcessRole)(role),
     Layer.succeed(BackgroundScope)(backgroundScope),
+    Layer.succeed(AppBroker)(broker),
     ...databases,
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
@@ -844,8 +886,9 @@ export function brick<
         ]
       : []),
   ];
+  // A host's logs go where the host sends them.
   const infrastructureLayer = Layer.mergeAll(
-    loggerLayer,
+    host ? Layer.empty : loggerLayer,
     ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
   );
   // The app's layer is built with the logger, tracer, role and databases in reach, so a `background` layer in it logs and traces like a request does. Merged between the logger and the rest, as before: it may replace the logger, and never the services Brick provides.
@@ -904,15 +947,42 @@ export function brick<
     telemetry,
     dashboard,
   });
+  const appLayer = events
+    ? (events.layer.pipe(Layer.provideMerge(base)) as unknown as Layer.Layer<
+        never,
+        any,
+        never
+      >)
+    : base;
+  // What the app itself provides, which the services of a host never replace.
+  let own: Context.Context<never> = Context.empty();
   const runtime = ManagedRuntime.make(
-    events
-      ? (events.layer.pipe(Layer.provideMerge(base)) as unknown as Layer.Layer<
-          never,
-          any,
-          never
-        >)
-      : base,
+    host
+      ? appLayer.pipe(
+          Layer.tap((built) =>
+            Effect.sync(() => {
+              own = built;
+            }),
+          ),
+          Layer.provideMerge(Layer.succeedContext(host.context)),
+        )
+      : appLayer,
+    host?.memoMap && { memoMap: host.memoMap },
   );
+  /** What a callback runs with: the app's services, and in a host those of the current fiber over the ones the host was built with. */
+  const callServices: Effect.Effect<Context.Context<never>, any> = host
+    ? Effect.suspend(() => runtime.contextEffect).pipe(
+        Effect.flatMap((built) =>
+          Effect.contextWith((fiber: Context.Context<never>) =>
+            Effect.succeed(Context.mergeAll(built, fiber, own)),
+          ),
+        ),
+      )
+    : Effect.suspend(() => runtime.contextEffect);
+  const inApp = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.flatMap(callServices, (services) =>
+      Effect.provideContext(effect as Effect.Effect<A, E>, services),
+    );
   const appEvents = events?.bind(runtime);
 
   const log = loggerOf(requestLogging);
@@ -947,7 +1017,9 @@ export function brick<
     ) => Effect.Effect<
       HttpServerResponse.HttpServerResponse,
       unknown,
-      HttpServerRequest.ParsedSearchParams | HttpRouter.RouteContext
+      | HttpServerRequest.HttpServerRequest
+      | HttpServerRequest.ParsedSearchParams
+      | HttpRouter.RouteContext
     >,
     trace?: { method: string; path: string },
   ) =>
@@ -1001,11 +1073,7 @@ export function brick<
         });
       const response =
         trace && telemetry
-          ? yield* Effect.flatMap(runtime.contextEffect, (context) =>
-              traceRequest(web, trace.method, trace.path, build).pipe(
-                Effect.provideContext(context),
-              ),
-            )
+          ? yield* inApp(traceRequest(web, trace.method, trace.path, build))
           : yield* build();
       log?.(
         `${web.method} ${new URL(web.url).pathname} → ${response.status} (${Date.now() - started}ms)`,
@@ -1028,11 +1096,7 @@ export function brick<
                   ...(yield* readInput(route, action, web)),
                   ctx: call,
                 });
-            const context = yield* runtime.contextEffect;
-            return success(
-              yield* run.pipe(Effect.provideContext(context)),
-              action.config.status,
-            );
+            return success(yield* inApp(run), action.config.status);
           }),
         { method: route.method, path: route.path },
       ),
@@ -1093,7 +1157,7 @@ export function brick<
               const retryAfterSeconds = yield* limit({
                 input: { params, query },
                 ctx: { request: web },
-              }).pipe(Effect.provideContext(yield* runtime.contextEffect));
+              }).pipe(inApp);
               if (retryAfterSeconds !== undefined) {
                 const custom =
                   def.onRateLimited &&
@@ -1138,7 +1202,7 @@ export function brick<
                   : Effect.failCause(cause);
               }),
               Effect.mapError(httpStatusError),
-              Effect.provideContext(yield* runtime.contextEffect),
+              inApp,
             );
             return HttpServerResponse.fromWeb(answer(result, set));
           }),
@@ -1253,10 +1317,9 @@ export function brick<
           const caller = dashboardMcpCaller(web);
           if (!caller)
             return HttpServerResponse.text("Unauthorized", { status: 401 });
-          const context = yield* runtime.contextEffect;
           const response = yield* mcpHandlers[caller.write ? 1 : 0]!(web, {
             dashboard: caller.user ? { user: caller.user } : {},
-          }).pipe(Effect.provideContext(context));
+          }).pipe(inApp);
           return HttpServerResponse.fromWeb(response);
         }),
       ),
@@ -1269,9 +1332,7 @@ export function brick<
             serve((_, web) =>
               Effect.gen(function* () {
                 // The app's own clock, which a test replaces with a `TestClock`.
-                const now = yield* Clock.currentTimeMillis.pipe(
-                  Effect.provideContext(yield* runtime.contextEffect),
-                );
+                const now = yield* inApp(Clock.currentTimeMillis);
                 return HttpServerResponse.fromWeb(
                   yield* Effect.promise(() =>
                     localFilesRoute(localDirs)(web, now),
@@ -1306,17 +1367,17 @@ export function brick<
 
   // Endpoints added after startup need the router built again; the old one is kept until `stop`, for requests in flight.
   const lateRoutes: ReturnType<typeof endpointRoute>[] = [];
+  const allRoutes = () => [
+    ...builtIns,
+    ...actionRoutes,
+    ...endpointRoutes,
+    ...lateRoutes,
+    notFound,
+  ];
   const buildWeb = () =>
-    HttpRouter.toWebHandler(
-      HttpRouter.addAll([
-        ...builtIns,
-        ...actionRoutes,
-        ...endpointRoutes,
-        ...lateRoutes,
-        notFound,
-      ]),
-      { disableLogger: true },
-    );
+    HttpRouter.toWebHandler(HttpRouter.addAll(allRoutes()), {
+      disableLogger: true,
+    });
   let web = buildWeb();
   const retired: (typeof web)[] = [];
   let stale = false;
@@ -1329,15 +1390,14 @@ export function brick<
     return web;
   };
   /** What a plugin's middleware answers with, or `undefined` to let the request through. `carried` collects the headers each one set, for the response either way. */
-  const intercept = async (
-    request: Request,
-    carried: Record<string, string>,
-  ) => {
-    for (const handler of plugins.middleware) {
-      const set: { status?: number | string; headers: Record<string, string> } =
-        { headers: {} };
-      const answered = await runtime.runPromise(
-        handler({ request, set }).pipe(
+  const intercept = (request: Request, carried: Record<string, string>) =>
+    Effect.gen(function* () {
+      for (const handler of plugins.middleware) {
+        const set: {
+          status?: number | string;
+          headers: Record<string, string>;
+        } = { headers: {} };
+        const answered = yield* handler({ request, set }).pipe(
           Effect.map((result) =>
             result === undefined ? undefined : answer(result, set),
           ),
@@ -1348,85 +1408,149 @@ export function brick<
               return Response.json(envelope, { status: envelope.status });
             }),
           ),
-        ) as Effect.Effect<Response | undefined>,
-      );
-      Object.assign(carried, set.headers);
-      if (answered) return answered;
-    }
-  };
+          inApp,
+        );
+        Object.assign(carried, set.headers);
+        if (answered) return answered;
+      }
+      return undefined;
+    });
   /** Run an app hook: its result, or `undefined` after logging a failure of it, which is never the request's. */
-  const runHook = async <A>(
+  const runHook = <A>(
     name: string,
-    effect: Effect.Effect<A, unknown, any>,
-  ): Promise<{ value: A } | undefined> => {
-    try {
-      return await runtime.runPromise(
-        effect.pipe(
-          Effect.map((value) => ({ value })),
-          Effect.catchCause((cause) =>
-            Effect.sync(() => {
-              logger.error(`The ${name} hook failed`, {}, Cause.pretty(cause));
-              return undefined;
-            }),
-          ),
-        ) as Effect.Effect<{ value: A } | undefined>,
-      );
-    } catch (error) {
-      logger.error(`The ${name} hook failed`, {}, error);
-    }
-  };
+    hook: () => Effect.Effect<A, unknown, any>,
+  ): Effect.Effect<{ value: A } | undefined> =>
+    inApp(Effect.suspend(hook)).pipe(
+      Effect.map((value) => ({ value })),
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          logger.error(`The ${name} hook failed`, {}, Cause.pretty(cause));
+          return undefined;
+        }),
+      ),
+    );
   // A generator hook runs as `Effect.fn("onError")`.
   const onError = options.onError && handler("onError", options.onError);
   const onResponse =
     options.onResponse && handler("onResponse", options.onResponse);
   /** `onError`, then `onResponse`, on what the app is about to send. */
-  const hooked = async (request: Request, response: Response) => {
-    if (onError && response.status >= 500 && failures.has(request)) {
-      const replacement = await runHook(
-        "onError",
-        onError({ error: failures.get(request), request, response }),
+  const hooked = (request: Request, response: Response) =>
+    Effect.gen(function* () {
+      if (onError && response.status >= 500 && failures.has(request)) {
+        const sent = response;
+        const replacement = yield* runHook("onError", () =>
+          onError({ error: failures.get(request), request, response: sent }),
+        );
+        if (replacement?.value instanceof Response)
+          response = keepTraceIds(replacement.value, response);
+      }
+      if (!onResponse) return response;
+      const { status } = response;
+      const headers = new Headers(response.headers);
+      const done = yield* runHook("onResponse", () =>
+        onResponse({ request, status, headers }),
       );
-      if (replacement?.value instanceof Response)
-        response = keepTraceIds(replacement.value, response);
-    }
-    if (!onResponse) return response;
-    const headers = new Headers(response.headers);
-    const done = await runHook(
-      "onResponse",
-      onResponse({ request, status: response.status, headers }),
-    );
-    // A hook that failed may have left `headers` half changed.
-    return done ? withHeaders(response, headers) : response;
-  };
+      // A hook that failed may have left `headers` half changed.
+      return done ? withHeaders(response, headers) : response;
+    });
+  /** Everything around a route: CORS, the plugins' middleware and the hooks. `routed` answers from the routes. */
+  const respond = <E, R>(
+    request: Request,
+    peer: Parameters<typeof markAddressSource>[1]["server"],
+    routed: Effect.Effect<Response, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      markAddressSource(request, { clientIp: options.clientIp, server: peer });
+      // CORS first, so a preflight is answered and its headers reach what plugins' middleware answers too.
+      const policy = cors?.(request);
+      if (policy?.preflight) return yield* hooked(request, policy.preflight);
+      const carried: Record<string, string> = {};
+      let response =
+        (plugins.middleware.length
+          ? yield* intercept(request, carried)
+          : undefined) ?? (yield* routed);
+      const corsHeaders = policy?.headers ?? {};
+      if (Object.keys(carried).length || Object.keys(corsHeaders).length) {
+        const headers = new Headers(response.headers);
+        // Headers a middleware set, under the response's own, as in core; CORS over both.
+        for (const [name, value] of Object.entries(carried))
+          if (!headers.has(name)) headers.set(name, value);
+        for (const [name, value] of Object.entries(corsHeaders))
+          headers.set(name, value);
+        response = withHeaders(response, headers);
+      }
+      return yield* hooked(request, response);
+    });
   const fetch: BrickApp["fetch"] = async (input, init) => {
     const request =
       input instanceof Request && init === undefined
         ? input
         : new Request(input, init);
-    markAddressSource(request, {
-      clientIp: options.clientIp,
-      server: () => server,
-    });
-    // CORS first, so a preflight is answered and its headers reach what plugins' middleware answers too.
-    const policy = cors?.(request);
-    if (policy?.preflight) return hooked(request, policy.preflight);
-    const carried: Record<string, string> = {};
-    let response =
-      (plugins.middleware.length
-        ? await intercept(request, carried)
-        : undefined) ?? (await router().handler(request));
-    const corsHeaders = policy?.headers ?? {};
-    if (Object.keys(carried).length || Object.keys(corsHeaders).length) {
-      const headers = new Headers(response.headers);
-      // Headers a middleware set, under the response's own, as in core; CORS over both.
-      for (const [name, value] of Object.entries(carried))
-        if (!headers.has(name)) headers.set(name, value);
-      for (const [name, value] of Object.entries(corsHeaders))
-        headers.set(name, value);
-      response = withHeaders(response, headers);
-    }
-    return hooked(request, response);
+    return Effect.runPromise(
+      respond(
+        request,
+        () => server,
+        Effect.promise(() => router().handler(request)),
+      ),
+    );
   };
+
+  // In a host the routes run in the request's own fiber, so they keep its scope and services.
+  let hostRoutes:
+    | {
+        late: number;
+        handle: ReturnType<HttpRouter.HttpRouter["asHttpEffect"]>;
+      }
+    | undefined;
+  const routedInFiber = Effect.suspend(() => {
+    if (hostRoutes?.late !== lateRoutes.length)
+      hostRoutes = {
+        late: lateRoutes.length,
+        handle: Effect.runSync(
+          Effect.tap(HttpRouter.make, (router) =>
+            router.addAll(allRoutes()),
+          ) as Effect.Effect<HttpRouter.HttpRouter>,
+        ).asHttpEffect(),
+      };
+    return hostRoutes!.handle;
+  });
+  const answerInFiber: HostedApp["answer"] = Effect.gen(function* () {
+    const incoming = yield* HttpServerRequest.HttpServerRequest;
+    const web = yield* HttpServerRequest.toWeb(incoming);
+    const address = Option.getOrUndefined(incoming.remoteAddress);
+    // One `Request` for the whole call, with the path as the host's router left it.
+    const request =
+      incoming.source === web
+        ? incoming
+        : HttpServerRequest.fromWeb(web).modify({
+            url: incoming.url,
+            remoteAddress: incoming.remoteAddress,
+          });
+    const response = yield* respond(
+      web,
+      () => ({
+        requestIP: () => (address === undefined ? null : { address }),
+      }),
+      Effect.contextWith((context: Context.Context<never>) =>
+        Effect.map(
+          Effect.provideService(
+            routedInFiber,
+            HttpServerRequest.HttpServerRequest,
+            request,
+          ),
+          (routed) => HttpServerResponse.toWeb(routed, { context }),
+        ),
+      ),
+    );
+    return HttpServerResponse.fromWeb(response);
+  }).pipe(
+    Effect.catch((error) =>
+      HttpServerRespondable.toResponseOrElse(
+        error,
+        HttpServerResponse.empty({ status: 500 }),
+      ),
+    ),
+  );
   // The layer is the app's only source of services, as for actions.
   const run = (effect: Effect.Effect<any, any, any>) =>
     runtime.runPromiseExit(effect as Effect.Effect<any, any, never>);
@@ -1442,6 +1566,7 @@ export function brick<
     prefix,
     routes: [...routes, ...endpointDefs],
     sockets: options.sockets,
+    broker,
     raw,
     run,
   });
@@ -1503,7 +1628,7 @@ export function brick<
     }
     return fetch(input, init);
   };
-  const app: BrickApp = {
+  const app: BrickApp<never> = {
     fetch: mounted,
     handle: mounted,
     role,
@@ -1638,12 +1763,54 @@ export function brick<
           `Brick: route '${def.method} ${def.path}' conflicts with a socket`,
         );
       if (mountEndpoint(def)) {
-        lateRoutes.push(endpointRoute(def));
+        const route = endpointRoute(def);
+        lateRoutes.push(route);
         stale = true;
+        if (role !== "worker") host?.mount(mounts.alone([route]));
       }
     },
     listEndpoints: () => [...endpointDefs],
     definition,
   };
-  return app;
+  const mounts = hostMounts(prefix, !!cors);
+  return {
+    app,
+    answer: answerInFiber,
+    services: Effect.orDie(callServices),
+    mounts:
+      role === "worker" ? [] : [...mounts.roots, ...mounts.alone(allRoutes())],
+  };
+}
+
+/**
+ * The routes a host's router needs for the app: everything under the prefix and
+ * `/_brick` (`roots`), whatever the method, so a preflight and a wrong path there
+ * get Brick's answer, and each route that lies elsewhere by itself (`alone`).
+ */
+function hostMounts(prefix: string, preflights: boolean) {
+  // A prefix of "/" would take every path of the host.
+  const roots = [prefix.replace(/\/$/, ""), "/_brick"].filter(Boolean);
+  const preflighted = new Set<string>();
+  return {
+    roots: roots.map((root) => ({
+      method: "*" as const,
+      path: `${root}/*` as HttpRouter.PathInput,
+    })),
+    alone: (
+      routes: readonly Pick<HttpRouter.Route, "method" | "path">[],
+    ): HostedApp["mounts"] =>
+      routes
+        .filter(
+          ({ path }) =>
+            path !== "*" && !roots.some((root) => path.startsWith(`${root}/`)),
+        )
+        .flatMap(({ method, path }) => {
+          if (!preflights || preflighted.has(path)) return [{ method, path }];
+          preflighted.add(path);
+          return [
+            { method, path },
+            { method: "OPTIONS" as const, path },
+          ];
+        }),
+  };
 }

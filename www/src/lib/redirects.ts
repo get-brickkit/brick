@@ -7,6 +7,7 @@
 export const apiReference = [
   "core",
   "core-client",
+  "core-host",
   "core-tanstack-query",
   "core-testing",
   "cli",

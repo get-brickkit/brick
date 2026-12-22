@@ -18,7 +18,7 @@ import {
 } from "effect";
 import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { SqlError } from "effect/sql/SqlError";
-import type { AnyDatabaseHandle } from "./db";
+import type { DatabaseHandle } from "./db";
 import { pollUnref } from "./events/unref";
 import { ProcessRole } from "./role";
 import { makeStore, runIdOf } from "./workflow-store";
@@ -168,10 +168,10 @@ export interface WorkflowEngineOptions {
  * const engine = workflowEngine(database, { retention: { doneDays: 3 } });
  * brick({ services, layer: Layer.mergeAll(engine, Layer.provide(OrderFlow.toLayer(run), engine)) });
  */
-export function workflowEngine(
-  database: AnyDatabaseHandle,
+export function workflowEngine<TClient = never>(
+  database: DatabaseHandle<any, any, TClient>,
   options: WorkflowEngineOptions = {},
-): Layer.Layer<WorkflowEngine.WorkflowEngine, SqlError> {
+): Layer.Layer<WorkflowEngine.WorkflowEngine, SqlError, TClient> {
   const leaseMs = options.leaseMs ?? 30_000;
   const retention =
     options.retention === false

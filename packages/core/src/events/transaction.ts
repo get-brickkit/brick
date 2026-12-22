@@ -71,25 +71,33 @@ export const onTransactionCommit = <E, R>(
 
 /**
  * `onTransactionCommit`, unless `effect` is already queued. A savepoint that
- * rolled back took its queued copy away, so it is queued again.
+ * rolled back took its queued copy away, so it is queued again. `before` runs
+ * now, in the transaction, each time `effect` is queued.
  */
 export const onTransactionCommitOnce = <E, R>(
   effect: Effect.Effect<void, E, R>,
+  before: Effect.Effect<void> = Effect.void,
 ): Effect.Effect<void, E, R> =>
-  queueOnCommit(effect, (commits) => !commits.includes(effect));
+  queueOnCommit(effect, (commits) => !commits.includes(effect), before);
 
 const queueOnCommit = <E, R>(
   effect: Effect.Effect<void, E, R>,
   wanted: (commits: Effect.Effect<void, unknown, any>[]) => boolean,
+  before: Effect.Effect<void> = Effect.void,
 ): Effect.Effect<void, E, R> =>
   Effect.flatMap(
     Effect.serviceOption(OpenTransaction),
     Option.match({
       onNone: () => effect,
       onSome: ({ commits }) =>
-        Effect.sync(() => {
-          if (wanted(commits)) commits.push(effect);
-        }),
+        Effect.suspend(() =>
+          wanted(commits)
+            ? Effect.andThen(
+                before,
+                Effect.sync(() => void commits.push(effect)),
+              )
+            : Effect.void,
+        ),
     }),
   );
 

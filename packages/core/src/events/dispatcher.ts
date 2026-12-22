@@ -31,6 +31,7 @@ import {
   type OutboxTable,
 } from "./outbox";
 import { runInTransaction } from "./transaction";
+import { executionContext } from "./execution";
 import { query } from "./query";
 import { pollUnref } from "./unref";
 import type { DispatchOptions, EventDelivery, EventListener } from "./types";
@@ -172,6 +173,7 @@ const logged = (write: Effect.Effect<unknown, unknown>) =>
  * The timer and the deliveries are fibers of `scope`, so closing it stops them.
  * They run on `context`, the app's, never on that of the request whose commit
  * woke the dispatcher: a listener gets no `CurrentCall` or dashboard identity.
+ * A drain on a platform event adds that event's services: see `Execution`.
  */
 export function makeDispatcher(config: {
   db: any;
@@ -188,6 +190,11 @@ export function makeDispatcher(config: {
   const { db, listener: listenerOf, scope } = config;
   const fork = <A>(effect: Effect.Effect<A>) =>
     Effect.forkIn(Effect.setContext(effect, config.context), scope);
+  /** `fork` for a delivery, which also sees the services of the platform event that drains. */
+  const forkDelivery = <A>(effect: Effect.Effect<A>) =>
+    Effect.flatMap(executionContext(config.context), (context) =>
+      Effect.forkIn(Effect.setContext(effect, context), scope),
+    );
   const table = config.table as any;
   const postgres = outboxEngine(config.table) === "postgres";
   const options = resolveDispatchOptions(config.options);
@@ -459,7 +466,7 @@ export function makeDispatcher(config: {
     const rows = yield* claim(room);
     for (const row of rows) {
       const capped = caps.has(row.listener);
-      const fiber = yield* fork(
+      const fiber = yield* forkDelivery(
         Effect.interruptible(deliver(row)).pipe(
           Effect.ensuring(capped ? freed(row.listener) : Effect.void),
         ),

@@ -1,4 +1,13 @@
-import { Cause, Context, Effect, Exit, Layer, Scope, Semaphore } from "effect";
+import {
+  Cause,
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Scope,
+  Semaphore,
+} from "effect";
 import { nowDate } from "../clock";
 import type { ManagedRuntime } from "effect";
 import type { AnyDatabaseHandle } from "../db";
@@ -16,7 +25,9 @@ import {
   type DeadDelivery,
   type OutboxCounts,
 } from "./dispatcher";
+import { executionContext } from "./execution";
 import { newEventId } from "./id";
+import { RecordingHooks } from "./recording-hooks";
 import { traceListenerDelivery, traceScheduleRun } from "../telemetry";
 import {
   listenerWorkflow,
@@ -293,7 +304,24 @@ export function createEvents(
     Effect.gen(function* () {
       built = true;
       const scope = yield* Effect.scope;
-      let context = yield* Effect.context<any>();
+      // Without the scope this layer is built in: a run that took it would keep
+      // what it opens until the app stops, for every later run to find.
+      let context = Context.omit(Scope.Scope)(
+        yield* Effect.context<any>(),
+      ) as Context.Context<any>;
+      const hooks = yield* RecordingHooks;
+      /** Runs a listener or a schedule with the app's services, in the scope of the platform event that drains, else in one of its own. */
+      const inApp = <A, E>(
+        ran: Effect.Effect<A, E, any>,
+      ): Effect.Effect<A, E> =>
+        Effect.flatMap(executionContext(context), (services) =>
+          Effect.provideContext(
+            Option.isSome(Context.getOption(services, Scope.Scope))
+              ? ran
+              : Effect.scoped(ran),
+            services,
+          ),
+        );
       const deliverables = new Map<string, Deliverable>();
       // The durable runs of workflow listeners and schedules, on the app's workflow
       // engine. Registering one takes the runs that no process holds, so a process
@@ -352,9 +380,7 @@ export function createEvents(
                     found.start(event),
                   )
               : (delivery) => {
-                  const ran = Effect.suspend(() => run(delivery)).pipe(
-                    Effect.provideContext(context),
-                  );
+                  const ran = inApp(Effect.suspend(() => run(delivery)));
                   // The outbox row keeps the message; the log keeps the whole cause, inside the delivery's span.
                   const logged = Effect.tapCause(ran, (cause) =>
                     Cause.hasInterruptsOnly(cause)
@@ -382,23 +408,34 @@ export function createEvents(
           table: OutboxTable;
           dispatcher: Dispatcher;
           owners: readonly EventChecker[];
+          /** What runs after a commit. One value, so a transaction queues it once. */
+          notify: Effect.Effect<void>;
         }
       >();
       for (const { handle, table, owners } of recording) {
         const db = yield* (handle as any).Database;
+        const dispatcher = makeDispatcher({
+          db,
+          table,
+          listener: deliverable,
+          names: () => byName.keys(),
+          slots,
+          options: dispatch || {},
+          context,
+          scope,
+        });
         recorders.set(db, {
           table,
           owners,
-          dispatcher: makeDispatcher({
+          dispatcher,
+          // After the outermost commit, also of a transaction the app opened itself.
+          notify: afterCommitOn(
             db,
-            table,
-            listener: deliverable,
-            names: () => byName.keys(),
-            slots,
-            options: dispatch || {},
-            context,
-            scope,
-          }),
+            Effect.suspend(() => start).pipe(
+              Effect.andThen(dispatcher.notify),
+              Effect.andThen(hooks.onRecorded ?? Effect.void),
+            ),
+          ),
         });
       }
       const dispatchers = [...recorders.values()].map((r) => r.dispatcher);
@@ -420,9 +457,7 @@ export function createEvents(
                     (found) => found.start(started),
                   );
                 })
-              : Effect.suspend(() => schedule.run(run)).pipe(
-                  Effect.provideContext(context),
-                );
+              : inApp(Effect.suspend(() => schedule.run(run)));
             // The run's table row keeps the message; the log keeps the whole cause, inside the run's span.
             const logged = Effect.tapCause(ran, (cause) =>
               Cause.hasInterruptsOnly(cause)
@@ -524,11 +559,6 @@ export function createEvents(
           Effect.suspend(() => {
             const recorder = recorders.get(db);
             if (!recorder) return Effect.die(new Error(NO_OUTBOX));
-            // After the outermost commit, also of a transaction the app opened itself.
-            const notify = afterCommitOn(
-              db,
-              Effect.andThen(start, recorder.dispatcher.notify),
-            );
             return runInTransaction(db, (tx) =>
               fn(tx, (name, payload, options) =>
                 Effect.flatMap(
@@ -541,7 +571,12 @@ export function createEvents(
                     options?.encoded,
                   ),
                   (recorded) =>
-                    recorded ? onTransactionCommitOnce(notify) : Effect.void,
+                    recorded
+                      ? onTransactionCommitOnce(
+                          recorder.notify,
+                          hooks.onRecording,
+                        )
+                      : Effect.void,
                 ),
               ),
             );

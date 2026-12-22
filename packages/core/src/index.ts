@@ -23,6 +23,8 @@ export {
   type DatabaseConnection,
   type DatabaseHandle,
   type DatabaseService,
+  type HostedDatabase,
+  type PostgresClient,
   type PostgresDatabaseConfig,
   type PostgresOptions,
   type SQLiteDatabaseConfig,
@@ -204,6 +206,7 @@ export {
   type ListeningServer,
   brick,
 } from "./server";
+export { type LayerOptions, RunningApp, layer } from "./layer";
 export {
   type CrudEventOperation,
   type EventRef,

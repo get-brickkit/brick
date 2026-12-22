@@ -38,6 +38,14 @@ export const ENTRY_POINTS: EntryPoint[] = [
       "TanStack Query options and keys for the typed client's actions.",
   },
   {
+    slug: "core-host",
+    specifier: "@brickkit/core/host",
+    file: "packages/core/src/host.ts",
+    tsconfig: "packages/core/tsconfig.json",
+    description:
+      "What a platform adapter needs of a Brick app that runs as a layer: hooks around recorded events, and the services of a platform event.",
+  },
+  {
     slug: "core-testing",
     specifier: "@brickkit/core/testing",
     file: "packages/core/src/testing.ts",

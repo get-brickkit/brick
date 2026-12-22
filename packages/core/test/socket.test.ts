@@ -1495,3 +1495,50 @@ it("gives a session a leave only when the socket declares one", async () => {
   expect((await connect()).leave).toBeUndefined();
   expect((await connect(() => Effect.void)).leave).toBeFunction();
 });
+
+it("emits and kicks only in the running app when two apps serve the service", async () => {
+  const service = defineService("chat");
+  const live = service.socket({
+    name: "live",
+    input: { say: Schema.String, kick: Schema.String },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    rooms: () => Effect.succeed(["doc:1"]),
+    handlers: {
+      say: ({ input, socket }) => socket.emit("doc:1", "message", input),
+      kick: ({ input, socket }) => socket.kick(input),
+    },
+  });
+  const speak = service.action({
+    name: "speak",
+    input: Schema.Struct({ text: Schema.String }),
+    execute: ({ input }) => live.emit("doc:1", "message", input.text),
+  });
+  const [a, b] = [startOne(service), startOne(service)];
+  const [inA, inB] = [
+    await open(`${a}/v2/chat/live`),
+    await open(`${b}/v2/chat/live`),
+  ];
+  const heard = { a: [] as string[], b: [] as string[] };
+  inA.onmessage = ({ data }) => heard.a.push(JSON.parse(String(data)).data);
+  inB.onmessage = ({ data }) => heard.b.push(JSON.parse(String(data)).data);
+
+  inA.send(JSON.stringify({ event: "say", data: "from a's socket" }));
+  await waitFor(() => heard.a.length === 1);
+  await fetch(`${b}/v2/chat/speak`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "from b's action" }),
+  });
+  await waitFor(() => heard.b.length === 1);
+  expect(heard).toEqual({ a: ["from a's socket"], b: ["from b's action"] });
+
+  // `a` kicks its own connection out of the room, so `b` still hears the next one.
+  inA.send(JSON.stringify({ event: "kick", data: "doc:1" }));
+  await waitFor(() => heard.a.length === 2);
+  // Code that runs in neither app reaches both.
+  await run(speak.run({ text: "to all" }));
+  await waitFor(() => heard.b.length === 2);
+  expect(heard.b).toEqual(["from b's action", "to all"]);
+  expect(heard.a).toEqual(["from a's socket", { room: "doc:1" } as never]);
+});

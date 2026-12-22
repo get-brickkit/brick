@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { sql } from "drizzle-orm";
-import { Effect, ManagedRuntime } from "effect";
+import * as PgClient from "@effect/sql-pg/PgClient";
+import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { defineDatabase, definePatch, runPatches } from "../src";
 import { patchFixture, patchSuite } from "./patches-suite";
 import { requireDatabase, useDatabase } from "./postgres";
@@ -99,19 +100,39 @@ if (url) {
 
     it("refuses a pool of one connection, which cannot hold the lock and run a patch", async () => {
       const f = await patchFixture("postgres", url);
-      const single = defineDatabase({
-        postgres: url,
-        tables: f.database.tables,
-        max: 1,
+      const { tables } = f.database;
+      const single = defineDatabase({ postgres: url, tables, max: 1 });
+      const hosted = defineDatabase({
+        name: "single",
+        engine: "postgres",
+        tables,
       });
-      const runtime = ManagedRuntime.make(single.layer);
-      try {
-        const error = await runtime.runPromise(
-          Effect.flip(runPatches(single, [f.note("a")])),
-        );
-        expect((error as Error).message).toContain("max");
-      } finally {
-        await runtime.dispose();
+      const hostedLayer = hosted.layer.pipe(
+        Layer.provide(
+          Layer.effect(hosted.Client)(PgClient.PgClient).pipe(
+            Layer.provide(
+              PgClient.layer({ url: Redacted.make(url), maxConnections: 1 }),
+            ),
+          ),
+        ),
+      );
+      for (const [database, layer] of [
+        [single, single.layer],
+        [hosted, hostedLayer],
+      ] as const) {
+        const runtime = ManagedRuntime.make(layer);
+        try {
+          const error = await runtime.runPromise(
+            Effect.flip(runPatches(database, [f.note("a")])) as Effect.Effect<
+              unknown,
+              never,
+              never
+            >,
+          );
+          expect((error as Error).message).toContain("a Postgres pool of one");
+        } finally {
+          await runtime.dispose();
+        }
       }
     });
   });
