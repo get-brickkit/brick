@@ -80,7 +80,9 @@ describe("files in R2", () => {
     );
     expect([...objects.keys()]).toEqual(["acme/a"]);
     const read = (await run(files.get("a")))!;
-    expect([await read.text(), read.type]).toEqual(["paid", "text/plain"]);
+    expect(await read.text()).toBe("paid");
+    // Some versions of Bun add a charset.
+    expect(read.type).toStartWith("text/plain");
     await run(files.delete("a"));
     expect(await run(files.get("a"))).toBeUndefined();
   });
