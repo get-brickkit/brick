@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Effect, Schema, Scope } from "effect";
-import { HttpServerRequest } from "effect/http";
+import { HttpRouter, HttpServerRequest } from "effect/http";
 import * as Brick from "../src";
 import { track } from "./helpers";
 
@@ -61,6 +61,18 @@ describe("an action answered without the router", () => {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const { byteLength } = yield* Effect.orDie(request.arrayBuffer);
         return { text: yield* Effect.orDie(request.text), byteLength };
+      },
+    });
+    things.action({
+      name: "routed",
+      method: "GET",
+      path: "/:id/routed",
+      execute: function* () {
+        return {
+          params: yield* HttpRouter.params,
+          search: yield* HttpServerRequest.ParsedSearchParams,
+          path: (yield* HttpRouter.RouteContext).route.path,
+        };
       },
     });
     things.action({
@@ -144,6 +156,16 @@ describe("an action answered without the router", () => {
     expect(JSON.parse(direct.body)).toEqual({
       text: '{"name":"é"}',
       byteLength: 13,
+    });
+    expect(direct).toEqual(routed);
+  });
+
+  it("gives a handler what Effect's router read from the URL", async () => {
+    const { routed, direct } = await ask(get("/things/7/routed?tag=1&tag=2"));
+    expect(JSON.parse(direct.body)).toEqual({
+      params: { id: "7" },
+      search: { tag: ["1", "2"] },
+      path: "/things/:id/routed",
     });
     expect(direct).toEqual(routed);
   });

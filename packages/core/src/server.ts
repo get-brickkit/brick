@@ -1810,6 +1810,11 @@ export function createApp(
     const scope = Scope.makeUnsafe();
     const context = services.pipe(
       Context.add(HttpServerRequest.HttpServerRequest, request),
+      Context.add(HttpServerRequest.ParsedSearchParams, found.searchParams),
+      Context.add(HttpRouter.RouteContext, {
+        route: actionRoutes[found.handler]!,
+        params: found.params,
+      }),
       Context.add(Scope.Scope, scope),
     );
     const respond = (ids: ReturnType<typeof requestIds>) =>
