@@ -587,6 +587,28 @@ const formObject = (form: FormData | URLSearchParams) =>
     }),
   );
 
+const utf8 = new TextDecoder();
+/**
+ * What `request.text` gives, for less: the text of `web`, without a byte order
+ * mark. A body is read once, so `request` keeps the bytes for a handler that
+ * asks it for its body too.
+ */
+const bodyText = (web: Request, request: HttpServerRequest.HttpServerRequest) =>
+  Effect.map(
+    Effect.tryPromise({
+      try: () => web.arrayBuffer(),
+      catch: (cause) =>
+        new HttpServerError.HttpServerError({
+          reason: new HttpServerError.RequestParseError({ request, cause }),
+        }),
+    }),
+    (bytes) => {
+      Object.defineProperty(request, "arrayBuffer", {
+        value: Effect.succeed(bytes),
+      });
+      return utf8.decode(bytes);
+    },
+  );
 /** What a request brings beside its `Request`: what the router read from its URL, and its body as text. */
 interface Matched {
   readonly params: Record<string, string>;
@@ -1794,17 +1816,7 @@ export function createApp(
       callAction(found.handler, ids, web, {
         params: definedParams(found.params),
         search: found.searchParams,
-        text: () =>
-          Effect.tryPromise({
-            try: () => web.text(),
-            catch: (cause) =>
-              new HttpServerError.HttpServerError({
-                reason: new HttpServerError.RequestParseError({
-                  request,
-                  cause,
-                }),
-              }),
-          }),
+        text: () => bodyText(web, request),
       });
     const toAnswer = answerOf(found.handler);
     const fiber = Effect.runForkWith(context)(

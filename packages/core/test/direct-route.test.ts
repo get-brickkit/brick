@@ -1,5 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Effect, Schema, Scope } from "effect";
+import { HttpServerRequest } from "effect/http";
 import * as Brick from "../src";
 import { track } from "./helpers";
 
@@ -51,6 +52,16 @@ describe("an action answered without the router", () => {
       input: Schema.Struct({ name: Schema.String }),
       output: Schema.String,
       execute: ({ input }) => Effect.succeed(input.name),
+    });
+    things.action({
+      name: "reread",
+      path: "/reread",
+      input: Schema.Struct({ name: Schema.String }),
+      execute: function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const { byteLength } = yield* Effect.orDie(request.arrayBuffer);
+        return { text: yield* Effect.orDie(request.text), byteLength };
+      },
     });
     things.action({
       name: "answer",
@@ -113,6 +124,27 @@ describe("an action answered without the router", () => {
     ["a 204", get("/things/as/nothing")],
   ])("answers %s as the router does", async (_, request) => {
     const { routed, direct } = await ask(request);
+    expect(direct).toEqual(routed);
+  });
+
+  it("reads a JSON body behind a byte order mark", async () => {
+    const { routed, direct } = await ask(send('\ufeff{"name":"a"}'));
+    expect(direct.status).toBe(200);
+    expect(direct).toEqual(routed);
+  });
+
+  it("leaves the body to a handler that reads the request again", async () => {
+    const { routed, direct } = await ask(
+      get("/things/reread", {
+        method: "POST",
+        body: '{"name":"é"}',
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    expect(JSON.parse(direct.body)).toEqual({
+      text: '{"name":"é"}',
+      byteLength: 13,
+    });
     expect(direct).toEqual(routed);
   });
 
