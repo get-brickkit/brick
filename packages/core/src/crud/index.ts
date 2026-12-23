@@ -101,7 +101,7 @@ const optional = (schema: AnySchema): AnySchema =>
   Schema.optional(schema) as unknown as AnySchema;
 const struct = (fields: Record<string, AnySchema>): AnySchema =>
   Schema.Struct(fields as Schema.Struct.Fields) as unknown as AnySchema;
-/** An object with no keys. `Schema.Struct({})` accepts any value but null and undefined, even when extra keys are errors. */
+/** `Schema.Struct({})` accepts any value but null and undefined, even when extra keys are errors. */
 const noFields = Schema.Record(
   Schema.String,
   Schema.Never.annotate({ message: "Unexpected property" }),

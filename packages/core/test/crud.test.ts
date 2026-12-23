@@ -193,7 +193,6 @@ test("a resource with no writable field rejects every key and keeps the row", as
       message: "Unexpected property",
     });
   }
-  // Not an object at all.
   for (const data of [[], "x", 5])
     expect((await json(app, "PATCH", `${base}/1`, { data })).status).toBe(400);
   const list = await json(app, "POST", `${base}/query`, {});
