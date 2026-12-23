@@ -4,6 +4,7 @@ import { defineConfig } from "vite";
 import tailwindcss from "@tailwindcss/vite";
 import mdx from "fumadocs-mdx/vite";
 import { nitro } from "nitro/vite";
+import { statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { docsPagePaths } from "./scripts/docs-pages.ts";
 import { tutorialPagePaths } from "./scripts/tutorial-pages.ts";
@@ -19,6 +20,12 @@ const docsPages = docsPagePaths(
 const tutorialPages = tutorialPagePaths(
   fileURLToPath(new URL("./content/tutorial", import.meta.url)),
 );
+
+// The crawler saves each linked URL as text, which corrupts images and zips.
+const isPublicFile = (path: string) =>
+  statSync(fileURLToPath(new URL(`./public${path}`, import.meta.url)), {
+    throwIfNoEntry: false,
+  })?.isFile() ?? false;
 
 export default defineConfig({
   server: {
@@ -57,6 +64,7 @@ export default defineConfig({
           if (path.endsWith(".md")) return false;
           if (path.length > 1 && path.endsWith("/")) return false;
           if (path === "/tutorial") return false;
+          if (isPublicFile(path)) return false;
           return !Object.hasOwn(redirects, path);
         },
         onSuccess: ({ page, html }) => {
