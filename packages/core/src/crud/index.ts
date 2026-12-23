@@ -101,6 +101,11 @@ const optional = (schema: AnySchema): AnySchema =>
   Schema.optional(schema) as unknown as AnySchema;
 const struct = (fields: Record<string, AnySchema>): AnySchema =>
   Schema.Struct(fields as Schema.Struct.Fields) as unknown as AnySchema;
+/** An object with no keys. `Schema.Struct({})` accepts any value but null and undefined, even when extra keys are errors. */
+const noFields = Schema.Record(
+  Schema.String,
+  Schema.Never.annotate({ message: "Unexpected property" }),
+) as unknown as AnySchema;
 
 /**
  * Give a table its CRUD actions on a service: `list`, `get`, `create`,
@@ -300,21 +305,24 @@ export function crud<
         }),
       ),
     );
-  const writeSchema = (kind: "create" | "update") =>
-    struct(
+  const writeSchema = (kind: "create" | "update") => {
+    const writable = Object.entries(fields).filter(
+      ([, policy]) => policy[kind],
+    );
+    if (!writable.length) return noFields;
+    return struct(
       Object.fromEntries(
-        Object.entries(fields)
-          .filter(([, policy]) => policy[kind])
-          .map(([key]) => [
-            key,
-            kind === "update" ||
-            columns[key]!.hasDefault ||
-            !columns[key]!.notNull
-              ? optional(schemas[key]!)
-              : schemas[key]!,
-          ]),
+        writable.map(([key]) => [
+          key,
+          kind === "update" ||
+          columns[key]!.hasDefault ||
+          !columns[key]!.notNull
+            ? optional(schemas[key]!)
+            : schemas[key]!,
+        ]),
       ),
     );
+  };
   const createSchema = writeSchema("create");
   const updateSchema = writeSchema("update");
   const pathId = idSchema(idColumn, true);
