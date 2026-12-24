@@ -98,6 +98,143 @@ if (url) {
       }
     });
 
+    /** A second pool on the fixture's database, as another deploy has. */
+    const secondRunner = async (
+      f: Awaited<ReturnType<typeof patchFixture>>,
+      use: (
+        database: Brick.AnyDatabaseHandle,
+        run: (effect: Effect.Effect<any, any, any>) => Promise<any>,
+      ) => Promise<void>,
+      statementTimeout?: number,
+    ) => {
+      const database = Brick.Database("limited", {
+        postgres: url,
+        tables: f.database.tables,
+        max: 2,
+        ...(statementTimeout !== undefined && { statementTimeout }),
+      });
+      const runtime = ManagedRuntime.make(database.layer);
+      try {
+        await use(database, (effect) => runtime.runPromise(effect as any));
+      } finally {
+        await runtime.dispose();
+      }
+    };
+
+    it("waits for a runner that outlasts the statement timeout", async () => {
+      const f = await patchFixture("postgres", url);
+      await secondRunner(
+        f,
+        async (limited, run) => {
+          const began = Promise.withResolvers<void>();
+          const slow = Brick.Patch({
+            name: "slow",
+            run: () =>
+              Effect.andThen(
+                Effect.sync(() => began.resolve()),
+                Effect.sleep("500 millis"),
+              ),
+          });
+          const first = f.run(Brick.runPatches(f.database, [slow]));
+          await began.promise;
+          expect(await run(Brick.runPatches(limited, [slow]))).toEqual([]);
+          expect(await first).toEqual(["slow"]);
+        },
+        150,
+      );
+    });
+
+    it("lets a patch create an index concurrently while another runner waits", async () => {
+      const f = await patchFixture("postgres", url);
+      await secondRunner(f, async (other, run) => {
+        const index = Brick.Patch({
+          name: "index",
+          transaction: false,
+          run: (db) =>
+            Effect.andThen(
+              Effect.sleep("300 millis"),
+              db.execute(
+                sql`create index concurrently on ${(f.database.tables as any).notes} (body)`,
+              ),
+            ),
+        });
+        const both = Promise.all([
+          f.run(Brick.runPatches(f.database, [index])),
+          run(Brick.runPatches(other, [index])),
+        ]);
+        const ran = await Promise.race([
+          both,
+          Bun.sleep(10_000).then(() => "the runners wait for each other"),
+        ]);
+        expect([ran].flat(2)).toEqual(["index"]);
+      });
+    }, 30_000);
+
+    it("lifts the statement timeout for a patch that manages its own transactions, and puts it back", async () => {
+      const f = await patchFixture("postgres", url);
+      await secondRunner(
+        f,
+        async (limited, run) => {
+          const slow = sql`select pg_sleep(0.4)`;
+          const own = (name: string, use: (db: any) => any) =>
+            Brick.Patch({ name, transaction: false, run: use });
+          const timeouts = () =>
+            run(
+              Effect.flatMap(limited.Database, (db: any) =>
+                // Two at once, so both connections of the pool answer.
+                Effect.all(
+                  [1, 2].map(() =>
+                    db.execute(
+                      sql`select current_setting('statement_timeout') as value, pg_sleep(0.05)`,
+                    ),
+                  ),
+                  { concurrency: 2 },
+                ),
+              ),
+            ).then((results) =>
+              results.map((result: any) => result.rows[0].value),
+            );
+
+          const long = own("long", (db) =>
+            Effect.gen(function* () {
+              yield* db.execute(slow);
+              yield* db.transaction((tx: any) => tx.execute(slow), {
+                isolationLevel: "serializable",
+              });
+              const service: any = yield* limited.Database;
+              yield* service.execute(slow);
+            }),
+          );
+          expect(await run(Brick.runPatches(limited, [long]))).toEqual([
+            "long",
+          ]);
+          expect(await timeouts()).toEqual(["150ms", "150ms"]);
+
+          const fails = own("next", (db) => db.execute(sql`select 1 / 0`));
+          await run(Effect.flip(Brick.runPatches(limited, [long, fails])));
+          expect(await timeouts()).toEqual(["150ms", "150ms"]);
+
+          const stuck = own("next", (db) =>
+            db.execute(sql`select pg_sleep(60)`),
+          );
+          await run(
+            Effect.timeoutOption(
+              Brick.runPatches(limited, [long, stuck]),
+              "500 millis",
+            ),
+          );
+          expect(await timeouts()).toEqual(["150ms", "150ms"]);
+
+          // The interrupted run gave the lock back.
+          const next = own("next", () => Effect.void);
+          expect(await run(Brick.runPatches(limited, [long, next]))).toEqual([
+            "next",
+          ]);
+        },
+        150,
+      );
+    });
+
     it("refuses a pool of one connection, which cannot hold the lock and run a patch", async () => {
       const f = await patchFixture("postgres", url);
       const { tables } = f.database;

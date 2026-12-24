@@ -85,7 +85,7 @@ const program = Effect.gen(function* () {
 - **`transaction: false`** hands `run` the database instead of a transaction. Use it for a backfill that commits in batches, or for `create index concurrently`, which cannot run in a transaction. Brick records such a patch after `run` returns, so write it to be safe to run twice.
 - **`Patch.incomplete(reason)`** means "not yet". Return it when the patch cannot finish, for example while it waits for data another service owns. Nothing is recorded, what the patch wrote stays, the run moves on, and the patch runs again next time.
 - **`onTransactionCommit`** queues work for after the patch commits. It never runs when the patch fails.
-- **Postgres lifts `statement_timeout`** for the patch, so a slow backfill is not cut short.
+- **Postgres lifts `statement_timeout`** for the patch, so a slow backfill is not cut short. With `transaction: false` it lifts it for the queries on the database that `run` gets, one statement or transaction at a time. A statement on `db.$client` keeps the app's `statementTimeout`.
 
 ```ts
 import * as Brick from "@brickkit/core";
@@ -109,9 +109,9 @@ export const syncSheet = Brick.Patch({
 
 ## Two deploys at once run each patch once
 
-On Postgres, `runPatches` holds an advisory lock for the whole run. A second runner waits, then finds the patches recorded. The lock takes a connection besides the patch's own, so a pool of `max: 1` is refused, and so is a one-connection client that your host provides.
+On Postgres, `runPatches` holds an advisory lock for the whole run. A second runner waits, however long the first one takes, then finds the patches recorded. The lock takes a connection besides the patch's own, so a pool of `max: 1` is refused, and so is a one-connection client that your host provides.
 
-SQLite has one writer. A second process waits for the first one's transaction, then finds the patch recorded and skips it. A `transaction: false` patch has no such guard, so run patches from one process.
+SQLite has one writer. A second process waits for the first one's transaction, however long it takes, then finds the patch recorded and skips it. A `transaction: false` patch has no such guard, so run patches from one process.
 
 ## The patch table records each run
 
