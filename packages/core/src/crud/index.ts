@@ -16,13 +16,7 @@ import { hasSensitive } from "../sensitive";
 import type { AnyMiddleware, Needed, Supplied } from "../middleware";
 import type { RateLimits } from "../rate-limit";
 import type { Service } from "../service";
-import {
-  SORTABLE_TYPES,
-  checkJsonSchema,
-  columnSchema,
-  idSchema,
-  kindOf,
-} from "./codec";
+import { checkJsonSchema, columnSchema, idSchema, isSortable } from "./codec";
 import { bulkOperations, operations } from "./perform";
 import type {
   BulkOperation,
@@ -216,7 +210,7 @@ export function crud<
     if (column === idColumn && policy.update)
       throw new Error("CRUD primary key cannot be updated");
     checkFilters(key, column, policy.filter ?? []);
-    if (policy.sort && !SORTABLE_TYPES.has(kindOf(column)))
+    if (policy.sort && !isSortable(column))
       throw new Error(`Sorting is unsupported for '${key}'`);
   }
   // A Sensitive value never reaches a reader, so it cannot be read; and a filter
@@ -331,9 +325,8 @@ export function crud<
     list: struct({
       ...queryProperties,
       // `null` starts keyset pagination; a `nextCursor` continues it.
-      cursor: optional(
-        Schema.NullOr(Schema.String.check(Schema.isMaxLength(4096))),
-      ),
+      // No length limit, as for filter values: it holds the sort values of a row.
+      cursor: optional(Schema.NullOr(Schema.String)),
     }),
     findOne: struct(queryProperties),
     get: struct({ id: pathId, select: selection, include: includes }),

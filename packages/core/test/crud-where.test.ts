@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import * as pg from "drizzle-orm/pg-core";
+import { integer, numeric, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import * as Brick from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
 
@@ -261,6 +262,59 @@ test("field policies are checked against their columns when declared", () => {
       extra: { read: true, schema: undefined, resolve: () => {} },
     }),
   ).toThrow("Derived CRUD field 'extra'");
+});
+
+test("text filters need a type the database has LIKE for", async () => {
+  const table = pg.pgTable("likes", {
+    id: pg.integer("id").primaryKey(),
+    uuid: pg.uuid("uuid"),
+    amount: pg.numeric("amount"),
+    day: pg.date("day"),
+    at: pg.timestamp("at", { mode: "string" }),
+    mood: pg.pgEnum("mood", ["good", "bad"])("mood"),
+    text: pg.text("text"),
+    varchar: pg.varchar("varchar"),
+    char: pg.char("char", { length: 4 }),
+  });
+  const declare = (field: string, op: string) => () =>
+    Brick.crud(sqliteFixture({}, []).service, {
+      name: "like",
+      table,
+      access: "public",
+      fields: { [field]: { filter: [op] } },
+    } as any);
+  for (const op of ["contains", "startsWith", "endsWith"]) {
+    for (const field of ["uuid", "amount", "day", "at", "mood"])
+      expect(declare(field, op)).toThrow(
+        `Text filter '${op}' requires a string column '${field}'`,
+      );
+    for (const field of ["text", "varchar", "char"])
+      expect(declare(field, op)).not.toThrow();
+  }
+  // SQLite's LIKE takes any column.
+  const prices = sqliteTable("prices", {
+    id: integer("id").primaryKey(),
+    price: numeric("price"),
+  });
+  const { service, run } = sqliteFixture({ prices }, [
+    "create table prices (id integer primary key, price numeric)",
+    "insert into prices values (1, 12.5), (2, 3)",
+  ]);
+  const api: any = Brick.crud(service, {
+    name: "price",
+    table: prices,
+    access: "public",
+    fields: { id: { read: true }, price: { filter: ["contains"] } },
+  } as any);
+  expect(
+    (
+      await run(
+        api.list.run({
+          where: { field: "price", op: "contains", value: "2." },
+        }),
+      )
+    ).items,
+  ).toEqual([{ id: 1 }]);
 });
 
 test("answers a non-object child of and/or with a 400, not a defect", async () => {

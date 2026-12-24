@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { blob, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
@@ -666,6 +666,49 @@ test("a value its column can't hold is a bad request, also past a custom schema"
   expect(
     await base.run(r.create.run({ at: "2026-01-01T00:00:00.000Z" })),
   ).toMatchObject({ id: 1 });
+  // `new Date` would move these into the next month.
+  for (const at of [
+    "2026-02-30T00:00:00Z",
+    "2026-04-31T00:00:00.000Z",
+    "2026-02-29",
+    "2026-02-30T00:00:00+05:30",
+  ])
+    expect(await base.fails(r.create.run({ at }))).toMatchObject({
+      status: 400,
+    });
+  expect(
+    await base.run(r.create.run({ at: "2024-02-29T24:00:00Z" })),
+  ).toMatchObject({ at: "2024-03-01T00:00:00.000Z" });
+});
+
+test("a bigint kept as a blob filters by equality, and refuses to sort or compare", async () => {
+  const counters = sqliteTable("counters", {
+    id: integer("id").primaryKey(),
+    n: blob("n", { mode: "bigint" }).notNull(),
+  });
+  const declare = (n: object) => {
+    const base = sqliteFixture({ counters }, [
+      "create table counters (id integer primary key, n blob not null)",
+    ]);
+    const api: any = Brick.crud(base.service, {
+      name: "counter",
+      table: counters,
+      access: "public",
+      fields: { id: { read: true }, n: { read: true, create: true, ...n } },
+    } as any);
+    return { ...base, api };
+  };
+  expect(() => declare({ sort: true })).toThrow("Sorting is unsupported");
+  for (const op of ["gt", "gte", "lt", "lte", "between"])
+    expect(() => declare({ filter: [op] })).toThrow(
+      `Ordered filter '${op}' is unsupported for 'n'`,
+    );
+  const { api, run } = declare({ filter: ["eq", "in"] });
+  for (const n of ["9", "10"]) await run(api.create.run({ n }));
+  expect(
+    (await run(api.list.run({ where: { field: "n", op: "eq", value: "10" } })))
+      .items,
+  ).toEqual([{ id: 2, n: "10" }]);
 });
 
 test("create takes columns named like query options as row data", async () => {

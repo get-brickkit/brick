@@ -27,8 +27,9 @@ function fixture(
     rank: { read: true, sort: true },
     note: { read: true, sort: true },
   },
+  seed: string[] = [],
 ) {
-  const base = sqliteFixture({ posts }, ddl);
+  const base = sqliteFixture({ posts }, [...ddl, ...seed]);
   const api: any = Brick.crud(base.service, {
     name: "post",
     table: posts,
@@ -97,6 +98,19 @@ test("a cursor page keeps the selection, the total and the offset fields", async
     limit: 1,
     offset: 0,
   });
+});
+
+test("a cursor comes back whatever the length of its sort value", async () => {
+  const f = fixture({ id: { read: true }, title: { read: true, sort: true } }, [
+    `insert into posts values (8, '${"x".repeat(10_000)}', 0, null)`,
+    `insert into posts values (9, '${"\u5b57".repeat(1_500)}', 0, null)`,
+  ]);
+  expect(
+    await walk(f, {
+      limit: 1,
+      orderBy: [{ field: "title", direction: "desc" }],
+    }),
+  ).toEqual([[9], [8], [7], [6], [5], [4], [3], [2], [1]]);
 });
 
 test("bad cursors are 400s", async () => {

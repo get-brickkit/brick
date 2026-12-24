@@ -108,9 +108,11 @@ A column with no entry in `fields` is invisible. Callers never read, write, filt
 | `schema` | An Effect schema for the field's JSON value, in place of the one the column implies.                                                                          |
 | `scrub`  | A function that replaces the value a caller reads, per row. It may read the actor.                                                                            |
 
-Brick checks the operators against the column when the service starts. `contains` on an integer column throws. A field marked [`Sensitive`](/docs/sensitive-fields) can be written but never read, filtered or sorted on. A field with `resolve` and no column is computed for the rows a call returns. See [Relations](/docs/relations).
+Brick checks the operators against the column when the service starts. `contains` on an integer column throws, and so do the text operators on a PostgreSQL column that is not `text`, `varchar` or `char`. A SQLite `blob({ mode: "bigint" })` column takes no `sort` and no ordered operator, because SQLite compares its bytes and not its number: use `numeric({ mode: "bigint" })`. A field marked [`Sensitive`](/docs/sensitive-fields) can be written but never read, filtered or sorted on. A field with `resolve` and no column is computed for the rows a call returns. See [Relations](/docs/relations).
 
-A `Date` column travels as an ISO string, and a `bigint` column as a string.
+A `Date` column travels as an ISO string, and a `bigint` column as a string. A PostgreSQL `interval` travels as PostgreSQL writes it, such as `1 day 02:00:00`.
+
+A filter or write value of 30 February, a malformed UUID or a malformed number answers 400. An ID that its column cannot hold answers 404.
 
 ## Access is required and denies by default
 
