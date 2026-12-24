@@ -149,6 +149,55 @@ test("rejects hidden fields, unknown fields, operators and invalid write input",
   ).toMatchObject({ status: 400 });
 });
 
+test("a resource with no writable field rejects every key and keeps the row", async () => {
+  const f = fixture(
+    { id: { read: true }, name: { read: true } },
+    {
+      operations: { bulkCreate: true, bulkUpdate: true },
+      seed: ["insert into records (name, private) values ('Ada', 'secret')"],
+    },
+  );
+  const app = f.app();
+  const base = `/api/${f.service.name}/record`;
+  const extra = { id: 9, private: "changed" };
+  for (const [method, path, body, at] of [
+    ["POST", base, { name: "Eve", ...extra }, ""],
+    ["PATCH", `${base}/1`, { data: extra }, "/data"],
+    [
+      "POST",
+      `${base}/bulk-create`,
+      { items: [{ name: "Eve", ...extra }] },
+      "/items/0",
+    ],
+    [
+      "POST",
+      `${base}/bulk-update`,
+      { items: [{ id: 1, data: extra }] },
+      "/items/0/data",
+    ],
+  ] as const) {
+    const response = await json(app, method, path, body);
+    expect(response.status).toBe(400);
+    expect((await response.json()).errors).toContainEqual({
+      path: `${at}/private`,
+      message: "Unexpected property",
+    });
+  }
+  for (const data of [[], "x", 5])
+    expect((await json(app, "PATCH", `${base}/1`, { data })).status).toBe(400);
+  const list = await json(app, "POST", `${base}/query`, {});
+  expect((await list.json()).items).toEqual([{ id: 1, name: "Ada" }]);
+
+  for (const call of [
+    f.api.update.run({ id: 1, data: extra }),
+    f.api.create.run({ name: "Eve" }),
+  ])
+    expect(await f.fails(call)).toMatchObject({ status: 400 });
+  expect(await f.db((db) => db.select().from(records))).toMatchObject([
+    { id: 1, name: "Ada", private: "secret" },
+  ]);
+});
+
 test("scope protects all reads and mutations even local actions", async () => {
   const {
     api: r,
