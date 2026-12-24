@@ -1,9 +1,9 @@
 import { eq, getTableName, sql } from "drizzle-orm";
-import { Cause, Clock, Effect } from "effect";
+import { Cause, Clock, Effect, Option, Schedule } from "effect";
 import type { Pool, Scope } from "effect";
 import { syncSchema } from "../db-schema";
 import { handler, type Handled, type Yielded } from "../handler";
-import type { DatabaseHandle, DatabaseService } from "../db";
+import { drizzleOver, type DatabaseHandle, type DatabaseService } from "../db";
 import { runInTransaction } from "../events/transaction";
 import { isPatchTable, patchTable, type PatchTable } from "./table";
 
@@ -91,19 +91,16 @@ const tableOf = (database: DatabaseHandle<any, any, any>): PatchTable =>
     ? patchTable("postgres")
     : patchTable("sqlite"));
 
+const LOCK_WAIT = "250 millis";
+
+const logWait = Effect.log("waiting for another process to run its patches");
+
 /** Holds the Postgres advisory lock on a connection of its own until the scope closes. */
 const lockRun = (db: any) =>
-  Effect.acquireRelease(
-    Effect.gen(function* () {
-      const connection = yield* db.$client.reserve;
-      yield* connection.executeUnprepared(
-        `select pg_advisory_lock(${RUN_LOCK})`,
-        [],
-        undefined,
-      );
-      return connection;
-    }),
-    (connection) =>
+  Effect.gen(function* () {
+    const connection = yield* db.$client.reserve;
+    // Added before the first try, so an interruption right after it still unlocks.
+    yield* Effect.addFinalizer(() =>
       connection
         .executeUnprepared(
           `select pg_advisory_unlock(${RUN_LOCK})`,
@@ -111,7 +108,84 @@ const lockRun = (db: any) =>
           undefined,
         )
         .pipe(Effect.ignore),
-  ) as Effect.Effect<unknown, unknown, Scope.Scope>;
+    );
+    for (let tries = 0; ; tries++) {
+      // A statement that waits holds a snapshot, which `create index concurrently` in the other runner waits for.
+      const [{ locked }] = yield* connection.executeUnprepared(
+        `select pg_try_advisory_lock(${RUN_LOCK}) as locked`,
+        [],
+        undefined,
+      );
+      if (locked) return;
+      if (tries === 0) yield* logWait;
+      yield* Effect.sleep(LOCK_WAIT);
+    }
+  }) as Effect.Effect<void, unknown, Scope.Scope>;
+
+/**
+ * `db` without the app's `statementTimeout`, for a patch that manages its own
+ * transactions. Each statement may run on any connection of the pool, so each
+ * lifts the timeout on the connection it gets and resets it before giving it back.
+ */
+const withoutTimeout = (db: any, tables: Record<string, any>) =>
+  Effect.gen(function* () {
+    const { rows } = yield* db.execute(sql`show statement_timeout`);
+    if (rows[0].statement_timeout === "0") return db;
+    const client = db.$client;
+    const connection = Effect.tap(client.reserve, (reserved: any) =>
+      Effect.acquireRelease(
+        reserved.executeUnprepared("set statement_timeout = 0", [], undefined),
+        () =>
+          reserved
+            .executeUnprepared("reset statement_timeout", [], undefined)
+            .pipe(Effect.ignore),
+      ),
+    );
+    const lift = (statement: Effect.Effect<unknown, unknown>) =>
+      Effect.flatMap(
+        Effect.serviceOption(client.transactionService),
+        (transaction) =>
+          Option.isSome(transaction)
+            ? statement
+            : Effect.scoped(
+                Effect.flatMap(connection, (reserved) =>
+                  // The client runs a statement on the connection this service holds.
+                  Effect.provideService(statement, client.transactionService, [
+                    reserved,
+                    0,
+                  ]),
+                ),
+              ),
+      );
+    // The parts of a client that drizzle's session calls.
+    const lifted = yield* drizzleOver(
+      {
+        unsafe: (text: string, params?: readonly unknown[]) => {
+          const statement = client.unsafe(text, params);
+          return Object.assign(lift(statement), {
+            raw: lift(statement.raw),
+            values: lift(statement.values),
+            withoutTransform: lift(statement.withoutTransform),
+          });
+        },
+        withTransaction: (effect: Effect.Effect<unknown, unknown, unknown>) =>
+          client.withTransaction(
+            Effect.andThen(
+              client.unsafe("set local statement_timeout = 0"),
+              effect,
+            ),
+          ),
+      } as any,
+      tables,
+    );
+    lifted.$client = client;
+    return lifted;
+  }) as Effect.Effect<any, unknown>;
+
+/** Whether SQLite gave up waiting for another process's write. */
+const isLockTimeout = (error: unknown) =>
+  (error as { reason?: { _tag?: unknown } } | null)?.reason?._tag ===
+  "LockTimeoutError";
 
 const tableExists = (db: any, postgres: boolean, name: string) =>
   postgres
@@ -139,13 +213,16 @@ const RECORDED = Symbol("recorded");
 const apply = (
   db: any,
   table: PatchTable,
-  postgres: boolean,
+  database: DatabaseHandle<any, any, any>,
   patch: Patch<any>,
 ) =>
   Effect.gen(function* () {
-    const started = yield* Clock.currentTimeMillis;
+    const postgres = database.engine === "postgres";
+    let entered = false;
     const attempt = (handle: any) =>
       Effect.gen(function* () {
+        entered = true;
+        const started = yield* Clock.currentTimeMillis;
         // Another runner may have recorded it since this one read the table: on
         // SQLite, whose write lock is the only turn, this check inside the
         // transaction keeps a second process from running it again.
@@ -173,8 +250,21 @@ const apply = (
               : Effect.void,
             attempt(tx),
           ),
+        ).pipe(
+          // Another process's transaction may outlast SQLite's busy timeout. Once the patch has begun it is never repeated.
+          Effect.retry({
+            while: (error) =>
+              !entered && isLockTimeout(error)
+                ? Effect.as(logWait, true)
+                : Effect.succeed(false),
+            schedule: Schedule.spaced(LOCK_WAIT),
+          }),
         )
-      : yield* attempt(db);
+      : postgres
+        ? yield* Effect.flatMap(withoutTimeout(db, database.tables), (lifted) =>
+            Effect.provideService(attempt(lifted), database.Database, lifted),
+          )
+        : yield* attempt(db);
     if (result === RECORDED) return false;
     if (isIncomplete(result)) {
       yield* Effect.logWarning(
@@ -193,13 +283,16 @@ const apply = (
  * - A patch runs in a transaction that also records it: a failure undoes both,
  *   stops the run, and the patches after it do not run. With `transaction: false`
  *   the patch manages its own transactions and is recorded after it returns.
+ * - On Postgres the app's `statementTimeout` does not apply to what a patch runs
+ *   on the database it is given. A `db.$client` statement keeps it when the
+ *   patch has `transaction: false`.
  * - `Patch.incomplete(reason)` records nothing, so the patch runs again next time.
  * - On Postgres one runner at a time holds an advisory lock, so two deploys that
  *   start together run each patch once. The lock takes one connection of the
  *   pool besides the patch's own, so `max: 1` is refused. SQLite has one writer:
- *   a second process waits for the first's transaction, then finds the patch
- *   recorded and skips it. `transaction: false` patches have no such guard on
- *   SQLite.
+ *   a second process waits for the first's transaction, however long, then
+ *   finds the patch recorded and skips it. `transaction: false` patches have no
+ *   such guard on SQLite.
  * - An applied name missing from the list fails the run: it is a renamed patch,
  *   which would run again. List the name in `retired` to delete a patch on purpose.
  *
@@ -272,7 +365,7 @@ export const runPatches = <TDb, R = never>(
         for (const patch of patches) {
           if (applied.has(patch.name)) continue;
           yield* Effect.log(`patch ${patch.name}: running`);
-          const finished = yield* apply(db, table, postgres, patch).pipe(
+          const finished = yield* apply(db, table, database, patch).pipe(
             Effect.catchCause((cause) => {
               if (Cause.hasInterruptsOnly(cause))
                 return Effect.failCause(cause);

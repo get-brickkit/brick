@@ -311,6 +311,17 @@ const clientOf = <TName extends string>(name: TName) =>
     `@brickkit/core/PostgresClient/${name}`,
   );
 
+/** A drizzle database over a Postgres client that is open already. */
+export const drizzleOver = (
+  client: PgClient,
+  tables: Tables,
+): Effect.Effect<any, SqlError> =>
+  Effect.flatMap(loadPostgres, ([pg, drizzle]) =>
+    drizzle
+      .makeWithDefaults({ relations: defineRelations(tables) })
+      .pipe(Effect.provideService(pg.PgClient, client)),
+  );
+
 /** The drizzle database over the client the host provided. */
 const openHosted = (
   name: string,
@@ -324,10 +335,7 @@ const openHosted = (
           `Brick: the database "${name}" has no URL, and nothing provides its Postgres client. Serve the app with Brick's \`layer\` and provide the \`Client\` of the database there, or give Brick.Database a \`postgres\` URL.`,
         ),
       );
-    const [pg, drizzle] = yield* loadPostgres;
-    return yield* drizzle
-      .makeWithDefaults({ relations: defineRelations(tables) })
-      .pipe(Effect.provideService(pg.PgClient, client.value));
+    return yield* drizzleOver(client.value, tables);
   });
 
 let databases = 0;
