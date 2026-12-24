@@ -87,14 +87,17 @@ brick build src/app.ts --compile
 PORT=8080 ./dist/brick/server
 ```
 
-These are the medians of 7 runs of `examples/chat` on an Apple M-series Mac with Bun 1.5.0:
+These are medians on an Apple M-series Mac with Bun 1.5.0. The first four rows are `examples/chat`, which reads SQLite on each request:
 
-|                                               | `bun server.js` | `server` |
-| :-------------------------------------------- | :-------------- | :------- |
-| Start to listening, SQLite migration included | 81 ms           | 24 ms    |
-| First request                                 | 16 ms           | 2 ms     |
-| CPU for each request, after 100,000           | 76 µs           | 60 µs    |
-| Memory after 130,000 requests                 | 125 MB          | 47 MB    |
+|                                                                               | `bun server.js` | `server` |
+| :---------------------------------------------------------------------------- | :-------------- | :------- |
+| Start to listening, SQLite migration included                                 | 81 ms           | 24 ms    |
+| First request                                                                 | 16 ms           | 2 ms     |
+| CPU for each request, after 100,000                                           | 76 µs           | 60 µs    |
+| Memory after 130,000 requests                                                 | 125 MB          | 47 MB    |
+| CPU for each request to an action that only returns a constant, after 150,000 | 16 µs           | 19 µs    |
+
+The last row is the exception. Once Bun's just-in-time compiler has optimized a small action, `server.js` answers it with less CPU. Measure your own app before you compile it for throughput alone.
 
 Files that your app reads at run time stay outside the executable. Ship the migrations folder that `migrateDatabase` reads beside it, at the same path from the working folder.
 
