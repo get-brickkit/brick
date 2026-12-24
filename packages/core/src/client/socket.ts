@@ -9,6 +9,7 @@ import {
   isSocketRoom,
   isSocketSeq,
   SOCKET_BUFFER_BYTES,
+  SOCKET_BUFFER_MESSAGES,
   SOCKET_CLOSE,
   SOCKET_CONTROL,
   SOCKET_MAX_BYTES,
@@ -28,6 +29,16 @@ import { ActionExecutionError } from "./errors";
 
 /** RFC 6455 subprotocols are RFC 7230 tokens. */
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+/** How many `$join` and `$leave` frames wait for their answers at once: half the server's queue, the rest is for the app's messages. */
+const ROOM_WINDOW = SOCKET_BUFFER_MESSAGES / 2;
+
+interface RoomRequest {
+  event: typeof SOCKET_CONTROL.join | typeof SOCKET_CONTROL.leave;
+  data: { room: string; since?: string };
+  /** The `join()` calls this answers. */
+  settle: ((result: boolean | Error) => void)[];
+}
 
 export function connectSocket(
   baseUrl: string,
@@ -89,7 +100,9 @@ export function connectSocket(
   const seqs = new Map<string, string>();
   /** Rooms the server accepted for this client, rejoined after a reconnect. */
   const rooms = new Set<string>();
-  const joins = new Map<string, ((result: boolean | Error) => void)[]>();
+  /** Unanswered room requests, oldest first; the first `sent` are on the wire. The server answers each once, in order. */
+  let requests: RoomRequest[] = [];
+  let sent = 0;
   const ready = Promise.withResolvers<void>();
   // Consumers can register lifecycle listeners without awaiting ready.
   void ready.promise.catch(() => {});
@@ -111,13 +124,15 @@ export function connectSocket(
     for (const listener of errors) listener(error);
   };
   const setStatus = (next: BrickSocketStatus) => {
-    if (status === next) return;
+    // A listener may have closed the client: that is final.
+    if (status === next || status === "closed") return;
     status = next;
     for (const listener of statuses) listener(next);
   };
   const settleJoins = (error: Error) => {
-    for (const settle of [...joins.values()].flat()) settle(error);
-    joins.clear();
+    for (const { settle } of requests) for (const done of settle) done(error);
+    requests = [];
+    sent = 0;
   };
   const detach = () => {
     clearTimeout(timer);
@@ -279,14 +294,15 @@ export function connectSocket(
     ws.onopen = () => {
       clearTimeout(timer);
       openedAt = Date.now();
+      // Before any listener runs: a join of the app has no `since`, so ahead of these it would skip the history.
+      for (const room of rooms)
+        request(SOCKET_CONTROL.join, room, seqs.get(room));
       setStatus("open");
       if (!opened) {
         opened = true;
         ready.resolve();
         return;
       }
-      for (const room of rooms)
-        void request(room, seqs.get(room)).catch(() => {});
       // Server rooms come back with the connection, without what was missed.
       for (const room of seqs.keys())
         if (!rooms.has(room)) {
@@ -309,25 +325,43 @@ export function connectSocket(
       throw new BrickSocketError("connection", "Socket is not open");
     return ws;
   };
-  const write = (event: string, data: unknown) =>
-    assertOpen().send(encodeFrame(event, data));
-  const request = (room: string, since?: string) =>
-    new Promise<void>((resolve, reject) => {
-      write(
-        SOCKET_CONTROL.join,
-        since === undefined ? { room } : { room, since },
-      );
-      joins.set(room, [
-        ...(joins.get(room) ?? []),
-        (result) =>
-          result === true
-            ? resolve()
-            : reject(
-                result ||
-                  new BrickSocketError("refused", `Join refused: ${room}`),
-              ),
-      ]);
-    });
+  const flush = () => {
+    while (sent < requests.length && sent < ROOM_WINDOW) {
+      const { event, data } = requests[sent++]!;
+      ws!.send(encodeFrame(event, data));
+    }
+  };
+  const request = (
+    event: RoomRequest["event"],
+    room: string,
+    since?: string,
+  ) => {
+    const added: RoomRequest = {
+      event,
+      data: since === undefined ? { room } : { room, since },
+      settle: [],
+    };
+    requests.push(added);
+    flush();
+    return added;
+  };
+  /** Removes the request an answer is for. */
+  const answered = (event: RoomRequest["event"], room: string) => {
+    const index = requests.findIndex(
+      (request, i) =>
+        i < sent && request.event === event && request.data.room === room,
+    );
+    if (index === -1) return undefined;
+    const [request] = requests.splice(index, 1);
+    sent--;
+    flush();
+    return request;
+  };
+  /** Until the server answers a `$leave`, what arrives for the room is from before it. */
+  const leaving = (room: string) =>
+    requests.some(
+      ({ event, data }) => event === SOCKET_CONTROL.leave && data.room === room,
+    );
   const notifyLeave = (room: string, reason?: string) => {
     seqs.delete(room);
     for (const listener of leaves) listener(room, reason);
@@ -361,13 +395,12 @@ export function connectSocket(
     if (event === SOCKET_CONTROL.join && typeof fields.ok === "boolean") {
       const ok = fields.ok;
       return () => {
-        const pending = joins.get(room);
-        if (!pending) return;
-        joins.delete(room);
+        const join = answered(SOCKET_CONTROL.join, room);
+        if (!join || leaving(room)) return;
         if (ok) rooms.add(room);
         else if (rooms.delete(room)) notifyLeave(room, "join refused");
         if (ok && seq !== undefined && !seqs.has(room)) seqs.set(room, seq);
-        for (const settle of pending) settle(ok);
+        for (const done of join.settle) done(ok);
       };
     }
     if (event === SOCKET_CONTROL.left) {
@@ -380,10 +413,12 @@ export function connectSocket(
     }
     if (event === SOCKET_CONTROL.gap && seq !== undefined)
       return () => {
+        if (leaving(room)) return;
         seqs.set(room, seq);
         notifyGap(room);
       };
-    if (event === SOCKET_CONTROL.leave) return () => {};
+    if (event === SOCKET_CONTROL.leave)
+      return () => void answered(SOCKET_CONTROL.leave, room);
     throw new Error("Unknown control message");
   };
   const receive = ({ data }: MessageEvent<unknown>) => {
@@ -413,7 +448,7 @@ export function connectSocket(
     }
     if (action) return action();
     const { room, seq } = message;
-    if (room !== undefined && seq !== undefined) {
+    if (room !== undefined && seq !== undefined && !leaving(room)) {
       const last = seqs.get(room);
       // A replayed emit can also arrive live; deliver it once.
       if (last !== undefined && compareSocketSeq(seq, last) <= 0) return;
@@ -441,16 +476,34 @@ export function connectSocket(
         return Promise.reject(
           new BrickSocketError("protocol", `Invalid room: ${String(room)}`),
         );
-      return request(room);
+      return new Promise<void>((resolve, reject) => {
+        assertOpen();
+        const last = requests.findLast(({ data }) => data.room === room);
+        const join =
+          last?.event === SOCKET_CONTROL.join
+            ? last
+            : request(SOCKET_CONTROL.join, room);
+        join.settle.push((result) =>
+          result === true
+            ? resolve()
+            : reject(
+                result ||
+                  new BrickSocketError("refused", `Join refused: ${room}`),
+              ),
+        );
+      });
     },
     leave(room) {
       rooms.delete(room);
       seqs.delete(room);
-      for (const settle of joins.get(room) ?? [])
-        settle(new BrickSocketError("refused", `Left before joining: ${room}`));
-      joins.delete(room);
+      for (const { data, settle } of requests)
+        if (data.room === room)
+          for (const done of settle.splice(0))
+            done(
+              new BrickSocketError("refused", `Left before joining: ${room}`),
+            );
       if (isSocketRoom(room) && status === "open" && ws?.readyState === 1)
-        write(SOCKET_CONTROL.leave, { room });
+        request(SOCKET_CONTROL.leave, room);
     },
     send(event, data) {
       const ws = assertOpen();

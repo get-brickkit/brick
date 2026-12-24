@@ -159,7 +159,7 @@ A frame the server sends has the same two keys. On a socket with replay, a frame
 | `$leave` | Client | `{ room }`                                         | Leave a room.                                                                              |
 | `$leave` | Server | `{ room }`                                         | The answer to a leave.                                                                     |
 | `$left`  | Server | `{ room, reason? }`                                | The server removed the client from a room.                                                 |
-| `$gap`   | Server | `{ room, seq }`                                    | Replay history was lost. Resume from `seq`.                                                |
+| `$gap`   | Server | `{ room, seq }`                                    | Messages were missed and are not replayed. Resume from `seq`.                              |
 | `$error` | Server | `{ event, name, code, message, status, details? }` | A handler for `event` failed with a standard or declared error. The connection stays open. |
 
 ## Close codes

@@ -110,8 +110,8 @@ function tokenRequest(request: Request): Request {
 
 /** Whether broker sequence `a` is after `b`; both are `<number>-<number>`. */
 const seqAfter = (a: string, b: string) => {
-  const [a0, a1] = a.split("-").map(Number) as [number, number];
-  const [b0, b1] = b.split("-").map(Number) as [number, number];
+  const [a0, a1] = a.split("-").map(BigInt) as [bigint, bigint];
+  const [b0, b1] = b.split("-").map(BigInt) as [bigint, bigint];
   return a0 > b0 || (a0 === b0 && a1 > b1);
 };
 
@@ -442,7 +442,21 @@ function mountSocket(
     }
     const replay = definition.replay;
     let seq: string | undefined;
-    if (ok && !connection.rooms.has(topic)) {
+    if (replay && connection.rooms.has(topic)) {
+      // Already in it, as in a room of the server's choice: live messages may be out, so what came after `since` is a gap.
+      if (since === undefined) {
+        const from = connection.from.get(topic);
+        if (from !== undefined) seq = sign(topic, from);
+      } else {
+        const start = verify(topic, since);
+        const missed = start && (await broker.history!(topic, start, replay));
+        if (!missed || missed.length) {
+          const head = await broker.head!(topic);
+          if (isOpen() && connection.rooms.has(topic))
+            tellGap(connection, topic, head);
+        }
+      }
+    } else if (ok && !connection.rooms.has(topic)) {
       const entered = enter(connection, topic);
       connection.requested.add(topic);
       try {
