@@ -56,7 +56,7 @@
     "@effect/platform-bun": "4.2.1",
     "@effect/platform-node": "4.2.1",
     "@effect/sql-pg": "4.2.1",
-    "@types/bun": "^1.4.4",
+    "@types/bun": "^1.5.0",
     "alchemy": "2.0.0-beta.88",
     "drizzle-orm": "1.0.0-rc.6",
     "effect": "4.2.1",

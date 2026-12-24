@@ -1,6 +1,6 @@
 ---
 title: build
-description: How brick build bundles the app into one server.js, what the output folder holds, and how the built server picks its port.
+description: How brick build bundles the app into one server.js or compiles it into one executable, what the output folder holds, and how the built server picks its port.
 snippets: checked
 ---
 
@@ -17,6 +17,8 @@ IR: /work/uptime/dist/brick/brick-ir.json
 Run: bun /work/uptime/dist/brick/server.js
 ```
 
+With `--compile`, `brick build` writes an executable instead, which [needs no Bun](#--compile-makes-one-executable).
+
 ## The output folder holds the server and its route list
 
 `brick build` writes to `dist/brick`, or to `build.outdir` from the config, or to `--outdir`. It replaces the files it writes and leaves other files in the folder alone.
@@ -25,6 +27,7 @@ Run: bun /work/uptime/dist/brick/server.js
 | :-------------- | :-------------------------------------------------------------------------------------------------------------------------------------- |
 | `server.js`     | The bundled app. Run it with `bun server.js`. It also default-exports the app, so other code can import it.                             |
 | `server.js.map` | The source map, so stack traces name your source files.                                                                                 |
+| `server`        | The executable that `--compile` writes in place of `server.js` and `server.js.map`. On Windows it is `server.exe`.                      |
 | `brick-ir.json` | The services and routes of the app: method, path, service, action, and whether each has input and output. Shortened below to one route. |
 | `dashboard/`    | The built dashboard extension. Written only when the app has one.                                                                       |
 
@@ -71,9 +74,58 @@ A worker prints `Brick compiled worker running, serving no HTTP`. On `SIGINT` or
 
 The bundle includes the database driver your app has installed, `@effect/sql-sqlite-bun` or `@effect/sql-pg`. The other driver stays an import that never runs, so you do not need it installed.
 
-The production dashboard is the one part that stays outside. Its pages ship as files with `@brickkit/cli`, so a built server whose app passes `dashboard` to `Brick.App()` imports `@brickkit/cli/production-dashboard` at run time. Install `@brickkit/cli` next to `server.js` in that case. Without a dashboard, the bundle needs nothing installed.
+In `server.js`, the production dashboard is the one part that stays outside. Its pages ship as files with `@brickkit/cli`, so a built server whose app passes `dashboard` to `Brick.App()` imports `@brickkit/cli/production-dashboard` at run time. Install `@brickkit/cli` next to `server.js` in that case. Without a dashboard, the bundle needs nothing installed.
 
 `brick build` imports the entry to read its routes, so the entry must load without side effects such as opening a port. Before the build, it rewrites `<generated>/services.gen.ts` when the project has a config file.
+
+## `--compile` makes one executable
+
+`brick build --compile` compiles your app, Brick, and their dependencies to machine code with Bun's ahead-of-time compiler. The result is one file that holds the Bun runtime. It needs no Bun, no `node_modules`, and no source tree:
+
+```sh
+brick build src/app.ts --compile
+PORT=8080 ./dist/brick/server
+```
+
+These are the medians of 7 runs of `examples/chat` on an Apple M-series Mac with Bun 1.5.0:
+
+|                                               | `bun server.js` | `server` |
+| :-------------------------------------------- | :-------------- | :------- |
+| Start to listening, SQLite migration included | 81 ms           | 24 ms    |
+| First request                                 | 16 ms           | 2 ms     |
+| CPU for each request, after 100,000           | 76 µs           | 60 µs    |
+| Memory after 130,000 requests                 | 125 MB          | 47 MB    |
+
+Files that your app reads at run time stay outside the executable. Ship the migrations folder that `migrateDatabase` reads beside it, at the same path from the working folder.
+
+The executable differs from `server.js` in these ways:
+
+- **Bun version**: the build needs Bun 1.5 or newer. Bun marks its compiler as experimental.
+- **Platform**: the executable runs on the operating system and processor that built it. Build in the image or on the machine type that you deploy.
+- **Type errors**: the compiler checks the types of your source files, and an error stops the build.
+- **Code from strings**: `eval()` and `new Function()` throw an `EvalError`.
+- **Code from disk**: an `import()` whose path is only known at run time throws, unless the path matches files that the compiler included.
+- **Dashboard**: the production dashboard and its extension are inside the executable when the app passes `dashboard` to `Brick.App()` during the build. You do not install `@brickkit/cli` on the server.
+
+### Choose which Bun APIs the executable holds
+
+Brick leaves out Bun's bundler, its JavaScript interpreter, and its debugger, which a server does not use. A call to an API that was left out throws an error with the code `ERR_FEATURE_REMOVED`. `build.trim` in `brick.config.ts` changes the selection, with the feature names of Bun's [`compile.trim`](https://bun.com/docs/compiler/size):
+
+```ts title="brick.config.ts"
+import { defineConfig } from "@brickkit/cli/config";
+
+export default defineConfig({
+  build: {
+    compile: true,
+    trim: {
+      allow: ["interpreter"],
+      remove: ["webassembly", "image", "shell"],
+    },
+  },
+});
+```
+
+`allow` keeps a feature. Allow `interpreter` when a dependency calls `eval()` or `new Function()`. `remove` leaves out a feature even when code uses it, so test the executable after you add a name. `locales` limits the languages that `Intl` knows on Linux and Windows.
 
 ## Flags
 
@@ -82,13 +134,14 @@ The production dashboard is the one part that stays outside. Its pages ship as f
 | `[entry]`                      | `entry` from the config      | The module that exports the app.                                 |
 | `--outdir <dir>`               | `build.outdir`, `dist/brick` | The output folder.                                               |
 | `--port <number>`              | `4000`                       | The port the built server uses when `PORT` is not set.           |
+| `--compile`                    | `build.compile`, off         | Write one executable in place of `server.js`.                    |
 | `--dashboard-extension <file>` | `dashboard.extension`        | A dashboard extension module to build into `<outdir>/dashboard`. |
 | `--config <path>`              | nearest `brick.config.ts`    | The config file to read.                                         |
 
 ## Config keys
 
-`brick build` reads `entry`, `services`, `generated`, `build.outdir`, `build.requestLogging`, `dashboard.extension`, and `dashboard.theme`. `build.requestLogging: false` fails the build: set `requestLogging` in `Brick.App()` instead.
+`brick build` reads `entry`, `services`, `generated`, `build.outdir`, `build.compile`, `build.trim`, `build.requestLogging`, `dashboard.extension`, and `dashboard.theme`. `build.requestLogging: false` fails the build: set `requestLogging` in `Brick.App()` instead.
 
 ## Exit codes
 
-`brick build` exits with `0` when it wrote the bundle. It exits with `1` when the entry is missing or exports no app, the bundle fails, the dashboard extension is not found, or a removed flag or config value is set.
+`brick build` exits with `0` when it wrote the server. It exits with `1` when the entry is missing or exports no app, the bundle fails, `--compile` runs on a Bun older than 1.5, the dashboard extension is not found, or a removed flag or config value is set.

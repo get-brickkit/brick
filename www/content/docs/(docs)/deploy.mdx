@@ -95,6 +95,20 @@ docker run -e BRICK_ROLE=api -e DATABASE_URL=... -p 4000:4000 my-app
 docker run -e BRICK_ROLE=worker -e DATABASE_URL=... my-app
 ```
 
+To ship an image without Bun, compile the app and copy [the executable](/docs/cli/build#--compile-makes-one-executable) into an image that has glibc. Replace the last `RUN` line and the second stage:
+
+```dockerfile
+RUN bunx brick build src/app.ts --compile
+
+FROM gcr.io/distroless/base-debian12
+WORKDIR /app
+COPY --from=build /app/dist/brick/server ./server
+COPY --from=build /app/drizzle ./drizzle
+ENV PORT=4000
+EXPOSE 4000
+CMD ["./server"]
+```
+
 With SQLite, mount a volume for the database file, and run one process only. SQLite does not share a file across machines. Use Postgres to run more than one process.
 
 ## Cloudflare runs the app as a Worker

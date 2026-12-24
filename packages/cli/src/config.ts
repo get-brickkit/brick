@@ -67,6 +67,12 @@ const tokens: Spec = {
   item: isString,
 };
 
+const names: Spec = {
+  kind: "list",
+  message: "must be a list of names",
+  item: (v) => isString(v) && (v as string).length > 0,
+};
+
 /**
  * Project and tooling settings read by the `brick` CLI and its lint rules.
  * Paths are relative to the folder that holds `brick.config.ts`. Runtime
@@ -100,6 +106,8 @@ const BrickConfigSpec: Spec = {
     build: shape({
       outdir: path("must be a folder path"),
       requestLogging: flag,
+      compile: flag,
+      trim: shape({ allow: names, remove: names, locales: names }),
     }),
     dashboard: shape({
       extension: path("must be a file path"),
@@ -133,6 +141,16 @@ const BrickConfigSpec: Spec = {
   },
 };
 
+/** Which Bun features a compiled executable holds, by the names of Bun's `compile.trim`. */
+export interface CompileTrim {
+  /** Kept though nothing seems to use them, or though Brick leaves them out: `interpreter` (for `eval`), `bundler`, `inspector`. */
+  allow?: string[];
+  /** Left out though code may use them, such as `webassembly`: a call then throws. */
+  remove?: string[];
+  /** The only locales `Intl` knows (Linux and Windows). */
+  locales?: string[];
+}
+
 /** The settings of `brick.config.ts`: every key is optional. */
 export interface BrickConfig {
   /** App entry, which exports the app as its default export or as `app` (default `src/app.ts`). */
@@ -149,7 +167,13 @@ export interface BrickConfig {
     frontend?: string;
     dashboard?: false | { port?: number; historyDays?: number };
   };
-  build?: { outdir?: string; requestLogging?: boolean };
+  build?: {
+    outdir?: string;
+    requestLogging?: boolean;
+    /** Compile the app to machine code, in one executable (`--compile`). */
+    compile?: boolean;
+    trim?: CompileTrim;
+  };
   dashboard?: {
     extension?: string;
     theme?: {

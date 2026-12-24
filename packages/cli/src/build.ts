@@ -4,10 +4,19 @@ import { dirname, join, resolve } from "node:path";
 import type * as Brick from "@brickkit/core";
 import type { BunPlugin } from "bun";
 import { loadBrickApp } from "./app-entry";
-import { optionalDriversAtRunTime } from "./optional-drivers";
-import { ownModule } from "./own-module";
-import { DEFAULT_OUTDIR, resolvePort } from "./config";
 import {
+  missingDriversThrow,
+  optionalDriversAtRunTime,
+} from "./optional-drivers";
+import { ownModule } from "./own-module";
+import {
+  ConfigError,
+  DEFAULT_OUTDIR,
+  resolvePort,
+  type CompileTrim,
+} from "./config";
+import {
+  assetsDirectory,
   themeCss,
   writeDashboardExtension,
   type DashboardExtensionOptions,
@@ -24,6 +33,13 @@ export interface BuildApplicationOptions {
    * checked here too.
    */
   dashboard?: DashboardExtensionOptions;
+  /**
+   * Compile the app to machine code: one executable, `<outdir>/server`, that
+   * holds Bun, in place of `server.js`. `trim` says which Bun APIs it keeps.
+   * Needs Bun 1.5, and runs on the platform that built it.
+   */
+  compile?: boolean;
+  trim?: CompileTrim;
 }
 
 /**
@@ -41,8 +57,85 @@ const productionDashboardAtRunTime: BunPlugin = {
   },
 };
 
-/** The files `brick build` writes to the output folder, `server.js` last. */
-const OUTPUTS = ["brick-ir.json", "server.js.map", "server.js"];
+/** The first Bun whose `compile.aot` is out of canary. */
+const COMPILE_BUN = "1.5.0";
+
+/**
+ * What a server has no use for, and what costs the most: 10 MB of the
+ * executable. `build.trim.allow` keeps any of them.
+ */
+const TRIMMED = ["bundler", "interpreter", "inspector"];
+
+/**
+ * A compiled executable loads no code from disk, so the production dashboard
+ * is compiled in when the app has one, without the packages that only the
+ * docs view of `brick dev` reads.
+ */
+const dashboardInside = (wanted: boolean): BunPlugin => ({
+  name: "brick:dashboard-inside",
+  setup(build) {
+    const absent = (filter: RegExp, namespace: string, code: string) => {
+      build.onResolve({ filter }, ({ path }) => ({ path, namespace }));
+      build.onLoad({ filter: /.*/, namespace }, () => ({
+        contents: `${code}\nexport {};`,
+        loader: "js",
+      }));
+    };
+    if (wanted)
+      absent(
+        /^(fumadocs-core|@mdx-js\/mdx)(\/|$)/,
+        "brick-docs",
+        `throw Object.assign(new Error("Cannot find package: brick build --compile leaves it out"), { code: "ERR_MODULE_NOT_FOUND" });`,
+      );
+    else
+      absent(
+        /^\.\/production-dashboard(\.[jt]s)?$/,
+        "brick-dashboard",
+        `throw new Error("Brick: the app had no dashboard when brick build --compile ran, so this executable has none. Build it with the same configuration it runs with.");`,
+      );
+  },
+});
+
+/** Bun's `compile` options for the smallest and fastest server. */
+function compileOptions(outfile: string, assets: string[], trim: CompileTrim) {
+  const allow = trim.allow ?? [];
+  return {
+    outfile,
+    assets,
+    aot: true,
+    trim: {
+      ...trim,
+      remove: [
+        ...TRIMMED.filter((feature) => !allow.includes(feature)),
+        ...(trim.remove ?? []),
+      ],
+    },
+    // Without the interpreter there is nothing to run a string with.
+    disallowCodeGenerationFromStrings: !allow.includes("interpreter"),
+    functionSource: false,
+    // As `bun server.js` does.
+    autoloadDotenv: true,
+  } as Bun.CompileBuildOptions;
+}
+
+/** `Bun.build`, failing with what the bundler said and where. */
+async function bundle(config: Bun.BuildConfig) {
+  const result = await Bun.build({ ...config, throw: false }).catch((error) => {
+    // Bun refuses an option before it bundles, such as an unknown name in `trim`.
+    throw new ConfigError(`Brick build: ${(error as Error).message}`);
+  });
+  if (result.success) return result;
+  const messages = result.logs
+    .filter((log) => log.level === "error")
+    .map(({ message, position }) =>
+      position
+        ? `${message}\n    at ${position.file}:${position.line}:${position.column}`
+        : message,
+    );
+  throw new ConfigError(
+    ["Brick build: bundling failed", ...messages].join("\n  "),
+  );
+}
 
 /** What a build records of the app: its routes, as `definition` lists them. There is nothing to precompile. */
 interface BuildIR {
@@ -60,8 +153,23 @@ export async function buildApplication(options: BuildApplicationOptions) {
   const entry = resolve(options.entry);
   if (!(await Bun.file(entry).exists()))
     throw new Error(`Brick build: entry not found: ${entry}`);
+  if (options.compile && !Bun.semver.satisfies(Bun.version, `>=${COMPILE_BUN}`))
+    throw new ConfigError(
+      `Brick build: --compile needs Bun ${COMPILE_BUN} or newer, and this is Bun ${Bun.version}. Run \`bun upgrade\`, or build without --compile.`,
+    );
   const outdir = resolve(options.outdir ?? DEFAULT_OUTDIR);
-  if (OUTPUTS.some((name) => entry === join(outdir, name)))
+  const server = options.compile
+    ? process.platform === "win32"
+      ? "server.exe"
+      : "server"
+    : "server.js";
+  // The server last, so a build that stops halfway leaves the old one in place.
+  const outputs = [
+    "brick-ir.json",
+    ...(options.compile ? [] : ["server.js.map"]),
+    server,
+  ];
+  if (outputs.some((name) => entry === join(outdir, name)))
     throw new Error(
       "Brick build: output would overwrite the application entry",
     );
@@ -114,30 +222,49 @@ if (import.meta.main) {
   shutdownOnSignal(app);
 }
 `;
-    await Bun.write(join(staging, "entry.ts"), source);
-    const result = await Bun.build({
-      entrypoints: [join(staging, "entry.ts")],
-      target: "bun",
-      format: "esm",
-      outdir: staging,
-      naming: "server.js",
-      sourcemap: "external",
-      plugins: [optionalDriversAtRunTime, productionDashboardAtRunTime],
-    });
-    if (!result.success)
-      throw new AggregateError(result.logs, "Brick build: bundling failed");
+    // JavaScript, as the compiler type checks a TypeScript entry and refuses its `.ts` import.
+    const main = join(staging, "entry.js");
+    await Bun.write(main, source);
+    if (options.compile) {
+      const inside = app.definition.dashboard !== undefined;
+      const pages = inside ? assetsDirectory() : undefined;
+      await bundle({
+        entrypoints: [main],
+        target: "bun",
+        compile: compileOptions(
+          join(staging, server),
+          [
+            ...(pages ? [pages] : []),
+            ...(dashboard ? [join(staging, "dashboard")] : []),
+          ],
+          options.trim ?? {},
+        ),
+        // Read when the server runs, as the bundle does; Bun would write "production" here.
+        define: { "process.env.NODE_ENV": "process.env.NODE_ENV" },
+        plugins: [missingDriversThrow, dashboardInside(inside)],
+      });
+    } else
+      await bundle({
+        entrypoints: [main],
+        target: "bun",
+        format: "esm",
+        outdir: staging,
+        naming: server,
+        sourcemap: "external",
+        plugins: [optionalDriversAtRunTime, productionDashboardAtRunTime],
+      });
     await Bun.write(
       join(staging, "brick-ir.json"),
       JSON.stringify(ir, null, 2) + "\n",
     );
     await mkdir(outdir, { recursive: true });
-    for (const name of OUTPUTS)
+    for (const name of outputs)
       await rename(join(staging, name), join(outdir, name));
     if (dashboard) {
       await rm(dashboard, { recursive: true, force: true });
       await rename(join(staging, "dashboard"), dashboard);
     }
-    return { outdir, entry: join(outdir, "server.js"), ir, dashboard };
+    return { outdir, entry: join(outdir, server), ir, dashboard };
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

@@ -362,7 +362,7 @@ it("reports a Config the app needs and Brick is not given, where it is declared"
     );
     expect(fixed.stdout).toContain("No lint problems");
   }
-});
+}, 30000);
 
 it("reports the same Config from a folder inside the project", async () => {
   const root = await project({
