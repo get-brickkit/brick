@@ -1072,20 +1072,32 @@ it("holds what a broker delivers while a server room is joined, and drops what c
     `${start({ services: [service], sockets: { broker } })}/v2/chat/live`,
   );
   const received: string[] = [];
+  let first: unknown;
   ws.addEventListener("message", ({ data }: MessageEvent) => {
     const frame = JSON.parse(String(data));
+    first ??= frame;
     received.push(frame.event === "message" ? frame.data : frame.event);
   });
   await waitFor(() => deliver !== undefined);
   for (const n of [1, 2, 3, 4]) emit(n);
   head.resolve("1-2");
-  await waitFor(() => received.length === 2);
+  await waitFor(() => received.length === 3);
+  // Where the room was, marked so that no client takes it for the answer to a join.
+  expect(first).toEqual({
+    event: "$join",
+    data: {
+      room: "lobby:1",
+      ok: true,
+      seq: expect.stringMatching(/^1-2\./),
+      assigned: true,
+    },
+  });
   // Late, from a broker that catches up, then live.
   for (const n of [2, 5]) emit(n);
   deliver({ type: "gap", topic, seq: "1-7" });
   emit(8);
-  await waitFor(() => received.length === 5);
-  expect(received).toEqual(["3", "4", "5", "$gap", "8"]);
+  await waitFor(() => received.length === 6);
+  expect(received).toEqual(["$join", "3", "4", "5", "$gap", "8"]);
 });
 
 it("kicks from a replay room by another one that nothing was emitted to yet", async () => {
@@ -1100,9 +1112,15 @@ it("kicks from a replay room by another one that nothing was emitted to yet", as
     handlers: {},
   });
   const ws = await open(`${start({ services: [service] })}/v2/chat/live`);
-  const left = message(ws);
+  const left: unknown[] = [];
+  ws.addEventListener("message", ({ data }: MessageEvent) => {
+    const frame = JSON.parse(String(data));
+    // The rooms the server put it in come first.
+    if (frame.event !== "$join") left.push(frame);
+  });
   await run(live.kick("doc:1", { also: "user:1" }));
-  expect(await left).toEqual({ event: "$left", data: { room: "doc:1" } });
+  await waitFor(() => left.length > 0);
+  expect(left).toEqual([{ event: "$left", data: { room: "doc:1" } }]);
 });
 
 it("reports a gap to a client whose room expired and was then recreated", async () => {
@@ -1596,4 +1614,232 @@ it("emits and kicks only in the running app when two apps serve the service", as
   await waitFor(() => heard.b.length === 2);
   expect(heard.b).toEqual(["from b's action", "to all"]);
   expect(heard.a).toEqual(["from a's socket", { room: "doc:1" } as never]);
+});
+
+/** A `chat.live` socket with replay by default, and its client: `drop()` ends the connection, runs `away`, and resolves once the client is back. */
+async function reconnecting(
+  config: Record<string, unknown> = {},
+  sockets?: Brick.SocketsOptions,
+) {
+  const service = Brick.Service("chat");
+  const live = service.socket({
+    name: "live",
+    input: { crash: Schema.Null },
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    replay: { keep: 50, maxAgeMs: 60_000 },
+    join: () => Effect.succeed(true),
+    handlers: { crash: () => Effect.die(new Error("crash")) },
+    ...config,
+  });
+  let before: (() => Promise<unknown>) | undefined;
+  const socket = createBrickClient({
+    baseUrl: start({ services: [service], ...(sockets ? { sockets } : {}) }),
+    contract: chatContract<{ crash: null }>("/v2/chat/live"),
+  }).chat.live.connect({
+    reconnect: { minDelayMs: 5, maxDelayMs: 20 },
+    token: async () => {
+      await before?.();
+      return "t";
+    },
+  });
+  const received: string[] = [];
+  const gaps: string[] = [];
+  const closes: number[] = [];
+  socket.on("message", (text) => received.push(text));
+  socket.onGap((room) => gaps.push(room));
+  socket.onClose(({ code }) => closes.push(code));
+  await socket.ready;
+  const drop = async (away?: () => Promise<unknown>) => {
+    before = away;
+    const back = new Promise<void>((resolve) => {
+      const off = socket.onReconnect(() => {
+        off();
+        resolve();
+      });
+    });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      socket.send("crash", null);
+      await back;
+    } finally {
+      log.mockRestore();
+    }
+  };
+  return { live, socket, received, gaps, closes, drop };
+}
+
+const manyRooms = Array.from({ length: 40 }, (_, i) => `doc:${i}`);
+
+it("joins more rooms at once than the server queues frames", async () => {
+  const { socket, closes } = await reconnecting({
+    join: () => Effect.as(Effect.sleep(1), true),
+  });
+  await Promise.all(manyRooms.map((room) => socket.join(room)));
+  expect(closes).toEqual([]);
+  socket.close();
+});
+
+it("rejoins more rooms than the server queues frames after a reconnect", async () => {
+  let joined = 0;
+  const { socket, closes, drop } = await reconnecting({
+    join: () =>
+      Effect.sleep(1).pipe(
+        Effect.map(() => {
+          joined++;
+          return true;
+        }),
+      ),
+  });
+  for (const room of manyRooms) await socket.join(room);
+  await drop();
+  await waitFor(() => joined >= 2 * manyRooms.length || closes.length > 1);
+  expect(closes).toEqual([1011]);
+  socket.close();
+});
+
+it("stays closed when onError closes the client", async () => {
+  const socket = createBrickClient({
+    baseUrl: echo(),
+    contract,
+  }).chat.live.connect({
+    token: async () => {
+      throw new Error("signed out");
+    },
+  });
+  await new Promise<void>((resolve) =>
+    socket.onError(() => {
+      socket.close();
+      resolve();
+    }),
+  );
+  await Bun.sleep(0);
+  expect(socket.status).toBe("closed");
+});
+
+it("replays what was missed when the app joins again in onStatus", async () => {
+  const { live, socket, received, gaps, drop } = await reconnecting();
+  await socket.join("doc:1");
+  let again: Promise<void> | undefined;
+  socket.onStatus((status) => {
+    if (status === "open") again = socket.join("doc:1");
+  });
+  await run(live.emit("doc:1", "message", "before"));
+  await waitFor(() => received.length === 1);
+  await drop(() => run(live.emit("doc:1", "message", "missed")));
+  await again;
+  await run(live.emit("doc:1", "message", "after"));
+  await waitFor(() => received.at(-1) === "after");
+  expect(received).toEqual(["before", "missed", "after"]);
+  expect(gaps).toEqual([]);
+  socket.close();
+});
+
+it("reports a gap for a joined room that is also a server room, only when it missed something", async () => {
+  const { live, socket, received, gaps, drop } = await reconnecting({
+    rooms: () => Effect.succeed(["doc:1"]),
+  });
+  await socket.join("doc:1");
+  // Nothing was sent to the room yet: the join's answer says where it was.
+  await drop(() => run(live.emit("doc:1", "message", "missed")));
+  await socket.join("doc:1");
+  expect(gaps).toEqual(["doc:1"]);
+  await drop(() => run(live.emit("doc:2", "message", "elsewhere")));
+  await socket.join("doc:1");
+  expect(gaps).toEqual(["doc:1"]);
+  await run(live.emit("doc:1", "message", "after"));
+  await waitFor(() => received.length > 0);
+  expect(received).toEqual(["after"]);
+  socket.close();
+});
+
+it("reports a gap for a server room that had no message before the drop", async () => {
+  const { live, socket, received, gaps, drop } = await reconnecting({
+    rooms: () => Effect.succeed(["user:1"]),
+  });
+  // A round trip, so the client has heard of its room.
+  await socket.join("doc:1");
+  await drop(() => run(live.emit("user:1", "message", "missed")));
+  await waitFor(() => gaps.length > 0);
+  await run(live.emit("user:1", "message", "after"));
+  await waitFor(() => received.length > 0);
+  expect({ received, gaps }).toEqual({ received: ["after"], gaps: ["user:1"] });
+  socket.close();
+});
+
+it("settles a join by its own answer after a leave", async () => {
+  let joins = 0;
+  const { socket } = await reconnecting({
+    join: () => Effect.sync(() => ++joins === 1),
+  });
+  const first = socket.join("doc:1");
+  socket.leave("doc:1");
+  const second = socket.join("doc:1");
+  await expect(first).rejects.toHaveProperty("kind", "refused");
+  await expect(second).rejects.toHaveProperty("kind", "refused");
+  expect(joins).toBe(2);
+  socket.close();
+});
+
+it("reports no gap for a room that was left with a message on its way", async () => {
+  const seq = (n: number) => `1-${n}.${"x".repeat(22)}`;
+  const room = "doc:1";
+  const server = Bun.serve({
+    port: 0,
+    fetch: (request, bun) =>
+      bun.upgrade(request) ? undefined : new Response(null, { status: 400 }),
+    websocket: {
+      message(ws, text) {
+        const { event } = JSON.parse(String(text));
+        const send = (frame: object) => ws.send(JSON.stringify(frame));
+        if (event === "$join") {
+          send({ event, data: { room, ok: true, seq: seq(1) } });
+          return;
+        }
+        // Both were sent before the server read the leave.
+        send({ event: "message", data: "late", room, seq: seq(2) });
+        send({ event: "$gap", data: { room, seq: seq(3) } });
+        send({ event, data: { room } });
+        ws.close(1011);
+      },
+    },
+  });
+  const socket = createBrickClient({
+    baseUrl: `http://localhost:${server.port}`,
+    contract,
+  }).chat.live.connect({ reconnect: { minDelayMs: 5, maxDelayMs: 20 } });
+  try {
+    const gaps: string[] = [];
+    socket.onGap((left) => gaps.push(left));
+    await socket.ready;
+    await socket.join(room);
+    const back = new Promise<void>((resolve) => socket.onReconnect(resolve));
+    socket.leave(room);
+    await back;
+    expect(gaps).toEqual([]);
+  } finally {
+    socket.close();
+    await server.stop(true);
+  }
+});
+
+it("delivers every message of a broker whose sequences are above 2^53", async () => {
+  let last = 2n ** 53n;
+  const inner = Brick.localBroker();
+  const broker: Brick.SocketBroker = {
+    ...inner,
+    publish: (message) =>
+      inner.publish(
+        message.type === "emit" ? { ...message, seq: `${++last}-0` } : message,
+      ),
+    head: () => `${last}-0`,
+    history: () => [],
+  };
+  const { live, socket, received } = await reconnecting({}, { broker });
+  await socket.join("doc:1");
+  for (const text of ["1", "2", "3"])
+    await run(live.emit("doc:1", "message", text));
+  await waitFor(() => received.at(-1) === "3");
+  expect(received).toEqual(["1", "2", "3"]);
+  socket.close();
 });

@@ -271,7 +271,11 @@ describe.skipIf(!url)("redis broker", () => {
           join: (room: string) => {
             ws.send(JSON.stringify({ event: "$join", data: { room } }));
             return waitFor(
-              () => received.some((frame) => (frame as any).event === "$join"),
+              () =>
+                received.some(
+                  (frame: any) =>
+                    frame.event === "$join" && frame.data.room === room,
+                ),
               5000,
             );
           },

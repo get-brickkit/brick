@@ -363,7 +363,9 @@ try {
   const one = await connect();
   const two = await connect();
   one.send("$join", { room: "room:kept" });
-  await until("a join is answered", async () => one.got("$join").length === 1);
+  await until("a join is answered", async () =>
+    one.got("$join").some(({ data }) => data.room === "room:kept"),
+  );
   await post("orders/say", { text: "a b c d e f" });
   await until(
     "an emit from an action arrives",

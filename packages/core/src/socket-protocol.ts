@@ -8,7 +8,7 @@ export const SOCKET_TOKEN_PROTOCOL = "brick.token.";
 
 /** Control messages, sent as frames whose event starts with `$`. */
 export const SOCKET_CONTROL = {
-  /** Client: `{room, since?}`. Server ack: `{room, ok, seq?}`. */
+  /** Client: `{room, since?}`. Server ack: `{room, ok, seq?}`. With `assigned: true` it is no ack: the server put the connection in a room with replay. */
   join: "$join",
   /** Client: `{room}`. Server ack: `{room}`. */
   leave: "$leave",
