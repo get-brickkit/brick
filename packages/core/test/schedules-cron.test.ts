@@ -130,6 +130,26 @@ describe("nextCron", () => {
       ]);
     });
 
+    it("runs every time in the hour the clocks skip", () => {
+      expect(fires("*/15 2 * * *", "2026-03-07T12:00:00Z", zone, 5)).toEqual([
+        "2026-03-08T07:00:00.000Z", // 03:00 EDT
+        "2026-03-08T07:15:00.000Z",
+        "2026-03-08T07:30:00.000Z",
+        "2026-03-08T07:45:00.000Z",
+        "2026-03-09T06:00:00.000Z", // 02:00 EDT
+      ]);
+      // From inside the hour after the jump, a skipped time is still to come.
+      expect(fires("30 2 * * *", "2026-03-08T07:05:00Z", zone)).toEqual([
+        "2026-03-08T07:30:00.000Z",
+      ]);
+      // The skipped hour and the one it shifts onto run once between them.
+      expect(fires("0,30 2,3 * * *", "2026-03-08T06:30:00Z", zone, 3)).toEqual([
+        "2026-03-08T07:00:00.000Z",
+        "2026-03-08T07:30:00.000Z",
+        "2026-03-09T06:00:00.000Z",
+      ]);
+    });
+
     it("runs a time the clocks repeat once, the first time", () => {
       // 2026-11-01: 02:00 EDT becomes 01:00 EST, so 01:30 happens twice.
       expect(fires("30 1 * * *", "2026-10-31T12:00:00Z", zone, 2)).toEqual([

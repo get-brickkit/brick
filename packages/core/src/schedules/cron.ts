@@ -234,8 +234,12 @@ export function nextCron(
   timeZone = "UTC",
 ): Date | undefined {
   const from = after.getTime();
+  const second = Math.floor(from / 1000) * 1000;
+  // Just after the clocks jump, times they skipped are still to come, shifted: go on from the skipped time.
+  const unshifted = second + offsetAt(from - DAY_MS, timeZone);
+  const isShifted = instantOf(unshifted, timeZone) === second;
   // Whole seconds: the next one strictly after `from`.
-  let wall = wallClock(from, timeZone) + 1000;
+  let wall = (isShifted ? unshifted : wallClock(from, timeZone)) + 1000;
   for (;;) {
     const found = nextWall(cron, wall);
     if (found === undefined) return undefined;
