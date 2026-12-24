@@ -130,7 +130,7 @@ export const crm = Brick.Service("crm", {
 Over HTTP the middleware always resolves the caller from the request. An in-process call works differently, and the types show it. `action.run` requires `Actor` for an action that is not public, so the compiler marks each call that must provide one.
 
 - Inside a guarded action, a call to another action behind the same middleware passes the actor on.
-- A caller can provide an actor by hand with `Effect.provideService(Actor, value)`. Tests do this.
+- A caller can provide an actor by hand with `Effect.provideService(Actor, value)`. Tests do this. Middleware that comes after the actor, such as a team, resolves again for the new one, unless you provide its value too.
 - A listener, a schedule, a workflow, or a webhook has no user. Give it a system actor of your own type. Brick ships none, because it cannot build your `User`.
 
 ```ts

@@ -549,3 +549,45 @@ it("removes a field marked only in a plugin action's runtime output", async () =
   );
   expect(await Effect.runPromise(api.go.run())).toEqual({ id: "a" });
 });
+
+const long = <S extends Schema.Top>(schema: S) =>
+  (schema as any).check(Schema.isMinLength(8)) as S;
+it.each([
+  ["a check inside", Brick.Sensitive(long(Schema.String))],
+  ["a check added after", long(Brick.Sensitive(Schema.String))],
+  ["checks on both sides", long(Brick.Sensitive(long(Schema.String)))],
+  ["a brand", Brick.Sensitive(long(Schema.String).pipe(Schema.brand("Key")))],
+  ["a null", Schema.NullOr(Brick.Sensitive(long(Schema.String)))],
+  [
+    "a union",
+    Schema.Union([Schema.Number, Brick.Sensitive(long(Schema.String))]),
+  ],
+] as [string, Schema.Top][])(
+  "hides a sensitive field with %s",
+  async (_, secret) => {
+    const service = Brick.Service("checked");
+    service.action({
+      name: "get",
+      public: true,
+      output: Schema.Struct({
+        id: Schema.String,
+        secret: Schema.optionalKey(secret),
+      }) as any,
+      execute: () => Effect.succeed({ id: "a", secret: TOKEN }) as any,
+    });
+    service.action({
+      name: "set",
+      public: true,
+      input: Schema.Struct({ secret }) as any,
+      execute: ({ input }: any) =>
+        Effect.fail(new Brick.BadRequest({ message: `bad ${input.secret}` })),
+    });
+    const app = track(
+      Brick.App({ services: [service], requestLogging: false, docs: false }),
+    );
+    const got = await postJson(app, "/api/checked/get", {});
+    expect(await got.json()).toEqual({ id: "a" });
+    const refused = await postJson(app, "/api/checked/set", { secret: TOKEN });
+    expect(await refused.json()).toMatchObject({ message: "bad [REDACTED]" });
+  },
+);

@@ -202,6 +202,51 @@ it("keeps an actor the caller provided by hand, whatever middleware the target h
   ).toBe("alice");
 });
 
+it("resolves what was made from an actor again once the caller replaces the actor", async () => {
+  let teams = 0;
+  const InTeam = Brick.Middleware({
+    provides: Other,
+    resolve: () => {
+      teams++;
+      return Effect.map(Actor, ({ id }) => `team-of-${id}`);
+    },
+  });
+  const seen = function* () {
+    return `${(yield* Actor).id} in ${yield* Other}`;
+  };
+  const same = Brick.Service("same", { middleware: [Authenticated, InTeam] });
+  const who = same.action({ name: "who", execute: seen });
+  // This one does not list what provides the actor.
+  const inner = Brick.Service("inner", { middleware: [InTeam] });
+  const team = inner.action({ name: "team", execute: seen });
+  const asBob = Effect.provideService(Actor, people.bob!);
+  const run = (effect: unknown) => effect as Effect.Effect<string, never>;
+  same.action({ name: "plain", execute: () => run(who.run()) });
+  same.action({
+    name: "as-bob",
+    execute: () => run(who.run().pipe(asBob)),
+  });
+  same.action({
+    name: "team-as-bob",
+    execute: () => run(team.run().pipe(asBob)),
+  });
+  same.action({
+    name: "both-by-hand",
+    execute: () =>
+      run(who.run().pipe(asBob, Effect.provideService(Other, "team-x"))),
+  });
+  const server = track(
+    Brick.App({ services: [same, inner], requestLogging: false }),
+  );
+  const call = async (name: string) =>
+    (await postJson(server, `/api/same/${name}`, {}, as("alice"))).text();
+  expect(await call("plain")).toBe("alice in team-of-alice");
+  expect(teams).toBe(1);
+  expect(await call("as-bob")).toBe("bob in team-of-bob");
+  expect(await call("team-as-bob")).toBe("bob in team-of-bob");
+  expect(await call("both-by-hand")).toBe("bob in team-x");
+});
+
 it("counts calls the middleware refuses, in rate limits per ip and per function, and counts per actor after it", async () => {
   const service = Brick.Service("limits", {
     middleware: [Authenticated],

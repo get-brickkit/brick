@@ -122,11 +122,10 @@ export function Middleware<
   };
 }
 
-/** Which middleware provided each service the running call holds, by service key, so an in-process call keeps only what its own middleware provided. */
-const Provenance = Context.Reference<ReadonlyMap<string, AnyMiddleware>>(
-  "@brickkit/core/Provenance",
-  { defaultValue: () => new Map() },
-);
+/** Which middleware provided each service the running call holds, and what, by service key in the order provided, so an in-process call keeps only what its own middleware provided. */
+const Provenance = Context.Reference<
+  ReadonlyMap<string, { by: AnyMiddleware; value: unknown }>
+>("@brickkit/core/Provenance", { defaultValue: () => new Map() });
 
 /**
  * Resolves what `list` provides, in order, into a context of just those
@@ -135,7 +134,9 @@ const Provenance = Context.Reference<ReadonlyMap<string, AnyMiddleware>>(
  * in-process call), a value is kept only when this same middleware provided it
  * (a call from the service's own actions), or when the caller provided it by
  * hand (a test, a system actor). A value another middleware provided under the
- * same service is resolved again, so a stricter middleware is never skipped.
+ * same service is resolved again, so a stricter middleware is never skipped. So
+ * is one that came after a value that has changed since, as it may be made from
+ * the old one: the team of an actor whom the caller replaced.
  */
 export const resolveAll = (
   service: string,
@@ -148,18 +149,36 @@ export const resolveAll = (
     let provided: Context.Context<never> = Context.empty();
     // `undefined` while no middleware declared an identity: the caller's stays.
     let identity: Identity | null | undefined;
+    /** Whether the caller replaced what a middleware provided. */
+    const isReplaced = ({ by, value }: { by: AnyMiddleware; value: unknown }) =>
+      Effect.map(
+        Effect.serviceOption(by.provides),
+        (now) => Option.isSome(now) && now.value !== value,
+      );
+    // Every service from the first changed one on, in the order provided.
+    const stale = new Set<string>();
+    if (!fromRequest)
+      for (const [key, entry] of provenance)
+        if (stale.size || (yield* isReplaced(entry))) stale.add(key);
+    let changed = false;
     for (const next of list) {
       const present = fromRequest
         ? Option.none()
         : yield* Effect.serviceOption(next.provides);
       const mine = provenance.get(next.provides.key);
+      const byHand =
+        Option.isSome(present) &&
+        (mine === undefined || mine.value !== present.value);
       const keep =
-        Option.isSome(present) && (mine === undefined || mine === next);
+        Option.isSome(present) &&
+        (byHand ||
+          (mine?.by === next && !changed && !stale.has(next.provides.key)));
       const value = keep
         ? present.value
         : yield* Effect.provideContext(next.resolve(request), provided);
+      if (byHand || !keep) changed = true;
       provided = Context.add(provided, next.provides, value);
-      provenance.set(next.provides.key, next);
+      provenance.set(next.provides.key, { by: next, value });
       if (next.identity) {
         const found = identityOf(service, next.identity(value));
         // A later middleware without an identity does not erase an earlier one.
