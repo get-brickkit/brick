@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   bigserial,
   index as pgIndex,
@@ -154,7 +155,8 @@ export function outboxRows(
     eventId: event.id,
     listener,
     name: event.name,
-    payload: event.payload,
+    // A bare null would be SQL NULL, which the column refuses: store JSON's null.
+    payload: event.payload === null ? sql`'null'` : event.payload,
     traceId: event.traceId ?? null,
     source: event.source ?? null,
     occurredAt: event.occurredAt,

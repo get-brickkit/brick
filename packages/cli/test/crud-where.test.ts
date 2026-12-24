@@ -88,7 +88,7 @@ it("emits the named where schema in OpenAPI and still queries through it", async
   const spec = await (
     await application.handle(new Request("http://localhost/openapi.json"))
   ).json();
-  expect(Object.keys(spec.components.schemas)).toContain("Where:page");
+  expect(Object.keys(spec.components.schemas)).toContain("Where_page");
   const call = (path: string, body?: unknown) =>
     application.handle(
       new Request(`http://localhost/api/content/page${path}`, {

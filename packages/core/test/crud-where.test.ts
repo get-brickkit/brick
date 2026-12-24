@@ -80,10 +80,10 @@ async function seed({ api, run }: ReturnType<typeof fixture>) {
 test("the where schema is one named, recursive definition in the OpenAPI document", () => {
   const { service } = fixture();
   const spec = Brick.generateOpenApiSpec({ services: [service] });
-  const named = "#/components/schemas/Where:record";
-  expect(Object.keys(spec.components.schemas)).toContain("Where:record");
+  const named = "#/components/schemas/Where_record";
+  expect(Object.keys(spec.components.schemas)).toContain("Where_record");
   // The branches refer back to it, and so does every input that filters.
-  expect(JSON.stringify(spec.components.schemas["Where:record"])).toContain(
+  expect(JSON.stringify(spec.components.schemas["Where_record"])).toContain(
     named,
   );
   const query =

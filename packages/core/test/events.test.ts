@@ -168,6 +168,23 @@ afterEach(async () => {
 
 const noop = () => Effect.void;
 
+it("delivers an event whose payload is null, and keeps the action's write", async () => {
+  const seen: unknown[] = [];
+  const run = ({ payload }: Brick.EventDelivery) =>
+    sync(() => seen.push(payload));
+  const { hub, record, rows } = await setup([
+    { name: "one", on: "item.*", run },
+    { name: "two", on: "item.*", run },
+  ]);
+  await record("item.cleared", null);
+  await hub.drain();
+  expect(seen).toEqual([null, null]);
+  expect((await rows()).map(({ status }) => status)).toEqual([
+    "delivered",
+    "delivered",
+  ]);
+});
+
 describe("makeListener", () => {
   const run = noop;
   it("refuses a bad name, no event, and a bad attempt count", () => {

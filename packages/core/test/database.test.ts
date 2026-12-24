@@ -583,6 +583,67 @@ describe("migrateDatabase", () => {
     );
   });
 
+  it("runs every command of a hand-written migration, and none when one fails", async () => {
+    const database = Brick.Database("main", { sqlite: ":memory:", tables: {} });
+    const good = `
+-- several commands; no breakpoint
+CREATE TABLE \`a;b\` (\`id\` integer PRIMARY KEY, note text DEFAULT 'x;y');
+CREATE TABLE [c;d] (id integer PRIMARY KEY, parent integer REFERENCES \`a;b\`(id) ON DELETE CASCADE);
+CREATE TEMP TRIGGER IF NOT EXISTS copy AFTER INSERT ON \`a;b\` BEGIN
+  UPDATE \`a;b\` SET note = CASE WHEN new.id = 1 THEN 'one' ELSE 'more' END;
+  INSERT INTO [c;d] (parent) VALUES (new.id);
+END;
+INSERT INTO \`a;b\` (id) VALUES (1);;
+/* last; */ INSERT INTO [c;d] (parent) VALUES (1)`;
+    // As drizzle-kit rebuilds a table, but in one piece.
+    const rebuild = `PRAGMA foreign_keys=OFF;
+CREATE TABLE new_a (id integer PRIMARY KEY, note text, extra text);
+INSERT INTO new_a (id, note) SELECT id, note FROM \`a;b\`;
+DROP TABLE \`a;b\`;
+ALTER TABLE new_a RENAME TO \`a;b\`;
+PRAGMA foreign_keys=ON;`;
+    const result = await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        yield* Brick.migrateDatabase(
+          database,
+          folder("pieces", { "20260101000000_init": good }),
+        );
+        yield* Brick.migrateDatabase(
+          database,
+          folder("pieces", { "20260102000000_rebuild": rebuild }),
+        );
+        const failed = yield* Effect.exit(
+          Brick.migrateDatabase(
+            database,
+            folder("pieces", {
+              "20260103000000_bad":
+                "CREATE TABLE half (id integer);\nthis is not sql;",
+            }),
+          ),
+        );
+        return {
+          failed: failed._tag,
+          a: yield* db.all(sql.raw("select id, note from `a;b`")),
+          c: yield* db.all(sql.raw("select parent from [c;d]")),
+          half: yield* db.all(
+            sql`select name from sqlite_master where name = 'half'`,
+          ),
+          recorded: (yield* db.all(sql`select name from __drizzle_migrations`))
+            .length,
+        };
+      }),
+    );
+    expect(result).toEqual({
+      failed: "Failure",
+      a: [{ id: 1, note: "one" }],
+      c: [{ parent: 1 }, { parent: 1 }],
+      half: [],
+      recorded: 2,
+    });
+  });
+
   it("rolls back a migration that turns foreign keys off and leaves a row pointing at nothing, and turns them back on", async () => {
     const tables = {
       "20260101000000_tables": [
