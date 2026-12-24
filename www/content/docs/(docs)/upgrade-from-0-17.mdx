@@ -175,6 +175,7 @@ One check is new at run time: an app does not start when nothing provides a serv
 
 These changes need no new code in most apps. Read each one, because the compiler does not report them:
 
+- **An input with no fields refuses every key.** An action with `input: Schema.Struct({})` now answers `400` to a key it does not declare, as any other input does. In 0.17, it answered 200 and passed the key to `execute`. With `strict: false`, and in a webhook, the key is dropped. Update a client that sends one, or declare the field.
 - **A listener that runs too long is interrupted.** A delivery that runs past its claim timeout, 60 seconds by default, is now stopped and tried again until its attempts run out. In 0.17, only a listener with `concurrency` was stopped, and any other kept running while a second copy started. Set [`claimTimeout`](/docs/events-and-listeners#cap-a-listeners-concurrency-and-claim-time) on each listener that can need more than a minute.
 - **An event that crashes its process is parked.** Each claim counts as an attempt, so such an event becomes `dead` after `maxAttempts`. In 0.17, it was claimed again without end. `brick events` lists it.
 - **Each run of a listener or a schedule has a scope of its own.** What `run` opens with `Effect.acquireRelease` closes when that run ends, and not when the app stops. Open something that several runs share in the app's `layer`.
