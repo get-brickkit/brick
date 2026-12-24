@@ -176,7 +176,8 @@ export const resolveAll = (
       const value = keep
         ? present.value
         : yield* Effect.provideContext(next.resolve(request), provided);
-      if (byHand || !keep) changed = true;
+      // A value nobody held before made none of the later ones.
+      if (byHand || (!keep && Option.isSome(present))) changed = true;
       provided = Context.add(provided, next.provides, value);
       provenance.set(next.provides.key, { by: next, value });
       if (next.identity) {

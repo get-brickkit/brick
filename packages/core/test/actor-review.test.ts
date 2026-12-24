@@ -247,6 +247,31 @@ it("resolves what was made from an actor again once the caller replaces the acto
   expect(await call("both-by-hand")).toBe("bob in team-x");
 });
 
+it("keeps the actor of a call without a request when the target has one more middleware before it", async () => {
+  const Tagged = Brick.Middleware({
+    provides: Tag,
+    resolve: () => Effect.succeed("tag"),
+  });
+  const target = Brick.Service("target", {
+    middleware: [Tagged, Authenticated],
+  });
+  const inner = target.action({
+    name: "inner",
+    execute: function* () {
+      return `${(yield* Actor).id} ${yield* Tag}`;
+    },
+  });
+  const outer = Brick.Service("outer", { middleware: [Authenticated] }).action({
+    name: "outer",
+    execute: () => inner.run() as Effect.Effect<string, never>,
+  });
+  expect(
+    await Effect.runPromise(
+      outer.run().pipe(Effect.provideService(Actor, people.bob!)),
+    ),
+  ).toBe("bob tag");
+});
+
 it("counts calls the middleware refuses, in rate limits per ip and per function, and counts per actor after it", async () => {
   const service = Brick.Service("limits", {
     middleware: [Authenticated],
