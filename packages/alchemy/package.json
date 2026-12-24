@@ -1,6 +1,6 @@
 {
   "name": "@brickkit/alchemy",
-  "version": "0.18.0-beta.2",
+  "version": "0.18.0-beta.3",
   "description": "Runs a Brick app on Cloudflare through Alchemy: a Worker, a Queue, Cron Triggers, R2 and Durable Objects, created from the app itself",
   "homepage": "https://brickkit.dev",
   "keywords": [
@@ -44,7 +44,7 @@
   "peerDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
     "@alchemy.run/sql": "2.0.0-beta.88",
-    "@brickkit/core": "^0.18.0-beta.2",
+    "@brickkit/core": "^0.18.0-beta.3",
     "@effect/sql-pg": "~4.2.1",
     "alchemy": "2.0.0-beta.88",
     "effect": "~4.2.1"
