@@ -330,8 +330,15 @@ function mountSocket(
     if (!joining) return entered;
     const [seq] = await Promise.all([broker.head!(topic), entered]);
     // Unless it left meanwhile.
-    if (connection.joining.get(topic) === joining)
-      receiveFrom(connection, topic, seq);
+    if (connection.joining.get(topic) !== joining) return;
+    // Ahead of its messages: a client that knows where the room was can tell a gap, also when nothing came.
+    control(connection.ws, SOCKET_CONTROL.join, {
+      room: roomOf(topic),
+      ok: true,
+      seq: sign(topic, seq),
+      assigned: true,
+    });
+    receiveFrom(connection, topic, seq);
   };
   const frameOf = (message: SocketBrokerMessage & { type: "emit" }) =>
     message.seq === undefined

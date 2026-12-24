@@ -152,15 +152,16 @@ A frame the server sends has the same two keys. On a socket with replay, a frame
 
 ## Control frames
 
-| Event    | Sender | `data`                                             | Meaning                                                                                    |
-| -------- | ------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `$join`  | Client | `{ room, since? }`                                 | Join a room. `since` is the last `seq` the client saw, to replay what it missed.           |
-| `$join`  | Server | `{ room, ok, seq? }`                               | The answer to a join. `ok` is `false` when the join was refused.                           |
-| `$leave` | Client | `{ room }`                                         | Leave a room.                                                                              |
-| `$leave` | Server | `{ room }`                                         | The answer to a leave.                                                                     |
-| `$left`  | Server | `{ room, reason? }`                                | The server removed the client from a room.                                                 |
-| `$gap`   | Server | `{ room, seq }`                                    | Messages were missed and are not replayed. Resume from `seq`.                              |
-| `$error` | Server | `{ event, name, code, message, status, details? }` | A handler for `event` failed with a standard or declared error. The connection stays open. |
+| Event    | Sender | `data`                                             | Meaning                                                                                                                    |
+| -------- | ------ | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `$join`  | Client | `{ room, since? }`                                 | Join a room. `since` is the last `seq` the client saw, to replay what it missed.                                           |
+| `$join`  | Server | `{ room, ok, seq? }`                               | The answer to a join. `ok` is `false` when the join was refused.                                                           |
+| `$join`  | Server | `{ room, ok: true, seq, assigned: true }`          | Not an answer: on a socket with replay, the server put the client in a room from its `rooms`. `seq` is where the room was. |
+| `$leave` | Client | `{ room }`                                         | Leave a room.                                                                                                              |
+| `$leave` | Server | `{ room }`                                         | The answer to a leave.                                                                                                     |
+| `$left`  | Server | `{ room, reason? }`                                | The server removed the client from a room.                                                                                 |
+| `$gap`   | Server | `{ room, seq }`                                    | Messages were missed and are not replayed. Resume from `seq`.                                                              |
+| `$error` | Server | `{ event, name, code, message, status, details? }` | A handler for `event` failed with a standard or declared error. The connection stays open.                                 |
 
 ## Close codes
 

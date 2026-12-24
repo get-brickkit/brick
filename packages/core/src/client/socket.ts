@@ -394,6 +394,12 @@ export function connectSocket(
       throw new Error("Invalid control message");
     if (event === SOCKET_CONTROL.join && typeof fields.ok === "boolean") {
       const ok = fields.ok;
+      // A room of the server's choice, not an answer to a join.
+      if (fields.assigned === true)
+        return () => {
+          if (seq !== undefined && !seqs.has(room) && !leaving(room))
+            seqs.set(room, seq);
+        };
       return () => {
         const join = answered(SOCKET_CONTROL.join, room);
         if (!join || leaving(room)) return;
