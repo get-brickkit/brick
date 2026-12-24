@@ -480,6 +480,12 @@ const build = Command.make(
       "Usage: brick build <app.ts> [--outdir <directory>]",
     ),
     port: port("port", "Default listening port"),
+    compile: Flag.Boolean("compile").pipe(
+      Flag.withDescription(
+        "Compile to machine code: one executable that needs no Bun (Bun 1.5+). --no-compile writes server.js when the config compiles",
+      ),
+      Flag.optional,
+    ),
     dashboardExtension: optionalValue(
       "dashboard-extension",
       "file",
@@ -507,6 +513,8 @@ const build = Command.make(
         entry,
         outdir: Option.getOrUndefined(opts.outdir) ?? project.outdir,
         port: Option.getOrUndefined(opts.port),
+        compile: Option.getOrUndefined(opts.compile) ?? build?.compile,
+        trim: build?.trim,
         dashboard: configDashboard(
           project,
           Option.getOrUndefined(opts.dashboardExtension),
@@ -519,7 +527,11 @@ const build = Command.make(
     console.log(`IR: ${result.outdir}/brick-ir.json`);
     if (result.dashboard)
       console.log(`Dashboard extension: ${result.dashboard}`);
-    console.log(`Run: bun ${result.entry}`);
+    console.log(
+      result.entry.endsWith(".js")
+        ? `Run: bun ${result.entry}`
+        : `Run: ${result.entry}`,
+    );
     // The imported entry may hold timers or sockets open (#109).
     yield* exit(0);
   }),

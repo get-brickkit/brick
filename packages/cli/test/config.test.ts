@@ -63,7 +63,12 @@ describe("brick.config.ts validation", () => {
           frontend: "vite",
           dashboard: { port: 4001, historyDays: 7 },
         },
-        build: { outdir: "dist", requestLogging: true },
+        build: {
+          outdir: "dist",
+          requestLogging: true,
+          compile: true,
+          trim: { allow: ["interpreter"], remove: ["image"], locales: ["en"] },
+        },
         dashboard: {
           extension: "src/dashboard/index.tsx",
           theme: {
@@ -93,6 +98,9 @@ describe("brick.config.ts validation", () => {
     );
     expect(error({ build: { requestLogging: "yes" } })).toBe(
       "brick.config.ts: build.requestLogging must be true or false",
+    );
+    expect(error({ build: { trim: { remove: "image" } } })).toBe(
+      "brick.config.ts: build.trim.remove must be a list of names",
     );
     // The ahead-of-time compiler is gone, so its switch is no longer a key.
     expect(error({ build: { aot: true } })).toBe(

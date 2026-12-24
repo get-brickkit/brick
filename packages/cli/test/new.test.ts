@@ -134,7 +134,7 @@ export {};
       },
       devDependencies: {
         "@brickkit/cli": "^0.17.0",
-        "@types/bun": "^1.4.4",
+        "@types/bun": "^1.5.0",
         oxlint: "^1.93.0",
         skills: "^1.10.1",
         typescript: "^7.0.2",

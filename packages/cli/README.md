@@ -45,7 +45,7 @@ brick add <kind> <name>          # write a service, action, listener and so on i
 brick dev [entry]                # run, restart on each change, and serve the dashboard
 brick start [entry]              # run in production, as an API, a worker, or both
 brick worker [entry]             # deliver events and run schedules, with no HTTP
-brick build [entry]              # bundle the app into one server.js
+brick build [entry]              # bundle the app into one server.js, or one executable with --compile
 brick db generate|migrate|push   # write migrations and apply them
 brick gen openapi|client|manifest
 brick lint [entry]               # check the layout, bug and security rules

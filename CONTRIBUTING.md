@@ -4,7 +4,7 @@ This guide gets your first change merged. It covers setup, where code lives, and
 
 ## Set up
 
-You need Bun 1.2 or later. A local Postgres server is optional: it runs the Postgres suites.
+You need the Bun version that `.bun-version` names, or a later one. A local Postgres server is optional: it runs the Postgres suites.
 
 ```sh
 bun install

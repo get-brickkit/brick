@@ -59,6 +59,8 @@ Every key is optional. Paths are relative to the folder that holds `brick.config
 | `dev.frontend`         | none               | `dev --frontend`                                       | `brick dev`. Needs `client.output`.                                                |
 | `dev.dashboard`        | on, port `9400`    | `--dashboard-port`, `--history-days`, `--no-dashboard` | `brick dev`. `{ port, historyDays }`, or `false` to turn the dashboard off.        |
 | `build.outdir`         | `dist/brick`       | `build --outdir`                                       | `brick build`                                                                      |
+| `build.compile`        | `false`            | `build --compile`, `build --no-compile`                | `brick build`. Writes one executable in place of `server.js`.                      |
+| `build.trim`           | none               | none                                                   | `brick build --compile`. `{ allow, remove, locales }`, by Bun's feature names.     |
 | `build.requestLogging` | `true`             | none                                                   | `brick build`. Only `true` is accepted. Set `requestLogging` in `Brick.App()`.     |
 | `dashboard.extension`  | none               | `--dashboard-extension`                                | `brick dev`, `brick start`, `brick build`                                          |
 | `dashboard.theme`      | the built-in theme | none                                                   | the dashboard: `light` and `dark` token maps, `radius`, `fonts.sans`, `fonts.mono` |
