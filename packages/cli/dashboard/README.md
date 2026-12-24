@@ -13,10 +13,10 @@ a browser reload shows the new UI without restarting `brick dev`.
 
 ## Effect UI
 
-`@effect/ui` and `@effect/ui-kit` are not on npm. `packages/cli/package.json`
-pins one `pkg.pr.new` snapshot of `Effect-TS/ui` (the full commit SHA in the
-URL), as a **build-time devDependency**: the dashboard ships built, so apps
-never install it. They need `effect` ^4.1.6; the repo is on 4.2.1. To move to a
+`@effect/ui` and `@effect/ui-kit` are not on npm. `catalog` in the root
+`package.json` pins one `pkg.pr.new` snapshot of `Effect-TS/ui` (the full commit
+SHA in the URL), a **build-time devDependency** of `packages/cli`: the dashboard
+ships built, so apps never install it. They need `effect` ^4.1.6; the repo is on 4.2.1. To move to a
 newer snapshot, change both URLs together (they must be the same SHA), run
 `bun install`, and `bun run check`. The library's guide is
 `node_modules/@effect/ui/AGENTS.md`. This folder compiles with `strict` and

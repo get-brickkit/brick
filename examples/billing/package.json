@@ -15,12 +15,12 @@
   "dependencies": {
     "@brickkit/cli": "workspace:*",
     "@brickkit/core": "workspace:*",
-    "@effect/sql-sqlite-bun": "4.2.1",
-    "drizzle-orm": "1.0.0-rc.6",
-    "effect": "4.2.1"
+    "@effect/sql-sqlite-bun": "catalog:",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:"
   },
   "devDependencies": {
-    "oxfmt": "^0.78.0",
-    "oxlint": "^1.93.0"
+    "oxfmt": "catalog:",
+    "oxlint": "catalog:"
   }
 }

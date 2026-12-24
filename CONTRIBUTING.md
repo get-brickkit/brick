@@ -12,6 +12,8 @@ bun install
 
 `bun install` also installs the Lefthook Git hooks. It manages the whole workspace through the root `bun.lock`.
 
+A version that more than one package uses is in `catalog` in the root `package.json`. Change it there, and write `"catalog:"` in the packages. The `dependencies` and `peerDependencies` of a published package keep a real version, because `npm pack` ships them as written.
+
 ## Decide where your change lives
 
 - `packages/core/` is `@brickkit/core`: services, actions, CRUD, events, schedules, workflows, sockets, `Brick.App()` and the testing helpers, all on Effect. Its browser client is in `src/client`, published as `@brickkit/core/client` and `@brickkit/core/tanstack-query`.

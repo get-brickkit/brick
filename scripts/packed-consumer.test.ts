@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { catalog } from "../package.json";
 import core from "../packages/core/package.json";
 
 const root = join(import.meta.dir, "..");
@@ -70,10 +71,9 @@ it("runs brick db from the packed @brickkit/core and @brickkit/cli", () => {
         dependencies: {
           "@brickkit/core": tarball("core"),
           "@brickkit/cli": tarball("cli"),
-          "@effect/sql-sqlite-bun":
-            core.devDependencies["@effect/sql-sqlite-bun"],
+          "@effect/sql-sqlite-bun": catalog["@effect/sql-sqlite-bun"],
           "drizzle-orm": core.peerDependencies["drizzle-orm"],
-          effect: core.devDependencies.effect,
+          effect: catalog.effect,
         },
       }),
     );

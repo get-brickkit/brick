@@ -46,6 +46,20 @@ for (const dir of (await readdir(join(ROOT, "packages"))).sort()) {
     PACKAGES.push(dir);
 }
 
+// The release packs with `npm pack`, which leaves `catalog:` and `workspace:` as they are.
+test("what npm installs with a published package names a real version", async () => {
+  for (const dir of PACKAGES) {
+    const { dependencies, peerDependencies, optionalDependencies } =
+      await Bun.file(join(ROOT, "packages", dir, "package.json")).json();
+    for (const [name, version] of Object.entries({
+      ...dependencies,
+      ...optionalDependencies,
+      ...peerDependencies,
+    }))
+      expect(`${dir}: ${name}@${version}`).not.toMatch(/@(catalog|workspace):/);
+  }
+});
+
 test("the release matrix is every non-private package, in lockstep", async () => {
   const resolve = prepare!.steps.find(
     (step) => step.name === "Resolve candidate",
