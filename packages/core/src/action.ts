@@ -238,6 +238,30 @@ export function invalid(
   });
 }
 
+/** A struct with no fields. The key it names is one that no value fits. */
+const NoFields = Schema.Struct({
+  "": Schema.optionalKey(
+    Schema.Never.annotate({ message: "Unexpected property" }),
+  ),
+});
+
+/**
+ * The schema that decodes `input`. Effect accepts any value but null for
+ * `Schema.Struct({})` and keeps its keys, whatever the parse options say.
+ * shortcut: a nested `Schema.Struct({})` still keeps its keys, since only
+ * effect's internals can replace a node; close it when a user needs it.
+ */
+const decodable = (input: AnySchema): AnySchema => {
+  const { ast } = input;
+  return ast._tag === "Objects" &&
+    !ast.propertySignatures.length &&
+    !ast.indexSignatures.length &&
+    !ast.checks &&
+    !ast.encoding
+    ? (NoFields as unknown as AnySchema)
+    : input;
+};
+
 /** What a stage sees of a call. `input` is raw until the `input` stage replaces it with the decoded one. */
 export interface Call {
   readonly input: unknown;
@@ -273,7 +297,8 @@ export function stagesOf(
   /** The action these stages run, so `setActionAudit` can change how it is recorded. */
   action?: () => object,
 ): readonly Stage[] {
-  const { name, input, checkInput, dashboard } = config;
+  const { name, checkInput, dashboard } = config;
+  const input = config.input && decodable(config.input);
   // Unknown input keys are rejected unless the action opts out with `strict: false`.
   const strict = config.strict ?? true;
   // A generator handler runs as `Effect.fn`: one span per call, named after the action.

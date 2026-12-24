@@ -92,16 +92,29 @@ const isNonFinite = (node: Json) =>
   node.enum.length === NON_FINITE.length &&
   NON_FINITE.every((value) => node.enum.includes(value));
 
+/** What Effect writes for `Schema.Struct({})`: any value but null. */
+const isNonNull = (node: Json) =>
+  node.not?.type === "null" && Object.keys(node.not).length === 1;
+
 /**
  * `Schema.Number` encodes Infinity and NaN as strings, so its JSON Schema is
  * `number | "Infinity" | "-Infinity" | "NaN"`. A client works with numbers,
  * so the strings are dropped. JSON has no Infinity or NaN: `JSON.stringify`
- * writes them as `null`.
+ * writes them as `null`. A struct with no fields becomes an object.
  */
-function plainNumbers(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(plainNumbers);
+function plain(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(plain);
   if (!node || typeof node !== "object") return node;
   if ((node as Json).description === NUMBER_IN_PATH) return { type: "number" };
+  if (isNonNull(node as Json)) {
+    const { not: _, ...rest } = node as Json;
+    return {
+      type: "object",
+      properties: {},
+      additionalProperties: true,
+      ...rest,
+    };
+  }
   const entries = Object.entries(node as Json);
   const members = (node as Json).anyOf;
   if (
@@ -111,20 +124,29 @@ function plainNumbers(node: unknown): unknown {
   ) {
     const kept = members.filter((member: Json) => !isNonFinite(member));
     const { anyOf: _, ...rest } = node as Json;
-    return plainNumbers(
+    return plain(
       kept.length === 1 ? { ...rest, ...kept[0] } : { ...rest, anyOf: kept },
     );
   }
   return Object.fromEntries(
-    entries.map(([key, value]) => [key, plainNumbers(value)]),
+    entries.map(([key, value]) => [
+      key,
+      key === "properties" ? plainEach(value) : plain(value),
+    ]),
   );
 }
+
+/** Schemas by name: a name such as `not` is not a keyword here. */
+const plainEach = (schemas: Record<string, Json>) =>
+  Object.fromEntries(
+    Object.entries(schemas).map(([name, schema]) => [name, plain(schema)]),
+  ) as Record<string, Json>;
 
 /**
  * The JSON Schema document of what a client sends and receives for `schema`:
  * `Schema.toJsonSchemaDocument`, with an optional key as a key that may be
- * left out and a number as a number. The OpenAPI document, MCP tools and
- * client contract read the same.
+ * left out, a number as a number and a struct with no fields as an object. The
+ * OpenAPI document, MCP tools and client contract read the same.
  */
 export function toJsonSchemaDocument(schema: Schema.Constraint): {
   schema: Json;
@@ -136,7 +158,7 @@ export function toJsonSchemaDocument(schema: Schema.Constraint): {
     rewritten === encoded ? schema : Schema.make<Schema.Constraint>(rewritten),
   );
   return {
-    schema: plainNumbers(root) as Json,
-    definitions: plainNumbers(definitions) as Record<string, Json>,
+    schema: plain(root) as Json,
+    definitions: plainEach(definitions),
   };
 }

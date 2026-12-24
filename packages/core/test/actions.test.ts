@@ -1,7 +1,7 @@
 import { expect, it, spyOn } from "bun:test";
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { postJson, track } from "./helpers";
+import { get, postJson, track } from "./helpers";
 
 it("runs an action in-process: validates the input, maps declared errors, returns the output", async () => {
   class DivisionByZero extends Schema.TaggedError<DivisionByZero>()(
@@ -120,6 +120,50 @@ it("strict rejects extra input keys, but the output check drops extra keys inste
   expect(await response.json()).toEqual({ a: "x" });
   const extra = await postJson(app, "/api/strictout/go", { a: "x", b: 1 });
   expect(extra.status).toBe(400);
+});
+
+it("an input with no fields takes only an empty object, as one with fields refuses undeclared keys", async () => {
+  const service = Brick.Service("empties");
+  const echo = (name: string, options = {}) =>
+    service.action({
+      name,
+      input: Schema.Struct({}),
+      output: Schema.Unknown,
+      execute: ({ input }) => Effect.succeed(input),
+      ...options,
+    });
+  const strict = echo("strict");
+  echo("read", { method: "GET" });
+  echo("loose", { strict: false });
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
+
+  for (const body of [undefined, {}]) {
+    const response = await postJson(app, "/api/empties/strict", body);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({});
+  }
+  const extra = await postJson(app, "/api/empties/strict", { admin: true });
+  expect(extra.status).toBe(400);
+  expect((await extra.json()).errors).toEqual([
+    { path: "/admin", message: "Unexpected property" },
+  ]);
+  for (const body of ["x", [1], 5])
+    expect((await postJson(app, "/api/empties/strict", body)).status).toBe(400);
+  expect((await get(app, "/api/empties/read?admin=true")).status).toBe(400);
+  expect((await get(app, "/api/empties/read")).status).toBe(200);
+  expect(
+    await Effect.runPromise(Effect.flip(strict.run({ admin: true } as {}))),
+  ).toMatchObject({ status: 400 });
+
+  const loose = await postJson(app, "/api/empties/loose", { admin: true });
+  expect(loose.status).toBe(200);
+  expect(await loose.json()).toEqual({});
+
+  const { paths } = Brick.generateOpenApiSpec({ services: [service] });
+  expect(
+    paths["/api/empties/strict"].post.requestBody.content["application/json"]
+      .schema,
+  ).toEqual({ type: "object", properties: {}, additionalProperties: false });
 });
 
 it("answers with the action's `status` on success, and documents it in OpenAPI", async () => {

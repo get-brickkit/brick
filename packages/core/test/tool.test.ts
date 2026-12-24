@@ -185,6 +185,38 @@ describe("tools", () => {
     });
   });
 
+  it("keeps a field named `not` that is null", () => {
+    const registry = Brick.createMcpRegistry({
+      tools: [
+        Brick.Service("negating").tool({
+          name: "negate",
+          input: Schema.Struct({ not: Schema.Null }),
+          execute: () => Effect.succeed("ok"),
+        }),
+      ],
+    });
+    expect(registry.listTools()[0]?.inputSchema).toMatchObject({
+      properties: { not: { type: "null" } },
+      required: ["not"],
+    });
+  });
+
+  it("gives an input with no fields an object type, which MCP requires", () => {
+    const registry = Brick.createMcpRegistry({
+      tools: [
+        Brick.Service("pinging").tool({
+          name: "ping",
+          input: Schema.Struct({}),
+          execute: () => Effect.succeed("ok"),
+        }),
+      ],
+    });
+    expect(registry.listTools()[0]?.inputSchema).toMatchObject({
+      type: "object",
+      properties: {},
+    });
+  });
+
   it("describes Schema.Json in an input as a recursive JSON value, not as anything", () => {
     const registry = Brick.createMcpRegistry({
       tools: [
