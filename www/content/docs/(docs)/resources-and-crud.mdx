@@ -245,7 +245,7 @@ An action name that matches a CRUD route segment, such as `query` or `count`, fa
 
 ## A command keeps the rules pure
 
-A command is a record action whose body is a pure function. `decide(row, input)` returns an error to reject the call, or the changes to make. Brick loads the row in a transaction, runs `decide`, writes the changes and the events, and commits:
+A command is a record action whose body is a pure function. `decide(row, input)` returns an error to reject the call, or the changes to make. Brick loads the row in a transaction, runs `decide`, writes the changes and the events, and commits. Two commands on one row take turns, so the second decides on what the first wrote:
 
 ```ts
 import * as Brick from "@brickkit/core";

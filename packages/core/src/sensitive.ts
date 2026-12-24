@@ -20,7 +20,10 @@ export function Sensitive<S extends Schema.Top>(schema: S): S["Rebuild"] {
   return schema.annotate({ [MARK]: true, writeOnly: true });
 }
 
-const isMarked = (ast: SchemaAST.AST) => ast.annotations?.[MARK] === true;
+/** On a schema with checks, Effect keeps an annotation on the last check it had. */
+const isMarked = (ast: SchemaAST.AST): boolean =>
+  ast.annotations?.[MARK] === true ||
+  (ast.checks?.some((check) => check.annotations?.[MARK] === true) ?? false);
 
 type Segment = string | null | { except: string[] };
 

@@ -444,7 +444,8 @@ export const idSchema = (column: Column): AnySchema =>
  * Load the row a record action (or command) works on, through its `access`.
  *
  * @param args - `id`, the call's `ctx`, `access`, and `db` (a transaction) in
- * place of `ctx.db`.
+ * place of `ctx.db`. With `lock`, Postgres holds the row until that transaction
+ * ends, so what you decide from it still holds when you write.
  * @returns The row, or `undefined` when it is missing or hidden.
  * @throws (as a defect) When `access` is missing.
  */
@@ -455,6 +456,7 @@ export const loadRecord = (
     ctx: any;
     db?: any;
     access?: ResourceActionAccess | undefined;
+    lock?: boolean;
   },
 ): Effect.Effect<Record<string, unknown> | undefined, unknown, any> =>
   Effect.gen(function* () {
@@ -476,11 +478,16 @@ export const loadRecord = (
       args.access === "public"
         ? undefined
         : yield* args.access.scope({ ctx: args.ctx });
-    const rows: Record<string, unknown>[] = yield* db
+    const query = db
       .select()
       .from(resource.table)
       .where(and(scope, eq(resource.id, id)))
       .limit(1);
+    // SQLite has one writer and no row locks.
+    const rows: Record<string, unknown>[] = yield* args.lock &&
+    typeof query.for === "function"
+      ? query.for("no key update")
+      : query;
     return rows[0];
   });
 
@@ -690,6 +697,8 @@ function defineCommand(
             ctx,
             db: tx,
             access,
+            // Two commands on one row take turns: the second decides on what the first wrote.
+            lock: true,
           });
           if (row === undefined) return yield* notFound(resource, input.id);
           const id = row[resource.idField];
