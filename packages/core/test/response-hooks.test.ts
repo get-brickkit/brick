@@ -261,4 +261,23 @@ describe("Brick.App({ onError })", () => {
       log.mockRestore();
     }
   });
+
+  it("gives a response from the hook the CORS headers, and those a middleware set", async () => {
+    const log = quiet();
+    try {
+      const server = app({
+        onError: () => Effect.succeed(new Response("sorry", { status: 503 })),
+      });
+      const response = await send(server, "/raw-boom", {
+        headers: { origin: ORIGIN },
+      });
+      expect(response.status).toBe(503);
+      expect(response.headers.get("access-control-allow-origin")).toBe(ORIGIN);
+      expect(response.headers.get("vary")).toContain("Origin");
+      expect(response.headers.get("x-passed")).toBe("yes");
+      expect(response.headers.get("x-trace-id")).toBeTruthy();
+    } finally {
+      log.mockRestore();
+    }
+  });
 });

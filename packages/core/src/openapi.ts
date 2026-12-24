@@ -67,7 +67,16 @@ export function generateOpenApiSpec({
   let authorizes = false;
   const toJson = (schema: Schema.ConstraintCodec<any, any>) => {
     const { schema: root, definitions } = toJsonSchemaDocument(schema);
-    const keys = new Map(Object.keys(definitions).map((name) => [name, name]));
+    // A name as a `$ref` writes it: a JSON pointer inside a URI.
+    const unescaped = (name: string) =>
+      decodeURIComponent(name).replaceAll("~1", "/").replaceAll("~0", "~");
+    // OpenAPI allows only these characters in a component's name.
+    const keys = new Map<string, string>();
+    for (const name of Object.keys(definitions)) {
+      let key = name.replace(/[^\w.-]/g, "_");
+      while ([...keys.values()].includes(key)) key += "_";
+      keys.set(name, key);
+    }
     const rewrite = (value: any): any =>
       Array.isArray(value)
         ? value.map(rewrite)
@@ -76,7 +85,10 @@ export function generateOpenApiSpec({
               Object.entries(value).map(([key, item]) => [
                 key,
                 key === "$ref" && typeof item === "string"
-                  ? item.replace(/[^/]+$/, (name) => keys.get(name) ?? name)
+                  ? item.replace(
+                      /[^/]+$/,
+                      (name) => keys.get(unescaped(name)) ?? name,
+                    )
                   : rewrite(item),
               ]),
             )
@@ -89,13 +101,14 @@ export function generateOpenApiSpec({
         if (held === undefined) continue;
         if (JSON.stringify(held) === JSON.stringify(rewrite(definition)))
           continue;
+        const base = name.replace(/[^\w.-]/g, "_");
         let n = 2;
         while (
-          `${name}${n}` in schemas ||
-          [...keys.values()].includes(`${name}${n}`)
+          `${base}${n}` in schemas ||
+          [...keys.values()].includes(`${base}${n}`)
         )
           n++;
-        keys.set(name, `${name}${n}`);
+        keys.set(name, `${base}${n}`);
         changed = true;
       }
     }

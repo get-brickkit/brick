@@ -145,6 +145,19 @@ suite("events on Postgres", () => {
     expect(recorded[0].occurredAt).toBeInstanceOf(Date);
   });
 
+  it("delivers a null payload", async () => {
+    const seen: unknown[] = [];
+    const run = ({ payload }: Brick.EventDelivery) =>
+      sync(() => seen.push(payload));
+    const { hub, record } = await setup([
+      { name: "one", on: "item.*", run },
+      { name: "two", on: "item.*", run },
+    ]);
+    await record("item.cleared", null);
+    await hub.drain();
+    expect(seen).toEqual([null, null]);
+  });
+
   it("round-trips a nested payload as jsonb", async () => {
     const seen: Brick.EventDelivery[] = [];
     const { hub, record } = await setup([

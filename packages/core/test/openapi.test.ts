@@ -356,3 +356,35 @@ it("closes a request body the way `strict` refuses extra keys", () => {
   });
   expect(spec.components.schemas.NewOrder.additionalProperties).toBe(true);
 });
+
+it("names components with the characters OpenAPI allows, and keeps their references", () => {
+  const named = (identifier: string, field: string) =>
+    Schema.Struct({ [field]: Schema.String }).annotate({ identifier });
+  const service = Brick.Service("names");
+  service.action({
+    name: "get",
+    public: true,
+    output: Schema.Struct({
+      a: named("Order line", "a"),
+      b: named("Order_line", "b"),
+      c: named("50%/ü~", "c"),
+      d: named("Plain.name-1", "d"),
+    }),
+    execute: () => Effect.succeed({} as never),
+  });
+  const spec: any = Brick.generateOpenApiSpec({ services: [service] });
+  const names = Object.keys(spec.components.schemas);
+  for (const name of names) expect(name).toMatch(/^[a-zA-Z0-9._-]+$/);
+  expect(names).toContain("Plain.name-1");
+  const refs = [...JSON.stringify(spec).matchAll(/"\$ref":"([^"]+)"/g)].map(
+    ([, ref]) => ref!.replace("#/components/schemas/", ""),
+  );
+  for (const ref of refs) expect(names).toContain(ref);
+  // Each field still points at its own schema.
+  for (const field of ["a", "b", "c", "d"])
+    expect(
+      Object.values<any>(spec.components.schemas).filter(
+        ({ properties }) => Object.keys(properties ?? {}).join() === field,
+      ),
+    ).toHaveLength(1);
+});

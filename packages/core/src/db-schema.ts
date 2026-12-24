@@ -123,6 +123,37 @@ const runnable = (statement: string) => {
   return `do $${tag}_do$ begin execute $${tag}$${statement}$${tag}$; end $${tag}_do$`;
 };
 
+/** `token` for SQLite, which also quotes names with backticks and brackets. */
+const sqliteToken =
+  /\s+|--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|(;)|[\w$\u0080-\uffff]+|[\s\S]/g;
+
+/**
+ * The commands of a SQLite statement, which the driver runs only the first of.
+ * A `CREATE TRIGGER` holds commands of its own: it ends at `; END ;`, as
+ * `sqlite3_complete` has it.
+ */
+const sqliteCommands = (statement: string): string[] => {
+  const commands: string[] = [];
+  let text = "";
+  let words: string[] = [];
+  for (const [part, terminator] of statement.matchAll(sqliteToken)) {
+    text += part;
+    if (/^(\s|--|\/\*)/.test(part)) continue;
+    const trigger = /^create (temp |temporary )?trigger\b/.test(
+      words.slice(0, 3).join(" "),
+    );
+    const ends =
+      terminator && (!trigger || words.slice(-2).join(" ") === "; end");
+    words.push(part.toLowerCase());
+    if (!ends) continue;
+    if (words.length > 1) commands.push(text);
+    text = "";
+    words = [];
+  }
+  if (words.length) commands.push(text);
+  return commands.length ? commands : [statement];
+};
+
 const BREAKPOINT = "--> statement-breakpoint";
 
 /** The pragma drizzle-kit wraps a SQLite table rebuild in. */
@@ -240,6 +271,8 @@ const readMigrations = (
  * file's, as ever. `SELECT ... INTO` in such a file fails with a message that
  * names `CREATE TABLE ... AS`; a lone one runs as written.
  *
+ * On SQLite such a file runs command by command, a `CREATE TRIGGER` as one.
+ *
  * Migrations run without the database's `statementTimeout`: on Postgres each
  * transaction sets `statement_timeout` to 0 for itself.
  *
@@ -296,7 +329,10 @@ export const migrateDatabase = <TDb>(
               ...migration.sql.map(runnable),
             ],
           }))
-        : migrations,
+        : migrations.map((migration) => ({
+            ...migration,
+            sql: migration.sql.flatMap(sqliteCommands),
+          })),
       db.session,
       { migrationsFolder },
     );

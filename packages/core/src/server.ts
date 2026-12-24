@@ -1966,7 +1966,7 @@ export function createApp(
   const onResponse =
     options.onResponse && handler("onResponse", options.onResponse);
   /** `onError`, then `onResponse`, on what the app is about to send. */
-  const hooked = (request: Request, response: Response) =>
+  const replaced = (request: Request, response: Response) =>
     Effect.gen(function* () {
       if (onError && response.status >= 500 && failures.has(request)) {
         const sent = response;
@@ -1976,6 +1976,10 @@ export function createApp(
         if (replacement?.value instanceof Response)
           response = keepTraceIds(replacement.value, response);
       }
+      return response;
+    });
+  const hooked = (request: Request, response: Response) =>
+    Effect.gen(function* () {
       if (!onResponse) return response;
       const { status } = response;
       const headers = new Headers(response.headers);
@@ -2001,6 +2005,7 @@ export function createApp(
         (plugins.middleware.length
           ? yield* intercept(request, carried)
           : undefined) ?? (yield* routed);
+      response = yield* replaced(request, response);
       const corsHeaders = policy?.headers ?? {};
       if (Object.keys(carried).length || Object.keys(corsHeaders).length) {
         const headers = new Headers(response.headers);
