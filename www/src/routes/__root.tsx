@@ -36,15 +36,6 @@ const shellLinks = [
   { rel: "icon", type: "image/svg+xml", href: "/brand/logo.svg" },
 ];
 
-const analytics = [
-  {
-    defer: true,
-    src: "https://unami.rega.run/script.js",
-    "data-website-id": "40d976e9-29ab-42b6-a777-b3a126a87e19",
-    "data-domains": new URL(site.url).hostname,
-  },
-];
-
 function isNotFoundPage(
   matches: readonly { status: string; _notFound?: boolean }[],
 ) {
@@ -63,7 +54,6 @@ export const Route = createRootRoute({
           ...shellMeta,
         ],
         links: shellLinks,
-        scripts: analytics,
       };
     }
     return {
@@ -72,7 +62,6 @@ export const Route = createRootRoute({
         ...shellMeta,
       ],
       links: shellLinks,
-      scripts: analytics,
     };
   },
   headers: ({ matches }) =>
@@ -97,6 +86,12 @@ function RootComponent() {
             href={new URL(pathname.replace(/\/+$/, "") || "/", site.url).href}
           />
         )}
+        <script
+          defer
+          src="https://unami.rega.run/script.js"
+          data-website-id="40d976e9-29ab-42b6-a777-b3a126a87e19"
+          data-domains={new URL(site.url).hostname}
+        />
       </head>
       <body className="flex min-h-screen flex-col bg-background text-foreground antialiased">
         <RootProvider>

@@ -236,8 +236,9 @@ Run the component checks with `bun test test` from `www`.
 ## Analytics (Umami)
 
 Page views and custom events go to our self-hosted Umami instance
-(`https://unami.rega.run`). The tracker script is added in
-`src/routes/__root.tsx` via TanStack Start's `head()` `scripts` field.
+(`https://unami.rega.run`). The tracker script is in the `<head>` of
+`src/routes/__root.tsx`. Keep it out of `head()`: the router runs those scripts
+again on every navigation, and each run counts the page once more.
 `data-domains` is the production hostname (`www.brickkit.dev`), so local dev,
 previews and forks never send events.
 
