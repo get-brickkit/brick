@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { missingDriversThrow } from "../src/optional-drivers";
-import { freePort, waitFor } from "./helpers";
+import { freePort, runCli, tempProject, waitFor } from "./helpers";
 
 it("rejects an entry that exports no app", async () => {
   const root = resolve(import.meta.dir, "../../..");
@@ -249,6 +249,41 @@ export const app = Brick.App({ services: [], dashboard: { port: ${dashboardPort}
     await server?.exited;
     await rm(dir, { recursive: true, force: true });
     await rm(elsewhere, { recursive: true, force: true });
+  }
+}, 60000);
+
+it("--compile and --no-compile win over build.compile in the config", async () => {
+  const dir = await tempProject("compile-flag");
+  const built = async (compile: boolean, ...flags: string[]) => {
+    const name = `${compile}${flags.join("")}`;
+    await Bun.write(
+      join(dir, `${name}.config.ts`),
+      `export default { build: { compile: ${compile}, outdir: "${name}" } };`,
+    );
+    const { code, stderr } = await runCli(
+      ["build", "app.ts", "--config", `${name}.config.ts`, ...flags],
+      { cwd: dir },
+    );
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    return (await readdir(join(dir, name))).filter((file) =>
+      file.startsWith("server"),
+    );
+  };
+  try {
+    await Bun.write(
+      join(dir, "app.ts"),
+      `import * as Brick from "@brickkit/core";
+export default Brick.App({ services: [] });
+`,
+    );
+    expect(await built(true)).toEqual(["server"]);
+    expect((await built(true, "--no-compile")).sort()).toEqual([
+      "server.js",
+      "server.js.map",
+    ]);
+    expect(await built(false, "--compile")).toEqual(["server"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 }, 60000);
 

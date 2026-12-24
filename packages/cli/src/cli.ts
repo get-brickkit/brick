@@ -480,9 +480,11 @@ const build = Command.make(
       "Usage: brick build <app.ts> [--outdir <directory>]",
     ),
     port: port("port", "Default listening port"),
-    compile: toggle(
-      "compile",
-      "Compile to machine code: one executable that needs no Bun (Bun 1.5+)",
+    compile: Flag.Boolean("compile").pipe(
+      Flag.withDescription(
+        "Compile to machine code: one executable that needs no Bun (Bun 1.5+). --no-compile writes server.js when the config compiles",
+      ),
+      Flag.optional,
     ),
     dashboardExtension: optionalValue(
       "dashboard-extension",
@@ -511,7 +513,7 @@ const build = Command.make(
         entry,
         outdir: Option.getOrUndefined(opts.outdir) ?? project.outdir,
         port: Option.getOrUndefined(opts.port),
-        compile: opts.compile || build?.compile,
+        compile: Option.getOrUndefined(opts.compile) ?? build?.compile,
         trim: build?.trim,
         dashboard: configDashboard(
           project,
