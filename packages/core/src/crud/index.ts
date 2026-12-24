@@ -212,6 +212,11 @@ export function crud<
     checkFilters(key, column, policy.filter ?? []);
     if (policy.sort && !isSortable(column))
       throw new Error(`Sorting is unsupported for '${key}'`);
+    // Which filters match, or the order of the rows, would tell the value that `scrub` hides.
+    if (policy.scrub && (policy.sort || policy.filter?.length))
+      throw new Error(
+        `CRUD field '${key}' on '${name}' in service '${service.name}' has \`scrub\` and cannot have \`${policy.sort ? "sort" : "filter"}\`; drop it`,
+      );
   }
   // A Sensitive value never reaches a reader, so it cannot be read; and a filter
   // or a sort on it would tell it by guessing, whatever the output removes.

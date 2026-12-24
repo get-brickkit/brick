@@ -188,12 +188,13 @@ test("a cursor holds only values the caller can read unscrubbed", async () => {
   expect(
     await hiddenId.fails(hiddenId.api.list.run({ cursor: null })),
   ).toMatchObject({ code: "BAD_REQUEST" });
-  // A scrubbed sort field is hidden too.
-  const scrubbed = fixture({
-    id: { read: true },
-    rank: { read: true, sort: true, scrub: () => Effect.succeed(0) },
-  });
-  expect(
-    await scrubbed.fails(scrubbed.api.list.run({ ...byRank, cursor: null })),
-  ).toMatchObject({ code: "BAD_REQUEST" });
+  // Which rows a filter matches, or their order, would tell a scrubbed value.
+  const scrub = () => Effect.succeed(0);
+  for (const [option, policy] of [
+    ["sort", { sort: true }],
+    ["filter", { filter: ["eq"] }],
+  ] as const)
+    expect(() =>
+      fixture({ id: { read: true }, rank: { read: true, scrub, ...policy } }),
+    ).toThrow(`has \`scrub\` and cannot have \`${option}\``);
 });
