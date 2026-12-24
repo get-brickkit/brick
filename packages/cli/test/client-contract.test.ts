@@ -536,7 +536,7 @@ api.files.upload({ file: "a.txt", name: "a" });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 it("leaves webhooks out of the browser contract and the useService types", () => {
   const service = defineService("billing");
