@@ -45,17 +45,109 @@ export function kindOf(column: Column): ColumnKind {
   return type as ColumnKind;
 }
 
-/** A row value as JSON carries it: dates as ISO strings, bigints as decimal strings. */
+/** What the Postgres driver reads an `interval` as. */
+type Interval = { months: number; days: number; microseconds: bigint };
+const isInterval = (value: object): value is Interval =>
+  "months" in value &&
+  "days" in value &&
+  "microseconds" in value &&
+  typeof value.microseconds === "bigint";
+
+/** An interval as Postgres writes it: `1 year 2 mons -3 days +04:05:06.7`. */
+function intervalText({ months, days, microseconds }: Interval): string {
+  if (microseconds === 2n ** 63n - 1n) return "infinity";
+  if (microseconds === -(2n ** 63n)) return "-infinity";
+  const parts: string[] = [];
+  // Postgres signs a positive part only after a negative one.
+  let plus = "";
+  for (const [count, unit] of [
+    [Math.trunc(months / 12), "year"],
+    [months % 12, "mon"],
+    [days, "day"],
+  ] as const) {
+    if (!count) continue;
+    parts.push(
+      `${count > 0 ? plus : ""}${count} ${unit}${count === 1 ? "" : "s"}`,
+    );
+    plus = count < 0 ? "+" : "";
+  }
+  if (microseconds || !parts.length) {
+    const size = microseconds < 0n ? -microseconds : microseconds;
+    const seconds = size / 1_000_000n;
+    const clock = [seconds / 3600n, (seconds / 60n) % 60n, seconds % 60n]
+      .map((part) => String(part).padStart(2, "0"))
+      .join(":");
+    const fraction = String(size % 1_000_000n).padStart(6, "0");
+    parts.push(
+      `${microseconds < 0n ? "-" : plus}${clock}.${fraction}`.replace(
+        /\.?0+$/,
+        "",
+      ),
+    );
+  }
+  return parts.join(" ");
+}
+
+/** A row value as JSON carries it: dates as ISO strings, bigints as decimal strings, intervals as Postgres writes them. */
 export function jsonValue(value: unknown): unknown {
   if (value instanceof Date) return value.toISOString();
   if (typeof value === "bigint") return String(value);
   if (Array.isArray(value)) return value.map(jsonValue);
+  if (value && typeof value === "object" && isInterval(value))
+    return intervalText(value);
   if (value && typeof value === "object")
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [key, jsonValue(item)]),
     );
   return value;
 }
+
+/** Whether the day a text starts with exists: `new Date` moves 30 February into March. */
+function dayExists(text: string): boolean {
+  const day = /^\d{4}-\d\d-\d\d(?!\d)/.exec(text)?.[0];
+  return !day || new Date(day).getUTCDate() === Number(day.slice(8));
+}
+
+const INTEGER = String.raw`\d+(?:_\d+)*|0x(?:_?[\da-f])+|0o(?:_?[0-7])+|0b(?:_?[01])+`;
+const integerPattern = new RegExp(String.raw`^\s*[+-]?(?:${INTEGER})\s*$`, "i");
+const numericPattern = new RegExp(
+  String.raw`^\s*[+-]?(?:${INTEGER}|(?:\d+(?:_\d+)*\.?|(?:\d+(?:_\d+)*)?\.\d+(?:_\d+)*)(?:e[+-]?\d+(?:_\d+)*)?|nan|inf|infinity)\s*$`,
+  "i",
+);
+const isInt64 = (text: string): boolean => {
+  if (!integerPattern.test(text)) return false;
+  const size = BigInt(text.replace(/[\s_+-]/g, ""));
+  const value = text.includes("-") ? -size : size;
+  return BigInt.asIntN(64, value) === value;
+};
+/** Every date, time and interval has a digit or one of these words. */
+const hasTimeWord = /\d|now|today|tomorrow|yesterday|epoch|infinity|allballs/i;
+/** Starts with an hour past 24, or a minute or second past 60. `30:05.5` is minutes. */
+const badClock =
+  /^(?:\d{4}-\d\d-\d\d[T ])?(?:(?:2[5-9]|[3-9]\d):\d\d(?![\d.])|\d\d:[6-9]\d(?![\d.])|\d\d:\d\d:(?:6[1-9]|[7-9]\d))/i;
+const isMoment = (text: string): boolean =>
+  hasTimeWord.test(text) &&
+  !badClock.test(text) &&
+  // JavaScript counts the years BC from 0, so their leap years differ.
+  (/bc/i.test(text) || dayExists(text));
+
+/**
+ * Whether Postgres can read a text as the column's type, which it otherwise
+ * answers with an error. Dates have too many forms to check in full: a text
+ * passes unless it is certainly not one.
+ */
+const POSTGRES_READS: Record<string, (text: string) => boolean> = {
+  PgUUID: (text) =>
+    /^[\da-f]{4}(?:-?[\da-f]{4}){7}$/i.test(text.replace(/^\{(.*)\}$/, "$1")),
+  PgNumeric: (text) => numericPattern.test(text),
+  PgBigInt64: isInt64,
+  PgBigSerial64: isInt64,
+  PgBigIntString: isInt64,
+  PgDateString: isMoment,
+  PgTimestampString: isMoment,
+  PgTime: isMoment,
+  PgInterval: (text) => hasTimeWord.test(text),
+};
 
 /**
  * A JSON value as its column stores it: an ISO string becomes a Date for a date
@@ -64,10 +156,11 @@ export function jsonValue(value: unknown): unknown {
  * @returns `undefined` when the string can't be a value of the column.
  */
 export function columnValue(column: Column, value: unknown): unknown {
-  if (typeof value !== "string") return value;
+  if (typeof value !== "string" || kindOf(column) === "array") return value;
+  if (POSTGRES_READS[column.columnType]?.(value) === false) return undefined;
   if (kindOf(column) === "date") {
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? undefined : date;
+    return Number.isNaN(date.getTime()) || !dayExists(value) ? undefined : date;
   }
   if (kindOf(column) === "bigint")
     return /^-?\d+$/.test(value) ? BigInt(value) : undefined;
@@ -115,20 +208,11 @@ export function checkJsonSchema(schema: AnySchema): void {
   walk(Schema.toType(schema).ast);
 }
 
-/** Column types that sort; all but `boolean` also take ordered filters. */
-export const SORTABLE_TYPES = new Set<ColumnKind>([
-  "string",
-  "number",
-  "date",
-  "bigint",
-  "boolean",
-]);
-export const ORDERED_TYPES = new Set<ColumnKind>([
-  "string",
-  "number",
-  "date",
-  "bigint",
-]);
+/** Whether a column sorts; all but `boolean` also take ordered filters. */
+export const isSortable = (column: Column): boolean =>
+  ["string", "number", "date", "bigint", "boolean"].includes(kindOf(column)) &&
+  // `blob({ mode: "bigint" })` holds the digits as text: SQLite puts 10 before 9.
+  column.columnType !== "SQLiteBigInt";
 /** Column types no value filter can compare. */
 export const UNFILTERABLE_TYPES = new Set<ColumnKind>([
   "json",

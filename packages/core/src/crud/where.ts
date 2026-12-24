@@ -20,10 +20,10 @@ import {
 import type { AnySchema } from "../action";
 import type { Statement } from "./statement";
 import {
-  ORDERED_TYPES,
   UNFILTERABLE_TYPES,
   databaseValue,
   invalid,
+  isSortable,
   kindOf,
   withoutNull,
 } from "./codec";
@@ -92,6 +92,12 @@ const operator = (name: string): Operator | undefined =>
     ? OPERATORS[name as FilterOperator]
     : undefined;
 
+/** Whether the database has LIKE for the column: Postgres has it for text types only. */
+const hasLike = (column: Column): boolean =>
+  kindOf(column) === "string" &&
+  (!column.columnType.startsWith("Pg") ||
+    ["PgText", "PgVarchar", "PgChar"].includes(column.columnType));
+
 export function checkFilters(
   key: string,
   column: Column,
@@ -100,11 +106,11 @@ export function checkFilters(
   for (const name of operators) {
     const op = operator(name);
     if (!op) throw new Error(`Unknown filter operator '${name}'`);
-    if (op.text && kindOf(column) !== "string")
+    if (op.text && !hasLike(column))
       throw new Error(
         `Text filter '${name}' requires a string column '${key}'`,
       );
-    if (op.ordered && !ORDERED_TYPES.has(kindOf(column)))
+    if (op.ordered && (!isSortable(column) || kindOf(column) === "boolean"))
       throw new Error(`Ordered filter '${name}' is unsupported for '${key}'`);
     if (op.operand !== "none" && UNFILTERABLE_TYPES.has(kindOf(column)))
       throw new Error(`Filter '${name}' is unsupported for '${key}'`);

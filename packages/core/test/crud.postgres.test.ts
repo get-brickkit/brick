@@ -3,14 +3,20 @@ import { asc, sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  date,
   integer,
+  interval,
   jsonb,
+  numeric,
   pgTable,
+  real,
   serial,
   text,
+  time,
   timestamp,
+  uuid,
 } from "drizzle-orm/pg-core";
-import { Context, Effect } from "effect";
+import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { json } from "./crud-helpers";
 import {
@@ -177,6 +183,156 @@ suite("crud on Postgres", () => {
   });
 });
 
+suite("values a Postgres column cannot hold", () => {
+  const ID = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+  const eq = { read: true, create: true, filter: ["eq", "in"] };
+  function fixture() {
+    const table = pgTable(`held_${unique()}`, {
+      id: uuid("id").primaryKey(),
+      amount: numeric("amount"),
+      day: date("day"),
+      at: timestamp("at", { mode: "string" }),
+      due: timestamp("due", { withTimezone: true }),
+      clock: time("clock"),
+      span: interval("span"),
+      big: bigint("big", { mode: "bigint" }),
+      digits: bigint("digits", { mode: "string" }),
+      huge: numeric("huge", { mode: "bigint" }),
+      tags: uuid("tags").array(),
+    });
+    const f = postgresFixture(url!, { table });
+    const api: any = Brick.crud(f.service, {
+      name: "held",
+      table,
+      access: "public",
+      fields: {
+        id: eq,
+        amount: eq,
+        day: eq,
+        at: eq,
+        due: eq,
+        clock: eq,
+        span: eq,
+        big: eq,
+        digits: eq,
+        huge: eq,
+        tags: { read: true, create: true },
+      },
+      operations: { bulkDelete: true },
+    } as any);
+    return { ...f, api, table };
+  }
+
+  it("answers 404 for an id and 400 for a filter or a write", async () => {
+    const f = fixture();
+    (f.service.getResource("held") as any).action({
+      name: "show",
+      record: true,
+      method: "GET",
+      access: "public",
+      output: Schema.Struct({ ok: Schema.Boolean }),
+      execute: () => Effect.succeed({ ok: true }),
+    });
+    const app = f.app();
+    const base = `/api/${f.service.name}/held`;
+    const status = async (method: string, path: string, body?: unknown) =>
+      (await json(app, method, base + path, body)).status;
+    expect(await status("POST", "", { id: ID })).toBe(200);
+    expect(await status("GET", `/${ID}/show`)).toBe(200);
+    for (const id of ["not-a-uuid", `${ID}0`, `{${ID}`]) {
+      const path = `/${encodeURIComponent(id)}`;
+      expect(await status("GET", path)).toBe(404);
+      expect(await status("DELETE", path)).toBe(404);
+      expect(await status("GET", `${path}/show`)).toBe(404);
+      expect(await status("POST", "/bulk-delete", { ids: [id] })).toBe(404);
+    }
+    const refused: Record<string, string[]> = {
+      id: ["abc", ""],
+      amount: ["x", "", "1.2.3", "1e", "1__0"],
+      day: ["x", "", "2026-02-30", "2026-13-01"],
+      at: ["x", "2026-02-29 00:00:00", "2026-01-02T25:00:00Z"],
+      due: ["2026-02-30T00:00:00Z"],
+      clock: ["x", "25:00", "03:75"],
+      span: ["x", ""],
+      big: ["100000000000000000000", "9223372036854775808"],
+      digits: ["x", "1.5", "-9223372036854775809"],
+    };
+    for (const [field, values] of Object.entries(refused))
+      for (const value of values) {
+        const answers = [
+          await json(app, "POST", `${base}/query`, {
+            where: { field, op: "eq", value },
+          }),
+          await json(app, "POST", `${base}/query`, {
+            where: { field, op: "in", value: [value] },
+          }),
+          await json(app, "POST", base, { id: ID, [field]: value }),
+        ];
+        for (const answer of answers) {
+          expect([field, value, answer.status]).toEqual([field, value, 400]);
+          expect(await answer.text()).not.toMatch(/syntax|select|insert/i);
+        }
+      }
+  });
+
+  it("takes every form Postgres reads", async () => {
+    const { api, run } = fixture();
+    const taken: Record<string, string[]> = {
+      id: [ID.toUpperCase(), `{${ID}}`, ID.replaceAll("-", "")],
+      amount: ["+1", " 1.50 ", ".5", "5.", "1e-3", "NaN", "-Infinity"],
+      day: ["today", "Jan 8, 1999", "20260102", "0001-02-29 BC", "infinity"],
+      at: ["now", "2026-01-02 24:00", "2026-01-02 03:04:60", "J2451187"],
+      due: ["2026-01-02T24:00:00Z"],
+      clock: ["allballs", "24:00", "03:04", "30:05.5"],
+      span: ["P1Y2M", "1 day ago", "25:00", "-1.5"],
+      big: ["9223372036854775807", "-9223372036854775808"],
+      digits: ["+1", " 1 ", "-9223372036854775808"],
+      huge: ["100000000000000000000"],
+    };
+    for (const [field, values] of Object.entries(taken))
+      for (const value of values)
+        expect(
+          await run(api.count.run({ where: { field, op: "eq", value } })),
+        ).toEqual({ count: 0 });
+    await run(api.create.run({ id: ID, tags: [ID] }));
+    expect(await run(api.get.run({ id: `{${ID}}` }))).toMatchObject({
+      id: ID,
+      tags: [ID],
+    });
+  });
+
+  it("reads an interval as Postgres writes it", async () => {
+    const { api, run, db, table } = fixture();
+    const spans = [
+      "1 day",
+      "0",
+      "1 year 2 months 3 days 04:05:06.7",
+      "-1 year 2 days",
+      "-1 day 2 hours",
+      "1 month -3 seconds",
+      "100 hours",
+      "0.000001 seconds",
+    ];
+    for (const [index, span] of spans.entries()) {
+      const id = `00000000-0000-4000-8000-00000000000${index}`;
+      const created = await run(api.create.run({ id, span }));
+      const [stored] = await db((d) =>
+        d
+          .select({ text: sql`${table.span}::text` })
+          .from(table)
+          .where(sql`${table.id} = ${id}`),
+      );
+      expect(created.span).toBe(stored.text);
+    }
+    expect((await run(api.list.run({}))).items).toHaveLength(spans.length);
+    expect(
+      await run(
+        api.count.run({ where: { field: "span", op: "eq", value: "24:00" } }),
+      ),
+    ).toEqual({ count: 1 });
+  });
+});
+
 suite("cursor pagination on Postgres", () => {
   it("walks timestamps newest first, ties broken by text IDs", async () => {
     const events = pgTable(`cursor_${unique()}`, {
@@ -264,6 +420,74 @@ suite("cursor pagination on Postgres", () => {
     expect(await walk("asc")).toEqual(["a", "b", "c"]);
     expect(await walk("desc")).toEqual(["c", "a", "b"]);
   });
+
+  const moments = (year: number) => [
+    `${year}-06-01 00:00:01.123456`,
+    `${year}-06-01 00:00:01.123456`,
+    `${year}-06-01 00:00:02.123456`,
+  ];
+  it.each([
+    ["real", () => real("v"), ["0.1", "0.1", "0.2"]],
+    ["timestamp", () => timestamp("v"), moments(1999)],
+    [
+      "timestamp",
+      () => timestamp("v", { mode: "string" }),
+      [...moments(1969), ...moments(2026)],
+    ],
+    [
+      "timestamptz",
+      () => timestamp("v", { withTimezone: true }),
+      [...moments(1999), ...moments(2026)],
+    ],
+    [
+      "timestamptz",
+      () => timestamp("v", { mode: "string", withTimezone: true }),
+      [...moments(1999), ...moments(2026)],
+    ],
+    ["interval", () => interval("v"), ["1 day", "24 hours", "1 mon"]],
+  ] as const)(
+    "pages %s values that JavaScript rounds (%#)",
+    async (_type, column, values) => {
+      const name = `rounded_${unique()}`;
+      const rounded = pgTable(name, {
+        id: integer("id").primaryKey(),
+        v: column().notNull(),
+      });
+      const f = postgresFixture(url!, { rounded });
+      const api: any = Brick.crud(f.service, {
+        name: "row",
+        table: rounded,
+        access: "public",
+        fields: { id: { read: true }, v: { read: true, sort: true } },
+      } as any);
+      await f.db((db) =>
+        db.execute(
+          sql.raw(
+            `insert into "${name}" values ${values.map((v, i) => `(${i + 1}, '${v}')`).join(", ")}`,
+          ),
+        ),
+      );
+      const ids = (rows: { id: number }[]) => rows.map((row) => row.id);
+      for (const direction of ["asc", "desc"]) {
+        const orderBy = [{ field: "v", direction }];
+        const plain = await f.db((db) =>
+          db.execute(
+            sql.raw(`select id from "${name}" order by v ${direction}, id`),
+          ),
+        );
+        const seen: number[] = [];
+        let cursor: string | null = null;
+        do {
+          const page: any = await f.run(
+            api.list.run({ limit: 1, orderBy, select: ["id"], cursor }),
+          );
+          seen.push(...ids(page.items));
+          cursor = page.nextCursor;
+        } while (cursor && seen.length <= values.length);
+        expect(seen).toEqual(ids(plain.rows ?? plain));
+      }
+    },
+  );
 });
 
 suite("crud transactions on Postgres", () => {

@@ -316,14 +316,19 @@ export function operations(model: CrudModel) {
     // A paging read selects the sort values too, so it is another statement.
     if (paging) query.shape.push("paging");
     const sorts: { field: string; direction: string }[] = input.orderBy ?? [];
-    // Postgres timestamps keep microseconds, but a cursor holds a millisecond
-    // Date: page on the millisecond so the cursor's tie still matches its row.
-    const sortKey = (column: Column): SQL =>
-      paging &&
-      column.columnType === "PgTimestamp" &&
-      ((column as { precision?: number }).precision ?? 6) > 3
-        ? sql`date_trunc('milliseconds', ${column})`
-        : sql`${column}`;
+    // Page on a value the driver reads exactly, so the cursor's tie matches its
+    // row: a timestamp to the millisecond, and a `real` as the double it reads as.
+    const sortKey = (column: Column): SQL => {
+      if (paging && column.columnType === "PgReal")
+        return sql`${column}::float8`;
+      if (
+        paging &&
+        ["PgTimestamp", "PgTimestampString"].includes(column.columnType) &&
+        ((column as { precision?: number }).precision ?? 6) > 3
+      )
+        return sql`date_trunc('milliseconds', ${column})`;
+      return sql`${column}`.mapWith(column);
+    };
     const keyset = sorts.map((sort) => ({
       column: columns[sort.field] as Column,
       key: sortKey(columns[sort.field] as Column),
@@ -332,7 +337,7 @@ export function operations(model: CrudModel) {
     if (paging) {
       if (input.offset) invalid("Use cursor or offset, not both");
       if (!keyset.some((key) => key.column === idColumn))
-        keyset.push({ column: idColumn, key: sql`${idColumn}`, desc: false });
+        keyset.push({ column: idColumn, key: sortKey(idColumn), desc: false });
       if (keyset.some((key) => !key.column.notNull))
         invalid("Cursor pagination needs sort fields that are not null");
       // A cursor carries its sort values to the client and back, so it may
@@ -375,7 +380,7 @@ export function operations(model: CrudModel) {
       // The next cursor needs the sort values, even when not selected.
       ...(paging
         ? Object.fromEntries(
-            keyset.map((key, index) => [`__brickKey${index}`, key.column]),
+            keyset.map(({ key }, index) => [`__brickKey${index}`, key]),
           )
         : {}),
     };
