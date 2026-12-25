@@ -62,8 +62,8 @@ interface Tools {
     title: string;
   }>;
   readonly deliver: Effect.Effect<void>;
-  /** The URL of a real server on the app, for a test that needs a socket peer. */
-  readonly serverUrl: () => string;
+  /** A guest whose requests all come from one socket peer, and say `x-real-ip` is `realIp`. */
+  readonly fromOnePeer: (realIp: string) => ReturnType<typeof client>;
 }
 
 type Needs = TestApp | Context.Service.Identifier<typeof database.Database>;
@@ -117,7 +117,15 @@ const session = <E>(
         admin,
         fetch,
         deliver: Effect.promise(() => events.drain()),
-        serverUrl: () => `http://localhost:${app.listen(0).port}`,
+        fromOnePeer: (realIp) =>
+          client(
+            (path, init) =>
+              // What `Bun.serve({ fetch: app.fetch })` passes: the request, and a server that knows its peer.
+              app.fetch(new Request(`http://localhost${path}`, init), {
+                requestIP: () => ({ address: "198.51.100.4" }),
+              }),
+            { "x-real-ip": realIp },
+          ),
       });
     }).pipe(
       Effect.provide(
@@ -523,21 +531,14 @@ describe("the rate limit on booking", () => {
 
   it("counts by the socket peer, so a client cannot dodge it with x-real-ip", () =>
     session(
-      ({ introCall, at, serverUrl }) =>
+      ({ introCall, at, fromOnePeer }) =>
         Effect.gen(function* () {
           const { id } = yield* introCall;
-          const url = serverUrl();
           const statuses: number[] = [];
           for (const [index, hour] of [9, 10, 11, 12, 13, 14].entries()) {
-            const response = yield* Effect.promise(() =>
-              fetch(`${url}/api/scheduling/book`, {
-                method: "POST",
-                headers: {
-                  "content-type": "application/json",
-                  "x-real-ip": `203.0.113.${index + 1}`,
-                },
-                body: JSON.stringify(bookRequest(id, at(hour))),
-              }),
+            const response = yield* fromOnePeer(`203.0.113.${index + 1}`).post(
+              "/book",
+              bookRequest(id, at(hour)),
             );
             statuses.push(response.status);
           }
