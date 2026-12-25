@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { Cause, Effect } from "effect";
+import { BeforeSchemaChange } from "./config";
 import {
   getTableColumns,
   getTableName,
@@ -232,6 +233,10 @@ const readMigrations = (
   migrationsFolder: string,
   readMigrationFiles: (config: { migrationsFolder: string }) => MigrationMeta[],
 ): MigrationMeta[] => {
+  if (!existsSync(migrationsFolder))
+    throw new Error(
+      `migrateDatabase: the migrations folder '${migrationsFolder}' does not exist. Write it with \`brick db generate\`${isAbsolute(migrationsFolder) ? "" : `, or start the app in the folder that the path is relative to: it is ${process.cwd()} now`}. \`brick build\` does not include it, so ship it with the build.`,
+    );
   if (!existsSync(join(migrationsFolder, "meta", "_journal.json")))
     return readMigrationFiles({ migrationsFolder });
   if (
@@ -285,8 +290,13 @@ const readMigrations = (
  * the turn, with no time limit; on SQLite the database's write lock does, for up
  * to 5 seconds. A process with no pending migration takes no lock.
  *
+ * In the `layer` of an app that starts, it checks the app's config before it
+ * applies anything, so a missing variable stops the start and leaves the schema
+ * as it was. A `ConfigProvider` in that layer has to be around the migration:
+ * `Layer.provideMerge(migrated, ConfigProvider.layer(...))`.
+ *
  * @param database - A handle from `Brick.Database`.
- * @param migrationsFolder - The folder of migrations.
+ * @param migrationsFolder - The folder of migrations, relative to the working folder. One that does not exist fails.
  * @example
  * yield* migrateDatabase(database, "./drizzle/pages");
  */
@@ -348,6 +358,9 @@ export const migrateDatabase = <TDb>(
         return migrations.filter(({ name }) => !name || !names.has(name));
       }),
       Effect.orElseSucceed(() => migrations),
+    );
+    yield* Effect.flatMap(BeforeSchemaChange, (check) =>
+      check(unapplied.length > 0),
     );
     // A SQLite table rebuild turns foreign keys off around its `DROP TABLE`,
     // which SQLite ignores inside the transaction drizzle runs it in, so the

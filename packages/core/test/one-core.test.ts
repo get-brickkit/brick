@@ -24,6 +24,7 @@ const start = (service: Brick.AnyService) =>
     services: [service],
     storage: Brick.Storage({ driver: Brick.memory() }),
     requestLogging: false,
+    clientIp: () => "203.0.113.1",
   });
 
 it("says that two copies of core are installed, and only then", async () => {
