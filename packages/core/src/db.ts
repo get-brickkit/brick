@@ -28,7 +28,8 @@ type SQLiteDb<TTables extends Record<string, unknown>> =
   EffectSQLiteBunDatabase<RelationsOf<TTables>> & {
     $client: Context.Service.Shape<typeof SqliteClient>;
   };
-type RelationsOf<TTables extends Record<string, unknown>> =
+/** The relations drizzle's `db.query` is typed with. */
+export type RelationsOf<TTables extends Record<string, unknown>> =
   ExtractTablesWithRelations<{}, ExtractTablesFromSchema<TTables>>;
 
 /** The `Database` service of one database: what `ctx.db` of its services is. */

@@ -23,7 +23,7 @@ BETTER_AUTH_URL=http://localhost:4000
 
 ## Create the auth instance
 
-Better Auth keeps its own tables for users, sessions, and accounts. This example stores them in a SQLite file with the `bun:sqlite` driver. See [Better Auth's database docs](https://better-auth.com/docs/concepts/database) for PostgreSQL and other databases. In a Cloudflare Worker, Better Auth needs another setup: see [Add Better Auth on Cloudflare](/docs/guides/better-auth-on-cloudflare).
+Better Auth keeps its own tables for users, sessions, and accounts. This example stores them in a SQLite file with the `bun:sqlite` driver. If your app uses Postgres, follow the page to the end, then [move the tables into your Postgres database](#keep-the-users-in-your-postgres-database). In a Cloudflare Worker, Better Auth needs another setup: see [Add Better Auth on Cloudflare](/docs/guides/better-auth-on-cloudflare).
 
 ```ts title="src/auth.ts"
 import { Database } from "bun:sqlite";
@@ -132,3 +132,211 @@ The same call without the cookie answers 401:
 ```
 
 In the browser, sign in with Better Auth's client from `better-auth/client`. It sets the same cookie. Calls from the [typed client](/docs/client) send the cookie when they go to the same origin.
+
+## Keep the users in your Postgres database
+
+Better Auth's Drizzle adapter awaits its queries, and the queries of a Brick database are Effects. `Brick.PromiseDatabase` gives the adapter the same database with promises. Both use one connection pool, and your actions can read the `user` table.
+
+Install the adapter and the CLI that writes the tables:
+
+```sh
+bun add @better-auth/drizzle-adapter
+bun add -d auth
+```
+
+The CLI needs a config that it can load without the app. Put every Better Auth plugin that you use in this file too, because plugins add tables:
+
+```ts title="src/auth-cli.ts" nocheck="imports a package that the docs site does not install"
+import { drizzleAdapter } from "@better-auth/drizzle-adapter/relations-v2";
+import { betterAuth } from "better-auth";
+
+export const auth = betterAuth({
+  emailAndPassword: { enabled: true },
+  database: drizzleAdapter({}, { provider: "pg" }),
+});
+```
+
+```sh
+bunx auth generate --config src/auth-cli.ts --output src/auth-schema.ts -y
+```
+
+It writes the tables `user`, `session`, `account`, and `verification`:
+
+```ts title="src/auth-schema.ts"
+import { boolean, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+export const session = pgTable(
+  "session",
+  {
+    id: text("id").primaryKey(),
+    expiresAt: timestamp("expires_at").notNull(),
+    token: text("token").notNull().unique(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+  },
+  (table) => [index("session_userId_idx").on(table.userId)],
+);
+export const account = pgTable(
+  "account",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: timestamp("access_token_expires_at"),
+    refreshTokenExpiresAt: timestamp("refresh_token_expires_at"),
+    scope: text("scope"),
+    password: text("password"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [index("account_userId_idx").on(table.userId)],
+);
+export const verification = pgTable(
+  "verification",
+  {
+    id: text("id").primaryKey(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [index("verification_identifier_idx").on(table.identifier)],
+);
+// ---cut---
+export const user = pgTable("user", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").default(false).notNull(),
+  image: text("image"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at")
+    .defaultNow()
+    .$onUpdate(() => /* @__PURE__ */ new Date())
+    .notNull(),
+});
+```
+
+Pass them to your database, beside your own tables:
+
+```ts title="src/db.ts"
+import * as Brick from "@brickkit/core";
+import { Config } from "effect";
+import { account, session, user, verification } from "./auth-schema";
+
+export const appDb = Brick.Database("app", {
+  postgres: Config.Redacted("DATABASE_URL"),
+  tables: { user, session, account, verification },
+});
+```
+
+Create the tables with [a migration](/docs/migrations):
+
+```sh
+bunx brick db generate
+bunx brick db migrate
+```
+
+The database opens with the app, so Better Auth is now a service that a layer builds:
+
+```ts title="src/auth.ts"
+import * as Brick from "@brickkit/core";
+import { betterAuth } from "better-auth";
+import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { Context, Effect, Layer } from "effect";
+import * as schema from "./auth-schema";
+import { appDb } from "./db";
+
+const makeAuth = Effect.map(Brick.PromiseDatabase(appDb), (db) =>
+  betterAuth({
+    database: drizzleAdapter(db, { provider: "pg", schema, transaction: true }),
+    emailAndPassword: { enabled: true },
+  }),
+);
+
+export class Auth extends Context.Service<
+  Auth,
+  Effect.Success<typeof makeAuth>
+>()("app/Auth") {}
+
+export const AuthLive = Layer.effect(Auth)(makeAuth).pipe(
+  Layer.provide(appDb.layer),
+);
+```
+
+`transaction: true` makes Better Auth write a new user and its account together, or neither.
+
+In `src/app.ts`, read `Auth` in the middleware and in the endpoint, and give `AuthLive` to the app:
+
+```ts title="src/app.ts"
+import * as Brick from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+import { Auth, AuthLive } from "./auth";
+import { appDb } from "./db";
+
+class Actor extends Context.Service<Actor, { id: string; email: string }>()(
+  "app/Actor",
+) {}
+
+const Authenticated = Brick.Middleware({
+  provides: Actor,
+  resolve: function* ({ request }) {
+    const auth = yield* Auth;
+    const session = yield* Effect.promise(() =>
+      auth.api.getSession({ headers: request.headers }),
+    );
+    if (!session)
+      return yield* new Brick.Unauthorized({ message: "Sign in first" });
+    return { id: session.user.id, email: session.user.email };
+  },
+  identity: (actor) => ({ id: actor.id, label: actor.email }),
+});
+
+const account = Brick.Service("account", {
+  database: appDb,
+  middleware: [Authenticated],
+});
+
+account.action({
+  name: "me",
+  method: "GET",
+  output: Schema.Struct({ id: Schema.String, email: Schema.String }),
+  execute: function* () {
+    return yield* Actor;
+  },
+});
+
+const authRoute = ({ request }: { request: Request }) =>
+  Effect.flatMap(Auth, (auth) => Effect.promise(() => auth.handler(request)));
+
+export default Brick.App({
+  services: [account],
+  layer: AuthLive,
+  endpoints: [
+    { method: "GET", path: "/api/auth/*", handler: authRoute },
+    { method: "POST", path: "/api/auth/*", handler: authRoute },
+  ],
+});
+```
+
+The two `curl` commands above answer the same as before.
+
+This `auth` commits its writes on its own, even when an action calls it inside `runInTransaction`. [Await queries instead](/docs/database#await-queries-instead) explains how a promise database joins a transaction.

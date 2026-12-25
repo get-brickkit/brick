@@ -6,7 +6,7 @@ snippets: checked
 
 Use Better Auth in a Brick app that runs [as a Cloudflare Worker](/docs/guides/run-on-cloudflare). Two things differ from [Better Auth on Bun](/docs/guides/add-better-auth):
 
-- **Better Auth has no connection of its own.** The database has no URL in the app. Better Auth wants a Drizzle database that returns promises, so you make one that sends its queries through Brick's connection.
+- **Better Auth has no connection of its own.** The database has no URL in the app. Better Auth wants a Drizzle database that returns promises, and `Brick.PromiseDatabase` gives you one on Brick's connection.
 - **You make the instance once per request.** A Worker may not use a connection that another request opened, so an instance at the top of a module fails on the second request.
 
 ```ts
@@ -150,14 +150,12 @@ Write the migration with `bunx brick db generate`, and apply it with your script
 
 ## Make Better Auth for each request
 
-`drizzle-orm/pg-proxy` makes a Drizzle database out of a function that runs one SQL statement and returns a promise. Here that function uses the client that Brick opened for the request. `makeAuth` builds Better Auth on it:
+[`Brick.PromiseDatabase(shopDb)`](/docs/database#await-queries-instead) is the same database for code that awaits its queries. It uses the client that Brick opened for the request. `makeAuth` builds Better Auth on it:
 
 ```ts title="src/auth/index.ts"
 import * as Brick from "@brickkit/core";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { betterAuth } from "better-auth/minimal";
-import { effectPgCodecs } from "drizzle-orm/effect-postgres";
-import { drizzle } from "drizzle-orm/pg-proxy";
 import { Config, Context, Effect, Redacted } from "effect";
 import { shopDb } from "../db";
 import { authOptions } from "./options";
@@ -168,35 +166,16 @@ export const authConfig = {
   secret: Config.Redacted("BETTER_AUTH_SECRET"),
 };
 
-const promiseDb = Effect.gen(function* () {
-  const { $client } = yield* shopDb.Database;
-  const run = Effect.runPromiseWith(yield* Effect.context<never>());
-  return drizzle(
-    (text, params, method): Promise<{ rows: unknown[] }> => {
-      const query = $client.unsafe(text, params);
-      if (method === "all")
-        return run(Effect.map(query.values, (rows) => ({ rows: [...rows] })));
-      return run(
-        Effect.map(query.raw, (result) => {
-          const { rows, rowCount } = result as {
-            rows: unknown[];
-            rowCount: number | null;
-          };
-          // Better Auth reads how many rows a write changed from `count`.
-          return { rows: Object.assign(rows, { count: rowCount ?? 0 }) };
-        }),
-      );
-    },
-    { codecs: effectPgCodecs },
-  );
-});
-
 const makeAuth = Effect.gen(function* () {
   return betterAuth({
     ...authOptions,
     baseURL: yield* authConfig.baseUrl,
     secret: Redacted.value(yield* authConfig.secret),
-    database: drizzleAdapter(yield* promiseDb, { provider: "pg", schema }),
+    database: drizzleAdapter(yield* Brick.PromiseDatabase(shopDb), {
+      provider: "pg",
+      schema,
+      transaction: true,
+    }),
     advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },
     // It would count in the memory of one isolate. The endpoint has a limit instead.
     rateLimit: { enabled: false },
@@ -230,8 +209,7 @@ export const Authenticated = Brick.Middleware({
 
 Keep these parts as they are:
 
-- **`codecs: effectPgCodecs`** makes Drizzle read dates and other values the way Brick's client returns them.
-- **`count`** is where Better Auth looks for the number of rows that a write changed.
+- **`transaction: true`** makes Better Auth write a new user and its account together, or neither.
 - **`rateLimit: { enabled: false }`** turns off Better Auth's own limit, which counts in the memory of one copy of the Worker. The next step adds a limit that counts across all of them.
 
 ## Mount the routes
