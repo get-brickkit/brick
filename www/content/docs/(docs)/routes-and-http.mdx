@@ -122,6 +122,10 @@ The middleware runs after the rate limit and before the body is read, so a calle
 
 In an endpoint that sets `middleware`, a handler that reads `Actor` does not compile when neither that list nor the app's `layer` provides it. TypeScript cannot check this when `Brick.App({ endpoints })` has no `layer`, when the endpoint is typed `EndpointDefinition`, or when it sets no `middleware`: every request to such an endpoint answers 500. In OpenAPI, an endpoint with middleware shows that it needs authentication.
 
+### An endpoint on `/*` takes what no other route does
+
+An endpoint with `path: "/*"` answers each request of its method that no other route answers, with the path in `params["*"]`. Every other route wins over it, whatever the order you list them in. Brick's routes win too, and every path under `/_brick` stays Brick's. Methods without such an endpoint keep the 404.
+
 ## HTTP options apply to every response
 
 A few `Brick.App()` options shape every answer the app sends:

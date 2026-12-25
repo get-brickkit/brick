@@ -1792,35 +1792,69 @@ export function createApp(
       : []),
   ];
   // 0.16's Elysia answered an unmatched route with its own problem+json and no Brick headers.
-  const notFound = HttpRouter.route(
-    "*",
-    "*",
-    Effect.gen(function* () {
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      log?.(
-        `${request.method} ${new URL(request.url, "http://x").pathname} → 404 (0ms)`,
-      );
-      return HttpServerResponse.text(
-        JSON.stringify({
-          type: "not-found",
-          code: "not-found",
-          status: 404,
-          title: "Not Found",
-        }),
-        { status: 404, contentType: "application/problem+json" },
-      );
-    }),
-  );
+  const notFound = Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    log?.(
+      `${request.method} ${new URL(request.url, "http://x").pathname} → 404 (0ms)`,
+    );
+    return HttpServerResponse.text(
+      JSON.stringify({
+        type: "not-found",
+        code: "not-found",
+        status: 404,
+        title: "Not Found",
+      }),
+      { status: 404, contentType: "application/problem+json" },
+    );
+  });
 
   // Endpoints added after startup need the router built again; the old one is kept until `stop`, for requests in flight.
   const lateRoutes: ReturnType<typeof endpointRoute>[] = [];
-  const allRoutes = () => [
+  const ownRoutes = () => [
     ...builtIns,
     ...actionRoutes,
     ...endpointRoutes,
     ...lateRoutes,
-    notFound,
   ];
+  /**
+   * What answers a path that no route has: the app's own route on every path,
+   * for its method, or Brick's 404. The router has only this one route for it,
+   * so a route on every path cannot change which of the others a request gets.
+   */
+  const unmatched = (
+    last: ReadonlyMap<string, ReturnType<typeof ownRoutes>[number]>,
+  ) =>
+    HttpRouter.route(
+      "*",
+      "*",
+      last.size
+        ? Effect.gen(function* () {
+            const { method } = yield* HttpServerRequest.HttpServerRequest;
+            const params = yield* HttpRouter.params;
+            const path = params["*"]!.replace(/^\/+/, "");
+            const route = last.get(method);
+            return yield* route && !/^_brick(\/|$)/i.test(path)
+              ? Effect.provideService(route.handler, HttpRouter.RouteContext, {
+                  route,
+                  params: { "*": path },
+                })
+              : notFound;
+          })
+        : notFound,
+    );
+  const allRoutes = () => {
+    const own = ownRoutes();
+    return [
+      ...own.filter(({ path }) => !isCatchAll(path)),
+      unmatched(
+        new Map(
+          own
+            .filter(({ path }) => isCatchAll(path))
+            .map((route) => [route.method, route]),
+        ),
+      ),
+    ];
+  };
   const buildWeb = () =>
     HttpRouter.toWebHandler(HttpRouter.addAll(allRoutes()), {
       disableLogger: true,
@@ -2425,9 +2459,12 @@ export function createApp(
     answer: answerInFiber,
     services: Effect.orDie(callServices),
     mounts:
-      role === "worker" ? [] : [...mounts.roots, ...mounts.alone(allRoutes())],
+      role === "worker" ? [] : [...mounts.roots, ...mounts.alone(ownRoutes())],
   };
 }
+
+/** Whether a route is on every path. */
+const isCatchAll = (path: string) => path === "/*" || path === "*";
 
 /**
  * The routes a host's router needs for the app: everything under the prefix and
@@ -2448,10 +2485,10 @@ function hostMounts(prefix: string, preflights: boolean) {
     ): HostedApp["mounts"] =>
       routes
         .filter(
-          ({ path }) =>
-            path !== "*" && !roots.some((root) => path.startsWith(`${root}/`)),
+          ({ path }) => !roots.some((root) => path.startsWith(`${root}/`)),
         )
-        .flatMap(({ method, path }) => {
+        .flatMap(({ method, path: own }) => {
+          const path = own === "*" ? "/*" : own;
           if (!preflights || preflighted.has(path)) return [{ method, path }];
           preflighted.add(path);
           return [
