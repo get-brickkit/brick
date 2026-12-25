@@ -604,6 +604,14 @@ function defineResourceAction(
     );
   if (!record && access !== undefined)
     throw new Error(`Only record actions take \`access\` ('${name}')`);
+  // `crud` takes its guard inside `access`. Ignored here, it would leave the action open.
+  const inside = declaredAccess?.guard
+    ? "guard"
+    : declaredAccess?.authorize !== undefined && "authorize";
+  if (inside)
+    throw new Error(
+      `${command ? "Command" : "Record action"} '${name}' in service '${service.name}', in \`access\`: \`${inside}\` would be ignored here. Put \`guard\` beside \`access\`, not inside it.`,
+    );
   if (record && config.path !== undefined && !/\/:id(\/|$)/.test(config.path))
     throw new Error(`Record action '${name}' needs ':id' in its path`);
   let input = config.input as AnySchema | undefined;

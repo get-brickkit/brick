@@ -285,6 +285,53 @@ test("a record action needs its own access, with or without crud", async () => {
   ).toBe(404);
 });
 
+test("a guard beside access refuses the call, and one inside access is refused when declared", async () => {
+  const refuse = () => Effect.fail(new Brick.Forbidden({ message: "No" }));
+  const execute = () => Effect.succeed(null);
+  const decide = () => ({});
+  const access = { scope: ownRows };
+  const { app, service } = fixture((order) => {
+    order.action({
+      name: "ship",
+      record: true,
+      access,
+      guard: refuse,
+      execute,
+    });
+    order.command("refund", { access, guard: refuse, decide });
+  });
+  for (const name of ["ship", "refund"])
+    expect(
+      (await call(app, "POST", `/api/order-billing/order/1/${name}`, "ada"))
+        .status,
+    ).toBe(403);
+
+  class Access {
+    scope = ownRows;
+    guard() {
+      return refuse();
+    }
+  }
+  const order: any = service.getResource("order");
+  const instead =
+    "in service 'orderBilling', in `access`: `guard` would be ignored here. Put `guard` beside `access`, not inside it.";
+  for (const [inside, message] of [
+    [{ ...access, guard: refuse }, instead],
+    [Object.assign(Object.create({ guard: refuse }), access), instead],
+    [new Access(), instead],
+    [{ ...access, authorize: refuse }, "`authorize` would be ignored here."],
+    [{ ...access, authorize: false }, "`authorize` would be ignored here."],
+  ] as const) {
+    expect(() =>
+      order.action({ name: "open", record: true, access: inside, execute }),
+    ).toThrow(message);
+    expect(() => order.command("open", { access: inside, decide })).toThrow(
+      message,
+    );
+  }
+  expect(service.getAction("order.open")).toBeUndefined();
+});
+
 test("crud's access does not affect how a record action loads its row", async () => {
   const { app } = fixture((order) =>
     order.action({

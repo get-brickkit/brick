@@ -156,7 +156,7 @@ export const document = Brick.crud(docs, {
 - **`scope`** receives `{ operation, ctx }` and returns a Drizzle condition, or `undefined` for none. Brick joins it to the client's `where` and to the id match. A caller cannot read, update or delete another owner's row even with its id. The call answers 404, so it does not reveal that the row exists.
 - **A scope cannot constrain a create.** A condition returned for `create` refuses the call with 403. Set the owner in a `beforeCreate` hook, as above.
 
-Record actions and commands take `access: "public"` or `{ scope }`, and a `guard` and `public` of their own. Brick loads the row through `scope` and answers 404 before `execute` runs.
+Record actions and commands take `access: "public"` or `{ scope }`, and a `guard` and `public` of their own, beside `access`. A `guard` inside `access` throws when the action is declared. Brick loads the row through `scope` and answers 404 before `execute` runs.
 
 ## Every refusal has a status
 
