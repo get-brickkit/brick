@@ -108,6 +108,12 @@ An app with no database also stops carrying both SQL dialects: a one-action app 
 
 An action that emitted an event answered 500 until somebody listened. Now an app with no listener checks the event, records nothing and carries on. The database still needs its `outboxTable()`. An app with the role `api` still fails the emit on purpose, because the listener may live in another process, and the event would be lost. ([#385](https://github.com/get-brickkit/brick/pull/385) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#339](https://github.com/get-brickkit/brick/issues/339))
 
+### 🕳️ An event that falls into a hole says so
+
+You split your app into an API process and a worker, and imported a listener in the worker only. The API process then dropped the event, because Brick records an event only for the listeners that the emitting process knows. Nobody heard about it, least of all you.
+
+Now a process that leaves delivery to another one (the role `api`, or `events: { dispatch: false }`) logs a warning the first time it drops an event that you emit, and says what to import where. If nothing listens to the event anywhere, nothing is lost. An app that delivers its own events stays quiet, and so do CRUD events. ([#410](https://github.com/get-brickkit/brick/pull/410) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### 🛑 An app that cannot start says why, and says it early
 
 - A missing variable now stops the app before your migrations run. It used to change your database schema first, and then refuse to start.

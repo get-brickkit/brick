@@ -1366,7 +1366,7 @@ export function createApp(
     services.some((service) =>
       Object.values(service.database?.tables ?? {}).some(isOutboxTable),
     )
-      ? createEvents({ dispatch: false }, services).layer
+      ? createEvents({ dispatch: false, checksOnly: true }, services).layer
       : undefined);
   const definition = Object.freeze({
     services: Object.freeze([...services]),
