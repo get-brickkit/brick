@@ -11,7 +11,7 @@ services:
       # The parent folder: the image stores data in a folder per major version,
       # and since Postgres 18 it refuses to start with a mount at `data`.
       # For an image of Postgres 17 or older, mount /var/lib/postgresql/data instead:
-      # with this path, its data is lost at the next `down` and `up`.
+      # with this path, the next `down` and `up` starts an empty database.
       - postgres-data:/var/lib/postgresql
       # Creates app_test, the database `bun test` uses.
       - ./docker/initdb.d:/docker-entrypoint-initdb.d:ro
