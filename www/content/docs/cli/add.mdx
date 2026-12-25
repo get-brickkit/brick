@@ -166,7 +166,7 @@ A listener, schedule, workflow, socket, tool, and webhook have no test file. See
 | `webhook`  | Set `<NAME>_WEBHOOK_SECRET`, and give the app a `storage` for repeated deliveries.       |
 | `tool`     | Mount an MCP endpoint, which serves the tools: see [Tools and MCP](/docs/tools-and-mcp). |
 
-The notes appear only when the project does not mention the prerequisite yet.
+The notes appear only when the project does not mention the prerequisite yet. For the tables and the MCP endpoint, `brick add` reads the app entry, the files under the services folder, and the project files that they import. A database in `src/database.ts` counts when a service imports it. An import counts when it is a relative path, a `#` import, or a `@/` or `~/` path from your `tsconfig.json`. `brick add` does not read packages or the `generated` folder.
 
 A `schedule` is the exception: `Brick.App()` throws when a schedule has no `scheduleTable()`, so `brick add schedule` refuses, and writes nothing, until a database has one. Add `schedules: Brick.scheduleTable("sqlite")` to its `tables`, run the migration, and add the schedule again.
 

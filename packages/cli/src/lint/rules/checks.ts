@@ -23,10 +23,11 @@ import {
   WEB_DIR,
 } from "../ast";
 import { isControlEvent } from "@brickkit/core/client";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
 import { MANIFEST_FILE } from "../../definitions";
 import { closing, code, coreCall } from "../../source-edit";
+import { returnsResponse } from "../returns-response";
 import { version } from "../../../package.json";
 
 const MANIFEST_STEM = MANIFEST_FILE.replace(/\.ts$/, "");
@@ -205,6 +206,34 @@ const lastWord = (name: string) =>
 const firstWord = (name: string) => name.match(/^[a-z0-9]+/)?.[0] ?? "";
 const ROOM = /^[a-z][a-zA-Z0-9_-]*:./;
 
+/**
+ * The files that browser code may import with `?raw` or `?url` from outside `web/`. A short list on purpose:
+ * `.json`, `.csv`, `.sql` and `.html` can hold credentials, data or server templates.
+ */
+const ASSET =
+  /\.(?:mdx?|txt|css|pdf|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|mp[34]|webm|ogg|wav|m4a)$/i;
+
+/** Whether no segment of `path` starts with a dot, as `.env` and `.git/config` do, and its file is an asset. */
+const isAssetPath = (path: string) =>
+  ASSET.test(path) && !/(?:^|\/)\.(?!\.(?:\/|$))/.test(path);
+
+/**
+ * Whether the file at `path`, from `root`, can go to the browser as text or as a URL. It must be on the disk
+ * under that very name, since Vite tries `notes.md.ts` for `notes.md`, and a link counts as the file it leads to.
+ */
+function isAsset(root: string, path: string): boolean {
+  if (!isAssetPath(path)) return false;
+  try {
+    const real = realpathSync(resolve(root, path));
+    return (
+      statSync(real).isFile() &&
+      isAssetPath(relative(realpathSync(root), real).replaceAll("\\", "/"))
+    );
+  } catch {
+    return false; // Not there, or a link that leads nowhere or to itself.
+  }
+}
+
 export const checkRules: Record<string, Rule> = {
   "no-server-in-client": rule(
     "Browser code imports only @brickkit/core/client and the generated contract.",
@@ -214,6 +243,10 @@ export const checkRules: Record<string, Rule> = {
       const { generated } = info.settings;
       const check = (node: Node, source: unknown) => {
         if (typeof source !== "string") return;
+        // A query with a slash is not read: `a.json?raw&/../b.md` resolves to b.md.
+        const asText = /^\.[^?]*\?(?:[^?/]*&)?(?:raw|url)(?:&[^?/]*)?$/.test(
+          source,
+        );
         let allowed: boolean;
         if (source.startsWith(".")) {
           const path = resolveImport(info, context, source)!;
@@ -221,7 +254,10 @@ export const checkRules: Record<string, Rule> = {
             path.startsWith(`${WEB_DIR}/`) ||
             (path.startsWith(`${generated}/`) &&
               !path.endsWith(MANIFEST_STEM) &&
-              !path.endsWith(MANIFEST_FILE));
+              !path.endsWith(MANIFEST_FILE)) ||
+            // `?raw` and `?url` import the file's text or its address, not its code.
+            (asText &&
+              isAsset(info.settings.root, path.slice(0, path.indexOf("?"))));
         } else
           allowed =
             !/^(@brickkit\/|bun:|node:)/.test(source) ||
@@ -230,7 +266,7 @@ export const checkRules: Record<string, Rule> = {
         if (!allowed)
           context.report({
             node,
-            message: `Browser code imports only @brickkit/core/client and the generated contract, not "${source}".`,
+            message: `Browser code imports only @brickkit/core/client and the generated contract, not "${source}".${asText ? " With ?raw or ?url it also imports Markdown, .txt, CSS, PDF, image, font, audio and video files that exist and are not in a dot folder." : ""}`,
           });
       };
       return {
@@ -311,19 +347,32 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "action-schemas": rule(
-    "Every action, command and tool declares input and output.",
+    "Every action, command and tool declares input and output. An action that returns a Response has no output.",
     (context) => {
       return {
         CallExpression(node: Node) {
           const definition = definitionOf(node);
           if (!definition || !HANDLERS.includes(definition.kind)) return;
+          const execute = getProperty(definition.config, "execute")?.value;
           const missing = ["input", "output"].filter(
-            (key) => !getProperty(definition.config, key),
+            (key) =>
+              !getProperty(definition.config, key) &&
+              !(
+                key === "output" &&
+                definition.kind === "action" &&
+                returnsResponse(execute, context.sourceCode.scopeManager)
+              ),
           );
+          const hint =
+            missing.includes("output") &&
+            definition.kind === "action" &&
+            /\bResponse\b/.test(context.sourceCode.getText(execute ?? node))
+              ? " An action that only ever returns a Response needs no output: return new Response(...) or a variable of the type Response."
+              : "";
           if (missing.length)
             context.report({
               node: definition.nameNode ?? node,
-              message: `${definition.kind} ${definition.name ? `"${definition.name}" ` : ""}declares no ${missing.join(" or ")}.`,
+              message: `${definition.kind} ${definition.name ? `"${definition.name}" ` : ""}declares no ${missing.join(" or ")}.${hint}`,
             });
         },
       };

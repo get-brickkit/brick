@@ -45,14 +45,14 @@ import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
 // Demo tokens. A real app checks a session.
-const users: Record<string, string> = {
-  "admin-token": "admin",
-  "bob-token": "bob",
-};
+const users = new Map([
+  ["admin-token", "admin"],
+  ["bob-token", "bob"],
+]);
 const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
-    const id = users[request.headers.get("authorization") ?? ""];
+    const id = users.get(request.headers.get("authorization") ?? "");
     return id
       ? Effect.succeed({ id })
       : Effect.fail(new Brick.Unauthorized({ message: "Sign in first" }));
