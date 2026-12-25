@@ -197,3 +197,33 @@ test("a package publishes only after the @brickkit versions it depends on", () =
   expect(runs[wait]).toContain("peerDependencies");
   expect(wait).toBeLessThan(runs.findIndex((run) => /npm publish/.test(run)));
 });
+
+test("every job of a release needs the gate, and none runs when it stops", () => {
+  const { gate, ...later } = workflow.jobs;
+  const needs = (name: string): string[] =>
+    [workflow.jobs[name]!.needs ?? []].flat();
+  const waitsForGate = (name: string): boolean =>
+    needs(name).some((other) => other === "gate" || waitsForGate(other));
+  for (const [name, job] of Object.entries(later)) {
+    expect([name, waitsForGate(name)]).toEqual([name, true]);
+    // These run a job although one that it needs failed or was skipped.
+    expect(job.if ?? "").not.toMatch(/always\(|cancelled\(|failure\(/);
+  }
+  const script = gate!.steps.find((step) =>
+    step.run?.includes("scripts/ci/release-gate.ts"),
+  );
+  // Not for a pull request, which publishes nothing. A dry run and a tag pass it too.
+  expect(script?.if).toBe("github.event_name != 'pull_request'");
+});
+
+test("the release commit gets its own runs of the workflows that the gate reads", async () => {
+  const dispatch = workflow.jobs["check-release-commit"]!.steps.map(
+    (step) => step.run ?? "",
+  ).join("\n");
+  const gate = await Bun.file(join(ROOT, "scripts/ci/release-gate.ts")).text();
+  const read = /const WORKFLOWS = (\[.*\]);/.exec(gate)![1]!;
+  for (const name of JSON.parse(read) as string[]) {
+    expect(dispatch).toContain(`gh workflow run ${name} `);
+    expect(Object.keys((await readWorkflow(name)).jobs)).not.toBeEmpty();
+  }
+});

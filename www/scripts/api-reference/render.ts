@@ -36,6 +36,8 @@ export function anchorOf(heading: string): string {
 
 /** Text with MDX's special characters made plain, outside code. */
 function escapeProse(text: string): string {
+  // A backslash in a doc comment of ours is Markdown already, so it stays as it is.
+  // codeql[js/incomplete-sanitization]
   return text
     .replace(/&(?![a-z]+;|#\d+;)/gi, "&amp;")
     .replace(/</g, "&lt;")
@@ -137,6 +139,8 @@ export function summaryOf(description: string): string {
 }
 
 const cell = (text: string) =>
+  // The text is Markdown already, or code for a code span, so its backslashes stay as they are.
+  // codeql[js/incomplete-sanitization]
   text
     .replace(/\s*\n\s*/g, " ")
     .replace(/\|/g, "\\|")
@@ -247,7 +251,9 @@ export function linkTypes(type: string, links: Links): string {
         /^(\s*)([\s\S]*?)(\s*)$/.exec(text) ?? [];
       // A bare `|`, `&`, or `,` between two links reads better as text.
       const shown = /^[|&,]+$/.test(body)
-        ? body.replace(/\|/g, "\\|").replace(/&/g, "&amp;")
+        ? // The test above lets no backslash in.
+          // codeql[js/incomplete-sanitization]
+          body.replace(/\|/g, "\\|").replace(/&/g, "&amp;")
         : body
           ? code(body)
           : "";
