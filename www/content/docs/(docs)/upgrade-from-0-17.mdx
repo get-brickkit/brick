@@ -23,6 +23,8 @@ bun add -d @brickkit/cli
 
 On SQLite, the driver is `@effect/sql-sqlite-bun@4.2.1`.
 
+Upgrade `@brickkit/core` and `@brickkit/cli` together, also in later releases. `brick build` of a newer CLI can fail on an app that has an older core.
+
 ## Run the codemod
 
 The Brick repository has a script that makes most of these changes. Commit your work first, then run it on your whole app at once, because it reads the names of databases and services from other files:
@@ -209,6 +211,8 @@ These changes need no new code in most apps. Read each one, because the compiler
 - **An event that crashes its process is parked.** Each claim counts as an attempt, so such an event becomes `dead` after `maxAttempts`. In 0.17, it was claimed again without end. `brick events` lists it.
 - **Each run of a listener or a schedule has a scope of its own.** What `run` opens with `Effect.acquireRelease` closes when that run ends, and not when the app stops. Open something that several runs share in the app's `layer`.
 - **A socket sends only in the running app.** `live.emit` and `live.kick` reach the connections of the app that runs them. Two apps in one process that serve the same service, as in some tests, no longer reach each other's clients.
+- **The typed client learns that a socket was refused.** When the middleware or the `guard` refuses the connection, `ready` rejects with a [`BrickSocketError` that has a `code`](/docs/client/sockets#a-refused-connection-rejects-ready), and the client stops. In 0.17, and in 0.18 up to 0.18.2, it tried again without end. After a refusal, call `connect()` again once the user has signed in. `token` should return a fresh token each time: the client asks for another one after a 401, and stops if it gets the same one. This needs the new client and the new server. The clients of 0.16 to 0.18.2 get the same HTTP 403 as before, and try again as before.
+- **The typed client offers a subprotocol without a `token` too.** Before, only a client with `token` did. If a proxy drops `Sec-WebSocket-Protocol` from the server's answer, a browser refuses the connection, and the client opens on its next try, which offers none. A client with `reconnect: false` has no next try, so let the proxy pass the header on.
 - **A broker of your own can report a gap.** Its subscriber now also takes `{ type: "gap", topic, seq }`, for messages that the broker lost. A broker that never sends it works as before.
 
 ## Move to Cloudflare if you want to

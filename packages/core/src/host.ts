@@ -67,10 +67,18 @@ export interface HostSocket {
 
 /** A server that is not Bun's, as the app's sockets use it. */
 export interface HostSocketServer {
-  /** Accepts the connection, and calls `open` with its `HostSocket`. */
+  /**
+   * Accepts the connection, and calls `open` with its `HostSocket`. With
+   * `refusal`, `open` only closes it with that code and reason, so a server
+   * whose connections cost something may do so itself, without calling `open`.
+   */
   upgrade(
     request: Request,
-    options: { readonly data: any; readonly headers?: HeadersInit },
+    options: {
+      readonly data: any;
+      readonly headers?: HeadersInit;
+      readonly refusal?: { readonly code: number; readonly reason: string };
+    },
   ): boolean;
   /** Sends to every connection that subscribed to `topic`. */
   publish(topic: string, frame: string): void;

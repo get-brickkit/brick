@@ -33,6 +33,10 @@ Install the Postgres driver in place of the SQLite one:
 bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-pg
 ```
 
+You need only the driver of the engine that you use. If you bundle the app yourself, with `bun build` or Vite, the bundler needs no setting for the other driver.
+
+Install the driver that you use before you bundle. Otherwise the import stays in the output, and Bun downloads the latest version when it runs that output in a folder without `node_modules`. To turn the download off, run the output with `bun --no-install`.
+
 Then give `Brick.Database` a connection URL instead of a file:
 
 ```ts

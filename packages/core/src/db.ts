@@ -16,7 +16,8 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import type { SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
 import { holdConfigs, readSetting, type Setting } from "./config";
-import { customType } from "drizzle-orm/pg-core";
+import { customType, PgDialect } from "drizzle-orm/pg-core";
+import { SQLiteDialect } from "drizzle-orm/sqlite-core";
 import { pgTimestampTextFromUtcDate } from "drizzle-orm/pg-core/codecs";
 
 /** Drizzle's Postgres database, with the client it runs on, as drizzle's own driver types it. */
@@ -171,6 +172,52 @@ const driverError = (cause: unknown, driver: string) =>
   });
 
 /**
+ * What a database runs on: the client's module, and drizzle's session, codecs
+ * and database for it. `drizzle-orm/effect-sqlite-bun` and
+ * `drizzle-orm/effect-postgres` have these too, but import the client by name,
+ * so a bundler fails on them when the client is not installed.
+ *
+ * `await import()` stands alone in a `try`: only there do Bun and esbuild let a
+ * driver that is not installed fail at run time, and not in the build.
+ */
+const loadSQLite = /* @__PURE__ */ Effect.tryPromise({
+  try: async () => {
+    try {
+      const client = await import("@effect/sql-sqlite-bun/SqliteClient");
+      return {
+        client,
+        ...(await import("drizzle-orm/effect-sqlite-bun/session")),
+        ...(await import("drizzle-orm/effect-sqlite-bun/codecs")),
+        ...(await import("drizzle-orm/sqlite-core/effect")),
+      };
+    } catch (cause) {
+      throw driverError(cause, "@effect/sql-sqlite-bun");
+    }
+  },
+  catch: (error) => error as SqlError,
+});
+
+const loadPostgres = /* @__PURE__ */ Effect.tryPromise({
+  try: async () => {
+    try {
+      const client = await import("@effect/sql-pg/PgClient");
+      return {
+        client,
+        ...(await import("drizzle-orm/effect-postgres/session")),
+        ...(await import("drizzle-orm/effect-postgres/codecs")),
+        ...(await import("drizzle-orm/pg-core/effect")),
+      };
+    } catch (cause) {
+      throw driverError(cause, "@effect/sql-pg");
+    }
+  },
+  catch: (error) => error as SqlError,
+});
+
+/** Drizzle's logger that logs nothing. */
+const logger = { logQuery: () => Effect.void };
+
+/**
  * Open a SQLite database over drizzle's Effect driver, until the scope closes:
  * the file's folders are made, `PRAGMA foreign_keys` is set, and the journal is
  * the write-ahead log, unless `foreignKeys` or `wal` say otherwise. Needs
@@ -189,14 +236,12 @@ export function createSQLiteDatabase<
 ): Effect.Effect<SQLiteDb<TTables>, SqlError, Scope.Scope> {
   const filename = config.filename ?? ":memory:";
   return Effect.gen(function* () {
-    const [client, drizzle] = yield* Effect.tryPromise({
-      try: () =>
-        Promise.all([
-          import("@effect/sql-sqlite-bun/SqliteClient"),
-          import("drizzle-orm/effect-sqlite-bun"),
-        ]),
-      catch: (cause) => driverError(cause, "@effect/sql-sqlite-bun"),
-    });
+    const {
+      client,
+      EffectSQLiteBunSession,
+      effectSQLiteBunCodecs,
+      SQLiteEffectDatabase,
+    } = yield* loadSQLite;
     if (filename !== ":memory:" && !filename.startsWith("file:")) {
       yield* Effect.try({
         try: () => mkdirSync(dirname(filename), { recursive: true }),
@@ -215,20 +260,18 @@ export function createSQLiteDatabase<
     // The client holds one connection, so the pragma holds for every query.
     if (config.foreignKeys !== false)
       yield* Context.get(context, SqlClient).unsafe("PRAGMA foreign_keys = ON");
-    return (yield* drizzle
-      .makeWithDefaults({ relations: defineRelations(config.tables ?? {}) })
-      .pipe(Effect.provide(context))) as any;
+    const $client = Context.get(context, client.SqliteClient);
+    const relations = defineRelations(config.tables ?? {}) as any;
+    const dialect = new SQLiteDialect({ codecs: effectSQLiteBunCodecs });
+    const session = new EffectSQLiteBunSession($client, dialect, relations, {
+      logger,
+    });
+    return Object.assign(
+      new SQLiteEffectDatabase(dialect, session, relations),
+      { $client },
+    ) as any;
   });
 }
-
-const loadPostgres = Effect.tryPromise({
-  try: () =>
-    Promise.all([
-      import("@effect/sql-pg/PgClient"),
-      import("drizzle-orm/effect-postgres"),
-    ]),
-  catch: (cause) => driverError(cause, "@effect/sql-pg"),
-});
 
 /**
  * Open a Postgres database over drizzle's Effect driver, until the scope
@@ -245,7 +288,7 @@ export function createPostgresDatabase<
   config: PostgresDatabaseConfig<TTables>,
 ): Effect.Effect<PostgresDb<TTables>, SqlError, Scope.Scope> {
   return Effect.gen(function* () {
-    const [client, drizzle] = yield* loadPostgres;
+    const { client } = yield* loadPostgres;
     const context = yield* Layer.build(
       client.layer({
         url: Redacted.make(config.url),
@@ -285,9 +328,10 @@ export function createPostgresDatabase<
         ...(config.prepare !== undefined && { prepare: config.prepare }),
       }),
     );
-    return (yield* drizzle
-      .makeWithDefaults({ relations: defineRelations(config.tables ?? {}) })
-      .pipe(Effect.provide(context))) as any;
+    return yield* drizzleOver(
+      Context.get(context, client.PgClient),
+      config.tables ?? {},
+    );
   });
 }
 
@@ -314,13 +358,21 @@ const clientOf = <TName extends string>(name: TName) =>
 
 /** A drizzle database over a Postgres client that is open already. */
 export const drizzleOver = (
-  client: PgClient,
+  $client: PgClient,
   tables: Tables,
 ): Effect.Effect<any, SqlError> =>
-  Effect.flatMap(loadPostgres, ([pg, drizzle]) =>
-    drizzle
-      .makeWithDefaults({ relations: defineRelations(tables) })
-      .pipe(Effect.provideService(pg.PgClient, client)),
+  Effect.map(
+    loadPostgres,
+    ({ EffectPgSession, effectPgCodecs, PgEffectDatabase }) => {
+      const relations = defineRelations(tables) as any;
+      const dialect = new PgDialect({ codecs: effectPgCodecs });
+      const session = new EffectPgSession($client, dialect, relations, {
+        logger,
+      });
+      return Object.assign(new PgEffectDatabase(dialect, session, relations), {
+        $client,
+      });
+    },
   );
 
 /** The drizzle database over the client the host provided. */
