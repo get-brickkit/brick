@@ -1,0 +1,5 @@
+rules:
+  # It asks for "$/.github/actions/setup" in place of "./.github/actions/setup". actionlint 1.7.12 cannot read that yet
+  # and fails. Each job checks out the commit of the run right before it uses the action, so both name the same files.
+  self-repository:
+    disable: true

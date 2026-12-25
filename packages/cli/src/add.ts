@@ -269,7 +269,7 @@ function readTable(resource: Located): ReadTable | undefined {
   const file = join(dirname(resource.file), `${imported.from}.ts`);
   if (!existsSync(file)) return undefined;
   const table = code(readFileSync(file, "utf8"));
-  const name = imported.name.replace(/\$/g, "\\$");
+  const name = imported.name.replace(/[\\$]/g, "\\$&");
   if (!new RegExp(`\\bexport\\s+const\\s+${name}\\s*=`).test(table))
     return undefined;
   const ids = [...table.matchAll(/\bid\s*:\s*([\w$]+)\s*\(/g)];
@@ -545,7 +545,7 @@ export function planAdd(
       const table = readTable(resource);
       const holds = (name: string) =>
         database.calls.some((call) =>
-          new RegExp(`\\b${name.replace(/\$/g, "\\$")}\\b`).test(call),
+          new RegExp(`\\b${name.replace(/[\\$]/g, "\\$&")}\\b`).test(call),
         );
       const todo = (setup: string, because: string) => ({
         todo: `${setup}, call run with the id of a row that does not exist, and assert it fails with NotFound`,
