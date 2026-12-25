@@ -88,7 +88,7 @@ export default Brick.App({
 });
 ```
 
-An action with an `UploadedFile` field reads its input as `multipart/form-data`. `input.file` is a `File`. Brick refuses a file larger than `maxSize` before it reads the whole body, and checks the type against `accept`. Bun takes the type from the extension of the file name.
+An action with an `UploadedFile` field reads its input as `multipart/form-data`. `input.file` is a `File`. Brick refuses a file larger than `maxSize` before it reads the whole body, and checks the type against `accept`. The type is the one the client sent for the file, so the check does not prove what the bytes are.
 
 `files.in("acme")` names the tenant that owns the file. One tenant cannot see the files of another. In a real app, read the tenant from the actor, such as the account ID that your [auth middleware](/docs/authentication) provides. `put` generates the file ID. Keep it in your own table, together with what the storage does not keep, such as the original file name.
 
