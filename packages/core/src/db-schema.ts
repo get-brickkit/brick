@@ -232,6 +232,10 @@ const readMigrations = (
   migrationsFolder: string,
   readMigrationFiles: (config: { migrationsFolder: string }) => MigrationMeta[],
 ): MigrationMeta[] => {
+  if (!existsSync(migrationsFolder))
+    throw new Error(
+      `migrateDatabase: the migrations folder '${migrationsFolder}' does not exist. Write it with \`brick db generate\`, or start the app in the folder that the path is relative to: it is ${process.cwd()} now. \`brick build\` does not include it, so ship it with the build.`,
+    );
   if (!existsSync(join(migrationsFolder, "meta", "_journal.json")))
     return readMigrationFiles({ migrationsFolder });
   if (
@@ -286,7 +290,7 @@ const readMigrations = (
  * to 5 seconds. A process with no pending migration takes no lock.
  *
  * @param database - A handle from `Brick.Database`.
- * @param migrationsFolder - The folder of migrations.
+ * @param migrationsFolder - The folder of migrations, relative to the working folder. One that does not exist fails.
  * @example
  * yield* migrateDatabase(database, "./drizzle/pages");
  */

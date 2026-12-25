@@ -542,6 +542,19 @@ describe("migrateDatabase", () => {
     return path;
   };
 
+  it("names a folder that is not there, and where it looked", async () => {
+    const database = Brick.Database("main", { tables: {}, sqlite: ":memory:" });
+    const error = await on(
+      database,
+      Effect.flip(Brick.migrateDatabase(database, "no/such-folder")),
+    );
+    expect(String(error)).toContain(
+      `the migrations folder 'no/such-folder' does not exist`,
+    );
+    expect(String(error)).toContain(`it is ${process.cwd()} now`);
+    expect(String(error)).toContain("`brick build` does not include it");
+  });
+
   it("applies the migrations that have not run, in order, once", async () => {
     const migrations = folder("migrations", {
       "20260101000000_pages": 'CREATE TABLE "pages" ("id" text PRIMARY KEY);',
