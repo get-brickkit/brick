@@ -78,8 +78,10 @@ export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
    * the middleware of `service` does not apply. A `resolve` that reads the body
    * must read `request.clone()`, or the handler's `body` cannot be read.
    *
-   * The compiler does not check that the list provides what the handler reads.
-   * A handler that reads `Actor` where nothing provides it answers 500.
+   * In a definition written in place, a handler that reads a service which
+   * neither the list nor the app's `layer` provides does not compile. An app
+   * with no `layer`, and an endpoint typed `EndpointDefinition`, are not checked:
+   * there it answers 500.
    */
   middleware?: readonly AnyMiddleware[];
   /** Where `ctx.db` comes from: a service, or its name. Defaults to the first service with a database. */

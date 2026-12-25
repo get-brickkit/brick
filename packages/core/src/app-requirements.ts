@@ -1,11 +1,13 @@
-import type { Layer } from "effect";
+import type { Effect, Layer, Scope } from "effect";
+import type { HttpRouter, HttpServerRequest } from "effect/http";
 import type { WorkflowEngine } from "effect/workflow";
 import type { AnyAction } from "./action";
 import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
 import type { Events } from "./events/hub";
 import type { FilesIn } from "./files";
-import type { Via, ViaOf } from "./middleware";
+import type { Run } from "./handler";
+import type { AnyMiddleware, Needed, Provided, Via, ViaOf } from "./middleware";
 import type { ProcessRole } from "./role";
 import type { AnyService } from "./service";
 import type { AppStorage } from "./storage";
@@ -173,3 +175,46 @@ export type WorkflowRunCheck<R, TUses, TFiles = any> = RunCheck<
   TUses,
   TFiles
 >;
+
+/** What Effect's router gives every request. */
+type RequestServices =
+  | Scope.Scope
+  | HttpServerRequest.HttpServerRequest
+  | HttpServerRequest.ParsedSearchParams
+  | HttpRouter.RouteContext;
+
+/** What an endpoint that sets `middleware` reads and neither the middleware nor `P` provides. An endpoint without `middleware` is never checked: apps from before the option must compile. */
+type EndpointUnmet<R, M, P> =
+  IsAny<R> extends true
+    ? never
+    : M extends readonly AnyMiddleware[]
+      ? IsAny<Provided<M>> extends true
+        ? never
+        : Exclude<
+            NeededBy<Exclude<R, Provided<M>>> | NeededBy<Needed<M>>,
+            P | Infrastructure | RequestServices
+          >
+      : never;
+
+/** Refuses an `app.endpoint()` whose `middleware` does not provide what its handler reads. */
+export type EndpointCheck<R, M, P> = [EndpointUnmet<R, M, P>] extends [never]
+  ? unknown
+  : { readonly "no middleware provides": EndpointUnmet<R, M, P> };
+
+type EndpointUnmetOf<D, P> = D extends {
+  readonly middleware: infer M;
+  readonly handler: (...args: any) => infer H;
+}
+  ? EndpointUnmet<Effect.Services<Run<H>>, M, P>
+  : never;
+
+/** The same for `Brick.App({ layer, endpoints })`. Without a `layer` the host may provide the rest, so nothing is checked. */
+export type EndpointsCheck<D, L> = [L] extends [undefined]
+  ? unknown
+  : [EndpointUnmetOf<D, LayerOut<L>>] extends [never]
+    ? unknown
+    : {
+        readonly endpoints: {
+          readonly "no middleware provides": EndpointUnmetOf<D, LayerOut<L>>;
+        };
+      };

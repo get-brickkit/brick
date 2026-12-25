@@ -120,7 +120,7 @@ export default Brick.App({
 
 The middleware runs after the rate limit and before the body is read, so a caller that it refuses cannot make the app read a large upload. Its failures answer the same error JSON as an action's. A `resolve` that needs the body, such as a signature check, must read `request.clone()`.
 
-A handler that reads `Actor` with no middleware that provides it compiles, and every request to it answers 500. In OpenAPI, an endpoint with middleware shows that it needs authentication.
+In an endpoint that sets `middleware`, a handler that reads `Actor` does not compile when neither that list nor the app's `layer` provides it. TypeScript cannot check this when `Brick.App({ endpoints })` has no `layer`, when the endpoint is typed `EndpointDefinition`, or when it sets no `middleware`: every request to such an endpoint answers 500. In OpenAPI, an endpoint with middleware shows that it needs authentication.
 
 ## HTTP options apply to every response
 

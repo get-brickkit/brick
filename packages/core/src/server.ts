@@ -26,10 +26,12 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
-import { handler } from "./handler";
-import { resolveAll } from "./middleware";
+import { handler, type Yielded } from "./handler";
+import { resolveAll, type AnyMiddleware } from "./middleware";
 import type {
   AppCheck,
+  EndpointCheck,
+  EndpointsCheck,
   Infrastructure,
   LayerOut,
   StillNeeded,
@@ -462,7 +464,15 @@ export interface App<ROut = any, TNeeds = never> {
   /** The OpenAPI documents the dashboard's APIs view shows: the app's own, when `docs` is on, and `reference.documents`. */
   referenceDocuments(): Promise<ApiDocument[]>;
   /** Register a raw endpoint (a plain route, not an action). One that a built-in route, an action or an earlier endpoint already holds is listed but not served. */
-  endpoint(def: EndpointDefinition): void;
+  endpoint<
+    R = never,
+    G extends Yielded = never,
+    const M extends readonly AnyMiddleware[] = readonly AnyMiddleware[],
+  >(
+    def: EndpointDefinition<any, R, G> & {
+      middleware?: M;
+    } & EndpointCheck<R | Effect.Services<G>, M, ROut | TNeeds>,
+  ): void;
   /** Every endpoint registered, plugins' first, in declaration order. */
   listEndpoints(): EndpointDefinition[];
   /** The architecture `/_brick/services` serves: what the CLI's dashboard and `brick info` read. */
@@ -866,9 +876,12 @@ export function App<
   const TActions extends readonly AnyAction[] = readonly AnyAction[],
   TLayer extends Layer.Layer<never, any, never> | undefined = undefined,
   const TServices extends readonly AnyService[] = readonly AnyService[],
+  TEndpoint extends EndpointDefinition = EndpointDefinition,
 >(
-  options: AppOptions<TActions, TLayer, TServices> &
-    AppCheck<TServices, TActions, TLayer> = {} as never,
+  options: AppOptions<TActions, TLayer, TServices> & {
+    endpoints?: readonly TEndpoint[];
+  } & AppCheck<TServices, TActions, TLayer> &
+    EndpointsCheck<TEndpoint, TLayer> = {} as never,
 ): App<LayerOut<TLayer>, StillNeeded<TServices, TActions, TLayer>> {
   return createApp(options as AppOptions).app as never;
 }
