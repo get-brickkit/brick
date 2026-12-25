@@ -122,6 +122,14 @@ The middleware runs after the rate limit and before the body is read, so a calle
 
 In an endpoint that sets `middleware`, a handler that reads `Actor` does not compile when neither that list nor the app's `layer` provides it. TypeScript cannot check this when `Brick.App({ endpoints })` has no `layer`, when the endpoint is typed `EndpointDefinition`, or when it sets no `middleware`: every request to such an endpoint answers 500. In OpenAPI, an endpoint with middleware shows that it needs authentication.
 
+### A large upload can stream to the handler
+
+By default Brick reads the whole body into memory before the handler runs, and passes it as `body`: the JSON value, or the text of any other body. Set `streamBody: true` to start the handler before the body has arrived. The handler then reads the body from `request.body`, and `body` is `undefined`.
+
+An endpoint cannot set both `streamBody` and `maxBodyBytes`: the app fails at startup. Cap the bytes in the handler, as `putStream` does with `maxBytes`. See [Large files stream to storage](/docs/files-and-storage#large-files-stream-to-storage) for an example.
+
+Middleware still runs first. With `streamBody`, do not read `request.clone()` in a middleware: the copy keeps in memory every byte that the handler has not read yet.
+
 ### An endpoint on `/*` takes what no other route does
 
 An endpoint with `path: "/*"` answers each request of its method that no other route answers, with the path in `params["*"]`. Every other route wins over it, whatever the order you list them in. Brick's routes win too, and every path under `/_brick` stays Brick's. Methods without such an endpoint keep the 404.

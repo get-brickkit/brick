@@ -12,7 +12,7 @@ export type EndpointMethod = HttpMethod;
 export interface EndpointContext {
   params: Record<string, string>;
   query: Record<string, string | undefined>;
-  /** The JSON body, the text of any other body, or `undefined`. */
+  /** The JSON body, the text of any other body, or `undefined`, as it is with `streamBody`. */
   body: unknown;
   headers: Record<string, string>;
   request: Request;
@@ -97,9 +97,17 @@ export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
    * The most bytes of request body. A request that declares more in
    * `Content-Length`, or streams more with none, is refused with `PAYLOAD_TOO_LARGE`
    * (413) before the handler runs, and a streamed body is abandoned once it passes
-   * the limit. Without it the body is not capped.
+   * the limit. Without it the body is not capped. Not with `streamBody`.
    */
   maxBodyBytes?: number;
+  /**
+   * Leaves the body to the handler, which starts before the body has arrived and
+   * reads it from `request`, such as `request.body` for `files.in(tenant).putStream`.
+   * `body` is then `undefined`. Without it Brick reads the whole body into memory
+   * first. The handler caps what it reads, as `putStream` does with `maxBytes`:
+   * `maxBodyBytes` beside it is refused at startup.
+   */
+  streamBody?: boolean;
   /**
    * At most `max` requests per `windowMs`, per key, counted in the service's or
    * the app's key-value storage, the way an action's `rateLimit` is. It counts

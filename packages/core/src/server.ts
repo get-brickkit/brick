@@ -1044,6 +1044,10 @@ export function createApp(
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
     checkEndpointMiddleware(def);
     checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
+    if (def.streamBody && def.maxBodyBytes !== undefined)
+      throw new Error(
+        `Endpoint '${def.method} ${def.path}' sets streamBody and maxBodyBytes, but Brick does not read the body it would cap. Remove maxBodyBytes and cap the stream in the handler, as putStream does with maxBytes.`,
+      );
     endpointRateLimit(def, undefined);
     if (def.onRateLimited && !def.rateLimit)
       throw new Error(
@@ -1598,7 +1602,9 @@ export function createApp(
                   ),
                 ).pipe(inApp)
               : Context.empty();
-            const body = yield* readBody(web, def.maxBodyBytes);
+            const body = def.streamBody
+              ? undefined
+              : yield* readBody(web, def.maxBodyBytes);
             const result = yield* Effect.gen(function* () {
               const db = database && (yield* database.Database);
               return yield* run({

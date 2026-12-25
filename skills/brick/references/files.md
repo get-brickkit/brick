@@ -91,7 +91,8 @@ export const importVideo = (team: string, source: Response) =>
 - It uploads to S3 in parts of 8 MiB, and streams to disk locally, so memory stays bounded.
 - It fails with the stream's own `E`, or with `StorageError` past `maxBytes`.
 - When the stream fails or the fiber is interrupted, no partial file stays, and the old file at the id does.
-- A raw endpoint reads its whole body into memory before the handler runs. So `putStream` of `request.body` in an endpoint saves no memory. It does for a `fetch` response, a file on disk, or a request that you handle before `app.fetch`.
+- To stream an upload, set `streamBody: true` on the raw endpoint and pass `request.body`. Without it, Brick reads the whole body into memory before the handler runs. An action always does.
+- A `StorageError` answers 500, also past `maxBytes`. To answer another status, catch it in the handler.
 
 ## S3 and Node
 
