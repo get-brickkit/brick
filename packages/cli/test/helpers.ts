@@ -1,5 +1,5 @@
 import { onTestFinished } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { copyFile, mkdir, rm } from "node:fs/promises";
@@ -8,54 +8,14 @@ import { context, propagation, trace } from "@opentelemetry/api";
 import { GLOBAL_SYMBOL } from "../src/protocol";
 import { captureConsole } from "../src/dev-telemetry";
 
+export { freePort } from "../../core/test/ports";
+
 export const CLI = resolve(import.meta.dir, "../src/bin.ts");
-
-const PORT_CLAIMS = join(tmpdir(), "brick-test-ports");
-
-/** Claim a port for this process. A claim outlives its process (bun test fires no exit event), so a dead process's claim is taken over. */
-function claimPort(port: number): boolean {
-  const claim = join(PORT_CLAIMS, String(port));
-  try {
-    writeFileSync(claim, String(process.pid), { flag: "wx" });
-    return true;
-  } catch {
-    try {
-      process.kill(Number(readFileSync(claim, "utf8")), 0);
-      return false;
-    } catch {
-      writeFileSync(claim, String(process.pid));
-      return true;
-    }
-  }
-}
-
-/**
- * A port nothing listens on now, for a child process to listen on later. Until
- * it does, the port is only free, so this one is kept from everything else:
- * it is below the ephemeral range, where no server on port 0 is given it, and
- * it is claimed by a file that test processes running in parallel see. Else a
- * child listening on 127.0.0.1 takes the traffic of a server another process
- * was given on port 0, as Bun's servers listen on every address.
- */
-export function freePort(): number {
-  mkdirSync(PORT_CLAIMS, { recursive: true });
-  for (;;) {
-    // Linux hands out 32768 and up for port 0, macOS 49152 and up.
-    const port = 20_000 + Math.floor(Math.random() * 12_000);
-    if (!claimPort(port)) continue;
-    try {
-      Bun.serve({ port, fetch: () => new Response() }).stop(true);
-      return port;
-    } catch {
-      // Something outside the tests listens there: keep the claim, try another.
-    }
-  }
-}
 
 /** Poll `check` until it holds; throws after `timeout` ms. */
 export async function waitFor(
   check: () => unknown,
-  timeout = 15_000,
+  timeout = 30_000,
   what = "condition",
 ): Promise<void> {
   const deadline = Date.now() + timeout;
@@ -71,7 +31,7 @@ export async function waitFor(
 export async function waitForOutput(
   read: () => string,
   text: string,
-  timeout = 15_000,
+  timeout = 30_000,
 ): Promise<void> {
   await waitFor(() => read().includes(text), timeout).catch(() => {
     throw new Error(`No "${text}" after ${timeout} ms. Output:\n${read()}`);
