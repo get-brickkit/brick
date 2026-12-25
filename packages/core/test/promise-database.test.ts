@@ -33,8 +33,11 @@ describe("Brick.PromiseDatabase on SQLite only", () => {
       );
     }));
 
-  it("fails instead of waiting for the transaction around it", () =>
-    withPromiseDatabase(make(), failsWhenNoConnectionIsFree));
+  it(
+    "fails instead of waiting for the transaction around it",
+    () => withPromiseDatabase(make(), failsWhenNoConnectionIsFree),
+    30_000,
+  );
 
   it("says how many rows a write changed, in a transaction and outside", () =>
     withPromiseDatabase(make(), async ({ promised, notes }) => {

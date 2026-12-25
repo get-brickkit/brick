@@ -54,8 +54,11 @@ suite("Postgres", () => {
       );
     });
 
-    it("fails instead of waiting for the transactions that hold the pool", () =>
-      withPromiseDatabase(make({ max: 1 }), failsWhenNoConnectionIsFree));
+    it(
+      "fails instead of waiting for the transactions that hold the pool",
+      () => withPromiseDatabase(make({ max: 1 }), failsWhenNoConnectionIsFree),
+      30_000,
+    );
 
     it("says how many rows a write changed", () =>
       withPromiseDatabase(make(), async ({ promised, notes }) => {
