@@ -1,7 +1,7 @@
 // The code the home page shows. `setup` is checked and never shown. `bun run
 // docs:check` typechecks every snippet, so the page cannot drift from the API.
 // Results shown beside the code come from running these same snippets: see
-// `landing-content.tsx`.
+// `landing-content.ts`.
 export interface LandingSnippet {
   /** The file name shown on the window's title bar. */
   file: string;
@@ -39,6 +39,13 @@ shop.action({
 export default Brick.App({ services: [shop] });`,
 };
 
+const ordersTable = `export const orders = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  item: text("item").notNull(),
+  total: integer("total").notNull(),
+  status: text("status").notNull().default("paid"),
+});`;
+
 // The orders table and the service that owns it, hidden where a section is
 // about something else.
 const ordersSetup = `import * as Brick from "@brickkit/core";
@@ -46,12 +53,7 @@ import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 
-export const orders = sqliteTable("orders", {
-  id: text("id").primaryKey(),
-  item: text("item").notNull(),
-  total: integer("total").notNull(),
-  status: text("status").notNull().default("paid"),
-});
+${ordersTable}
 
 export class Mailer extends Context.Service<
   Mailer,
@@ -124,7 +126,7 @@ export const quote = shop.action({
 });`,
 };
 
-/** The generated contract's types, as \`brick gen client\` writes them. */
+/** The generated contract's types, as `brick gen client` writes them. */
 const contractSetup = `import {
   createBrickClient,
   type BrickClientAction,
@@ -189,12 +191,7 @@ import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Schema } from "effect";
 
-export const orders = sqliteTable("orders", {
-  id: text("id").primaryKey(),
-  item: text("item").notNull(),
-  total: integer("total").notNull(),
-  status: text("status").notNull().default("paid"),
-});
+${ordersTable}
 const database = Brick.Database("shop", { sqlite: "./shop.db", tables: { orders } });
 export const shop = Brick.Service("shop", { database });`,
   code: `class AlreadyShipped extends Schema.TaggedError<AlreadyShipped>()(
@@ -334,12 +331,7 @@ import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 
-export const orders = sqliteTable("orders", {
-  id: text("id").primaryKey(),
-  item: text("item").notNull(),
-  total: integer("total").notNull(),
-  status: text("status").notNull().default("paid"),
-});
+${ordersTable}
 const database = Brick.Database("shop", { sqlite: "./shop.db", tables: { orders } });
 export const shop = Brick.Service("shop", { database });`,
   code: `export const live = shop.socket({

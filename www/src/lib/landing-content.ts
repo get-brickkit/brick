@@ -17,7 +17,7 @@ import {
 // shortened. JSON is pretty-printed, as `curl | jq` shows it.
 
 /** A terminal block. `$ ` starts a command, `# ` a note, anything else is output. */
-export type Terminal = { kind: "terminal"; label?: string; text: string };
+export type Terminal = { kind: "terminal"; text: string };
 export type Shots = {
   kind: "shots";
   shots: {

@@ -40,8 +40,6 @@ A guard that succeeds with a value, such as `false`, `true`, `null`, or a row it
 
 TypeScript misses a value on one of two branches: it reads `ok ? Effect.void : Effect.succeed(false)` as an `Effect<void>`. Brick also checks at run time, so that call answers 500 and never goes through.
 
-0.16's `authorize`, and `context` or `identity` on `Brick.Service`, are refused when you define them, with a message that names the replacement. An option that was silently ignored would leave open a call you meant to close.
-
 ## Share a check as an Effect
 
 A check that needs the caller is a function that returns `Effect<void, Forbidden, Actor>`. It reads the actor itself, so it takes no actor argument:

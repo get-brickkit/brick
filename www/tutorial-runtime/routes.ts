@@ -40,13 +40,12 @@ function example(schema: Json | undefined, root: Json, depth = 0): unknown {
 
 /** The routes every Brick app serves, which its OpenAPI document does not list. */
 const builtIn: readonly Route[] = [
-  { method: "GET", path: "/_health", summary: "Is the app running" },
+  { method: "GET", path: "/_health" },
   {
     method: "GET",
     path: "/_brick/services",
-    summary: "The services and actions",
   },
-  { method: "GET", path: "/openapi.json", summary: "The OpenAPI document" },
+  { method: "GET", path: "/openapi.json" },
 ];
 
 /** The routes in an OpenAPI document, with an example body for each one that takes JSON, then the built-in ones. */
@@ -66,7 +65,6 @@ export function routesFromOpenApi(openapi: unknown): Route[] {
       routes.push({
         method: method.toUpperCase(),
         path: query.length ? `${path}?${query.join("&")}` : path,
-        summary: operation.summary,
         ...(body === undefined ? {} : { body }),
       });
     }

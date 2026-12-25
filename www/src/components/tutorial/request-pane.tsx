@@ -9,14 +9,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { Route } from "@/tutorial/protocol";
-import type { Response } from "@/tutorial/runtime";
-
-export type Send = (
-  method: string,
-  path: string,
-  headers: Readonly<Record<string, string>>,
-  body?: string,
-) => Promise<Response>;
+import type { Response, TutorialRuntime } from "@/tutorial/runtime";
 
 const methods = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
@@ -73,7 +66,7 @@ export function RequestPane({
   readonly routes: readonly Route[];
   /** Whether the app is up. Sending waits for it. */
   readonly ready: boolean;
-  readonly send: Send;
+  readonly send: TutorialRuntime["fetch"];
 }) {
   const [method, setMethod] = React.useState("GET");
   const [path, setPath] = React.useState("/_health");

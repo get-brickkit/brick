@@ -8,7 +8,6 @@ import {
   type JSDoc,
   type ParameterDeclaration,
   type SourceFile,
-  type VariableDeclaration,
 } from "ts-morph";
 
 export type SymbolKind =
@@ -171,32 +170,26 @@ function readDoc(...nodes: (Node | undefined)[]): Doc {
   return doc;
 }
 
-/** A type as written, or as the checker reads it when nothing was written. */
-function typeOf(text: string | undefined, fallback: () => string): string {
-  return tidyType(text ?? fallback());
-}
-
 /** A signature's pieces as one declaration, split over lines if it is long. */
 function formatSignature(
   head: string,
   typeParameters: string[],
   parameters: string[],
   returnType: string | undefined,
-  keyword = "",
 ): string {
   const params = parameters.map((p) => tidyType(p, 160));
   const generics = typeParameters.map((p) => tidyType(p, 160));
   const tail = returnType ? `: ${tidyType(returnType, 160)}` : "";
   const flatGenerics = generics.length ? `<${generics.join(", ")}>` : "";
-  const flat = `${keyword}${head}${flatGenerics}(${params.join(", ")})${tail}`;
+  const flat = `${head}${flatGenerics}(${params.join(", ")})${tail}`;
   if (flat.length <= WIDTH) return flat;
   // Too long for a line: type parameters and parameters each on their own.
   const open =
     generics.length > 1 || flatGenerics.length > WIDTH - head.length
       ? `<\n${generics.map((g) => `  ${g},`).join("\n")}\n>`
       : flatGenerics;
-  if (params.length === 0) return `${keyword}${head}${open}()${tail}`;
-  return `${keyword}${head}${open}(\n${params.map((p) => `  ${p},`).join("\n")}\n)${tail}`;
+  if (params.length === 0) return `${head}${open}()${tail}`;
+  return `${head}${open}(\n${params.map((p) => `  ${p},`).join("\n")}\n)${tail}`;
 }
 
 function parametersOf(
@@ -209,8 +202,9 @@ function parametersOf(
   const texts: string[] = [];
   for (const parameter of fn.getParameters()) {
     const name = parameter.getName();
-    const type = typeOf(parameter.getTypeNode()?.getText(), () =>
-      parameter.getType().getText(parameter),
+    const type = tidyType(
+      parameter.getTypeNode()?.getText() ??
+        parameter.getType().getText(parameter),
     );
     const initializer = parameter.getInitializer()?.getText();
     rows.push({
@@ -218,11 +212,10 @@ function parametersOf(
       type,
       optional: parameter.isOptional() || initializer !== undefined,
       description: doc.params.get(name) ?? "",
-      ...(initializer !== undefined
-        ? { default: tidyType(initializer, 60) }
-        : {}),
+      default:
+        initializer === undefined ? undefined : tidyType(initializer, 60),
     });
-    texts.push(tidyType(parameter.getText(), 200));
+    texts.push(parameter.getText());
     // `@param options.port - ...` documents a field of a destructured option.
     for (const [key, description] of doc.params) {
       if (key.startsWith(`${name}.`))
@@ -244,7 +237,6 @@ function functionSignature(
     getParameters(): ParameterDeclaration[];
     getReturnTypeNode(): Node | undefined;
     getReturnType(): { getText(enclosing?: Node): string };
-    isAsync(): boolean;
   },
   doc: Doc,
   enclosing: Node,
@@ -266,15 +258,6 @@ function functionSignature(
   };
 }
 
-function isFunctionLike(declaration: VariableDeclaration) {
-  const initializer = declaration.getInitializer();
-  return (
-    initializer !== undefined &&
-    (Node.isArrowFunction(initializer) ||
-      Node.isFunctionExpression(initializer))
-  );
-}
-
 const capped = (text: string) => {
   const lines = text.split("\n");
   return lines.length > MAX_LINES
@@ -282,7 +265,9 @@ const capped = (text: string) => {
     : text;
 };
 
-function membersOfInterface(declaration: InterfaceDeclaration): Member[] {
+function membersOfInterface(
+  declaration: Pick<InterfaceDeclaration, "getMembers">,
+): Member[] {
   return declaration.getMembers().flatMap((member): Member[] => {
     const doc = readDoc(member);
     if (doc.internal) return [];
@@ -291,8 +276,8 @@ function membersOfInterface(declaration: InterfaceDeclaration): Member[] {
       readonly: false,
       static: false,
       description: doc.description,
-      ...(doc.deprecated ? { deprecated: doc.deprecated } : {}),
-      ...(doc.defaultValue ? { default: doc.defaultValue } : {}),
+      deprecated: doc.deprecated,
+      default: doc.defaultValue,
     };
     if (Node.isPropertySignature(member)) {
       return [
@@ -300,8 +285,8 @@ function membersOfInterface(declaration: InterfaceDeclaration): Member[] {
           ...common,
           name: member.getName(),
           kind: "property",
-          type: typeOf(member.getTypeNode()?.getText(), () =>
-            member.getType().getText(member),
+          type: tidyType(
+            member.getTypeNode()?.getText() ?? member.getType().getText(member),
           ),
           optional: member.hasQuestionToken(),
           readonly: member.isReadonly(),
@@ -309,9 +294,6 @@ function membersOfInterface(declaration: InterfaceDeclaration): Member[] {
       ];
     }
     if (Node.isMethodSignature(member)) {
-      const params = member
-        .getParameters()
-        .map((p) => tidyType(p.getText(), 160));
       return [
         {
           ...common,
@@ -320,7 +302,7 @@ function membersOfInterface(declaration: InterfaceDeclaration): Member[] {
           type: formatSignature(
             member.getName(),
             member.getTypeParameters().map((p) => p.getText()),
-            params,
+            member.getParameters().map((p) => p.getText()),
             member.getReturnTypeNode()?.getText() ?? "void",
           ),
           optional: member.hasQuestionToken(),
@@ -361,7 +343,7 @@ function membersOfClass(declaration: ClassDeclaration): Member[] {
       readonly: false,
       static: false,
       description: doc.description,
-      ...(doc.deprecated ? { deprecated: doc.deprecated } : {}),
+      deprecated: doc.deprecated,
     };
     if (Node.isConstructorDeclaration(member)) {
       out.push({
@@ -371,7 +353,7 @@ function membersOfClass(declaration: ClassDeclaration): Member[] {
         type: formatSignature(
           "new ",
           [],
-          member.getParameters().map((p) => tidyType(p.getText(), 160)),
+          member.getParameters().map((p) => p.getText()),
           undefined,
         ),
       });
@@ -384,7 +366,7 @@ function membersOfClass(declaration: ClassDeclaration): Member[] {
         type: formatSignature(
           member.getName(),
           member.getTypeParameters().map((p) => p.getText()),
-          member.getParameters().map((p) => tidyType(p.getText(), 160)),
+          member.getParameters().map((p) => p.getText()),
           member.getReturnTypeNode()?.getText() ??
             member.getReturnType().getText(member),
         ),
@@ -398,8 +380,8 @@ function membersOfClass(declaration: ClassDeclaration): Member[] {
         static: member.isStatic(),
         readonly: member.isReadonly(),
         optional: member.hasQuestionToken(),
-        type: typeOf(member.getTypeNode()?.getText(), () =>
-          member.getType().getText(member),
+        type: tidyType(
+          member.getTypeNode()?.getText() ?? member.getType().getText(member),
         ),
       });
     } else if (
@@ -413,8 +395,9 @@ function membersOfClass(declaration: ClassDeclaration): Member[] {
         name: member.getName(),
         kind: "accessor",
         static: member.isStatic(),
-        type: typeOf(member.getReturnTypeNode()?.getText(), () =>
-          member.getType().getText(member),
+        type: tidyType(
+          member.getReturnTypeNode()?.getText() ??
+            member.getType().getText(member),
         ),
       });
     }
@@ -456,25 +439,23 @@ function describe(
     name,
     kind,
     description: doc.description,
-    ...(doc.deprecated ? { deprecated: doc.deprecated } : {}),
-    ...(doc.since ? { since: doc.since } : {}),
-    ...(doc.returns ? { returns: doc.returns } : {}),
+    deprecated: doc.deprecated,
+    since: doc.since,
+    returns: doc.returns,
     examples: doc.examples,
     throws: doc.throws,
     see: doc.see,
     signatures: [],
     members: [],
-    ...(external ? { external } : {}),
-    ...(!external
-      ? {
-          source: {
-            path: file.startsWith(repoRoot)
-              ? file.slice(repoRoot.length).replace(/^\//, "")
-              : file,
-            line: declaration.getStartLineNumber(),
-          },
-        }
-      : {}),
+    external,
+    source: external
+      ? undefined
+      : {
+          path: file.startsWith(repoRoot)
+            ? file.slice(repoRoot.length).replace(/^\//, "")
+            : file,
+          line: declaration.getStartLineNumber(),
+        },
   });
 
   if (Node.isFunctionDeclaration(declaration)) {
@@ -492,22 +473,21 @@ function describe(
     const statement = declaration.getVariableStatement();
     const doc = readDoc(statement);
     if (doc.internal) return undefined;
-    if (isFunctionLike(declaration)) {
-      const initializer = declaration.getInitializerOrThrow();
-      if (
-        Node.isArrowFunction(initializer) ||
-        Node.isFunctionExpression(initializer)
-      ) {
-        const symbol = base("function", doc);
-        symbol.signatures = [
-          functionSignature(name, initializer, doc, declaration),
-        ];
-        return symbol;
-      }
+    const initializer = declaration.getInitializer();
+    if (
+      Node.isArrowFunction(initializer) ||
+      Node.isFunctionExpression(initializer)
+    ) {
+      const symbol = base("function", doc);
+      symbol.signatures = [
+        functionSignature(name, initializer, doc, declaration),
+      ];
+      return symbol;
     }
     const symbol = base("variable", doc);
-    const type = typeOf(declaration.getTypeNode()?.getText(), () =>
-      declaration.getType().getText(declaration),
+    const type = tidyType(
+      declaration.getTypeNode()?.getText() ??
+        declaration.getType().getText(declaration),
     );
     symbol.text = `const ${name}: ${type}`;
     return symbol;
@@ -563,28 +543,8 @@ function describe(
         .trim(),
     );
     const node = declaration.getTypeNode();
-    if (node && Node.isTypeLiteral(node)) {
-      symbol.members = node.getMembers().flatMap((member): Member[] => {
-        if (!Node.isPropertySignature(member)) return [];
-        const memberDoc = readDoc(member);
-        return [
-          {
-            name: member.getName(),
-            kind: "property",
-            type: typeOf(member.getTypeNode()?.getText(), () =>
-              member.getType().getText(member),
-            ),
-            optional: member.hasQuestionToken(),
-            readonly: member.isReadonly(),
-            static: false,
-            description: memberDoc.description,
-            ...(memberDoc.deprecated
-              ? { deprecated: memberDoc.deprecated }
-              : {}),
-          },
-        ];
-      });
-    }
+    if (node && Node.isTypeLiteral(node))
+      symbol.members = membersOfInterface(node);
     return symbol;
   }
   if (Node.isEnumDeclaration(declaration)) {

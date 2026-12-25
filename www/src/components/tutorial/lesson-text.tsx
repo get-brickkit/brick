@@ -35,5 +35,5 @@ export function LessonText({ body }: { body: string }) {
       components: { pre: Pre },
     });
   }, [body]);
-  return <div className="lesson-text">{element}</div>;
+  return <div>{element}</div>;
 }

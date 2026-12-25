@@ -6,7 +6,6 @@ import {
   useLocation,
   useRouterState,
 } from "@tanstack/react-router";
-import * as React from "react";
 import appCss from "@/styles/app.css?url";
 import { RootProvider } from "@fumadocs/base-ui/provider/tanstack";
 import { SiteHeader } from "@/components/site-header";
