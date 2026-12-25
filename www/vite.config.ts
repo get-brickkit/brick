@@ -84,10 +84,11 @@ export default defineConfig({
     react(),
     nitro({
       preset: "cloudflare_module",
-      // Prerendering starts this server and stops it with SIGTERM. Through the
-      // preset's `npx wrangler`, the signal stops npx but not wrangler on Linux,
-      // so wrangler keeps the build output open and Cloudflare's build never ends.
-      commands: { preview: "node_modules/.bin/wrangler --cwd ./ dev" },
+      // Prerendering starts this server and stops it with SIGTERM. The preset's
+      // `npx wrangler dev` does not fit: on Linux the signal stops npx but not
+      // wrangler, so Cloudflare's build never ends, and wrangler reloads while
+      // the pages are written, which drops the requests that are open.
+      commands: { preview: "node scripts/preview-worker.mjs" },
       handlers: [
         {
           route: "/**",
