@@ -9,7 +9,9 @@
   "ignoreUnresolved": ["../_brick/contract"],
   "workspaces": {
     ".": {
-      "entry": ["scripts/ci/check-package.ts", "scripts/fixtures/*.ts"],
+      "entry": ["scripts/ci/check-package.ts"],
+      // Copied into the project of an app before it is used.
+      "ignore": ["scripts/fixtures/**"],
     },
     // `brick` finds the files of an app by their names.
     "examples/*": {
