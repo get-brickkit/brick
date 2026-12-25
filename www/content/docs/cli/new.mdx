@@ -94,7 +94,7 @@ bun dev
 
 The compose file starts Postgres 19 on port 5432 with a database called `app`, and creates a second one, `app_test`, which `.env.test` gives to `bun test`. The tests do not empty their tables: each one reads only what it wrote, so `bun test` leaves rows in `app_test`.
 
-In an app made with `@brickkit/cli` 0.18.3 or older, the container stops with an error that names `/var/lib/postgresql/data (unused mount/volume)`. In `docker-compose.yml`, mount the parent folder, then run `docker compose up -d` again:
+In an app made with `@brickkit/cli` 0.18 or older, the container stops with an error that names `/var/lib/postgresql/data (unused mount/volume)`. In `docker-compose.yml`, mount the parent folder, then run `docker compose up -d` again:
 
 ```yaml
 volumes:
