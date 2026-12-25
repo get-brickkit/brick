@@ -137,6 +137,11 @@ const BrickConfigSpec: Spec = {
         message: "must be a list of glob patterns",
         item: (v) => isString(v) && (v as string).length > 0,
       },
+      verbs: {
+        kind: "list",
+        message: 'must be a list of single lowercase words, such as "enrich"',
+        item: (v) => isString(v) && /^[a-z][a-z0-9]*$/.test(v as string),
+      },
     }),
   },
 };
@@ -187,6 +192,8 @@ export interface BrickConfig {
     presets?: LintPreset[];
     rules?: Record<string, LintSeverity>;
     ignore?: string[];
+    /** Words an action name may start with besides Brick's own list, for `brick/naming`. */
+    verbs?: string[];
   };
 }
 

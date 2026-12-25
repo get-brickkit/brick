@@ -112,6 +112,7 @@ The file default-exports `defineConfig({...})` from `@brickkit/cli/config`. The 
 | `lint.presets`               | `("recommended" \| "layout" \| "strict" \| "plugin")[]` | None                        | The lint presets `brick lint` applies.                                                                                    |
 | `lint.rules`                 | `Record<string, "error" \| "warn" \| "off">`            | None                        | A severity for each lint rule.                                                                                            |
 | `lint.ignore`                | `string[]`                                              | None                        | Glob patterns `brick lint` skips.                                                                                         |
+| `lint.verbs`                 | `string[]`                                              | None                        | Single lowercase words that `brick/naming` accepts at the start of an action name, besides Brick's own list.              |
 
 The CLI validates the file when it loads it. An unknown key, a wrong type, or `dev.frontend` without `client.output` stops the command with a `ConfigError` that names the key, such as `brick.config.ts: dev.port must be a port number`.
 

@@ -1,4 +1,4 @@
-import { rejectRemoved } from "./guard";
+import { rejectRemoved, type Guarded } from "./guard";
 import type { ErrorCheck, ErrorClasses, StandardError } from "./errors";
 import {
   and,
@@ -175,7 +175,7 @@ export interface ResourceActionConfig<
   readonly guard?: (params: {
     input: ResourceActionInput<TIn, TRecord>;
     ctx: TCtx;
-  }) => Handled<void, EG, RA, GA> & ErrorCheck<EG | Effect.Error<GA>, TErrors>;
+  }) => Guarded<EG, RA, GA> & ErrorCheck<EG | Effect.Error<GA>, TErrors>;
   /** Skips the service's middleware: see `ActionConfigBase.public`. */
   readonly public?: boolean;
   readonly execute: (params: {
@@ -287,7 +287,7 @@ export interface CommandConfig<
   readonly guard?: (params: {
     input: ResourceActionInput<TIn, true>;
     ctx: TCtx;
-  }) => Handled<void, EG, RA, GA> & ErrorCheck<EG | Effect.Error<GA>, TErrors>;
+  }) => Guarded<EG, RA, GA> & ErrorCheck<EG | Effect.Error<GA>, TErrors>;
   /** Skips the service's middleware: see `ActionConfigBase.public`. */
   readonly public?: boolean;
   /**

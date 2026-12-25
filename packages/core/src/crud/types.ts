@@ -1,4 +1,5 @@
 import type { Effect } from "effect";
+import type { AnyGuarded } from "../guard";
 import type { AnyHandled } from "../handler";
 import type {
   Column,
@@ -341,7 +342,7 @@ export type CrudGuardArgs<F extends Fields = Fields, TCtx = any> = {
 
 /** Who may do what: `"public"`, or `guard` (a call is refused unless it succeeds: fail with `Forbidden` or `Unauthorized`) and `scope` (the rows a call can see). Both may read the service's middleware, such as `yield* Actor`. */
 export interface CrudAccess<F extends Fields = Fields, TCtx = any> {
-  guard?: (args: CrudGuardArgs<F, TCtx>) => AnyHandled<void>;
+  guard?: (args: CrudGuardArgs<F, TCtx>) => AnyGuarded;
   /** A condition every statement of the call carries. A create takes none. */
   scope?: (args: {
     operation: Operation;

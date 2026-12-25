@@ -36,7 +36,9 @@ export const publish = articles.action({
 
 Fail with `Forbidden` (403) when the caller is known but may not do this, or `Unauthorized` (401) when the caller must sign in. A guard may also fail with an error the action lists in `errors`. Any other error is a type error.
 
-A guard that returns a value, `false`, `true`, `null`, or `0`, is a bug. TypeScript cannot catch it, since an `Effect<boolean>` is assignable to an `Effect<void>`, so Brick catches it at run time. The call answers 500 and never goes through, wherever the guard runs: actions, tools, CRUD access, sockets, and raw sockets.
+A guard that succeeds with a value, such as `false`, `true`, `null`, or a row it loaded, is a type error. This applies wherever a guard runs: actions, tools, record actions, commands, CRUD access, sockets, and raw sockets. To use a check that returns a value, read the value and fail: `if (!(yield* isEditor)) return yield* new Brick.Forbidden({ message })`. When a helper fails by itself and also returns a value, such as the row it loaded, drop the value with `Effect.asVoid`. Never use `Effect.asVoid` on a boolean check: it drops the `false` and lets every call through.
+
+TypeScript misses a value on one of two branches: it reads `ok ? Effect.void : Effect.succeed(false)` as an `Effect<void>`. Brick also checks at run time, so that call answers 500 and never goes through.
 
 0.16's `authorize`, and `context` or `identity` on `Brick.Service`, are refused when you define them, with a message that names the replacement. An option that was silently ignored would leave open a call you meant to close.
 

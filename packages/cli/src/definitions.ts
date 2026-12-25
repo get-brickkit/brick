@@ -52,5 +52,9 @@ export const DEFINITION_FILE = new RegExp(
 /** A test file name: `*.test.ts`, `*.spec.mjs` and the like. */
 export const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 
+/** Whether a path from the project root is a test file, or in a folder of tests. No lint rule checks those. */
+export const isTest = (path: string) =>
+  TEST_FILE.test(path) || /(^|\/)(test|tests|__tests__)\//.test(path);
+
 /** The generated file that imports every definition file. */
 export const MANIFEST_FILE = "services.gen.ts";

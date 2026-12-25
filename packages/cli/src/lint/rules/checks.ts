@@ -210,16 +210,26 @@ function isEmit(node: Node): "emitEvent" | "emit" | undefined {
 const WRITE_METHODS = new Set(["insert", "update", "delete"]);
 const WRITE_CALL = new RegExp(`\\.(${[...WRITE_METHODS].join("|")})\\s*\\(`);
 
-// Verbs an action name may start with (getUser, archive, importCsv).
+// Verbs an action name may start with (getUser, archive, importCsv); an app adds its own with `lint.verbs`.
+// Words mostly used as nouns (order, record, view) stay out, so `orderSummary` is reported.
 const VERBS = new Set(
   `get list find search query count read load fetch check validate verify preview render export download
 create add insert import upload register invite book place submit send post publish issue open start schedule
 update set edit change rename move copy clone merge assign attach link mark toggle enable disable approve reject
 accept confirm complete cancel close finish stop end archive restore refund pay charge ship track sync refresh
 reset delete remove detach unlink clear purge run process handle compute calculate generate build apply sign
-login logout subscribe unsubscribe notify ping upsert transfer resend retry lock unlock save write report`.split(
-    /\s+/,
-  ),
+login logout subscribe unsubscribe notify ping upsert transfer resend retry lock unlock save write report
+acknowledge activate adjust allocate allow analyse analyze answer append ask authenticate authorize backfill
+ban block browse capture claim classify collect compare compose configure connect convert crawl deactivate
+decline decrypt deliver deny deploy describe detect discard disconnect dismiss duplicate encrypt enqueue
+enrich enroll ensure escalate estimate evaluate exchange execute expire extend extract favorite follow forward
+freeze grant hide identify impersonate ingest inspect install invoke join kick launch leave migrate mute
+normalize parse pause pin poll populate predict prepare prune pull push put rate reactivate reassign rebuild
+recalculate receive reconcile reconnect redeem redo reindex release reload remind renew reopen reorder replace
+reply reschedule resolve respond restart resume revalidate revert revoke rollback rotate sanitize scan select
+share show simulate skip snooze sort split suggest summarize suspend swap switch terminate translate trigger
+unarchive unassign unblock undo unfollow unfreeze uninstall unmute unpin unpublish unshare void warm watch
+withdraw`.split(/\s+/),
 );
 const IRREGULAR_PAST = new Set(
   `sent paid built made sold bought won lost begun done held kept left met read run set shut spent taken given
@@ -698,7 +708,8 @@ export const checkRules: Record<string, Rule> = {
   naming: rule(
     "Actions are camelCase verbs (getUser), events are service.pastTense (orders.shipped), and rooms are prefix:value.",
     (context) => {
-      if (skip(context)) return {};
+      const { ignored, settings } = fileInfo(context);
+      if (ignored) return {};
       const checkRoom = (node: Node) => {
         const text =
           node?.type === "TemplateLiteral"
@@ -718,13 +729,17 @@ export const checkRules: Record<string, Rule> = {
             definition.name
           ) {
             const name = definition.name;
+            const word = firstWord(name);
+            const camelCase = /^[a-z][a-zA-Z0-9]*$/.test(name);
             if (
-              !/^[a-z][a-zA-Z0-9]*$/.test(name) ||
-              !VERBS.has(firstWord(name))
+              !camelCase ||
+              !(VERBS.has(word) || settings.verbs?.includes(word))
             )
               context.report({
                 node: definition.nameNode,
-                message: `${definition.kind} "${name}" should be a camelCase verb, such as getUser or archive.`,
+                message: camelCase
+                  ? `${definition.kind} "${name}" starts with "${word}", which is not in Brick's list of verbs. Start with one, such as getUser or archive, or add the word to lint.verbs in brick.config.ts.`
+                  : `${definition.kind} "${name}" should be a camelCase verb, such as getUser or archive.`,
               });
           }
           if (definition?.kind === "service") {
