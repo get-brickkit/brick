@@ -7,7 +7,7 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import * as Brick from "../src";
 import { OUTBOX_DDL, sync, waitFor } from "./events-helpers";
-import { track } from "./helpers";
+import { postJson, track } from "./helpers";
 
 const items = sqliteTable("items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -166,6 +166,64 @@ describe("what runs in each role", () => {
         String(call[0]).includes("Stopping after a failed start failed"),
       ),
     ).toEqual([]);
+  });
+
+  it("api without a listener fails an emit and rolls the write back, as another process may have one", async () => {
+    const failures: unknown[] = [];
+    const name = `roles${++serial}`;
+    const database = Brick.Database(name, {
+      tables: { items, outbox },
+      sqlite: ":memory:",
+    });
+    const service = Brick.Service(name, {
+      database,
+      events: { added: Schema.Struct({ id: Schema.Int }) },
+    });
+    service.action({
+      name: "add",
+      public: true,
+      output: Schema.Struct({}),
+      execute: ({ ctx }) =>
+        Brick.runInTransaction(ctx.db, (tx) =>
+          Effect.gen(function* () {
+            yield* tx.insert(items).values({ label: "a" });
+            yield* Brick.emitEvent(service.events.added, { id: 1 });
+            return {};
+          }),
+        ),
+    });
+    service.resource({ name: "item", table: items }).command("rename", {
+      access: "public",
+      input: Schema.Struct({}),
+      decide: () => ({ emit: { added: { id: 1 } } }),
+    });
+    const app = track(
+      Brick.App({
+        services: [service],
+        role: "api",
+        onError: ({ error }) => sync(() => failures.push(error)),
+        docs: false,
+        requestLogging: false,
+      }),
+    );
+    const db = await app.runPromise(database.Database);
+    await app.runPromise(
+      db.run(
+        sql`create table items (id integer primary key autoincrement, label text not null)`,
+      ),
+    );
+    const post = async (path: string) => {
+      const response = await postJson(app, `/api/${name}/${path}`);
+      expect(response.status).toBe(500);
+      expect(String(failures.pop())).toContain(
+        "Load the listeners in every process that emits, or do not use the role 'api'",
+      );
+    };
+    await post("add");
+    expect(await app.runPromise(db.select().from(items))).toEqual([]);
+
+    await app.runPromise(db.insert(items).values({ label: "b" }));
+    await post("item/1/rename");
   });
 
   it("api leaves the events it recorded for a worker on the same database", async () => {

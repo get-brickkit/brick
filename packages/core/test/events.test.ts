@@ -31,7 +31,7 @@ import { DashboardIdentity } from "../src/dashboard-identity";
 import { createEvents } from "../src/events/hub";
 import { disposeAfter, OUTBOX_DDL, sync, waitFor } from "./events-helpers";
 import { claimSuite, type ListenerConfig } from "./events-suite";
-import { track } from "./helpers";
+import { postJson, track } from "./helpers";
 
 const items = sqliteTable("items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -1666,14 +1666,7 @@ describe("emitting in an app without listeners", () => {
     const app = track(
       Brick.App({ services: [service], docs: false, requestLogging: false }),
     );
-    const call = () =>
-      app.fetch(
-        new Request(`http://localhost/api/${name}/emit`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: "{}",
-        }),
-      );
+    const call = () => postJson(app, `/api/${name}/emit`);
     return { app, call, service };
   }
 

@@ -168,6 +168,7 @@ import { isForeignService } from "./service-internals";
 import { brickVersion, oneCopyHelp } from "./version";
 import type { AnyTool } from "./tool";
 import {
+  API_WITHOUT_LISTENERS,
   createEvents,
   Events,
   type AppEvents,
@@ -1287,11 +1288,21 @@ export function createApp(
       : undefined;
   const events =
     eventsOptions && createEvents(eventsOptions, services, telemetry, role);
+  if (!events && role === "api")
+    for (const service of services) {
+      const ref = Object.values(service.events).find((event) => event.plugin);
+      if (ref)
+        throw new Error(
+          `${ref.plugin} emits events on service "${service.name}", but ${API_WITHOUT_LISTENERS}.`,
+        );
+    }
   // With an outbox and nothing to deliver, `emitEvent` still checks the event, and records nothing as no listener wants it.
   // Internal: `app.events` stays undefined, and nothing polls a table that may not exist yet.
+  // Not with the role `api`: there `emitEvent` fails, see API_WITHOUT_LISTENERS.
   const eventsLayer =
     events?.layer ??
-    (services.some((service) =>
+    (role !== "api" &&
+    services.some((service) =>
       Object.values(service.database?.tables ?? {}).some(isOutboxTable),
     )
       ? createEvents({ dispatch: false }, services).layer

@@ -34,7 +34,8 @@ import {
 import type { AuditOptions } from "./audit";
 import { encodePayload, type EventRef } from "./events/catalog";
 import { crudEventSource } from "./events/catalog";
-import { Events } from "./events/hub";
+import { API_WITHOUT_LISTENERS, Events } from "./events/hub";
+import { ProcessRole } from "./role";
 import type { PayloadOf } from "./events/listener";
 import { runInTransaction } from "./events/transaction";
 import { columnValue, idSchema as columnIdSchema } from "./crud/codec";
@@ -738,12 +739,14 @@ function defineCommand(
               );
             emits.push([ref.name, yield* encodePayload(ref, payload)]);
           }
-          if (emits.length && !record)
+          if (emits.length && !record) {
+            const role = yield* Effect.serviceOption(ProcessRole);
             return yield* Effect.die(
               new Error(
-                `${where} emits events, but service '${service.name}' records none: give its database an outbox table`,
+                `${where} emits events, but ${!hub && Option.contains(role, "api") ? API_WITHOUT_LISTENERS : `service '${service.name}' records none: give its database an outbox table`}`,
               ),
             );
+          }
 
           if (set && Object.keys(set).length)
             yield* tx

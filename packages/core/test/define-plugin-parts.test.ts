@@ -134,6 +134,16 @@ describe("plugin events", () => {
     ).rejects.toThrow("payload does not match its schema");
   });
 
+  it("are refused by Brick.App() with the role api and no listener", () => {
+    const { service, page } = host();
+    page.use(notes());
+    expect(() =>
+      Brick.App({ services: [service], docs: false, role: "api" }),
+    ).toThrow(
+      /@acme\/brick-notes emits events on service "pages", but .*role 'api'/,
+    );
+  });
+
   it("are shared by the same plugin on two resources of a service", () => {
     const { service, page } = host();
     const second = service.resource({
