@@ -1,4 +1,4 @@
-import { isRefusal, type ErrorClasses } from "./errors";
+import { codeOf, isRefusal, statusOf, type ErrorClasses } from "./errors";
 import { runGuard } from "./guard";
 import { Context, Data, Effect, Option } from "effect";
 import { handler } from "./handler";
@@ -24,8 +24,11 @@ import type {
   SocketWire,
 } from "./socket-types";
 
-/** A socket refused the call: the upgrade, a message, or a join with a bad room. The connection is closed with 1008. */
-export class SocketDenied extends Data.TaggedError("SocketDenied") {}
+/** A socket refused the call: the upgrade, a message, or a join with a bad room. An open connection is closed with 1008. */
+export class SocketDenied extends Data.TaggedError("SocketDenied")<{
+  /** The refusal of the middleware or the guard. */
+  readonly refusal?: { readonly status: number; readonly code: string };
+}> {}
 
 /**
  * The broker of the running app, which `emit` and `kick` publish to: another app
@@ -215,9 +218,13 @@ export function defineServiceSocket<
         );
       return ctx;
     }).pipe(
-      // A refusal answers 403 or closes 1008 whichever error class the middleware declared with a 401 or 403.
+      // A refusal ends the upgrade or closes 1008 whichever error class the middleware declared with a 401 or 403.
       Effect.mapError((error) =>
-        isRefusal(error) ? new SocketDenied() : error,
+        isRefusal(error)
+          ? new SocketDenied({
+              refusal: { status: statusOf(error), code: codeOf(error) },
+            })
+          : error,
       ),
     );
   const topicPrefix = `${service}.${config.name}:`;
@@ -317,7 +324,7 @@ export function defineServiceSocket<
             Effect.gen(function* () {
               const payload = yield* inputs
                 .decode(event, data)
-                .pipe(Effect.mapError(() => new SocketDenied()));
+                .pipe(Effect.mapError(() => new SocketDenied({})));
               const ctx = yield* context(request);
               if (!wire.isOpen) return;
               // The event was decoded above, so it has a handler.

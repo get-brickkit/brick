@@ -107,19 +107,22 @@ Every action response, success or error, carries `x-request-id` and `x-trace-id`
 
 ## Socket connection
 
-A socket is a WebSocket upgrade on `GET` at the socket's route. A client offers the `brick.v1` subprotocol, and the server echoes it in `Sec-WebSocket-Protocol`.
+A socket is a WebSocket upgrade on `GET` at the socket's route. A client offers the `brick.v1` subprotocol, and the server names the one it chose in `Sec-WebSocket-Protocol`.
 
 | Subprotocol           | Meaning                                                                                                                                                    |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `brick.v1`            | The Brick socket protocol.                                                                                                                                 |
+| `brick.refused`       | Offered beside `brick.v1`. The server chooses it for a connection that it refuses, so the client knows that only a close code follows.                     |
 | `brick.token.<token>` | A bearer token. Brick moves it to `Authorization: Bearer <token>` before the service's middleware runs, since a browser cannot set headers on a WebSocket. |
+
+When the middleware or the `guard` refuses a client that offers `brick.v1`, the server accepts the upgrade and closes the connection at once with code 4401 or 4403. It chooses `brick.refused` if the client offered it, and `brick.v1` if not. It reads no frame, and no callback of the socket runs.
 
 The upgrade fails with an HTTP status in these cases:
 
 | Status | Body                        | When                                                                                                                                                                                 |
 | ------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 403    | `Socket origin refused`     | The `Origin` is not in the socket's `allowedOrigins`, or the app's own origin by default. A request without `Origin` is accepted unless the socket sets `allowMissingOrigin: false`. |
-| 403    | `Socket connection refused` | The middleware or the socket refused the caller.                                                                                                                                     |
+| 403    | `Socket connection refused` | The middleware or the `guard` refused a caller that did not offer `brick.v1`.                                                                                                        |
 | 500    | `Socket connection refused` | The connection failed for another reason. Brick logs it.                                                                                                                             |
 | 400    | `Socket upgrade failed`     | The server could not upgrade the request.                                                                                                                                            |
 
@@ -178,6 +181,8 @@ A frame the server sends has the same two keys. On a socket with replay, a frame
 | 1011 | `Socket handler failed`       | A handler failed with an undeclared error, or a `$join` or `$leave` failed. Brick logs it. |
 | 1013 | `Socket queue full`           | Too many frames wait for their handlers.                                                   |
 | 1013 | `Socket buffer full`          | The client reads too slowly for the server's sends.                                        |
+| 4401 | The error's `code`            | The middleware or the `guard` refused the connection with a 401, such as `UNAUTHORIZED`.   |
+| 4403 | The error's `code`            | The middleware or the `guard` refused the connection with a 403, such as `FORBIDDEN`.      |
 
 ## Built-in routes
 

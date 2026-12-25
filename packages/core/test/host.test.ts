@@ -205,6 +205,67 @@ describe("socketsOf", () => {
     );
   });
 
+  it("has the server accept a refused connection and close it with the reason", async () => {
+    const service = Brick.Service("host_refused");
+    service.socket({
+      name: "live",
+      input: {},
+      output: {},
+      guard: () => Effect.fail(new Brick.Forbidden({ message: "Banned" })),
+      open: () => Effect.die(new Error("opened")),
+      handlers: {},
+    });
+    const app = Brick.App({ services: [service], requestLogging: false });
+    const upgrade = (protocol?: string) =>
+      Effect.gen(function* () {
+        const { app: running } = yield* Brick.RunningApp;
+        const sockets = socketsOf(running)!;
+        const closed: unknown[] = [];
+        let accepted: { data: unknown; headers?: HeadersInit } | undefined;
+        const answer = yield* Effect.promise(() =>
+          sockets.upgrade(
+            new Request("http://host/api/host_refused/live", {
+              headers: {
+                upgrade: "websocket",
+                ...(protocol && { "sec-websocket-protocol": protocol }),
+              },
+            }),
+            { publish: () => {}, upgrade: (_, data) => !!(accepted = data) },
+          ),
+        );
+        if (!accepted) return { status: answer?.status };
+        const socket = {
+          data: accepted.data,
+          readyState: 1,
+          close: (...reason: unknown[]) => void closed.push(reason),
+        } as unknown as HostSocket;
+        yield* Effect.promise(async () => sockets.open(socket));
+        sockets.message(socket, JSON.stringify({ event: "x", data: 1 }));
+        sockets.close(socket, 1006, "");
+        return { answer, headers: accepted.headers, closed };
+      });
+    const seen = await Effect.runPromise(
+      Effect.scoped(
+        Effect.all([upgrade(), upgrade("brick.v1, brick.refused")]),
+      ).pipe(
+        Effect.provide(
+          Brick.layer(app).pipe(
+            Layer.provideMerge(HttpRouter.layer),
+            Layer.provide(HttpServer.layerServices),
+          ),
+        ),
+      ),
+    );
+    expect(seen).toEqual([
+      { status: 403 },
+      {
+        answer: undefined,
+        headers: { "Sec-WebSocket-Protocol": "brick.refused" },
+        closed: [[4403, "FORBIDDEN"]],
+      },
+    ]);
+  });
+
   it("makes an emit wait for a broker that answers later, so emits keep their order", async () => {
     const sent: string[] = [];
     const service = Brick.Service("host_order");

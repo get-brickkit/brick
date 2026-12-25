@@ -39,13 +39,17 @@ export interface BrickSocketConnectOptions {
 }
 
 export class BrickSocketError extends Error {
+  /** Why the server refused the connection: the `code` of the middleware's or guard's error, such as `UNAUTHORIZED`. */
+  readonly code: string | undefined;
+
   constructor(
     readonly kind: "connection" | "protocol" | "backpressure" | "refused",
     message: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { code?: string },
   ) {
     super(message, options);
     this.name = "BrickSocketError";
+    this.code = options?.code;
   }
 }
 
@@ -63,7 +67,7 @@ export interface BrickSocketClient<
   Output,
   Errors = {},
 > extends BrickSocketSender<Input> {
-  /** Resolves on the first open; rejects if the client closes before it. */
+  /** Resolves on the first open; rejects if the client closes before it, with kind `refused` and a `code` when the server refused the connection. */
   readonly ready: Promise<void>;
   readonly status: BrickSocketStatus;
   onStatus(listener: (status: BrickSocketStatus) => void): () => void;

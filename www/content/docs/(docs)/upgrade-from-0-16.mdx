@@ -793,7 +793,7 @@ Only `per: "actor"` uses the identity. A caller whose identity is `undefined` co
 
 ### Sockets and raw sockets
 
-`service.socket` keeps its options and the `brick.v1` protocol, so client sockets connect unchanged. `input` and `output` are maps of Schemas. Handlers return Effects, and `socket.send`, `emit` and `kick` are Effects that run when you `yield*` them. The middleware replaces `authorize`: it runs at the upgrade and before every message, refuses with 403 at the upgrade, and closes with `1008` afterwards.
+`service.socket` keeps its options and the `brick.v1` protocol, so client sockets connect unchanged. `input` and `output` are maps of Schemas. Handlers return Effects, and `socket.send`, `emit` and `kick` are Effects that run when you `yield*` them. The middleware replaces `authorize`: it runs at the upgrade and before every message, closes a refused connection with `4401` or `4403`, and closes with `1008` afterwards.
 
 ```ts
 import { defineService, defineMiddleware, Unauthorized } from "@brickkit/core";
