@@ -11,4 +11,4 @@
 <!-- The commands you ran and what they printed. `bun run check` must pass; docs changes also need `bun run --cwd www docs:check`. -->
 
 - [ ] I did not change a fixture in `packages/core/test/fixtures/wire`, or I say why in this description.
-- [ ] A public API change updates `skills/brick/SKILL.md` and its docs page.
+- [ ] A public API change updates its topic in `skills/brick/references` and its docs page.
