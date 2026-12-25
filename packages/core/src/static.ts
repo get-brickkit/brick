@@ -103,7 +103,9 @@ export function staticFiles(options: StaticOptions, prefix: string) {
   if (typeof options.dir !== "string" || options.dir === "")
     throw new Error('Brick: static needs a folder: static: { dir: "./dist" }.');
   const dir = resolve(options.dir);
-  const trim = (path: string) => path.replace(/^\/+|\/+$/g, "");
+  // The lookbehind lets a run of slashes be tried once, not from each slash in it.
+  const trim = (path: string) =>
+    path.replace(/^\/+/, "").replace(/(?<!\/)\/+$/, "");
   const api = trim(prefix);
   const hashed = trim(options.immutable ?? "");
 
