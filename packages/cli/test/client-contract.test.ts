@@ -1,5 +1,4 @@
 import { beforeEach, expect, it } from "bun:test";
-import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import * as Brick from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
@@ -46,12 +45,8 @@ async function checkContractTypes(
   types: string,
 ): Promise<void> {
   const dir = await tempProject("contract-types");
-  try {
-    await Bun.write(join(dir, "contract.ts"), source);
-    await checkTypes(dir, types);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  await Bun.write(join(dir, "contract.ts"), source);
+  await checkTypes(dir, types);
 }
 
 /**
@@ -77,35 +72,34 @@ function withOutputs<T extends ReturnType<typeof Brick.App>>(
 
 it("generates a typed browser contract from two services without an action list", async () => {
   const dir = await tempProject("client-test");
-  try {
-    const output = join(dir, "contract.ts");
-    const app = (await import("./fixtures/client-app")).default;
-    await Bun.write(output, generateClientContract(app));
-    const { contract } = await import(output);
-    expect(Object.keys(contract)).toEqual(["records", "users"]);
-    expect(Object.keys(contract.records)).toEqual(["get_value", "search"]);
-    expect(Object.keys(contract.users)).toEqual(["profile", "update"]);
-    expect(contract.records.get_value.config).toEqual({
-      path: "/v2/records/:doctype/value",
-      method: "POST",
-    });
-    expect(contract.records.search.config.path).toBe("/v2/records/search");
-    expect(JSON.stringify(contract)).not.toContain("execute");
+  const output = join(dir, "contract.ts");
+  const app = (await import("./fixtures/client-app")).default;
+  await Bun.write(output, generateClientContract(app));
+  const { contract } = await import(output);
+  expect(Object.keys(contract)).toEqual(["records", "users"]);
+  expect(Object.keys(contract.records)).toEqual(["get_value", "search"]);
+  expect(Object.keys(contract.users)).toEqual(["profile", "update"]);
+  expect(contract.records.get_value.config).toEqual({
+    path: "/v2/records/:doctype/value",
+    method: "POST",
+  });
+  expect(contract.records.search.config.path).toBe("/v2/records/search");
+  expect(JSON.stringify(contract)).not.toContain("execute");
 
-    const bundle = await Bun.build({
-      entrypoints: [output],
-      target: "browser",
-    });
-    expect(bundle.success).toBe(true);
-    const browserSource = await bundle.outputs[0]!.text();
-    expect(browserSource).not.toContain("__backend_only__");
-    // The bundler drops the namespace, so look for the function it would call.
-    expect(browserSource).not.toMatch(/function Service\b/);
-    expect(browserSource).not.toContain("bun:sqlite");
+  const bundle = await Bun.build({
+    entrypoints: [output],
+    target: "browser",
+  });
+  expect(bundle.success).toBe(true);
+  const browserSource = await bundle.outputs[0]!.text();
+  expect(browserSource).not.toContain("__backend_only__");
+  // The bundler drops the namespace, so look for the function it would call.
+  expect(browserSource).not.toMatch(/function Service\b/);
+  expect(browserSource).not.toContain("bun:sqlite");
 
-    await checkTypes(
-      dir,
-      `
+  await checkTypes(
+    dir,
+    `
 import { createBrickClient, type InferActionErrorCodes } from "@brickkit/core/client";
 import { contract, type AppContract } from "./contract";
 const api = createBrickClient<AppContract>({ baseUrl: "http://localhost", contract });
@@ -141,34 +135,31 @@ records.search({ term: 42 });
 const users = Brick.useService(Brick.Service("users"));
 const nested: Effect.Effect<{ id: string; roles: ("admin" | "member")[] }, Brick.BrickError | Error> = users.profile.get({ id: "u1" });
 `,
-    );
+  );
 
-    const calls: { url: string; init?: RequestInit }[] = [];
-    const api = createBrickClient<any>({
-      baseUrl: "http://localhost",
-      contract,
-      fetch: (url, init) => {
-        calls.push({ url: String(url), init });
-        return app.handle(new Request(url, init));
-      },
-    });
-    expect(
-      await api.records.get_value({ doctype: "CRMDeal", fields: ["name"] }),
-    ).toBe("CRMDeal:name");
-    expect(calls[0]!.url).toBe("http://localhost/v2/records/CRMDeal/value");
-    expect(JSON.parse(calls[0]!.init!.body as string)).toEqual({
-      fields: ["name"],
-    });
-    expect(await api.records.search({ term: "hello" })).toEqual(["hello"]);
-    expect(await api.users.profile.get({ id: "a b", details: true })).toEqual({
-      id: "a b",
-      roles: ["member"],
-    });
-    expect(calls[2]!.url).toBe("http://localhost/v2/users/a%20b?details=true");
-    expect(await api.users.update({ id: "u1", name: "Sam" })).toBe(true);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const api = createBrickClient<any>({
+    baseUrl: "http://localhost",
+    contract,
+    fetch: (url, init) => {
+      calls.push({ url: String(url), init });
+      return app.handle(new Request(url, init));
+    },
+  });
+  expect(
+    await api.records.get_value({ doctype: "CRMDeal", fields: ["name"] }),
+  ).toBe("CRMDeal:name");
+  expect(calls[0]!.url).toBe("http://localhost/v2/records/CRMDeal/value");
+  expect(JSON.parse(calls[0]!.init!.body as string)).toEqual({
+    fields: ["name"],
+  });
+  expect(await api.records.search({ term: "hello" })).toEqual(["hello"]);
+  expect(await api.users.profile.get({ id: "a b", details: true })).toEqual({
+    id: "a b",
+    roles: ["member"],
+  });
+  expect(calls[2]!.url).toBe("http://localhost/v2/users/a%20b?details=true");
+  expect(await api.users.update({ id: "u1", name: "Sam" })).toBe(true);
 }, 120_000);
 
 it("rejects ambiguous namespaces and unsupported schemas instead of silently weakening types", () => {
@@ -424,7 +415,7 @@ it("keeps small fragments inline and generated alias names stable as unrelated a
     name: "large",
     input: large,
     output: large,
-    execute: () => Effect.succeed({}) as never,
+    execute: () => Effect.succeed({}),
   });
   const before = generate().match(/export type (BrickSchema_\w+)/g);
   service.action({
@@ -510,29 +501,25 @@ api.files.upload({ file: "a.txt", name: "a" });
   );
 
   const dir = await tempProject("client-upload");
-  try {
-    await Bun.write(join(dir, "contract.ts"), source);
-    const { contract } = await import(join(dir, "contract.ts"));
-    let body: unknown;
-    const api = createBrickClient<any>({
-      baseUrl: "http://localhost",
-      contract,
-      fetch: (url, init) => {
-        body = init?.body;
-        return app.handle(new Request(url, init));
-      },
-    });
-    expect(
-      await api.files.upload({
-        file: new File(["abc"], "a.txt", { type: "text/plain" }),
-        attachments: [new Blob(["de"]), new Blob(["f"])],
-        name: "a",
-      }),
-    ).toEqual({ name: "a", sizes: [3, 2, 1] });
-    expect(body).toBeInstanceOf(FormData);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  await Bun.write(join(dir, "contract.ts"), source);
+  const { contract } = await import(join(dir, "contract.ts"));
+  let body: unknown;
+  const api = createBrickClient<any>({
+    baseUrl: "http://localhost",
+    contract,
+    fetch: (url, init) => {
+      body = init?.body;
+      return app.handle(new Request(url, init));
+    },
+  });
+  expect(
+    await api.files.upload({
+      file: new File(["abc"], "a.txt", { type: "text/plain" }),
+      attachments: [new Blob(["de"]), new Blob(["f"])],
+      name: "a",
+    }),
+  ).toEqual({ name: "a", sizes: [3, 2, 1] });
+  expect(body).toBeInstanceOf(FormData);
   // It runs the TypeScript compiler, which takes about 4 of the default 5 seconds on CI.
 }, 30_000);
 
@@ -551,5 +538,4 @@ it("leaves webhooks out of the browser contract and the useService types", () =>
   );
   expect(source).toContain('"charge"');
   expect(source).not.toContain("payments");
-  expect(source).not.toContain("/api/billing/payments");
 });

@@ -1,6 +1,6 @@
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DevHistory, openHistory } from "../src/dev-history";
 import {
@@ -14,24 +14,20 @@ import {
   tracesToCsv,
 } from "../src/dashboard-query";
 import type { TraceSummary } from "../src/dashboard-protocol";
-import { nodeVersion, runsIf } from "./helpers";
+import { nodeVersion, runsIf, tempDir } from "./helpers";
 
 const DAY = 86_400_000;
 // Retention is measured from the real clock, so the fixtures are too.
 const NOW = Date.now();
 
-const directories: string[] = [];
 const opened: DevHistory[] = [];
 
 afterEach(() => {
   for (const history of opened.splice(0)) history.close();
-  for (const directory of directories.splice(0))
-    rmSync(directory, { recursive: true, force: true });
 });
 
 async function open(days = 90): Promise<DevHistory> {
-  const directory = mkdtempSync(join(tmpdir(), "brick-history-"));
-  directories.push(directory);
+  const directory = tempDir("brick-history");
   const history = await openHistory({ directory, days });
   if (!history) throw new Error("history did not open");
   opened.push(history);
@@ -74,8 +70,7 @@ function trace(
 
 describe("openHistory", () => {
   it("keeps requests out of version control and stays off at zero days", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "brick-history-"));
-    directories.push(directory);
+    const directory = tempDir("brick-history");
 
     expect(await openHistory({ directory, days: 0 })).toBeUndefined();
     expect(existsSync(join(directory, ".brick"))).toBe(false);
@@ -103,20 +98,11 @@ describe("openHistory", () => {
   });
 
   it("adds the newer columns to a folder from an earlier version", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "brick-history-"));
-    directories.push(directory);
+    const directory = tempDir("brick-history");
     const first = (await openHistory({ directory, days: 90 }))!;
     first.close();
 
     // Rebuild the table the way the first release created it.
-    const specifier = "bun:sqlite";
-    const { Database } = (await import(specifier)) as {
-      Database: new (file: string) => {
-        exec(sql: string): void;
-        prepare(sql: string): { all(): unknown[] };
-        close(): void;
-      };
-    };
     const file = join(directory, ".brick", "telemetry.sqlite");
     const raw = new Database(file);
     raw.exec(
@@ -145,8 +131,7 @@ describe("openHistory", () => {
   });
 
   it("does not keep what is not a request, and drops it from a folder of an earlier version", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "brick-history-"));
-    directories.push(directory);
+    const directory = tempDir("brick-history");
     const first = (await openHistory({ directory, days: 90 }))!;
     first.saveTrace(trace("api"));
     first.saveTrace(trace("job", { method: undefined, route: undefined }));
@@ -155,13 +140,6 @@ describe("openHistory", () => {
     first.close();
 
     // An earlier version saved them all.
-    const specifier = "bun:sqlite";
-    const { Database } = (await import(specifier)) as {
-      Database: new (file: string) => {
-        exec(sql: string): void;
-        close(): void;
-      };
-    };
     const raw = new Database(join(directory, ".brick", "telemetry.sqlite"));
     raw.exec(`INSERT INTO traces SELECT 'old-job', 'sql.transaction', 'sql.transaction',
       NULL, NULL, NULL, NULL, generation, start_ms, end_ms, duration_ms, status, truncated, spans,
@@ -181,8 +159,7 @@ describe("openHistory", () => {
   });
 
   it("keeps what was saved when the app runs again", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "brick-history-"));
-    directories.push(directory);
+    const directory = tempDir("brick-history");
     const first = (await openHistory({ directory, days: 90 }))!;
     first.saveTrace(trace("kept", { agoMs: DAY }));
     first.close();
@@ -195,8 +172,7 @@ describe("openHistory", () => {
 
 describe("DevHistory", () => {
   it("warns once per kind of failure when it cannot write or prune", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "brick-history-"));
-    directories.push(directory);
+    const directory = tempDir("brick-history");
     const warnings: string[] = [];
     const history = (await openHistory({
       directory,
@@ -204,13 +180,6 @@ describe("DevHistory", () => {
       warn: (message) => warnings.push(message),
     }))!;
     opened.push(history);
-    const specifier = "bun:sqlite";
-    const { Database } = (await import(specifier)) as {
-      Database: new (file: string) => {
-        exec(sql: string): void;
-        close(): void;
-      };
-    };
     const raw = new Database(join(directory, ".brick", "telemetry.sqlite"));
     raw.exec("DROP TABLE traces");
     raw.close();
@@ -339,7 +308,7 @@ describe("DevHistory", () => {
     });
   });
 
-  it("drops requests past retention and the oldest beyond the cap", async () => {
+  it("drops requests past retention", async () => {
     const history = await open(30);
     history.saveTrace(trace("recent", { agoMs: DAY }));
     history.saveTrace(trace("stale", { agoMs: 31 * DAY }));
@@ -350,7 +319,7 @@ describe("DevHistory", () => {
     expect(history.trace("stale")).toBeUndefined();
   });
 
-  it("ignores writes after it is closed", async () => {
+  it("can be saved to and closed again after it is closed", async () => {
     const history = await open();
     history.close();
     history.saveTrace(trace("late"));
@@ -429,8 +398,7 @@ describe("under Node", () => {
   );
 
   it.if(supported)("saves and queries requests", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "brick-node-history-"));
-    directories.push(directory);
+    const directory = tempDir("brick-node-history");
     // Bundle it first, as the package does, so Node runs plain JavaScript.
     const built = await Bun.build({
       entrypoints: [join(import.meta.dir, "../src/dev-history.ts")],

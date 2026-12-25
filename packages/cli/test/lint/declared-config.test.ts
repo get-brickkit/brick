@@ -159,7 +159,6 @@ const files = (cases: Record<string, string>, folder: string) =>
     name,
     file: `${folder}/${index}.js`,
     code: code.startsWith("import * as Brick") ? code : IMPORTS + code,
-    errors: 0,
   }));
 
 const reported = files(REPORTED, "reported");

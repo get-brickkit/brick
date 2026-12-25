@@ -4,11 +4,9 @@ import { startDevDashboard } from "../src/dev-dashboard";
 import { startInspector, type Inspector } from "../src/dev-inspector";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
 import { effectApp } from "./helpers";
+import { call, names } from "./mcp-helpers";
 
 const token = "0123456789abcdef-secret";
-
-const rpc = (method: string, params?: unknown) =>
-  JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
 
 const NOW = Date.now();
 
@@ -189,32 +187,12 @@ async function setup(
   });
   const base = `http://127.0.0.1:${dashboard.port}`;
   const headers = production ? { authorization: `Bearer ${token}` } : {};
-  const post = (body: string) =>
-    fetch(`${base}/mcp`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body,
-    });
   return {
     runs,
     triggered,
-    inspector,
-    async names() {
-      const { result } = await (await post(rpc("tools/list"))).json();
-      return result.tools.map(
-        (tool: { name: string }) => tool.name,
-      ) as string[];
-    },
-    async call(name: string, args: Record<string, unknown> = {}) {
-      const { result, error } = await (
-        await post(rpc("tools/call", { name, arguments: args }))
-      ).json();
-      if (error) return { rpcError: error };
-      const body: string = result.content[0].text;
-      return result.isError
-        ? { isError: true as const, text: body }
-        : { isError: false as const, text: body, data: JSON.parse(body) };
-    },
+    names: () => names(base, headers),
+    call: (name: string, args?: Record<string, unknown>) =>
+      call(base, name, args, headers),
   };
 }
 
@@ -250,7 +228,7 @@ describe("the workflow and schedule tools", () => {
 
   it("list the schedules with their last runs", async () => {
     const { call, triggered } = await setup();
-    const { data } = (await call("list_schedules")) as any;
+    const { data } = await call("list_schedules");
     expect(data.schedules).toHaveLength(1);
     expect(data.schedules[0]).toMatchObject({
       name: "nightly",
@@ -271,7 +249,7 @@ describe("the workflow and schedule tools", () => {
 
   it("list runs by status, workflow and window", async () => {
     const { call } = await setup();
-    const all = (await call("list_runs")) as any;
+    const all = await call("list_runs");
     expect(all.data.runs).toHaveLength(6);
     expect(all.data.runs[0]).toMatchObject({
       runId: "wrun_1",
@@ -281,25 +259,25 @@ describe("the workflow and schedule tools", () => {
       startedAt: new Date(NOW - 60_000).toISOString(),
     });
 
-    const failed = (await call("list_runs", { status: "failed" })) as any;
+    const failed = await call("list_runs", { status: "failed" });
     expect(failed.data.runs.map((item: any) => item.runId)).toEqual([
       "wrun_3",
       "wrun_4",
     ]);
     expect(failed.data.runs[0].error).toBe("step 2 blew up");
 
-    const named = (await call("list_runs", { workflow: "shipParcel" })) as any;
+    const named = await call("list_runs", { workflow: "shipParcel" });
     expect(named.data.runs.map((item: any) => item.runId)).toEqual([
       "wrun_2",
       "wrun_4",
       "wrun_6",
     ]);
-    const recent = (await call("list_runs", { from: "150s" })) as any;
+    const recent = await call("list_runs", { from: "150s" });
     expect(recent.data.runs.map((item: any) => item.runId)).toEqual([
       "wrun_1",
       "wrun_2",
     ]);
-    const limited = (await call("list_runs", { limit: 2 })) as any;
+    const limited = await call("list_runs", { limit: 2 });
     expect(limited.data.runs).toHaveLength(2);
     expect(limited.data.hasMore).toBe(true);
     expect(await call("list_runs", { status: "stuck" })).toMatchObject({
@@ -312,7 +290,7 @@ describe("the workflow and schedule tools", () => {
 
   it("show one run with its activities, deferreds and clocks", async () => {
     const { call } = await setup();
-    const { data } = (await call("get_run", { run_id: "wrun_1" })) as any;
+    const { data } = await call("get_run", { run_id: "wrun_1" });
     expect(data).toMatchObject({
       runId: "wrun_1",
       workflow: "shipOrder",
@@ -341,7 +319,7 @@ describe("the workflow and schedule tools", () => {
     ]);
     expect(await call("get_run")).toMatchObject({ isError: true });
     // The server's reason, not a bare status.
-    const missing = (await call("get_run", { run_id: "nope" })) as any;
+    const missing = await call("get_run", { run_id: "nope" });
     expect(missing).toMatchObject({ isError: true });
     expect(missing.text).toContain("No workflow run 'nope'");
   });
@@ -351,12 +329,12 @@ describe("the workflow and schedule tools", () => {
     runs.all = Array.from({ length: 1500 }, (_, index) => summary(index + 1));
     const { call } = await setup({ runs });
     // Nothing matches the window's limit of pages, and there are always more runs to read.
-    const none = (await call("list_runs", { to: "1d", limit: 5 })) as any;
+    const none = await call("list_runs", { to: "1d", limit: 5 });
     expect(none.data.runs).toEqual([]);
     expect(none.data.truncated).toBe(true);
     expect(none.data.note).toContain("newest 1000 runs");
     // Enough found: that is a full page, not a cut-short search.
-    const full = (await call("list_runs", { limit: 5 })) as any;
+    const full = await call("list_runs", { limit: 5 });
     expect(full.data.hasMore).toBe(true);
     expect(full.data.truncated).toBeUndefined();
   });
@@ -376,7 +354,7 @@ describe("the workflow and schedule tools", () => {
       })),
     };
     const { call } = await setup({ runs });
-    const answer = (await call("get_run", { run_id: "wrun_1" })) as any;
+    const answer = await call("get_run", { run_id: "wrun_1" });
     expect(answer.text.length).toBeLessThanOrEqual(MAX_RUN_CHARS);
     expect(answer.data.note).toContain("Cut to fit");
     expect(answer.data.note).toContain("activity attempts are left out");

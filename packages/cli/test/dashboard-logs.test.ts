@@ -105,7 +105,7 @@ describe("logsOfTrace", () => {
   });
 });
 
-describe("collectLogs and filterLogs", () => {
+describe("collectLogs", () => {
   const traces = [
     traceWith("a", 1000, [
       [1001, "info", "created user 7"],

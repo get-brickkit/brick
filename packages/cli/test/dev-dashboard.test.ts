@@ -1,12 +1,11 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, it, spyOn } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { openHistory } from "../src/dev-history";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
 import { historyUrl, type TraceSummary } from "../src/dashboard-protocol";
-import { raw } from "./helpers";
+import { raw, tempDir } from "./helpers";
 
 async function setup(restart?: () => void) {
   const store = new DevTelemetryStore();
@@ -188,7 +187,7 @@ describe("startDevDashboard", () => {
     }
   });
 
-  it("serves the built React app and its fonts from /assets", async () => {
+  it("serves the built dashboard app and its fonts from /assets", async () => {
     const { dashboard, base } = await setup();
     try {
       const page = await (await fetch(`${base}/`)).text();
@@ -213,9 +212,6 @@ describe("startDevDashboard", () => {
         expect(response.status).toBe(200);
         expect(response.headers.get("content-type")).toBe("font/woff2");
       }
-
-      const font = await fetch(`${base}/assets/Geist-Variable.woff2`);
-      expect(font.headers.get("content-type")).toBe("font/woff2");
     } finally {
       dashboard.stop();
     }
@@ -250,7 +246,7 @@ describe("startDevDashboard", () => {
       off.dashboard.stop();
     }
 
-    const directory = mkdtempSync(join(tmpdir(), "brick-dashboard-history-"));
+    const directory = tempDir("brick-dashboard-history");
     const history = (await openHistory({ directory, days: 90 }))!;
     const store = new DevTelemetryStore({ history });
     const dashboard = await startDevDashboard({ port: 0, store, history });
@@ -348,30 +344,19 @@ describe("startDevDashboard", () => {
       );
 
       // A query that fails is logged, not swallowed.
-      const { Database } = (await import("bun:sqlite")) as {
-        Database: new (file: string) => {
-          exec(sql: string): void;
-          close(): void;
-        };
-      };
-      const raw = new Database(join(directory, ".brick", "telemetry.sqlite"));
-      raw.exec("DROP TABLE traces");
-      raw.close();
+      const db = new Database(join(directory, ".brick", "telemetry.sqlite"));
+      db.exec("DROP TABLE traces");
+      db.close();
       const logged = spyOn(console, "error").mockImplementation(() => {});
-      try {
-        expect(
-          (await fetch(`${base}/api/history/summary?${window}`)).status,
-        ).toBe(500);
-        expect(String(logged.mock.calls[0]?.[0])).toContain(
-          "history query failed",
-        );
-      } finally {
-        logged.mockRestore();
-      }
+      expect(
+        (await fetch(`${base}/api/history/summary?${window}`)).status,
+      ).toBe(500);
+      expect(String(logged.mock.calls[0]?.[0])).toContain(
+        "history query failed",
+      );
     } finally {
       dashboard.stop();
       history.close();
-      rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -570,6 +555,7 @@ describe("startDevDashboard", () => {
           `${base}/api/proxy?url=${encodeURIComponent(`${address}/x`)}`,
         );
         expect(response.status).toBe(502);
+        expect(await response.text()).toBe("Could not reach the app.");
       } finally {
         dashboard.stop();
       }
@@ -610,15 +596,9 @@ describe("startDevDashboard", () => {
     it("tells the page whether the runs are served", async () => {
       await withInspector(async ({ store, base }) => {
         const state = async () =>
-          (
-            (await (await fetch(`${base}/api/state`)).json()) as {
-              inspector: boolean;
-            }
-          ).inspector;
+          (await (await fetch(`${base}/api/state`)).json()).inspector;
         expect(await state()).toBe(true);
-        const events = store.subscribe(() => {});
         store.setInspector(undefined);
-        events();
         expect(await state()).toBe(false);
       });
     });

@@ -1,19 +1,13 @@
 import { afterAll, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { context, propagation, trace } from "@opentelemetry/api";
-import { createServer } from "vite";
+import { createServer, type ServerOptions } from "vite";
 import { brickClient } from "../src/vite";
 import { startViteDashboard } from "../src/dev-vite-dashboard";
 import { freePort, resetTracing, tempProject, waitFor } from "./helpers";
 
-afterAll(() => {
-  // The tracer provider is process-wide; release it for other test files.
-  trace.disable();
-  context.disable();
-  propagation.disable();
-});
+// The tracer provider is process-wide; release it for other test files.
+afterAll(resetTracing);
 
 async function eventually<T>(
   read: () => Promise<T>,
@@ -35,7 +29,8 @@ service.action({
   name: "echo",
   input: Schema.Struct({ text: Schema.String }),
   output: Schema.String,
-  execute: ({ input }) => Effect.succeed(input.text),
+  execute: ({ input }) =>
+    Effect.as(Effect.log("echoing " + input.text), input.text),
 });
 export default service;
 `,
@@ -49,17 +44,27 @@ export default Brick.App({ services: [service], requestLogging: false, telemetry
   );
 }
 
-it("serves the dashboard for the app's requests during vite dev", async () => {
-  const root = await tempProject("vite-dashboard");
-  await writeApp(root);
-  const port = await freePort();
-  const server = await createServer({
+const viteDev = (
+  root: string,
+  dashboard: { port: number; historyDays?: number },
+  {
+    entry = "./app.ts",
+    server = { middlewareMode: true },
+  }: { entry?: string; server?: ServerOptions } = {},
+) =>
+  createServer({
     configFile: false,
     root,
     logLevel: "silent",
-    plugins: [brickClient({ entry: "./app.ts", dashboard: { port } })],
-    server: { middlewareMode: true },
+    plugins: [brickClient({ entry, dashboard })],
+    server,
   });
+
+it("serves the dashboard for the app's requests during vite dev", async () => {
+  const root = await tempProject("vite-dashboard");
+  await writeApp(root);
+  const port = freePort();
+  const server = await viteDev(root, { port });
   try {
     const environment = server.environments.ssr!;
     const app = (await environment.runner.import("virtual:brick-app")).default;
@@ -83,6 +88,10 @@ it("serves the dashboard for the app's requests during vite dev", async () => {
     expect(
       requestTrace.spans.map((span: { name: string }) => span.name),
     ).toContain("action dash.echo");
+    const log = requestTrace.spans
+      .flatMap((span: { events: { name: string }[] }) => span.events)
+      .find((event: { name: string }) => event.name === "log");
+    expect(log.attributes["log.message"]).toBe("echoing hello");
     expect(state.reloads[0]).toMatchObject({
       kind: "started",
       detail: "application loaded",
@@ -115,85 +124,15 @@ it("serves the dashboard for the app's requests during vite dev", async () => {
     expect(existsSync(join(root, ".brick", "telemetry.sqlite"))).toBe(true);
   } finally {
     await server.close();
-    await rm(root, { recursive: true, force: true });
   }
   await expect(fetch(`http://127.0.0.1:${port}/api/state`)).rejects.toThrow();
-}, 30000);
-
-it("serves the dashboard for an @brickkit/core app's requests, logs and services during vite dev", async () => {
-  // The first test left its tracer registered; this one needs to register its own.
-  resetTracing();
-  const root = await tempProject("vite-dashboard-effect");
-  await Bun.write(
-    join(root, "app.ts"),
-    `import { Effect, Schema } from "effect";
-import * as Brick from "@brickkit/core";
-const service = Brick.Service("dash");
-service.action({
-  name: "echo",
-  input: Schema.Struct({ text: Schema.String }),
-  output: Schema.String,
-  execute: ({ input }) =>
-    Effect.as(Effect.log("echoing " + input.text), input.text),
-});
-export default Brick.App({ services: [service], requestLogging: false, telemetry: true });
-`,
-  );
-  const port = await freePort();
-  const server = await createServer({
-    configFile: false,
-    root,
-    logLevel: "silent",
-    plugins: [brickClient({ entry: "./app.ts", dashboard: { port } })],
-    server: { middlewareMode: true },
-  });
-  try {
-    const environment = server.environments.ssr!;
-    const app = (await environment.runner.import("virtual:brick-app")).default;
-    const response = await app.fetch(
-      new Request("http://localhost/api/dash/echo", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text: "hello" }),
-      }),
-    );
-    expect(await response.text()).toBe("hello");
-    const state = await eventually(
-      () => fetch(`http://127.0.0.1:${port}/api/state`).then((r) => r.json()),
-      (value) => value.traces.length > 0,
-    );
-    const requestTrace = state.traces.find(
-      (item: { route?: string }) => item.route === "/api/dash/echo",
-    );
-    expect(requestTrace.status).toBe("ok");
-    const log = requestTrace.spans
-      .flatMap((span: { events: { name: string }[] }) => span.events)
-      .find((event: { name: string }) => event.name === "log");
-    expect(log.attributes["log.message"]).toBe("echoing hello");
-    expect(
-      state.architecture.schema.services.map(
-        (svc: { name: string }) => svc.name,
-      ),
-    ).toEqual(["dash"]);
-  } finally {
-    await server.close();
-    await rm(root, { recursive: true, force: true });
-  }
 }, 30000);
 
 it("keeps nothing on disk when history is turned off", async () => {
   const root = await tempProject("vite-dashboard");
   await writeApp(root);
-  const port = await freePort();
-  const server = await createServer({
-    configFile: false,
-    root,
-    logLevel: "silent",
-    plugins: [
-      brickClient({ entry: "./app.ts", dashboard: { port, historyDays: 0 } }),
-    ],
-    server: { middlewareMode: true },
-  });
+  const port = freePort();
+  const server = await viteDev(root, { port, historyDays: 0 });
   try {
     await server.environments.ssr!.runner.import("virtual:brick-app");
     const state = await fetch(`http://127.0.0.1:${port}/api/state`).then((r) =>
@@ -206,7 +145,6 @@ it("keeps nothing on disk when history is turned off", async () => {
     expect(existsSync(join(root, ".brick"))).toBe(false);
   } finally {
     await server.close();
-    await rm(root, { recursive: true, force: true });
   }
 }, 30000);
 
@@ -219,21 +157,17 @@ it("gives the dashboard the app's API documents and where the server listens", a
       { title: "Broken", document: () => { throw new Error("no schema"); } },
     ] }`,
   );
-  const port = await freePort();
-  const vitePort = await freePort();
+  const port = freePort();
+  const vitePort = freePort();
   // The documents are built when the app loads, during createServer.
   const warn = console.warn;
   const warnings: string[] = [];
   console.warn = (...args: unknown[]) => void warnings.push(args.join(" "));
-  const server = await createServer({
-    configFile: false,
+  const server = await viteDev(
     root,
-    logLevel: "silent",
-    plugins: [
-      brickClient({ entry: "./app.ts", dashboard: { port, historyDays: 0 } }),
-    ],
-    server: { port: vitePort, strictPort: true, host: "127.0.0.1" },
-  });
+    { port, historyDays: 0 },
+    { server: { port: vitePort, strictPort: true, host: "127.0.0.1" } },
+  );
   try {
     await server.listen();
     const state = await eventually(
@@ -262,7 +196,6 @@ it("gives the dashboard the app's API documents and where the server listens", a
   } finally {
     console.warn = warn;
     await server.close();
-    await rm(root, { recursive: true, force: true });
   }
 }, 30000);
 
@@ -276,19 +209,12 @@ it("shows the app's developer documentation, relative to the app entry, and foll
   );
   // A decoy where "./docs" would land if paths started at the project root.
   await Bun.write(join(root, "src/docs/index.mdx"), "---\ntitle: Wrong\n---\n");
-  const port = await freePort();
-  const server = await createServer({
-    configFile: false,
+  const port = freePort();
+  const server = await viteDev(
     root,
-    logLevel: "silent",
-    plugins: [
-      brickClient({
-        entry: "./src/app.ts",
-        dashboard: { port, historyDays: 0 },
-      }),
-    ],
-    server: { middlewareMode: true },
-  });
+    { port, historyDays: 0 },
+    { entry: "./src/app.ts" },
+  );
   const state = () =>
     fetch(`http://127.0.0.1:${port}/api/state`).then((r) => r.json());
   try {
@@ -312,23 +238,14 @@ it("shows the app's developer documentation, relative to the app entry, and foll
     expect(changed.docs.revision).toBeGreaterThan(ready.docs.revision);
   } finally {
     await server.close();
-    await rm(root, { recursive: true, force: true });
   }
 }, 30000);
 
 it("has no docs when the app sets no documentation", async () => {
   const root = await tempProject("vite-dashboard");
   await writeApp(root);
-  const port = await freePort();
-  const server = await createServer({
-    configFile: false,
-    root,
-    logLevel: "silent",
-    plugins: [
-      brickClient({ entry: "./app.ts", dashboard: { port, historyDays: 0 } }),
-    ],
-    server: { middlewareMode: true },
-  });
+  const port = freePort();
+  const server = await viteDev(root, { port, historyDays: 0 });
   try {
     await server.environments.ssr!.runner.import("virtual:brick-app");
     const state = await fetch(`http://127.0.0.1:${port}/api/state`).then((r) =>
@@ -338,7 +255,6 @@ it("has no docs when the app sets no documentation", async () => {
     expect((await fetch(`http://127.0.0.1:${port}/api/docs`)).status).toBe(404);
   } finally {
     await server.close();
-    await rm(root, { recursive: true, force: true });
   }
 }, 30000);
 

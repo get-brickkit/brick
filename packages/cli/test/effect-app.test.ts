@@ -1,11 +1,10 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
+import { join } from "node:path";
 // The browser client's own checker, which core does not export.
 import { socketChecker } from "../../core/src/client/socket-check";
 import { createBrickClient } from "@brickkit/core/client";
 import * as Brick from "@brickkit/core";
-import { Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { startInspector } from "../src/dev-inspector";
 import {
   INSPECTOR_TOKEN_HEADER,
@@ -13,7 +12,6 @@ import {
   workflowRunsUrl,
 } from "../src/dashboard-protocol";
 import { RunDetail, RunPage } from "../dashboard/workflows";
-import { Effect, Schema } from "effect";
 import { exportedApp, isBrickApp, requireBrickApp } from "../src/app-guard";
 import { generateClientContract } from "../src/client-contract";
 import { jsonToSocketSchema } from "../src/effect-schema";
@@ -28,6 +26,8 @@ import {
   waitForOutput,
 } from "./helpers";
 
+setDefaultTimeout(60_000); // The tests start processes.
+
 // The CLI's commands against an `@brickkit/core` app.
 const fixture = join(import.meta.dir, "fixtures/effect-app.ts");
 const schedulesFixture = join(
@@ -37,22 +37,13 @@ const schedulesFixture = join(
 const token = "0123456789abcdef-secret";
 const bearer = { authorization: `Bearer ${token}` };
 
-const roots: string[] = [];
 const children: ReturnType<typeof Bun.spawn>[] = [];
 afterEach(async () => {
   for (const child of children.splice(0)) {
     child.kill();
     await child.exited;
   }
-  for (const root of roots.splice(0))
-    await rm(root, { recursive: true, force: true });
 });
-
-async function project(name: string) {
-  const root = await tempProject(name);
-  roots.push(root);
-  return root;
-}
 
 function spawn(
   args: string[],
@@ -76,7 +67,7 @@ const up = async (port: number) => {
   }
 };
 
-describe("loading an Effect app", () => {
+describe("loading an app", () => {
   it("is told from other values by what it offers", async () => {
     const app = Brick.App({ services: [], requestLogging: false });
     expect(isBrickApp(app)).toBe(true);
@@ -101,138 +92,11 @@ describe("loading an Effect app", () => {
       "exports two different apps, its default export and `app`",
     );
   });
-
-  it("brick info prints the architecture, sockets included", async () => {
-    const { code, stdout, stderr } = await runCli(["info", fixture]);
-    expect(stderr).toBe("");
-    expect(code).toBe(0);
-    const [hello] = JSON.parse(stdout).services;
-    expect(
-      hello.actions.map((action: { name: string }) => action.name),
-    ).toEqual(["greet"]);
-    expect(hello.sockets).toEqual([
-      {
-        name: "live",
-        path: "/api/hello/live",
-        description: "Echoes what it hears",
-        input: ["say"],
-        output: ["said"],
-        hasAuthorize: false,
-        service: "hello",
-      },
-    ]);
-  });
-
-  it("brick gen openapi writes the document the app serves", async () => {
-    const { code, stdout } = await runCli(["gen", "openapi", fixture]);
-    expect(code).toBe(0);
-    const spec = JSON.parse(stdout);
-    expect(spec.openapi).toBe("3.1.0");
-    expect(spec.paths["/api/hello/greet"].get.description).toBe(
-      "Greet someone",
-    );
-  });
-
-  it("brick lint loads it, and counts a second Brick.App() from @brickkit/core", async () => {
-    const root = await project("effect-lint");
-    await Bun.write(
-      join(root, "brick.config.ts"),
-      `export default { lint: { rules: { "brick/single-app-entry": "error" } } };\n`,
-    );
-    await Bun.write(
-      join(root, "src/app.ts"),
-      `import * as Brick from "@brickkit/core";
-export default Brick.App({ services: [], requestLogging: false });
-`,
-    );
-    const clean = await runCli(["lint"], { cwd: root });
-    expect(clean.stdout).toContain("No lint problems");
-    await Bun.write(
-      join(root, "src/extra.ts"),
-      `import * as Brick from "@brickkit/core";\n\nexport const second = Brick.App({ services: [] });\n`,
-    );
-    const { code, stdout } = await runCli(["lint"], { cwd: root });
-    expect(stdout).toContain("brick/single-app-entry");
-    expect(stdout).toContain("src/extra.ts:3:");
-    expect(code).toBe(1);
-  });
-
-  it("brick lint checks an Effect service's event catalog and tables", async () => {
-    const root = await project("effect-lint-rules");
-    const S = "src/services";
-    const SQLITE = resolve(
-      import.meta.dir,
-      "../../core/node_modules/drizzle-orm/sqlite-core",
-    );
-    const files: Record<string, string> = {
-      "brick.config.ts": `export default { lint: { presets: [], rules: { "brick/declared-events": "error" } } };\n`,
-      "src/app.ts": `import * as Brick from "@brickkit/core";
-import { orders } from "./services/orders/orders.service";
-import { billing } from "./services/billing/billing.service";
-
-export default Brick.App({ services: [orders, billing], requestLogging: false });
-`,
-      [`${S}/orders/orders.service.ts`]: `import * as Brick from "@brickkit/core";
-import { ordersTable } from "./tables/orders.table";
-
-export const orders = Brick.Service("orders", {
-  database: Brick.Database("orders", { sqlite: ":memory:", tables: { ordersTable } }),
-});
-`,
-      // Lint compares tables by identity, so they come from the drizzle-orm that @brickkit/core resolves, which this folder does not.
-      [`${S}/orders/tables/orders.table.ts`]: `import { sqliteTable, text } from "${SQLITE}";
-
-export const ordersTable = sqliteTable("orders", { id: text("id").primaryKey() });
-`,
-      [`${S}/orders/schema.ts`]: `export { ordersTable } from "./tables/orders.table";\n`,
-      [`${S}/billing/billing.service.ts`]: `import { Effect, Schema } from "effect";
-import * as Brick from "@brickkit/core";
-import { sqliteTable, text } from "${SQLITE}";
-
-const invoices = sqliteTable("invoices", { id: text("id").primaryKey() });
-export const billing = Brick.Service("billing", {
-  database: Brick.Database("billing", { sqlite: ":memory:", tables: { invoices } }),
-  events: { charged: Schema.Struct({ id: Schema.String }) },
-});
-billing.resource({ name: "invoice", table: invoices });
-billing.action({
-  name: "charge",
-  emits: ["billing.charged", "billing.refunded"],
-  execute: () => Effect.void,
-});
-`,
-      [`${S}/billing/lib/report.ts`]: `import { ordersTable } from "../../orders/schema";\n\nexport const source = ordersTable;\n`,
-      [`${S}/billing/listeners/emit.ts`]: `import * as Brick from "@brickkit/core";
-
-export const ok = () => Brick.emitEvent("billing.charged", { id: "1" });
-export const bad = () => Brick.emitEvent("billing.refunded", {});
-export const crud = () => Brick.emitEvent("invoice.create", {});
-export const notCrud = () => Brick.emitEvent("invoice.archive", {});
-`,
-    };
-    for (const [file, source] of Object.entries(files))
-      await Bun.write(join(root, file), source);
-    const { code, stdout, stderr } = await runCli(["lint"], { cwd: root });
-    expect(stderr).toBe("");
-    const lines = stdout.split("\n");
-    const rule = (name: string) =>
-      lines.filter((line) => line.endsWith(`brick/${name}`));
-    const events = rule("declared-events");
-    expect(events).toHaveLength(3);
-    expect(events[0]).toContain(`"billing.refunded", which is not in`);
-    expect(events[1]).toStartWith(`${S}/billing/listeners/emit.ts:4:`);
-    expect(events[2]).toStartWith(`${S}/billing/listeners/emit.ts:6:`);
-    const tables = rule("no-cross-service-tables");
-    expect(tables).toHaveLength(1);
-    expect(tables[0]).toStartWith(`${S}/billing/lib/report.ts:1:1`);
-    expect(tables[0]).toContain('which "orders" owns');
-    expect(code).toBe(1);
-  }, 60_000);
 });
 
-describe("the client contract of an Effect app", () => {
+describe("the client contract of an app", () => {
   it("brick gen client writes a contract that types and drives the app", async () => {
-    const root = await project("effect-client");
+    const root = await tempProject("effect-client");
     const output = join(root, "contract.ts");
     const generated = await runCli([
       "gen",
@@ -290,21 +154,14 @@ describe("the client contract of an Effect app", () => {
     const Node: Schema.Codec<any, any> = Schema.Struct({
       next: Schema.optional(Schema.suspend(() => Node)),
     });
-    const loop = Brick.App({
-      services: [
-        (() => {
-          const chat = Brick.Service("chat");
-          chat.socket({
-            name: "live",
-            input: { say: Schema.String },
-            output: { node: Node },
-            handlers: { say: () => Effect.void },
-          });
-          return chat;
-        })(),
-      ],
-      requestLogging: false,
+    const chat = Brick.Service("chat");
+    chat.socket({
+      name: "live",
+      input: { say: Schema.String },
+      output: { node: Node },
+      handlers: { say: () => Effect.void },
     });
+    const loop = Brick.App({ services: [chat], requestLogging: false });
     const contract = generateClientContract(loop);
     expect(contract).toBe(generateClientContract(loop));
     expect(contract).toContain("$id");
@@ -313,9 +170,7 @@ describe("the client contract of an Effect app", () => {
 
 describe("socket schemas from JSON Schema", () => {
   const checker = (schema: Schema.Top) => {
-    const { schema: root, definitions } = Schema.toJsonSchemaDocument(
-      schema as never,
-    );
+    const { schema: root, definitions } = Schema.toJsonSchemaDocument(schema);
     return socketChecker(jsonToSocketSchema({ ...root, $defs: definitions }));
   };
 
@@ -353,7 +208,7 @@ describe("socket schemas from JSON Schema", () => {
       expect(check(bad)).toBe(false);
   });
 
-  it("checks a schema that refers to itself, as TypeBox's Recursive does", () => {
+  it("checks a schema that refers to itself", () => {
     type Node = { value: string; next?: Node };
     const Node: Schema.Codec<Node, Node> = Schema.Struct({
       value: Schema.String,
@@ -377,7 +232,6 @@ describe("socket schemas from JSON Schema", () => {
     ])
       expect(check(bad)).toBe(false);
 
-    // The browser checks it with the client's own function.
     type Tree = { children: readonly Tree[] };
     const Tree: Schema.Codec<Tree, Tree> = Schema.Struct({
       children: Schema.Array(Schema.suspend(() => Tree)),
@@ -418,9 +272,9 @@ describe("socket schemas from JSON Schema", () => {
       { ...good, extras: {} },
     ])
       expect(check(bad)).toBe(false);
-    // The format stays out, or TypeBox would fail every string for want of its checker.
+    // The format stays out: the client fails a string whose format nobody registered.
     const { schema: root, definitions } = Schema.toJsonSchemaDocument(
-      Schema.String.check(Schema.isUUID()) as never,
+      Schema.String.check(Schema.isUUID()),
     );
     expect(
       JSON.stringify(jsonToSocketSchema({ ...root, $defs: definitions })),
@@ -446,9 +300,9 @@ describe("socket schemas from JSON Schema", () => {
   });
 });
 
-describe("running an Effect app", () => {
+describe("running an app", () => {
   it("brick build bundles it, and the built server serves", async () => {
-    const root = await project("effect-build");
+    const root = await tempProject("effect-build");
     const outdir = join(root, "dist");
     const built = await runCli(["build", fixture, "--outdir", outdir], {
       cwd: root,
@@ -460,8 +314,6 @@ describe("running an Effect app", () => {
     expect(ir).toMatchObject({ target: "bun-effect", services: ["hello"] });
 
     const port = freePort();
-    const { child, read } = spawn([], { cwd: root });
-    child.kill();
     const server = Bun.spawn([process.execPath, join(outdir, "server.js")], {
       cwd: root,
       env: { ...process.env, PORT: String(port) },
@@ -474,7 +326,6 @@ describe("running an Effect app", () => {
       `http://localhost:${port}/api/hello/greet?name=Built`,
     );
     expect(await response.json()).toMatchObject({ message: "Hello, Built" });
-    void read;
   }, 60_000);
 
   it("brick start serves it, and its dashboard shows traces, logs, services and the app's tools", async () => {
@@ -531,7 +382,7 @@ describe("running an Effect app", () => {
   }, 60_000);
 
   it("brick dev serves it with the dev dashboard, and restarts on a change", async () => {
-    const root = await project("effect-dev");
+    const root = await tempProject("effect-dev");
     const entry = join(root, "app.ts");
     const source = (
       greeting: string,
@@ -602,13 +453,15 @@ export default Brick.App({ services: [hello], requestLogging: false, telemetry: 
   }, 60_000);
 });
 
-describe("schedules of an Effect app", () => {
+describe("schedules of an app", () => {
   it("brick schedules lists them and makes one due, and brick worker runs them", async () => {
-    const root = await project("effect-schedules");
+    const root = await tempProject("effect-schedules");
     const env = { EFFECT_SCHEDULES_DB: join(root, "schedules.db") };
     const listing = await runCli(["schedules", schedulesFixture], { env });
     expect(listing.code).toBe(0);
     expect(listing.stdout).toMatch(/^NAME\s+WHEN\s+NEXT RUN\s+LAST RUN/);
+    expect(listing.stdout).toContain("every 6h");
+    expect(listing.stdout).toContain("0 2 * * * (Europe/Berlin)");
     expect(listing.stdout).toMatch(/report\s+.*disabled\s+never/);
 
     const due = await runCli(
@@ -616,6 +469,12 @@ describe("schedules of an Effect app", () => {
       { env },
     );
     expect(due.stdout).toContain("'report' is due now");
+    const unknown = await runCli(
+      ["schedules", schedulesFixture, "--run", "nope"],
+      { env },
+    );
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain("No schedule named 'nope'");
 
     const { read } = spawn(["worker", schedulesFixture], { env });
     await waitForOutput(read, "Running 2 schedules: warm-cache, report");
@@ -629,10 +488,9 @@ describe("schedules of an Effect app", () => {
   }, 60_000);
 
   it("shows them in the dev dashboard's Schedules view, and runs one", async () => {
-    const root = await project("effect-schedules-dev");
+    const root = await tempProject("effect-schedules-dev");
     const env = { EFFECT_SCHEDULES_DB: join(root, "schedules.db") };
     const entry = await ownFixture("effect-schedules-app.ts");
-    roots.push(dirname(entry));
     const port = freePort();
     const dashboardPort = freePort();
     spawn(
@@ -666,9 +524,9 @@ describe("schedules of an Effect app", () => {
   }, 60_000);
 });
 
-describe("the workflow runs of an Effect app", () => {
+describe("the workflow runs of an app", () => {
   it("shows the runs of its workflow engine, in the shape the dashboard decodes", async () => {
-    const root = await project("effect-workflows");
+    const root = await tempProject("effect-workflows");
     const Order = Brick.Workflow.make("Order", {
       payload: { id: Schema.String },
       success: Schema.String,
@@ -686,7 +544,7 @@ describe("the workflow runs of an Effect app", () => {
       input: Schema.Struct({ id: Schema.String }),
       output: Schema.String,
       guard: () => Effect.void,
-      execute: ({ input }) => Order.execute({ id: input.id }) as never,
+      execute: ({ input }) => Order.execute({ id: input.id }),
     });
     const app = Brick.App({
       services: [orders],

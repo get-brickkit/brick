@@ -17,6 +17,7 @@ import {
 import { initialState } from "../dashboard/state";
 import { WorkflowsViewNoDeps } from "../dashboard/views/workflows";
 import { RunDetail, RunPage } from "../dashboard/workflows";
+import { fakeApi } from "./dashboard-api-fake";
 
 const STARTED = Date.UTC(2026, 11, 7, 10, 0, 0);
 
@@ -89,18 +90,6 @@ const detail = Schema.decodeUnknownSync(RunDetail)({
   deferreds: [{ name: "approval", status: "completed", result: "approved" }],
   clocks: [{ name: "cooldown", wakeAt: STARTED + 600_000 }],
 });
-
-/** A DashboardApi that answers only what a test names; asking for anything else is a defect. */
-const fakeApi = (answers: Partial<DashboardApiShape>) =>
-  Layer.succeed(
-    DashboardApi,
-    new Proxy(answers as DashboardApiShape, {
-      get: (target, name) =>
-        name in target
-          ? target[name as keyof DashboardApiShape]
-          : Effect.die(`The test did not expect DashboardApi.${String(name)}`),
-    }),
-  );
 
 describe("the workflow run schemas", () => {
   it("decode what the server answers, a field left out included", () => {
@@ -286,137 +275,107 @@ describe("WorkflowsView", () => {
     });
 
   it("says which apps have runs to show, when the app never served any", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene = yield* mount(
-            {},
-            { ...initialState, inspector: false, inspectorSeen: false },
-          );
-          scene.expect(Locator.text("No workflow runs to show")).toExist();
-          scene
-            .expect(
-              Locator.text("an @brickkit/core app with a workflowEngine", {
-                exact: false,
-              }),
-            )
-            .toExist();
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const scene = yield* mount(
+        {},
+        { ...initialState, inspector: false, inspectorSeen: false },
+      );
+      scene.expect(Locator.text("No workflow runs to show")).toExist();
+      scene
+        .expect(
+          Locator.text("an @brickkit/core app with a workflowEngine", {
+            exact: false,
+          }),
+        )
+        .toExist();
+    }).pipe(Effect.scoped, Effect.runSync));
 
   it("lists the runs, each linked to its own page, with its status", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene = yield* mount({});
-          scene.expect(Locator.text("Loading runs")).toExist();
-          scene.loaded("runs", page);
-          for (const text of [
-            "run_ok",
-            "run_bad",
-            "run_live",
-            "completed",
-            "failed",
-            "running",
-            "Refund",
-          ])
-            scene.expect(Locator.text(text)).toExist();
-          scene.expect(Locator.text("Show more")).toExist();
-          scene.expect(Locator.text("Loading runs")).toBeAbsent();
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const scene = yield* mount({});
+      scene.expect(Locator.text("Loading runs")).toExist();
+      scene.loaded("runs", page);
+      for (const text of [
+        "run_ok",
+        "run_bad",
+        "run_live",
+        "completed",
+        "failed",
+        "running",
+        "Refund",
+      ])
+        scene.expect(Locator.text(text)).toExist();
+      scene.expect(Locator.text("Show more")).toExist();
+      scene.expect(Locator.text("Loading runs")).toBeAbsent();
+    }).pipe(Effect.scoped, Effect.runSync));
 
   it("says there are no runs, and no run that matches", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene = yield* mount({});
-          scene.loaded("runs", {
-            ...page,
-            runs: [],
-            workflows: [],
-            cursor: null,
-          });
-          scene
-            .expect(Locator.text("This app has no workflow runs yet"))
-            .toExist();
-          scene.expect(Locator.text("Show more")).toBeAbsent();
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const scene = yield* mount({});
+      scene.loaded("runs", {
+        ...page,
+        runs: [],
+        workflows: [],
+        cursor: null,
+      });
+      scene.expect(Locator.text("This app has no workflow runs yet")).toExist();
+      scene.expect(Locator.text("Show more")).toBeAbsent();
+    }).pipe(Effect.scoped, Effect.runSync));
 
   it("says the load failed, not that it is still loading, when the first load fails", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene = yield* mount({});
-          scene.loadFailed(
-            "runs",
-            new ApiError({ url: "/api/workflows/runs", message: "down" }),
-          );
-          scene.expect(Locator.text("down")).toExist();
-          scene.expect(Locator.text("Runs did not load")).toExist();
-          scene.expect(Locator.text("Loading runs")).toBeAbsent();
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const scene = yield* mount({});
+      scene.loadFailed(
+        "runs",
+        new ApiError({ url: "/api/workflows/runs", message: "down" }),
+      );
+      scene.expect(Locator.text("down")).toExist();
+      scene.expect(Locator.text("Runs did not load")).toExist();
+      scene.expect(Locator.text("Loading runs")).toBeAbsent();
+    }).pipe(Effect.scoped, Effect.runSync));
 
   it("says the app is restarting while it does not serve its runs, and keeps the list it has", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene = yield* mount({}, { ...served, inspector: false });
-          scene.loaded("runs", page);
-          scene
-            .expect(Locator.text("The app is restarting", { exact: false }))
-            .toExist();
-          scene.expect(Locator.text("run_ok")).toExist();
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const scene = yield* mount({}, { ...served, inspector: false });
+      scene.loaded("runs", page);
+      scene
+        .expect(Locator.text("The app is restarting", { exact: false }))
+        .toExist();
+      scene.expect(Locator.text("run_ok")).toExist();
+    }).pipe(Effect.scoped, Effect.runSync));
 
   it("shows a run with its payload, error, attempts, deferreds and clocks", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene = yield* mount({ runId: "run_bad" });
-          scene.expect(Locator.text("Loading run")).toExist();
-          scene.loaded("run", detail);
-          for (const text of [
-            "Payload",
-            "Error",
-            "charge (attempt 2)",
-            "reserve",
-            "card declined",
-            "Stack trace",
-            "approval",
-            "cooldown",
-            "All runs",
-          ])
-            scene.expect(Locator.text(text, { exact: false })).toExist();
-          scene.expect(Locator.text("Loading run")).toBeAbsent();
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const scene = yield* mount({ runId: "run_bad" });
+      scene.expect(Locator.text("Loading run")).toExist();
+      scene.loaded("run", detail);
+      for (const text of [
+        "Payload",
+        "Error",
+        "charge (attempt 2)",
+        "reserve",
+        "card declined",
+        "Stack trace",
+        "approval",
+        "cooldown",
+        "All runs",
+      ])
+        scene.expect(Locator.text(text, { exact: false })).toExist();
+      scene.expect(Locator.text("Loading run")).toBeAbsent();
+    }).pipe(Effect.scoped, Effect.runSync));
 
   it("shows why a run did not load", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene = yield* mount({ runId: "gone" });
-          scene.loadFailed(
-            "run",
-            new ApiError({
-              url: "/api/workflows/runs/gone",
-              status: 404,
-              message: "No workflow run 'gone'",
-            }),
-          );
-          scene.expect(Locator.text("No workflow run 'gone'")).toExist();
-          scene.expect(Locator.text("Loading run")).toBeAbsent();
+    Effect.gen(function* () {
+      const scene = yield* mount({ runId: "gone" });
+      scene.loadFailed(
+        "run",
+        new ApiError({
+          url: "/api/workflows/runs/gone",
+          status: 404,
+          message: "No workflow run 'gone'",
         }),
-      ),
-    ));
+      );
+      scene.expect(Locator.text("No workflow run 'gone'")).toExist();
+      scene.expect(Locator.text("Loading run")).toBeAbsent();
+    }).pipe(Effect.scoped, Effect.runSync));
 });

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "bun:test";
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { CLI, tempProject } from "./helpers";
+import { CLI } from "./helpers";
 
 const entry = join(import.meta.dir, "fixtures/open-handle-app.ts");
 /** Far over what a command takes, so only one that never exits is killed. */
@@ -9,7 +9,9 @@ const LIMIT = 30_000;
 
 let root: string;
 beforeAll(async () => {
-  root = await tempProject("one-shot");
+  const parent = join(import.meta.dir, "../.brick");
+  await mkdir(parent, { recursive: true });
+  root = await mkdtemp(join(parent, "one-shot-"));
   // `brick lint` succeeds only on an app without problems.
   await writeFile(
     join(root, "app.ts"),

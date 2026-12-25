@@ -43,7 +43,7 @@ describe("routeRows", () => {
         },
       ],
     },
-  ] as unknown as Parameters<typeof routeRows>[0];
+  ] as Parameters<typeof routeRows>[0];
 
   it("lists each HTTP action, labelled with its plugin, and skips the rest", () => {
     expect(routeRows(services, []).map((row) => [row.key, row.action])).toEqual(
