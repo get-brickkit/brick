@@ -61,5 +61,6 @@
     "oxlint": "catalog:",
     "ts-morph": "catalog:",
     "typescript": "catalog:"
-  }
+  },
+  "trustedDependencies": []
 }
