@@ -383,6 +383,22 @@ suite("syncSchema on Postgres", () => {
     );
   });
 
+  it("creates the schema of an enum when no table is in it", async () => {
+    const kind = pgSchema(`kinds_${name}`).enum("kind", ["a", "b"]);
+    const typed = pgTable(`typed_${name}`, { kind: kind("kind") });
+    cleanupAfterAll(
+      `drop table if exists "typed_${name}"`,
+      `drop schema if exists "kinds_${name}" cascade`,
+    );
+    await using(database, (db) =>
+      Effect.gen(function* () {
+        yield* Brick.syncSchema([typed], db);
+        yield* db.insert(typed).values({ kind: "b" });
+        expect(yield* db.select().from(typed)).toEqual([{ kind: "b" }]);
+      }),
+    );
+  });
+
   it("writes defaults, arrays, identity, generated columns, keys, indexes and referential actions", async () => {
     const parents = pgTable(`parents_${name}`, {
       id: text("id").primaryKey(),
@@ -955,6 +971,47 @@ suite("ensureResourceIndexes on Postgres", () => {
           `idx_${name}_title_trgm`,
           `${name}_pkey`,
         ]);
+      }),
+    );
+  });
+
+  it("indexes a table in its own schema, not one of its name in public", async () => {
+    const name = `pages_${suffixOf()}`;
+    const pages = pgSchema(`own_${name}`).table(name, {
+      id: text("id").primaryKey(),
+      title: text("title"),
+      createdAt: timestamp("created_at"),
+    });
+    cleanupAfterAll(
+      `drop table if exists "${name}"`,
+      `drop schema if exists "own_${name}" cascade`,
+    );
+    const database = Brick.Database("main", {
+      postgres: url!,
+      tables: { pages },
+    });
+    await using(database, (db) =>
+      Effect.gen(function* () {
+        yield* Brick.syncSchema([pages], db);
+        yield* db.execute(
+          sql.raw(`create table "${name}" (title text, created_at timestamp)`),
+        );
+        yield* Brick.ensureResourceIndexes(db, pages, {
+          sortFields: ["createdAt"],
+          searchFields: ["title"],
+        });
+        const found = yield* db.execute(
+          sql.raw(
+            `select schemaname, indexname from pg_indexes where tablename = '${name}' order by indexname`,
+          ),
+        );
+        expect(found.rows).toEqual(
+          [
+            `idx_${name}_created_at`,
+            `idx_${name}_title_trgm`,
+            `${name}_pkey`,
+          ].map((indexname) => ({ schemaname: `own_${name}`, indexname })),
+        );
       }),
     );
   });

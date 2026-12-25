@@ -1,0 +1,196 @@
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  setDefaultTimeout,
+  spyOn,
+} from "bun:test";
+import { randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { SQL } from "bun";
+import * as Brick from "@brickkit/core";
+import {
+  pgEnum,
+  pgSchema,
+  pgTable,
+  text,
+} from "../../core/node_modules/drizzle-orm/pg-core";
+import { runDbCommand } from "../src/db";
+import { runsIf, tempProject } from "./helpers";
+
+// `brick db` on Postgres schemas and enums, and on what other apps have there.
+
+setDefaultTimeout(60_000);
+
+const entry = join(import.meta.dir, "fixtures/db-app.ts");
+const url = process.env.TEST_DATABASE_URL;
+const name = `brick_push_${randomUUID().slice(0, 8)}`;
+const target = new URL(url ?? "postgres://localhost/unused");
+target.pathname = `/${name}`;
+
+type Tables = Record<string, unknown>;
+
+/** `brick db <command>` on an app with `tables`; returns what it printed. */
+async function run(
+  command: "generate" | "migrate" | "push",
+  tables: Tables,
+  options: { out?: string; force?: boolean } = {},
+) {
+  Brick.resetGlobalRegistry();
+  const lines: string[] = [];
+  const log = spyOn(console, "log").mockImplementation(
+    (...args) => void lines.push(args.join(" ")),
+  );
+  try {
+    const database = Brick.Database("main", {
+      postgres: target.href,
+      tables: tables as any,
+    });
+    const app = Brick.App({
+      services: [Brick.Service("main", { database })],
+      requestLogging: false,
+    });
+    await runDbCommand(command, app, { entry, out: "", ...options });
+    return lines.join("\n");
+  } finally {
+    log.mockRestore();
+  }
+}
+
+const id = () => text("id").primaryKey();
+const app = pgSchema("app");
+const status = pgEnum("status", ["open", "done"]);
+
+describe("brick db generate on Postgres schemas", () => {
+  /** The first migration of an app with `tables`. generate reads no database. */
+  async function migration(tables: Tables) {
+    const out = await tempProject("db-push");
+    await run("generate", tables, { out });
+    const [folder] = await readdir(join(out, "main"));
+    return readFile(join(out, "main", folder!, "migration.sql"), "utf8");
+  }
+
+  it("creates the schema of an enum when no table is in it", async () => {
+    const kind = app.enum("kind", ["a"]);
+    const sql = await migration({ t: pgTable("t", { kind: kind("kind") }) });
+    expect(sql).toMatch(/^CREATE SCHEMA IF NOT EXISTS "app";/);
+    expect(sql).toContain(`CREATE TYPE "app"."kind"`);
+  });
+
+  it("creates both of two enums with one name in different schemas", async () => {
+    const other = app.enum("status", ["x"]);
+    const sql = await migration({
+      t: pgTable("t", { a: status("a"), b: other("b") }),
+    });
+    expect(sql).toContain(`CREATE TYPE "status" AS ENUM('open', 'done')`);
+    expect(sql).toContain(`CREATE TYPE "app"."status" AS ENUM('x')`);
+  });
+});
+
+// describe.skip still runs this body, so it must not connect without a URL.
+(runsIf(Boolean(url), "set TEST_DATABASE_URL to run brick db push on Postgres")
+  ? describe
+  : describe.skip)("brick db push on Postgres schemas", () => {
+  const admin = new SQL(url ?? "postgres://localhost/unused", { max: 1 });
+  const db = new SQL(target.href, { max: 1 });
+  beforeAll(async () => {
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+  });
+  afterAll(async () => {
+    await db.close();
+    await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    await admin.close();
+  });
+  beforeEach(async () => {
+    await db.unsafe("DROP SCHEMA IF EXISTS app CASCADE");
+    await db.unsafe("DROP SCHEMA public CASCADE");
+    await db.unsafe("CREATE SCHEMA public");
+  });
+
+  /** The tables, sequences and enums there are, each as `<schema>.<name>`. */
+  const present = async () =>
+    (
+      await db.unsafe(`
+        SELECT n.nspname || '.' || c.relname AS name
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname IN ('public', 'app') AND c.relkind IN ('r', 'S')
+        UNION SELECT n.nspname || '.' || t.typname
+        FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+        WHERE t.typtype = 'e'`)
+    )
+      .map((row: { name: string }) => row.name)
+      .sort();
+
+  it("finds an enum in public when every table is in another schema", async () => {
+    const tables = { t: app.table("t", { id: id(), s: status("s") }) };
+    expect(await run("push", tables)).toContain("applied 3 changes");
+    expect(await run("push", tables)).toContain("no schema changes");
+    // It also sees that the enum changed.
+    const more = pgEnum("status", ["open", "done", "late"]);
+    const changed = { t: app.table("t", { id: id(), s: more("s") }) };
+    expect(await run("push", changed)).toContain("applied 1 change");
+    expect(await run("push", changed)).toContain("no schema changes");
+  });
+
+  it("creates the schema of an enum when no table is in it, and finds both again", async () => {
+    const other = app.enum("status", ["x"]);
+    const tables = { t: pgTable("t", { a: status("a"), b: other("b") }) };
+    expect(await run("push", tables)).toContain("applied 4 changes");
+    expect(await run("push", tables)).toContain("no schema changes");
+  });
+
+  it("leaves the tables, enums and sequences of others alone", async () => {
+    for (const tables of [
+      { t: app.table("t", { id: id(), s: status("s") }) },
+      { t: app.table("t", { id: id() }), u: pgTable("u", { id: id() }) },
+    ]) {
+      await run("push", tables);
+      for (const schema of ["public", "app"]) {
+        await db.unsafe(`CREATE TYPE ${schema}.mood AS ENUM ('x')`);
+        await db.unsafe(`CREATE SEQUENCE ${schema}.counter`);
+        await db.unsafe(`CREATE TABLE ${schema}.other (m ${schema}.mood)`);
+      }
+      // The name of one of the app's tables, in another schema.
+      await db.unsafe("CREATE TABLE public.t (id int)");
+      const before = await present();
+      expect(await run("push", tables)).toContain("no schema changes");
+      expect(await run("push", tables, { force: true })).toContain(
+        "no schema changes",
+      );
+      expect(await present()).toEqual(before);
+      await db.unsafe("DROP SCHEMA app CASCADE");
+      await db.unsafe("DROP SCHEMA public CASCADE");
+      await db.unsafe("CREATE SCHEMA public");
+    }
+  });
+
+  it("changes a column to another enum, and drops the old one unless others use it", async () => {
+    const next = pgEnum("next", ["open", "done"]);
+    const from = {
+      t: pgTable("t", { id: id(), s: status("s"), l: status("l").array() }),
+    };
+    const to = {
+      t: pgTable("t", { id: id(), s: next("s"), l: next("l").array() }),
+    };
+    await run("push", from);
+    await db.unsafe(`INSERT INTO t VALUES ('1', 'done', '{open}')`);
+    await run("push", to);
+    expect(await present()).toEqual(["public.next", "public.t"]);
+    expect(await db.unsafe("SELECT s FROM t")).toEqual([{ s: "done" }]);
+
+    // Another app's table uses the enum that this one gives up.
+    await db.unsafe("CREATE TABLE theirs (n next)");
+    const without = { t: pgTable("t", { id: id() }) };
+    await run("push", without, { force: true });
+    expect(await present()).toEqual([
+      "public.next",
+      "public.t",
+      "public.theirs",
+    ]);
+    expect(await run("push", without)).toContain("no schema changes");
+  });
+});

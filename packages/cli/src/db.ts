@@ -435,6 +435,27 @@ async function wholeSnapshot(
   }
 }
 
+/** What drizzle's `pgEnum(name, values)` returns. */
+type PgEnum = (() => unknown) & { enumName: string; schema?: string };
+
+/** The Postgres enums the tables' columns use, by qualified name. */
+const enumsOf = (tables: readonly Table[]) =>
+  new Map(
+    tables
+      .flatMap(columnsOf)
+      .map((column) => column.enum as PgEnum | undefined)
+      // A `text` column's `enum` is a list of strings or missing, a type's a function.
+      .filter((type) => typeof type === "function")
+      .map((type) => [`${type.schema ?? "public"}.${type.enumName}`, type]),
+  );
+
+/** The Postgres schemas the tables and their enums are in. */
+const namespacesOf = (tables: readonly Table[]) =>
+  new Set([
+    ...tables.map((table) => tableNamespace(table) ?? "public"),
+    ...[...enumsOf(tables).values()].map(({ schema }) => schema ?? "public"),
+  ]);
+
 /**
  * The schema drizzle-kit reads: the tables, plus the Postgres schemas
  * (namespaces) and enums they use, which drizzle-kit only creates when handed.
@@ -446,17 +467,13 @@ function drizzleSchema(tables: readonly Table[]): Record<string, unknown> {
     constructor(readonly schemaName: string) {}
   }
   const schema: Record<string, unknown> = {};
-  for (const table of tables) {
-    const namespace = tableNamespace(table);
-    schema[`table:${namespace ?? "public"}.${tableName(table)}`] = table;
-    if (namespace && namespace !== "public")
+  for (const table of tables)
+    schema[`table:${tableNamespace(table) ?? "public"}.${tableName(table)}`] =
+      table;
+  for (const [name, type] of enumsOf(tables)) schema[`enum:${name}`] = type;
+  for (const namespace of namespacesOf(tables))
+    if (namespace !== "public")
       schema[`schema:${namespace}`] = new PgSchema(namespace);
-    for (const column of columnsOf(table))
-      if (typeof column.enum === "function")
-        schema[
-          `enum:${(column.enum as unknown as { enumName: string }).enumName}`
-        ] = column.enum;
-  }
   return schema;
 }
 
@@ -497,7 +514,11 @@ async function generate(
   const target = join(folder, `${stamp(at)}_${name}`);
   mkdirSync(target, { recursive: true });
   const file = join(target, "migration.sql");
-  writeFileSync(file, statements.join(`\n${BREAKPOINT}\n`));
+  // A database can have the schema: `generate` once left out one that holds only enums, so apps made it by hand.
+  const safe = statements.map((statement) =>
+    statement.replace(/^CREATE SCHEMA (?=")/, "CREATE SCHEMA IF NOT EXISTS "),
+  );
+  writeFileSync(file, safe.join(`\n${BREAKPOINT}\n`));
   writeFileSync(join(target, "snapshot.json"), JSON.stringify(cur, null, 2));
   return file;
 }
@@ -508,6 +529,18 @@ function rawText(query: unknown): string {
     .map((chunk) => chunk.value ?? "")
     .join("");
 }
+
+/** The Postgres enums that table columns use, arrays of them too, each with the table. */
+const ENUM_USES = `
+  SELECT types.nspname || '.' || type.typname AS "type", homes.nspname || '.' || relname AS "table"
+  FROM pg_catalog.pg_attribute
+  JOIN pg_catalog.pg_class ON pg_class.oid = attrelid
+  JOIN pg_catalog.pg_namespace homes ON homes.oid = relnamespace
+  JOIN pg_catalog.pg_type own ON own.oid = atttypid
+  JOIN pg_catalog.pg_type type ON type.oid IN (own.oid, own.typelem) AND type.typtype = 'e'
+  JOIN pg_catalog.pg_namespace types ON types.oid = type.typnamespace
+  WHERE relkind IN ('r', 'p') AND NOT relispartition AND attnum > 0 AND NOT attisdropped`;
+const typeOf = (use: Record<string, unknown>) => use.type;
 
 /**
  * Make the database match the tables with drizzle-kit's push, touching only
@@ -522,6 +555,30 @@ async function push(
   const schema = drizzleSchema(entry.tables);
   if (entry.engine === "postgres") {
     const { pushSchema } = await import("drizzle-kit/api-postgres");
+    const tables = new Set(
+      entry.tables.map(
+        (table) => `${tableNamespace(table) ?? "public"}.${tableName(table)}`,
+      ),
+    );
+    const enumUses = await connection.rows(ENUM_USES);
+    const shared = new Set(
+      enumUses.filter((use) => !tables.has(use.table as string)).map(typeOf),
+    );
+    // An enum the app no longer declares is its own while only its tables use it.
+    const enums = new Set<unknown>([
+      ...enumsOf(entry.tables).keys(),
+      ...enumUses.map(typeOf).filter((type) => !shared.has(type)),
+    ]);
+    // drizzle-kit filters tables by name alone, and enums and sequences only by
+    // schema, and drops those it is not handed: hide what is not the app's.
+    const isOurs = (row: Record<string, unknown>) => {
+      const name = `${row.schema}.${row.name}`;
+      // Only the rows of its query for tables and views, for enums and for sequences have these.
+      if ("partitionBy" in row) return tables.has(name);
+      if ("arrayTypeId" in row) return enums.has(name);
+      // A serial or identity column owns its sequence; a table of the app declares no other.
+      return row.isOwned !== false;
+    };
     const result = await answering(
       (hints) =>
         pushSchema(
@@ -529,15 +586,11 @@ async function push(
           // drizzle-kit reads `rows`, as node-postgres returns them.
           {
             execute: async (query: unknown) => ({
-              rows: await connection.rows(rawText(query)),
+              rows: (await connection.rows(rawText(query))).filter(isOurs),
             }),
           } as never,
           {
-            schemas: [
-              ...new Set(
-                entry.tables.map((table) => tableNamespace(table) ?? "public"),
-              ),
-            ],
+            schemas: [...namespacesOf(entry.tables)],
             tables: [...names],
             entities: undefined,
             extensions: [],
