@@ -112,7 +112,7 @@ An action that emitted an event answered 500 until somebody listened. Now an app
 
 You split your app into an API process and a worker, and imported a listener in the worker only. The API process then dropped the event, because Brick records an event only for the listeners that the emitting process knows. Nobody heard about it, least of all you.
 
-Now a process that leaves delivery to another one (the role `api`, or `events: { dispatch: false }`) logs a warning the first time it drops an event that you emit, and says what to import where. If nothing listens to the event anywhere, nothing is lost. An app that delivers its own events stays quiet, and so do CRUD events. (#410 by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+Now a process that leaves delivery to another one (the role `api`, or `events: { dispatch: false }`) logs a warning the first time it drops an event that you emit, and says what to import where. If nothing listens to the event anywhere, nothing is lost. An app that delivers its own events stays quiet, and so do CRUD events. ([#410](https://github.com/get-brickkit/brick/pull/410) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🛑 An app that cannot start says why, and says it early
 
