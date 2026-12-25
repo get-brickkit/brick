@@ -157,7 +157,7 @@ export default Brick.App({
 
 `onRateLimited` must return a `Response` at once. An `async` function is a type error. If it returns anything else, or throws, Brick logs one error for the endpoint and answers the standard 429 for that request, so a bug in the hook does not tell a limited client that the call succeeded. `onRateLimited` without `rateLimit` throws when the app starts. In OpenAPI, an endpoint with `onRateLimited` documents no 429, since its answer is yours.
 
-A raw endpoint has no middleware, so it has no actor: `per: "actor"` is a type error and throws when the app starts. Use `"ip"`, or a function. An endpoint's `per` function receives `{ input: { params, query }, ctx: { request } }`, since the body is not read yet. The path parameters are decoded and keep their case, so `/t/Spring` and `/t/spring` are two keys. If the handler treats them as one resource, lowercase and trim the value in `per` the same way.
+An endpoint's limit counts before its `middleware` runs, so it has no actor: `per: "actor"` is a type error and throws when the app starts. Use `"ip"`, or a function. An endpoint's `per` function receives `{ input: { params, query }, ctx: { request } }`, since the body is not read yet. The path parameters are decoded and keep their case, so `/t/Spring` and `/t/spring` are two keys. If the handler treats them as one resource, lowercase and trim the value in `per` the same way.
 
 `per: "ip"` counts nothing for a request with no address, such as one handed to `app.handle` without `clientIp`. An endpoint logs one warning for that, so an app mounted in-process does not run unlimited without a sign. See [Behind a proxy, say where the address is](#behind-a-proxy-say-where-the-address-is).
 
