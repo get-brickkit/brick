@@ -197,6 +197,7 @@ export type {
 export { SocketDenied, localBroker } from "./socket";
 export { redisBroker, type RedisBrokerOptions } from "./socket-redis";
 export type { SocketsOptions } from "./socket-server";
+export type { StaticOptions } from "./static";
 export { type AppOptions, type ListeningServer, App } from "./server";
 export { RunningApp, layer } from "./layer";
 export {
