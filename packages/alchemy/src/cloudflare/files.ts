@@ -75,13 +75,11 @@ export function r2Files(
     },
     read: async (key) => {
       const found = await (await bucket()).get(key);
-      return (
-        (found &&
-          new Blob([await found.arrayBuffer()], {
+      return found
+        ? new Blob([await found.arrayBuffer()], {
             type: found.httpMetadata?.contentType ?? "",
-          })) ??
-        undefined
-      );
+          })
+        : undefined;
     },
     remove: async (key) => {
       await (await bucket()).delete(key);
@@ -113,12 +111,9 @@ export const r2Driver = Effect.fnUntraced(function* (
 ) {
   const { raw } = yield* Cloudflare.R2.ReadWriteBucket(given);
   const presign = yield* Cloudflare.R2.PresignGetObject(given);
-  const run = <A>(effect: Effect.Effect<A, unknown, any>) =>
-    Effect.runPromise(
-      Effect.provideContext(effect as Effect.Effect<A, unknown>, context),
-    );
+  const run = Effect.runPromiseWith(context as Context.Context<any>);
   return r2Files(
-    () => run(raw) as unknown as Promise<R2>,
+    () => run(raw),
     (request) => run(presign(request)),
   );
 });

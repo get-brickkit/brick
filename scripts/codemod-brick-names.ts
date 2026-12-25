@@ -8,14 +8,7 @@
 // What it is not certain of stays as it is, and is printed as `file:line reason`.
 // It does not format: run your formatter after it.
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import {
-  basename,
-  dirname,
-  join,
-  normalize,
-  relative,
-  resolve,
-} from "node:path";
+import { dirname, join, normalize, relative, resolve } from "node:path";
 import { Glob } from "bun";
 import { ts } from "ts-morph";
 
@@ -29,15 +22,6 @@ export interface Left {
   path: string;
   line: number;
   reason: string;
-}
-
-/** `names` renames, `parts` moves listeners and schedules onto their service, `config` turns `defineSecret` into Effect's `Config`. */
-type Pass = "names" | "parts" | "config";
-
-export interface CodemodOptions {
-  /** Whether an import specifier is Brick's: this repo's own tests import it by path. */
-  isCore?: (specifier: string) => boolean;
-  passes?: readonly Pass[];
 }
 
 export interface CodemodResult {
@@ -193,13 +177,9 @@ const isTest = (path: string) =>
   /\.(test|spec)\.[cm]?tsx?$/.test(path) ||
   /(^|\/)(tests?|__tests__)\//.test(path);
 
-export function codemod(
-  sources: readonly Source[],
-  options: CodemodOptions = {},
-): CodemodResult {
-  const isCore =
-    options.isCore ?? ((specifier: string) => specifier === "@brickkit/core");
-  const passes = new Set<Pass>(options.passes ?? ["names", "parts", "config"]);
+const isCore = (specifier: string) => specifier === "@brickkit/core";
+
+export function codemod(sources: readonly Source[]): CodemodResult {
   const left: Left[] = [];
   const converted: Record<string, number> = {};
   const count = (what: string) =>
@@ -223,6 +203,7 @@ export function codemod(
       units.push({
         ...part,
         source,
+        ast: undefined as never, // Set below, once the program exists.
         ...(isMarkdown(source.path) && { page: source.path }),
         refs: [],
         edits: [],
@@ -233,7 +214,7 @@ export function codemod(
         added: new Set(),
         joined: new Set(),
         usesNamespace: false,
-      } as unknown as Unit);
+      });
     }
   }
   const program = ts.createProgram({
@@ -360,11 +341,7 @@ export function codemod(
           ? declarationOf(id) !== undefined || !unit.page
           : declarationOf(id) !== undefined,
       );
-    const spaces = new Map(
-      unit.imports.flatMap((entry) =>
-        entry.namespace ? [[entry.namespace, entry.node] as const] : [],
-      ),
-    );
+    const spaces = new Set(unit.imports.map((entry) => entry.namespace));
     const names = new Map(
       unit.imports.flatMap((entry) =>
         entry.names.map((name) => [name.local, name.imported] as const),
@@ -382,7 +359,7 @@ export function codemod(
           isCore(argument.literal.text)
         ) {
           const next = RENAMED[qualifier.text];
-          if (next && passes.has("names")) replace(unit, qualifier, next);
+          if (next) replace(unit, qualifier, next);
           else if (REMOVED[qualifier.text])
             leave(unit, node, `${qualifier.text} ${REMOVED[qualifier.text]}`);
         }
@@ -467,13 +444,11 @@ export function codemod(
     });
   }
   /** `unit`'s text from `start` to `end`, with the edits inside it. */
-  function render(unit: Unit, start: number, end: number, outer?: Edit) {
+  function render(unit: Unit, start: number, end: number) {
     let text = "";
     let at = start;
     const inside = unit.edits
-      .filter(
-        (edit) => edit !== outer && edit.start >= start && edit.end <= end,
-      )
+      .filter((edit) => edit.start >= start && edit.end <= end)
       // An insertion first, then the widest: it says what becomes of the edits inside it.
       .sort(
         (a, b) =>
@@ -703,63 +678,60 @@ export function codemod(
     if (call && !userOf.has(call)) userOf.set(call, service);
   }
 
-  if (passes.has("names"))
-    for (const ref of refs) {
-      if (ref.name !== "defineDatabase") continue;
-      const { unit } = ref;
-      const call = callOf(ref);
-      if (!call) {
-        keep(ref, "defineDatabase(config) is now Database(name, config)");
+  for (const ref of refs) {
+    if (ref.name !== "defineDatabase") continue;
+    const { unit } = ref;
+    const call = callOf(ref);
+    if (!call) {
+      keep(ref, "defineDatabase(config) is now Database(name, config)");
+      continue;
+    }
+    const [config] = call.arguments;
+    if (!config || !ts.isObjectLiteralExpression(config)) {
+      keep(
+        ref,
+        "the database's config is not written in the call: write Brick.Database(name, config), with the name first",
+      );
+      continue;
+    }
+    const given = property(config, "name");
+    const start = config.getStart(unit.ast);
+    if (given) {
+      const value = valueOf(given);
+      if (!value) {
+        keep(ref, "the database's name is not a plain value: pass it first");
         continue;
       }
-      const [config] = call.arguments;
-      if (!config || !ts.isObjectLiteralExpression(config)) {
+      const text = value.getText(unit.ast);
+      removeItem(unit, config.properties, config.properties.indexOf(given));
+      unit.edits.push({ start, end: start, text: `${text}, ` });
+    } else {
+      const spread = config.properties.some(ts.isSpreadAssignment);
+      const user = userOf.get(call);
+      const name = user?.name;
+      if (spread || !name || !ts.isStringLiteralLike(name)) {
         keep(
           ref,
-          "the database's config is not written in the call: write Brick.Database(name, config), with the name first",
+          spread
+            ? "the database's name may come from the spread: pass it first"
+            : `no service with a plain name was found to use this database. Give Brick.Database the name of its folder of migrations, which was the name of the first service that uses it`,
         );
         continue;
       }
-      const given = property(config, "name");
-      const start = config.getStart(unit.ast);
-      if (given) {
-        const value = valueOf(given);
-        if (!value) {
-          keep(ref, "the database's name is not a plain value: pass it first");
-          continue;
-        }
-        const text = value.getText(unit.ast);
-        removeItem(unit, config.properties, config.properties.indexOf(given));
-        unit.edits.push({ start, end: start, text: `${text}, ` });
-      } else {
-        const spread = config.properties.some(ts.isSpreadAssignment);
-        const user = userOf.get(call);
-        const name = user?.name;
-        if (spread || !name || !ts.isStringLiteralLike(name)) {
-          keep(
-            ref,
-            spread
-              ? "the database's name may come from the spread: pass it first"
-              : `no service with a plain name was found to use this database. Give Brick.Database the name of its folder of migrations, which was the name of the first service that uses it`,
-          );
-          continue;
-        }
-        unit.edits.push({
-          start,
-          end: start,
-          text: `${JSON.stringify(name.text)}, `,
-        });
-        count("databases named after their service");
-      }
+      unit.edits.push({
+        start,
+        end: start,
+        text: `${JSON.stringify(name.text)}, `,
+      });
+      count("databases named after their service");
     }
+  }
 
   // ---- Listeners and schedules
 
-  interface Listed {
+  interface List {
     unit: Unit;
-    kind: "listener" | "schedule";
     array: ts.ArrayLiteralExpression;
-    element: ts.Expression;
     /** The options object that holds `events`. */
     app: ts.ObjectLiteralExpression;
   }
@@ -773,483 +745,472 @@ export function codemod(
           /(^|\.)TestApp\.layer$/.test(call.expression.getText())))
     );
   };
-  const lists: {
-    unit: Unit;
-    kind: "listener" | "schedule";
-    array: ts.ArrayLiteralExpression;
-    app: ts.ObjectLiteralExpression;
-  }[] = [];
-  const listed = new Map<ts.Node, Listed[]>();
+  const lists: List[] = [];
+  const listed = new Map<ts.Node, (List & { element: ts.Expression })[]>();
   const attached = new Set<ts.Expression>();
-  if (passes.has("parts")) {
-    for (const unit of units)
-      if (!unit.clash && /\b(listeners|schedules)\b/.test(unit.text))
-        walk(unit.ast, (node) => {
-          if (!ts.isObjectLiteralExpression(node) || !isApp(node)) return;
-          const events = valueOf(property(node, "events"));
-          for (const kind of ["listener", "schedule"] as const) {
-            const value = valueOf(property(events, `${kind}s`));
-            if (!value) continue;
-            if (!ts.isArrayLiteralExpression(value)) {
+  for (const unit of units)
+    if (!unit.clash && /\b(listeners|schedules)\b/.test(unit.text))
+      walk(unit.ast, (node) => {
+        if (!ts.isObjectLiteralExpression(node) || !isApp(node)) return;
+        const events = valueOf(property(node, "events"));
+        for (const kind of ["listener", "schedule"] as const) {
+          const value = valueOf(property(events, `${kind}s`));
+          if (!value) continue;
+          if (!ts.isArrayLiteralExpression(value)) {
+            leave(
+              unit,
+              value,
+              `events.${kind}s is gone, and its list is not written here: declare each on its service, service.${kind}({ ... })`,
+            );
+            continue;
+          }
+          lists.push({ unit, array: value, app: node });
+          for (const element of value.elements) {
+            const call = ts.isIdentifier(element)
+              ? constOf(unit, element)?.node.initializer
+              : element;
+            const name = call && refOfCall.get(call)?.name;
+            if (!call || !name || ATTACHED[name] !== kind) {
               leave(
                 unit,
-                value,
-                `events.${kind}s is gone, and its list is not written here: declare each on its service, service.${kind}({ ... })`,
+                element,
+                `events.${kind}s is gone: declare this on its service, service.${kind}({ ... })`,
               );
               continue;
             }
-            lists.push({ unit, kind, array: value, app: node });
-            for (const element of value.elements) {
-              const call = ts.isIdentifier(element)
-                ? constOf(unit, element)?.node.initializer
-                : element;
-              const name = call && refOfCall.get(call)?.name;
-              if (!call || !name || ATTACHED[name] !== kind) {
-                leave(
-                  unit,
-                  element,
-                  `events.${kind}s is gone: declare this on its service, service.${kind}({ ... })`,
-                );
-                continue;
-              }
-              listed.set(call, [
-                ...(listed.get(call) ?? []),
-                { unit, kind, array: value, element, app: node },
-              ]);
-            }
+            listed.set(call, [
+              ...(listed.get(call) ?? []),
+              { unit, array: value, element, app: node },
+            ]);
           }
-        });
+        }
+      });
 
-    const serviceOf = (unit: Unit, node: ts.Node) =>
-      ts.isIdentifier(node)
-        ? services.find(
-            (service) =>
-              service.node && service.node === constOf(unit, node)?.node,
-          )
-        : undefined;
-    /** The services an app's options list, or `undefined` when they are not written there. */
-    const servedBy = (unit: Unit, app: ts.ObjectLiteralExpression) => {
-      const value = valueOf(property(app, "services"));
-      if (!value || !ts.isArrayLiteralExpression(value)) return undefined;
-      const found = value.elements.map((element) => serviceOf(unit, element));
-      return found.every((service) => service !== undefined)
-        ? (found as Service[])
-        : undefined;
-    };
-    /** The service of the folder the file is in, as `services/<name>/` holds one `<name>.service.ts`. */
-    const folderService = (unit: Unit): Service | undefined => {
-      if (unit.page || !unit.module) return undefined;
-      for (let dir = dirname(unit.module); ; dir = dirname(dir)) {
-        const here = services.filter(
+  const serviceOf = (unit: Unit, node: ts.Node) =>
+    ts.isIdentifier(node)
+      ? services.find(
           (service) =>
-            service.unit.module &&
-            dirname(service.unit.module) === dir &&
-            /\.service\.[cm]?tsx?$/.test(service.unit.module),
-        );
-        if (here.length) return here.length === 1 ? here[0] : undefined;
-        if (dir === dirname(dir)) return undefined;
-      }
-    };
-    const importsOf = (unit: Unit) =>
-      unit.ast.statements.flatMap((statement) => {
-        if (
-          !ts.isImportDeclaration(statement) ||
-          statement.importClause?.isTypeOnly ||
-          !ts.isStringLiteral(statement.moduleSpecifier)
+            service.node && service.node === constOf(unit, node)?.node,
         )
-          return [];
-        const target = moduleOf(unit, statement.moduleSpecifier.text);
-        return target ? [target] : [];
-      });
-    const reaches = (from: Unit, to: Unit, seen = new Set<Unit>()): boolean =>
-      from === to ||
-      (!seen.has(from) &&
-        !!seen.add(from) &&
-        importsOf(from).some((next) => reaches(next, to, seen)));
-
-    /** What to write for the service at `call`, and the import it needs, or why it cannot be. */
-    const ownerAt = (
-      unit: Unit,
-      call: ts.Node,
-      service: Service,
-    ): { local: string; line?: string; after?: ts.Node } | string => {
-      const id = service.node?.name as ts.Identifier | undefined;
-      if (!id) return "its service is not a constant";
-      if (service.unit === unit) {
-        let scope: ts.Node = service.node!;
-        while (!ts.isBlock(scope) && !ts.isSourceFile(scope))
-          scope = scope.parent;
-        if (service.node!.end > call.pos)
-          return `it is declared before its service, ${id.text}: move it below`;
-        return call.pos >= scope.pos && call.end <= scope.end
-          ? { local: id.text }
-          : `its service, ${id.text}, is not in reach here`;
-      }
-      const imported = named(unit, id.text).find(
-        (node) => constOf(unit, node)?.node === service.node,
+      : undefined;
+  /** The services an app's options list, or `undefined` when they are not written there. */
+  const servedBy = (unit: Unit, app: ts.ObjectLiteralExpression) => {
+    const value = valueOf(property(app, "services"));
+    if (!value || !ts.isArrayLiteralExpression(value)) return undefined;
+    const found = value.elements.map((element) => serviceOf(unit, element));
+    return found.every((service) => service !== undefined)
+      ? (found as Service[])
+      : undefined;
+  };
+  /** The service of the folder the file is in, as `services/<name>/` holds one `<name>.service.ts`. */
+  const folderService = (unit: Unit): Service | undefined => {
+    if (unit.page || !unit.module) return undefined;
+    for (let dir = dirname(unit.module); ; dir = dirname(dir)) {
+      const here = services.filter(
+        (service) =>
+          service.unit.module &&
+          dirname(service.unit.module) === dir &&
+          /\.service\.[cm]?tsx?$/.test(service.unit.module),
       );
-      if (imported) return { local: id.text };
-      // Blocks without a title read on from each other; one with a title is a file.
-      if (unit.page && !(unit.module && service.unit.module))
-        return { local: id.text };
-      if (!isExported({ unit: service.unit, node: service.node! }))
-        return `its service, ${id.text}, is not exported`;
-      if (reaches(service.unit, unit))
-        return `the file of its service, ${id.text}, imports this one, so ${id.text} would not exist yet`;
-      if (named(unit, id.text).length)
-        return `${id.text}, the name of its service, is something else here`;
-      for (const statement of unit.ast.statements) {
-        const bindings =
-          ts.isImportDeclaration(statement) &&
-          ts.isStringLiteral(statement.moduleSpecifier) &&
-          moduleOf(unit, statement.moduleSpecifier.text) === service.unit &&
-          !statement.importClause?.isTypeOnly &&
-          statement.importClause?.namedBindings;
-        if (bindings && ts.isNamedImports(bindings))
-          return { local: id.text, after: bindings.elements.at(-1)! };
-      }
-      const path = relative(
-        dirname(unit.module!),
-        service.unit.module!.replace(/\.[cm]?tsx?$/, ""),
-      );
-      return {
-        local: id.text,
-        line: `import { ${id.text} } from "${path.startsWith(".") ? path : `./${path}`}";`,
-      };
-    };
-
-    for (const ref of refs) {
-      const kind = ATTACHED[ref.name];
-      if (!kind) continue;
-      const { unit } = ref;
-      const call = callOf(ref);
-      const fail = (reason: string) =>
-        keep(ref, `${ref.name}: ${reason}. ${REMOVED[ref.name]}`);
-      if (!call) {
-        fail("it is not called here");
-        continue;
-      }
-      if (call.typeArguments) {
-        fail("it names its types, which service.listener reads from `on`");
-        continue;
-      }
-      const places = listed.get(call) ?? [];
-      const inline = places.find((place) => place.element === call);
-      if (!places.length && !unit.page) {
-        fail("no app that lists it was found");
-        continue;
-      }
-      const served = places.map((place) => servedBy(place.unit, place.app));
-      let owner = folderService(unit);
-      if (!owner) {
-        const only = new Set(
-          served.map((list) => (list?.length === 1 ? list[0] : undefined)),
-        );
-        owner = only.size === 1 ? [...only][0] : undefined;
-      }
-      if (!owner && unit.page && !places.length) {
-        const here = services.filter((service) => service.unit === unit);
-        owner = here.length === 1 ? here[0] : undefined;
-      }
-      if (!owner) {
-        fail("which service it belongs to is not certain");
-        continue;
-      }
-      if (served.some((list) => list && !list.includes(owner!))) {
-        fail(
-          `an app that lists it does not serve ${(owner.node?.name as ts.Identifier)?.text}, the service of its folder`,
-        );
-        continue;
-      }
-      const without = refs.find((app) => {
-        const [given] = callOf(app)?.arguments ?? [];
-        if (
-          !["brick", "App"].includes(app.name) ||
-          isTest(app.unit.source.path) !== isTest(unit.source.path) ||
-          app.unit.page !== unit.page ||
-          !given ||
-          !ts.isObjectLiteralExpression(given)
-        )
-          return false;
-        return (
-          servedBy(app.unit, given)?.includes(owner!) &&
-          !places.some((place) => place.app === given)
-        );
-      });
-      if (without && !isTest(unit.source.path)) {
-        fail(
-          `another app serves its service without it (${without.unit.source.path})`,
-        );
-        continue;
-      }
-      const at = ownerAt(unit, call, owner);
-      if (typeof at === "string") {
-        fail(at);
-        continue;
-      }
-      if (at.line) unit.added.add(at.line);
-      if (at.after && !unit.joined.has(at.local)) {
-        unit.joined.add(at.local);
-        const end = at.after.getEnd();
-        unit.edits.push({ start: end, end, text: `, ${at.local}` });
-      }
-      settled.add(ref.node);
-      replace(unit, ref.node, `${at.local}.${kind}`);
-      count(`${kind}s moved onto a service`);
-      for (const place of places) attached.add(place.element);
-      if (inline) {
-        let statement: ts.Node = call;
-        while (
-          !ts.isBlock(statement.parent) &&
-          !ts.isSourceFile(statement.parent)
-        )
-          statement = statement.parent;
-        const start = statement.getStart(unit.ast);
-        unit.edits.push({
-          start,
-          end: start,
-          text: () =>
-            `${render(unit, call.getStart(unit.ast), call.getEnd())};\n`,
-        });
-      }
+      if (here.length) return here.length === 1 ? here[0] : undefined;
+      if (dir === dirname(dir)) return undefined;
     }
+  };
+  const importsOf = (unit: Unit) =>
+    unit.ast.statements.flatMap((statement) => {
+      if (
+        !ts.isImportDeclaration(statement) ||
+        statement.importClause?.isTypeOnly ||
+        !ts.isStringLiteral(statement.moduleSpecifier)
+      )
+        return [];
+      const target = moduleOf(unit, statement.moduleSpecifier.text);
+      return target ? [target] : [];
+    });
+  const reaches = (from: Unit, to: Unit, seen = new Set<Unit>()): boolean =>
+    from === to ||
+    (!seen.has(from) &&
+      !!seen.add(from) &&
+      importsOf(from).some((next) => reaches(next, to, seen)));
 
-    // What is left of each app's `events`.
-    const apps = new Map<ts.ObjectLiteralExpression, typeof lists>();
-    for (const list of lists)
-      apps.set(list.app, [...(apps.get(list.app) ?? []), list]);
-    for (const [app, own] of apps) {
-      const { unit } = own[0]!;
-      const events = property(app, "events") as ts.PropertyAssignment;
-      const object = events.initializer as ts.ObjectLiteralExpression;
-      const emptied = own.filter(({ array }) =>
-        array.elements.every((element) => attached.has(element)),
-      );
-      if (emptied.length === object.properties.length) {
-        removeItem(unit, app.properties, app.properties.indexOf(events));
-      } else
-        for (const { array } of own) {
-          if (emptied.some((list) => list.array === array))
-            removeItem(
-              unit,
-              object.properties,
-              object.properties.indexOf(array.parent as ts.PropertyAssignment),
-            );
-          else if (array.elements.some((element) => attached.has(element)))
-            replace(
-              unit,
-              array,
-              () =>
-                `[${array.elements
-                  .filter((element) => !attached.has(element))
-                  .map((element) =>
-                    render(unit, element.getStart(unit.ast), element.getEnd()),
-                  )
-                  .join(", ")}]`,
-            );
-        }
+  /** What to write for the service at `call`, and the import it needs, or why it cannot be. */
+  const ownerAt = (
+    unit: Unit,
+    call: ts.Node,
+    service: Service,
+  ): { local: string; line?: string; after?: ts.Node } | string => {
+    const id = service.node?.name as ts.Identifier | undefined;
+    if (!id) return "its service is not a constant";
+    if (service.unit === unit) {
+      let scope: ts.Node = service.node!;
+      while (!ts.isBlock(scope) && !ts.isSourceFile(scope))
+        scope = scope.parent;
+      if (service.node!.end > call.pos)
+        return `it is declared before its service, ${id.text}: move it below`;
+      return call.pos >= scope.pos && call.end <= scope.end
+        ? { local: id.text }
+        : `its service, ${id.text}, is not in reach here`;
     }
-    // An import that only named the listener still has to run its file.
-    for (const { unit, array } of lists) {
-      const removed = array.elements.filter(
-        (element): element is ts.Identifier =>
-          attached.has(element) && ts.isIdentifier(element),
+    const imported = named(unit, id.text).find(
+      (node) => constOf(unit, node)?.node === service.node,
+    );
+    if (imported) return { local: id.text };
+    // Blocks without a title read on from each other; one with a title is a file.
+    if (unit.page && !(unit.module && service.unit.module))
+      return { local: id.text };
+    if (!isExported({ unit: service.unit, node: service.node! }))
+      return `its service, ${id.text}, is not exported`;
+    if (reaches(service.unit, unit))
+      return `the file of its service, ${id.text}, imports this one, so ${id.text} would not exist yet`;
+    if (named(unit, id.text).length)
+      return `${id.text}, the name of its service, is something else here`;
+    for (const statement of unit.ast.statements) {
+      const bindings =
+        ts.isImportDeclaration(statement) &&
+        ts.isStringLiteral(statement.moduleSpecifier) &&
+        moduleOf(unit, statement.moduleSpecifier.text) === service.unit &&
+        !statement.importClause?.isTypeOnly &&
+        statement.importClause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings))
+        return { local: id.text, after: bindings.elements.at(-1)! };
+    }
+    const path = relative(
+      dirname(unit.module!),
+      service.unit.module!.replace(/\.[cm]?tsx?$/, ""),
+    );
+    return {
+      local: id.text,
+      line: `import { ${id.text} } from "${path.startsWith(".") ? path : `./${path}`}";`,
+    };
+  };
+
+  for (const ref of refs) {
+    const kind = ATTACHED[ref.name];
+    if (!kind) continue;
+    const { unit } = ref;
+    const call = callOf(ref);
+    const fail = (reason: string) =>
+      keep(ref, `${ref.name}: ${reason}. ${REMOVED[ref.name]}`);
+    if (!call) {
+      fail("it is not called here");
+      continue;
+    }
+    if (call.typeArguments) {
+      fail("it names its types, which service.listener reads from `on`");
+      continue;
+    }
+    const places = listed.get(call) ?? [];
+    const inline = places.find((place) => place.element === call);
+    if (!places.length && !unit.page) {
+      fail("no app that lists it was found");
+      continue;
+    }
+    const served = places.map((place) => servedBy(place.unit, place.app));
+    let owner = folderService(unit);
+    if (!owner) {
+      const only = new Set(
+        served.map((list) => (list?.length === 1 ? list[0] : undefined)),
       );
-      for (const statement of unit.ast.statements) {
-        if (
-          !removed.length ||
-          !ts.isImportDeclaration(statement) ||
-          !statement.importClause?.namedBindings ||
-          !ts.isNamedImports(statement.importClause.namedBindings)
-        )
-          continue;
-        const { elements } = statement.importClause.namedBindings;
-        const unused = elements.filter((element) => {
-          const uses = named(unit, element.name.text).filter(isUse);
-          return uses.length > 0 && uses.every((use) => attached.has(use));
-        });
-        if (!unused.length) continue;
-        if (unused.length < elements.length || statement.importClause.name) {
-          for (const element of unused)
-            removeItem(unit, elements, elements.indexOf(element));
-          continue;
-        }
-        const from = statement.moduleSpecifier as ts.StringLiteral;
-        // `brick gen` writes a file that imports every definition of the services folder.
-        const generated =
-          /\.(listener|schedule)(\.[cm]?[jt]s)?$/.test(from.text) &&
-          unit.ast.statements.some(
-            (other) =>
-              ts.isImportDeclaration(other) &&
-              /\/services\.gen(\.[cm]?[jt]s)?$/.test(
-                (other.moduleSpecifier as ts.StringLiteral).text,
-              ),
+      owner = only.size === 1 ? [...only][0] : undefined;
+    }
+    if (!owner && unit.page && !places.length) {
+      const here = services.filter((service) => service.unit === unit);
+      owner = here.length === 1 ? here[0] : undefined;
+    }
+    if (!owner) {
+      fail("which service it belongs to is not certain");
+      continue;
+    }
+    if (served.some((list) => list && !list.includes(owner!))) {
+      fail(
+        `an app that lists it does not serve ${(owner.node?.name as ts.Identifier)?.text}, the service of its folder`,
+      );
+      continue;
+    }
+    const without = refs.find((app) => {
+      const [given] = callOf(app)?.arguments ?? [];
+      if (
+        !["brick", "App"].includes(app.name) ||
+        isTest(app.unit.source.path) !== isTest(unit.source.path) ||
+        app.unit.page !== unit.page ||
+        !given ||
+        !ts.isObjectLiteralExpression(given)
+      )
+        return false;
+      return (
+        servedBy(app.unit, given)?.includes(owner!) &&
+        !places.some((place) => place.app === given)
+      );
+    });
+    if (without && !isTest(unit.source.path)) {
+      fail(
+        `another app serves its service without it (${without.unit.source.path})`,
+      );
+      continue;
+    }
+    const at = ownerAt(unit, call, owner);
+    if (typeof at === "string") {
+      fail(at);
+      continue;
+    }
+    if (at.line) unit.added.add(at.line);
+    if (at.after && !unit.joined.has(at.local)) {
+      unit.joined.add(at.local);
+      const end = at.after.getEnd();
+      unit.edits.push({ start: end, end, text: `, ${at.local}` });
+    }
+    settled.add(ref.node);
+    replace(unit, ref.node, `${at.local}.${kind}`);
+    count(`${kind}s moved onto a service`);
+    for (const place of places) attached.add(place.element);
+    if (inline) {
+      let statement: ts.Node = call;
+      while (
+        !ts.isBlock(statement.parent) &&
+        !ts.isSourceFile(statement.parent)
+      )
+        statement = statement.parent;
+      const start = statement.getStart(unit.ast);
+      unit.edits.push({
+        start,
+        end: start,
+        text: () =>
+          `${render(unit, call.getStart(unit.ast), call.getEnd())};\n`,
+      });
+    }
+  }
+
+  // What is left of each app's `events`.
+  const apps = new Map<ts.ObjectLiteralExpression, List[]>();
+  for (const list of lists)
+    apps.set(list.app, [...(apps.get(list.app) ?? []), list]);
+  for (const [app, own] of apps) {
+    const { unit } = own[0]!;
+    const events = property(app, "events") as ts.PropertyAssignment;
+    const object = events.initializer as ts.ObjectLiteralExpression;
+    const emptied = own.filter(({ array }) =>
+      array.elements.every((element) => attached.has(element)),
+    );
+    if (emptied.length === object.properties.length) {
+      removeItem(unit, app.properties, app.properties.indexOf(events));
+    } else
+      for (const { array } of own) {
+        if (emptied.some((list) => list.array === array))
+          removeItem(
+            unit,
+            object.properties,
+            object.properties.indexOf(array.parent as ts.PropertyAssignment),
           );
-        if (generated)
-          unit.edits.push({
-            start: statement.getStart(unit.ast),
-            end: endOfLine(unit, statement.getEnd()),
-            text: "",
-          });
-        else replace(unit, statement, `import ${from.getText(unit.ast)};`);
+        else if (array.elements.some((element) => attached.has(element)))
+          replace(
+            unit,
+            array,
+            () =>
+              `[${array.elements
+                .filter((element) => !attached.has(element))
+                .map((element) =>
+                  render(unit, element.getStart(unit.ast), element.getEnd()),
+                )
+                .join(", ")}]`,
+          );
       }
+  }
+  // An import that only named the listener still has to run its file.
+  for (const { unit, array } of lists) {
+    const removed = array.elements.filter(
+      (element): element is ts.Identifier =>
+        attached.has(element) && ts.isIdentifier(element),
+    );
+    for (const statement of unit.ast.statements) {
+      if (
+        !removed.length ||
+        !ts.isImportDeclaration(statement) ||
+        !statement.importClause?.namedBindings ||
+        !ts.isNamedImports(statement.importClause.namedBindings)
+      )
+        continue;
+      const { elements } = statement.importClause.namedBindings;
+      const unused = elements.filter((element) => {
+        const uses = named(unit, element.name.text).filter(isUse);
+        return uses.length > 0 && uses.every((use) => attached.has(use));
+      });
+      if (!unused.length) continue;
+      if (unused.length < elements.length || statement.importClause.name) {
+        for (const element of unused)
+          removeItem(unit, elements, elements.indexOf(element));
+        continue;
+      }
+      const from = statement.moduleSpecifier as ts.StringLiteral;
+      // `brick gen` writes a file that imports every definition of the services folder.
+      const generated =
+        /\.(listener|schedule)(\.[cm]?[jt]s)?$/.test(from.text) &&
+        unit.ast.statements.some(
+          (other) =>
+            ts.isImportDeclaration(other) &&
+            /\/services\.gen(\.[cm]?[jt]s)?$/.test(
+              (other.moduleSpecifier as ts.StringLiteral).text,
+            ),
+        );
+      if (generated)
+        unit.edits.push({
+          start: statement.getStart(unit.ast),
+          end: endOfLine(unit, statement.getEnd()),
+          text: "",
+        });
+      else replace(unit, statement, `import ${from.getText(unit.ast)};`);
     }
   }
 
   // ---- defineSecret
 
-  if (passes.has("config")) {
-    /** Whether an option that takes a `Config` is given `node`, alone or in a list. */
-    const takesConfig = (node: ts.Node): boolean => {
-      let parent = node.parent;
-      if (ts.isArrayLiteralExpression(parent)) parent = parent.parent;
-      if (
-        !ts.isPropertyAssignment(parent) &&
-        !ts.isShorthandPropertyAssignment(parent)
+  /** Whether an option that takes a `Config` is given `node`, alone or in a list. */
+  const takesConfig = (node: ts.Node): boolean => {
+    let parent = node.parent;
+    if (ts.isArrayLiteralExpression(parent)) parent = parent.parent;
+    if (
+      !ts.isPropertyAssignment(parent) &&
+      !ts.isShorthandPropertyAssignment(parent)
+    )
+      return false;
+    const call = parent.parent.parent;
+    const ref = refOfCall.get(call);
+    return (
+      !!ref &&
+      (TAKES_CONFIG[ref.name]?.includes((parent.name as ts.Identifier).text) ??
+        false)
+    );
+  };
+  const strip = (node: ts.Node) =>
+    ts.isPropertyAccessExpression(node.parent) &&
+    node.parent.expression === node &&
+    node.parent.name.text === "require" &&
+    ts.isCallExpression(node.parent.parent) &&
+    node.parent.parent.expression === node.parent &&
+    node.parent.parent.arguments.length === 0
+      ? node.parent.parent
+      : undefined;
+  for (const ref of refs) {
+    if (ref.name !== "defineSecret") continue;
+    const { unit } = ref;
+    const call = callOf(ref);
+    const fail = (reason: string) => keep(ref, `defineSecret: ${reason}`);
+    const [name] = call?.arguments ?? [];
+    if (!call || !name || call.arguments.length !== 1) {
+      fail("write it with Effect's Config by hand");
+      continue;
+    }
+    let top: ts.Expression = call;
+    let read: ts.Expression | undefined;
+    let reason: string | undefined;
+    let fallback: ts.StringLiteralLike | undefined;
+    let number = false;
+    let url = false;
+    while (
+      ts.isPropertyAccessExpression(top.parent) &&
+      top.parent.expression === top &&
+      ts.isCallExpression(top.parent.parent) &&
+      top.parent.parent.expression === top.parent
+    ) {
+      const link = top.parent.name.text;
+      const [argument] = top.parent.parent.arguments;
+      if (link === "require") {
+        read = top.parent.parent;
+        break;
+      }
+      if (link === "default" && argument && ts.isStringLiteralLike(argument))
+        fallback = argument;
+      else if (
+        link === "transform" &&
+        argument &&
+        ts.isIdentifier(argument) &&
+        argument.text === "Number"
       )
-        return false;
-      const call = parent.parent.parent;
-      const ref = refOfCall.get(call);
-      return (
-        !!ref &&
-        (TAKES_CONFIG[ref.name]?.includes(
-          (parent.name as ts.Identifier).text,
-        ) ??
-          false)
+        number = true;
+      else if (link === "url") url = true;
+      else
+        reason ??= `.${link}(${link === "default" ? "a value that is not a string" : "..."}) has no direct form: write the check with Config.schema, or a conversion with Config.map`;
+      top = top.parent.parent;
+    }
+    if (reason) {
+      fail(reason);
+      continue;
+    }
+    if (number && fallback && !Number.isFinite(Number(fallback.text))) {
+      fail("its default is not a number");
+      continue;
+    }
+    const declared =
+      ts.isVariableDeclaration((read ?? top).parent) &&
+      ((read ?? top).parent as ts.VariableDeclaration);
+    const uses =
+      declared && ts.isIdentifier(declared.name)
+        ? usesOf({ unit, node: declared })
+        : [];
+    const given = (node: ts.Node) => takesConfig(strip(node) ?? node);
+    // `const key = defineSecret("KEY").require()` is a string: only an option can take a Config for it.
+    if (
+      read &&
+      !(declared
+        ? uses.length > 0 && uses.every(({ node }) => given(node))
+        : takesConfig(read))
+    ) {
+      fail(
+        ".require() reads the value here, and a Config has none yet: list the Config in a service's `config` and read ctx.config, or yield* it in a layer",
       );
-    };
-    const strip = (node: ts.Node) =>
-      ts.isPropertyAccessExpression(node.parent) &&
-      node.parent.expression === node &&
-      node.parent.name.text === "require" &&
-      ts.isCallExpression(node.parent.parent) &&
-      node.parent.parent.expression === node.parent &&
-      node.parent.parent.arguments.length === 0
-        ? node.parent.parent
-        : undefined;
-    for (const ref of refs) {
-      if (ref.name !== "defineSecret") continue;
-      const { unit } = ref;
-      const call = callOf(ref);
-      const fail = (reason: string) => keep(ref, `defineSecret: ${reason}`);
-      const [name] = call?.arguments ?? [];
-      if (!call || !name || call.arguments.length !== 1) {
-        fail("write it with Effect's Config by hand");
-        continue;
-      }
-      let top: ts.Expression = call;
-      let read: ts.Expression | undefined;
-      let reason: string | undefined;
-      let fallback: ts.StringLiteralLike | undefined;
-      let number = false;
-      let url = false;
-      while (
-        ts.isPropertyAccessExpression(top.parent) &&
-        top.parent.expression === top &&
-        ts.isCallExpression(top.parent.parent) &&
-        top.parent.parent.expression === top.parent
-      ) {
-        const link = top.parent.name.text;
-        const [argument] = top.parent.parent.arguments;
-        if (link === "require") {
-          read = top.parent.parent;
-          break;
-        }
-        if (link === "default" && argument && ts.isStringLiteralLike(argument))
-          fallback = argument;
-        else if (
-          link === "transform" &&
-          argument &&
-          ts.isIdentifier(argument) &&
-          argument.text === "Number"
-        )
-          number = true;
-        else if (link === "url") url = true;
-        else
-          reason ??= `.${link}(${link === "default" ? "a value that is not a string" : "..."}) has no direct form: write the check with Config.schema, or a conversion with Config.map`;
-        top = top.parent.parent;
-      }
-      if (reason) {
-        fail(reason);
-        continue;
-      }
-      if (number && fallback && !Number.isFinite(Number(fallback.text))) {
-        fail("its default is not a number");
-        continue;
-      }
-      const declared =
-        ts.isVariableDeclaration((read ?? top).parent) &&
-        ((read ?? top).parent as ts.VariableDeclaration);
-      const uses =
-        declared && ts.isIdentifier(declared.name)
-          ? usesOf({ unit, node: declared })
-          : [];
-      const given = (node: ts.Node) => takesConfig(strip(node) ?? node);
-      // `const key = defineSecret("KEY").require()` is a string: only an option can take a Config for it.
-      if (
-        read &&
-        !(declared
-          ? uses.length > 0 && uses.every(({ node }) => given(node))
-          : takesConfig(read))
-      ) {
-        fail(
-          ".require() reads the value here, and a Config has none yet: list the Config in a service's `config` and read ctx.config, or yield* it in a layer",
-        );
-        continue;
-      }
-      const inOption =
-        takesConfig(read ?? top) || uses.some(({ node }) => given(node));
-      if (url && inOption)
-        leave(
-          unit,
-          ref.node,
-          "converted, but Brick takes the URL as text, so .url() no longer checks it when the app starts",
-        );
-      else if (url)
-        leave(
-          unit,
-          ref.node,
-          "converted, but the value is now a URL and no longer a string: use its .href where text is needed",
-        );
-      const config = importConfig(unit);
-      if (!config) {
-        fail("`Config` is already the name of something else in this file");
-        continue;
-      }
-      settled.add(ref.node);
-      const key = name.getText(unit.ast);
-      const [kind, value] =
-        url && !inOption
-          ? ["URL", fallback && `new URL(${fallback.getText(unit.ast)})`]
-          : number
-            ? ["Finite", fallback && String(Number(fallback.text))]
-            : fallback
-              ? ["String", fallback.getText(unit.ast)]
-              : ["Redacted", undefined];
-      replace(
+      continue;
+    }
+    const inOption =
+      takesConfig(read ?? top) || uses.some(({ node }) => given(node));
+    if (url && inOption)
+      leave(
         unit,
-        read ?? top,
-        `${config}.${kind}(${key})${value === undefined ? "" : `.pipe(${config}.withDefault(${value}))`}`,
+        ref.node,
+        "converted, but Brick takes the URL as text, so .url() no longer checks it when the app starts",
       );
-      count("secrets turned into Config");
-      for (const use of uses) {
-        const whole = strip(use.node);
-        if (whole && takesConfig(whole))
-          use.unit.edits.push({
-            start: use.node.getEnd(),
-            end: whole.getEnd(),
-            text: "",
-          });
-        else if (
-          ts.isPropertyAccessExpression(use.node.parent) &&
-          use.node.parent.expression === use.node
-        )
-          leave(
-            use.unit,
-            use.node,
-            `${use.node.text} is a Config now, and has no .${use.node.parent.name.text}: list it in the service's \`config\` and read ctx.config, or yield* it in a layer`,
-          );
-      }
+    else if (url)
+      leave(
+        unit,
+        ref.node,
+        "converted, but the value is now a URL and no longer a string: use its .href where text is needed",
+      );
+    const config = importConfig(unit);
+    if (!config) {
+      fail("`Config` is already the name of something else in this file");
+      continue;
+    }
+    settled.add(ref.node);
+    const key = name.getText(unit.ast);
+    const [kind, value] =
+      url && !inOption
+        ? ["URL", fallback && `new URL(${fallback.getText(unit.ast)})`]
+        : number
+          ? ["Finite", fallback && String(Number(fallback.text))]
+          : fallback
+            ? ["String", fallback.getText(unit.ast)]
+            : ["Redacted", undefined];
+    replace(
+      unit,
+      read ?? top,
+      `${config}.${kind}(${key})${value === undefined ? "" : `.pipe(${config}.withDefault(${value}))`}`,
+    );
+    count("secrets turned into Config");
+    for (const use of uses) {
+      const whole = strip(use.node);
+      if (whole && takesConfig(whole))
+        use.unit.edits.push({
+          start: use.node.getEnd(),
+          end: whole.getEnd(),
+          text: "",
+        });
+      else if (
+        ts.isPropertyAccessExpression(use.node.parent) &&
+        use.node.parent.expression === use.node
+      )
+        leave(
+          use.unit,
+          use.node,
+          `${use.node.text} is a Config now, and has no .${use.node.parent.name.text}: list it in the service's \`config\` and read ctx.config, or yield* it in a layer`,
+        );
     }
   }
 
@@ -1298,17 +1259,8 @@ export function codemod(
     const { unit, node, name } = ref;
     if (settled.has(node)) continue;
     if (REMOVED[name]) {
-      const pass: Pass = ATTACHED[name]
-        ? "parts"
-        : /ecret|envSource/.test(name)
-          ? "config"
-          : "names";
-      if (passes.has(pass)) leave(unit, node, `${name}: ${REMOVED[name]}`);
+      leave(unit, node, `${name}: ${REMOVED[name]}`);
       unit.residual.add(name);
-      continue;
-    }
-    if (!passes.has("names")) {
-      if (ts.isIdentifier(node)) unit.residual.add(name);
       continue;
     }
     if (ts.isExportSpecifier(node.parent)) {
@@ -1360,7 +1312,7 @@ export function codemod(
     const quote = /from\s+'/.test(unit.text) ? "'" : '"';
     const named = unit.imports.filter((entry) => entry.names.length);
     const namespace = unit.imports.find((entry) => entry.namespace);
-    if (passes.has("names") && named.length) {
+    if (named.length) {
       const types = unit.imports.every(
         (entry) =>
           entry.typeOnly ||
@@ -1401,30 +1353,7 @@ export function codemod(
             text: "",
           });
       }
-    } else if (named.length)
-      // The other passes end some uses: an import without any left goes.
-      for (const entry of named) {
-        const gone = entry.names.filter(
-          (name) =>
-            REMOVED[name.imported] &&
-            unit.refs.some((ref) => ref.name === name.imported) &&
-            !unit.residual.has(name.imported),
-        );
-        if (!gone.length) continue;
-        const stay = entry.names.filter((name) => !gone.includes(name));
-        if (stay.length)
-          replace(
-            unit,
-            entry.node.importClause!.namedBindings as ts.NamedImports,
-            `{ ${stay.map((name) => name.text).join(", ")} }`,
-          );
-        else
-          unit.edits.push({
-            start: entry.node.getStart(unit.ast),
-            end: endOfLine(unit, entry.node.getEnd()),
-            text: "",
-          });
-      }
+    }
     if (unit.added.size) {
       const lines = [...unit.added].map((line) =>
         quote === "'" ? line.replaceAll('"', "'") : line,
@@ -1493,7 +1422,7 @@ if (import.meta.main) {
     filesOf(paths).map((path) => ({ path, text: readFileSync(path, "utf8") })),
   );
   for (const [path, text] of changed) writeFileSync(path, text);
-  const at = (path: string) => relative(process.cwd(), path) || basename(path);
+  const at = (path: string) => relative(process.cwd(), path);
   for (const { path, line, reason } of left)
     console.log(`${at(path)}:${line} ${reason}`);
   console.log(

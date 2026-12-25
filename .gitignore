@@ -1,12 +1,9 @@
 # Dependencies
 node_modules/
-.pnp
-.pnp.js
 
 # Build outputs
 dist/
 build/
-.react-router/
 out/
 *.tsbuildinfo
 
@@ -25,15 +22,9 @@ out/
 # Logs
 logs
 *.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
 
 # Test coverage & caches
 coverage/
-.nyc_output/
-.turbo/
 .cache/
 
 # Brick-TS local dev cache & state
@@ -52,7 +43,6 @@ Thumbs.db
 *.sublime-workspace
 .vscode/*
 !.vscode/settings.json
-!.vscode/extensions.json
 .build/
 docs/
 !/www/content/docs/

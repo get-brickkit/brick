@@ -2,7 +2,7 @@ import type { Schedule } from "@brickkit/core";
 import { nextCron } from "@brickkit/core/host";
 
 /** A Cron Trigger, which Cloudflare fires in UTC, and the schedules it fires for. */
-export interface CronTrigger {
+interface CronTrigger {
   readonly expression: string;
   readonly schedules: readonly Schedule[];
 }
@@ -33,9 +33,8 @@ function field(
   if (from === 0 && sorted.length > 1 && sorted[0] === 0) {
     const step = sorted[1]!;
     const stepped = all.filter((value) => value % step === 0);
-    if (stepped.length === sorted.length && all.length % step === 0)
-      if (stepped.every((value, index) => value === sorted[index]))
-        return `*/${step}`;
+    if (all.length % step === 0 && stepped.join() === sorted.join())
+      return `*/${step}`;
   }
   return sorted.map(name).join(",");
 }
@@ -87,11 +86,7 @@ function ofInterval(schedule: Schedule): string {
     );
   if (Number.isInteger(minutes)) {
     const every = (count: number, step: number) =>
-      field(
-        range(0, count - 1).filter((value) => value % step === 0),
-        0,
-        count - 1,
-      );
+      step === 1 ? "*" : step === count ? "0" : `*/${step}`;
     if (60 % minutes === 0) return `${every(60, minutes)} * * * *`;
     if (DAY_MINUTES % minutes === 0 && minutes % 60 === 0)
       return `0 ${every(24, minutes / 60)} * * *`;
@@ -188,15 +183,10 @@ export function isDue(schedule: Schedule, at: Date): boolean {
  * @throws When a schedule cannot be written as one. The error names it.
  */
 export function cronTriggers(schedules: readonly Schedule[]): CronTrigger[] {
-  const byExpression = new Map<string, Schedule[]>();
-  for (const schedule of schedules) {
-    if (!schedule.enabled) continue;
-    const expression = schedule.cron ? ofCron(schedule) : ofInterval(schedule);
-    byExpression.set(expression, [
-      ...(byExpression.get(expression) ?? []),
-      schedule,
-    ]);
-  }
+  const byExpression = Map.groupBy(
+    schedules.filter(({ enabled }) => enabled),
+    (schedule) => (schedule.cron ? ofCron(schedule) : ofInterval(schedule)),
+  );
   return [...byExpression].map(([expression, schedules]) => ({
     expression,
     schedules,

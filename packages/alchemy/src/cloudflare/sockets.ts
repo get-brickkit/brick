@@ -6,6 +6,7 @@ import {
 } from "@brickkit/core/host";
 import { Effect, type Context, type Scope } from "effect";
 import { HttpBody, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { logged } from "./messages";
 import { declareObject } from "./object";
 
 /** What workerd has beside the standard `WebSocket`. */
@@ -189,14 +190,11 @@ export function remoteBroker(
   };
   return {
     publish: (message, replay) =>
-      Effect.runPromise(
+      Effect.runPromiseWith(context as Context.Context<any>)(
         publish(message, replay).pipe(
           // As with any broker, an emit that is lost does not fail the call that made it.
-          Effect.catchCause((cause) =>
-            Effect.logError("[Brick] A socket emit was not delivered", cause),
-          ),
-          Effect.provideContext(context),
-        ) as Effect.Effect<void>,
+          logged("A socket emit was not delivered"),
+        ),
       ),
     head: elsewhere,
     history: elsewhere,

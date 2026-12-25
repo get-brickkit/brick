@@ -85,23 +85,6 @@ The entry module must export the app, as its default export or as `app`, and mus
 
 The docs site is in `www/`, with content in `www/content/docs`. Example apps are in `examples/`.
 
-## Develop and test
-
-```sh
-bun install
-bun test packages
-```
-
-`bun test packages` runs the framework tests. The Postgres suites skip unless `TEST_DATABASE_URL` points at a database.
-
-Run the full gate before you push:
-
-```sh
-bun run check
-```
-
-`bun run check` runs lint, format check, build, typecheck, and tests. Each package also has `lint`, `lint:fix`, `format`, and `format:check`. Shared config lives in `.oxlintrc.json` and `.oxfmtrc.json`.
-
 ## Star history
 
 [![Star History Chart](https://api.star-history.com/svg?repos=get-brickkit/brick&type=date&legend=top-left)](https://www.star-history.com/?repos=get-brickkit%2Fbrick&type=date&legend=top-left)
