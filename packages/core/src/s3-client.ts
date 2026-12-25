@@ -154,7 +154,7 @@ const codeOr = (code: unknown, fallback: string) =>
 const regionOf = (endpoint: string | undefined) =>
   !endpoint || /s3\.amazonaws\.com/.test(endpoint)
     ? "us-east-1"
-    : (/s3\.([^/]+)\.amazonaws\.com/.exec(endpoint)?.[1] ?? "auto");
+    : (/s3\.([^/]{1,64})\.amazonaws\.com/.exec(endpoint)?.[1] ?? "auto");
 
 /**
  * The S3 client for a host without Bun, such as Node: `fetch`, signed with SigV4. It takes the settings and the
