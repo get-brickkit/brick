@@ -21,6 +21,10 @@ export function brickVersion(): string {
   return (runningVersion = "");
 }
 
+/** What to do about two installed copies of this package. */
+export const oneCopyHelp =
+  "Install one version of @brickkit/core for the whole app: `bun why @brickkit/core` (or `npm ls @brickkit/core`) shows which package brings each copy.";
+
 type Triple = [number, number, number];
 function parseVersion(version: string): Triple {
   const [major = 0, minor = 0, patch = 0] = version

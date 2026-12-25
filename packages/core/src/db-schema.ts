@@ -395,7 +395,7 @@ export const migrateDatabase = <TDb>(
     );
   });
 
-const sqliteDialect = new SQLiteDialect();
+const sqliteDialect = /* @__PURE__ */ new SQLiteDialect();
 
 /**
  * Generates an idempotent SQLite CREATE TABLE IF NOT EXISTS definition
@@ -634,7 +634,7 @@ const qualified = (schema: string | undefined, name: string) =>
     : quote(name);
 const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
-const dialect = new PgDialect();
+const dialect = /* @__PURE__ */ new PgDialect();
 /** An SQL fragment as text, its parameters written in. */
 function render(fragment: SQL): string {
   const { sql: text, params } = dialect.sqlToQuery(fragment);
