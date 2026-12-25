@@ -11,8 +11,8 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type * as Brick from "@brickkit/core";
 import { isCrudEvent } from "./protocol";
 import { loadBrickApp } from "./app-entry";
-import type { LoadedConfig } from "./config";
-import { APP_RULES, type Severity } from "./lint/presets";
+import type { LintSeverity, LoadedConfig } from "./config";
+import { APP_RULES } from "./lint/presets";
 import { projectRules } from "./lint/project";
 import { serviceFolders, type BrickSettings } from "./lint/ast";
 import { runFileRules, type LintMessage } from "./lint/run";
@@ -35,7 +35,7 @@ interface AppCheck {
   root: string;
   entry: string;
   services: string;
-  severity: (rule: string) => Severity;
+  severity: (rule: string) => LintSeverity;
   ignored: (rel: string) => boolean;
 }
 
@@ -137,7 +137,7 @@ async function checkApp(check: AppCheck): Promise<LintMessage[]> {
   const messages: LintMessage[] = [];
   const message = (
     rule: string,
-    severity: Exclude<Severity, "off">,
+    severity: Exclude<LintSeverity, "off">,
     file: string,
     text: string,
     line = 1,

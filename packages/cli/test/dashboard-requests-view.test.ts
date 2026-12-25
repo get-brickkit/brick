@@ -22,7 +22,6 @@ import { initialState } from "../dashboard/state";
 
 const props = {
   theme: "dark" as const,
-  production: false,
   historyDays: 30,
   activity: "0:undefined:undefined",
 };
@@ -63,38 +62,34 @@ describe("RequestLog", () => {
   };
 
   it("hands the search text to the facet panel, and clears it with Clear all", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene: any = yield* HtmlScene.make(RequestLogNoDeps, {
-            ...props,
-          } as never);
-          scene.shared(DashboardProvider, initialState);
-          const search = HtmlLocator.role("searchbox", {
-            name: "Search requests",
-          });
-          scene.type(search, "boom");
-          // The panel shows Clear all when its filters include a search.
-          const children = (node: any): any[] => [
-            node,
-            ...(node.children ?? []).flatMap(children),
-          ];
-          const panel = children(scene.root).find(
-            (node) => node?._tag === "Child" && node.props?.filters,
-          );
-          expect(panel.props.filters.query).toBe("boom");
-          // Clear all sends the panel's filters back with the search empty.
-          scene.childEmit(
-            FacetPanel,
-            "facets",
-            FacetPanelEvents.RequestedFilters({
-              filters: { ...panel.props.filters, query: "" },
-            }),
-          );
-          scene.expect(search).toHaveValue("");
+    Effect.gen(function* () {
+      const scene: any = yield* HtmlScene.make(RequestLogNoDeps, {
+        ...props,
+      });
+      scene.shared(DashboardProvider, initialState);
+      const search = HtmlLocator.role("searchbox", {
+        name: "Search requests",
+      });
+      scene.type(search, "boom");
+      // The panel shows Clear all when its filters include a search.
+      const children = (node: any): any[] => [
+        node,
+        ...(node.children ?? []).flatMap(children),
+      ];
+      const panel = children(scene.root).find(
+        (node) => node?._tag === "Child" && node.props?.filters,
+      );
+      expect(panel.props.filters.query).toBe("boom");
+      // Clear all sends the panel's filters back with the search empty.
+      scene.childEmit(
+        FacetPanel,
+        "facets",
+        FacetPanelEvents.RequestedFilters({
+          filters: { ...panel.props.filters, query: "" },
         }),
-      ),
-    ));
+      );
+      scene.expect(search).toHaveValue("");
+    }).pipe(Effect.scoped, Effect.runSync));
 
   it("restores a saved range only when the history reaches that far back", () => {
     expect(startWithSaved("7d", 7).model.choice).toBe("7d");
@@ -176,16 +171,16 @@ describe("RequestDrawer", () => {
     truncated: false,
     spans: [],
   };
-  const drawer = () =>
-    Story.start(RequestDrawerNoDeps, {
-      traceId: "t1",
-      live: trace,
-      lookBack: true,
-      now: 2000,
-      className: "",
-      theme: "dark",
-      production: false,
-    });
+  const drawerProps = {
+    traceId: "t1",
+    live: trace,
+    lookBack: true,
+    now: 2000,
+    className: "",
+    theme: "dark" as const,
+    production: false,
+  };
+  const drawer = () => Story.start(RequestDrawerNoDeps, drawerProps);
 
   it("asks its parent to close on Escape and on the close button", () => {
     const s = drawer()
@@ -205,42 +200,25 @@ describe("RequestDrawer", () => {
   });
 
   it("shows when the request started down to the second, then the milliseconds", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const startMs = new Date(2026, 10, 30, 14, 5, 7, 123).getTime();
-          const scene = yield* HtmlScene.make(RequestDrawerNoDeps, {
-            traceId: "t1",
-            live: { ...trace, startMs, endMs: startMs + 10 },
-            lookBack: true,
-            now: startMs + 2000,
-            className: "",
-            theme: "dark",
-            production: false,
-          } as never);
-          expect(Locator.textOf(scene.root)).toMatch(/14:05:07\.123/);
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const startMs = new Date(2026, 10, 30, 14, 5, 7, 123).getTime();
+      const scene = yield* HtmlScene.make(RequestDrawerNoDeps, {
+        ...drawerProps,
+        live: { ...trace, startMs, endMs: startMs + 10 },
+        now: startMs + 2000,
+      });
+      expect(Locator.textOf(scene.root)).toMatch(/14:05:07\.123/);
+    }).pipe(Effect.scoped, Effect.runSync));
 
   it("closes on Escape pressed anywhere but in a field the person is typing in", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene: any = yield* HtmlScene.make(RequestDrawerNoDeps, {
-            traceId: "t1",
-            live: trace,
-            lookBack: true,
-            now: 2000,
-            className: "",
-            theme: "dark",
-            production: false,
-          } as never);
-          scene.fireDocument("keydown", { key: "Escape", editable: true });
-          scene.expectIgnored();
-          scene.fireDocument("keydown", { key: "Escape", editable: false });
-          scene.emitted(RequestDrawerEvents.RequestedClose());
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const scene: any = yield* HtmlScene.make(
+        RequestDrawerNoDeps,
+        drawerProps,
+      );
+      scene.fireDocument("keydown", { key: "Escape", editable: true });
+      scene.expectIgnored();
+      scene.fireDocument("keydown", { key: "Escape", editable: false });
+      scene.emitted(RequestDrawerEvents.RequestedClose());
+    }).pipe(Effect.scoped, Effect.runSync));
 });

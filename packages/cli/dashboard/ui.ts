@@ -4,10 +4,9 @@
  * builder, so a caller chains `.on(...)`, `.class(...)` and `.children(...)`
  * after them (`Button(h, { variant: "outline" }).on("click", msg).children("Go")`).
  *
- * The class strings are the shadcn components' the dashboard has always used,
- * so the look is the same. The interactive ones (`Button`, `Input`, `Select`,
- * `Tabs`, `Popover`, ...) are in `sdk.ts`, built on UI SDK's web components, and
- * re-exported here. `@brickkit/cli/dashboard` re-exports this file.
+ * The class strings are the shadcn components'. The interactive ones (`Button`,
+ * `Input`, `Select`, `Tabs`, `Popover`, ...) are in `sdk.ts`, built on UI SDK's
+ * web components, and re-exported here. `@brickkit/cli/dashboard` re-exports this file.
  */
 import type { Html } from "@effect/ui/html";
 import type { View } from "@effect/ui";
@@ -41,7 +40,7 @@ export const badgeClass = (variant: BadgeVariant = "default"): string =>
 export const Badge = <M>(h: Html.H<M>, variant: BadgeVariant = "default") =>
   h.span.class(badgeClass(variant));
 
-/** The landing page's card: a square, 1px-bordered surface. A `title` is a heading row. */
+/** The landing page's card: a square, 1px-bordered surface. */
 export const Panel = <M>(h: Html.H<M>) =>
   h.div.class(
     "relative flex min-w-0 flex-col overflow-hidden border bg-card text-sm text-card-foreground",

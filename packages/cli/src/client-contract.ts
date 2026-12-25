@@ -6,50 +6,9 @@ import type {
 import type * as Brick from "@brickkit/core";
 import { jsonToSocketSchema } from "./effect-schema";
 
-interface ContractAction {
-  readonly name: string;
-  readonly method: BrickClientAction["config"]["method"];
-  readonly path: string;
-  readonly plugin?: string;
-  readonly resource?: string;
-  /** Where the typed client puts the action, when a plugin names it. */
-  readonly clientPath?: readonly string[];
-  /** JSON Schema documents. */
-  readonly input?: unknown;
-  readonly output?: unknown;
-  readonly errors: readonly ContractError[];
-}
-
-/** An error an action or socket declares: the `code` and HTTP `status` it answers with. */
-interface ContractError {
-  readonly code: string;
-  readonly status: number;
-}
-
-interface ContractSocket {
-  readonly name: string;
-  readonly path: string;
-  readonly input: Readonly<Record<string, unknown>>;
-  readonly output: Readonly<Record<string, unknown>>;
-  readonly errors: readonly ContractError[];
-}
-
-/** What a contract is generated from: each service's routes and sockets, with the schemas of what travels. */
-interface ContractSource {
-  readonly services: readonly {
-    readonly name: string;
-    readonly actions: readonly ContractAction[];
-    readonly sockets: readonly ContractSocket[];
-  }[];
-}
-
-/** What `app.clientContract()` of an Effect app returns: routes and sockets, flat, with JSON Schemas. */
-export interface ClientContractSource {
-  readonly actions: readonly (ContractAction & { readonly service: string })[];
-  readonly sockets: readonly (ContractSocket & {
-    readonly service: string;
-  })[];
-}
+type ContractErrors = ReturnType<
+  Brick.App["clientContract"]
+>["actions"][number]["errors"];
 
 /** The contract of an app, which holds JSON Schemas. */
 function contractSource(app: Brick.App) {
@@ -60,7 +19,7 @@ function contractSource(app: Brick.App) {
       actions: actions.filter((action) => action.service === service.name),
       sockets: sockets.filter((socket) => socket.service === service.name),
     })),
-  } satisfies ContractSource;
+  };
 }
 
 /**
@@ -162,7 +121,7 @@ declare module "@brickkit/core" {
 }
 
 function addServiceActions(
-  service: ContractSource["services"][number],
+  service: ReturnType<typeof contractSource>["services"][number],
   contract: Record<string, any>,
   types: Record<string, any>,
   schemas: SchemaTypes,
@@ -189,8 +148,8 @@ function addServiceActions(
       kind: "action",
       name: action.name,
       serviceName: service.name,
-      ...(action.plugin !== undefined && { plugin: action.plugin }),
-      ...(action.resource !== undefined && { resource: action.resource }),
+      plugin: action.plugin,
+      resource: action.resource,
       config: { path: action.path, method: action.method },
     };
     insertAction(
@@ -237,12 +196,12 @@ function insertAction(
 function actionType(
   input: string,
   output: string,
-  errors: readonly ContractError[],
+  errors: ContractErrors,
 ): string {
   return `BrickClientAction<${input}, ${output}, ${errorsType(errors)}>`;
 }
 
-function errorsType(errors: readonly ContractError[]): string {
+function errorsType(errors: ContractErrors): string {
   if (!errors.length) return "{}";
   // One entry per code, so the client's error codes and the status each answers with are in the type.
   const byCode = new Map(errors.map(({ code, status }) => [code, status]));
@@ -353,81 +312,22 @@ class SchemaTypes {
   }
 
   generate(root: any): string {
-    // IDs belong to this schema document. Separate actions may reuse the same ID.
-    const ids = new Map<string, any>();
-    const references: { ref: string; base: any }[] = [];
-    const resources = new Map<unknown, any>();
-    // The names a document gives its definitions: Effect names them and sets no title.
-    const definitionNames = new Map<unknown, string>();
-    const active = new Set<unknown>();
-    const visit = (schema: any, base: any) => {
-      if (!schema || typeof schema !== "object" || active.has(schema)) return;
-      const currentBase =
-        typeof schema.$id === "string" && schema.$id ? schema : base;
-      if (!resources.has(schema)) resources.set(schema, currentBase);
-      if (typeof schema.$ref === "string")
-        references.push({ ref: schema.$ref, base: currentBase });
-      active.add(schema);
-      try {
-        if (typeof schema.$id === "string" && schema.$id)
-          ids.set(schema.$id, schema);
-        for (const key of [
-          "properties",
-          "patternProperties",
-          "$defs",
-          "definitions",
-        ]) {
-          for (const [name, child] of Object.entries(schema[key] ?? {})) {
-            if (key === "$defs" || key === "definitions")
-              definitionNames.set(child, name);
-            visit(child, currentBase);
-          }
-        }
-        for (const key of ["anyOf", "oneOf", "allOf", "prefixItems"]) {
-          for (const child of schema[key] ?? []) visit(child, currentBase);
-        }
-        for (const key of ["items", "additionalProperties", "not"]) {
-          if (Array.isArray(schema[key]))
-            schema[key].forEach((child: any) => visit(child, currentBase));
-          else visit(schema[key], currentBase);
-        }
-      } finally {
-        active.delete(schema);
-      }
-    };
-    visit(root, root);
-
-    const resolve = (reference: string, base: any): any => {
-      const hashIndex = reference.indexOf("#");
-      const id = hashIndex === -1 ? reference : reference.slice(0, hashIndex);
-      const fragment =
-        hashIndex === -1 ? undefined : reference.slice(hashIndex + 1);
-      let target = id ? ids.get(id) : base;
-      if (fragment) {
-        if (!fragment.startsWith("/")) return undefined;
-        try {
-          for (const part of decodeURIComponent(fragment).slice(1).split("/")) {
-            const key = part.replaceAll("~1", "/").replaceAll("~0", "~");
-            if (!target || !Object.hasOwn(target, key)) return undefined;
-            target = target[key];
-          }
-        } catch {
-          return undefined;
-        }
-      }
-      return typeof target === "boolean" ||
-        (target && typeof target === "object")
-        ? target
-        : undefined;
-    };
-    const targets = new Set(
-      references
-        .map(({ ref, base }) => resolve(ref, base))
-        .filter((value) => value !== undefined),
+    // Each schema document has its own definitions: separate actions may reuse a name.
+    const definitions: Record<string, any> = root.$defs ?? {};
+    const definitionNames = new Map(
+      Object.entries(definitions).map(([name, schema]) => [schema, name]),
     );
+    const resolve = (reference: string): any => {
+      const token = /^#\/\$defs\/([^/]+)$/.exec(reference)?.[1];
+      if (token === undefined) return undefined;
+      const name = decodeURIComponent(token)
+        .replaceAll("~1", "/")
+        .replaceAll("~0", "~");
+      return Object.hasOwn(definitions, name) ? definitions[name] : undefined;
+    };
     const names = new Map<any, string>();
-    const emit = (schema: any, inline = false, base: any = root): string => {
-      const body = emitInline(schema, inline, base);
+    const emit = (schema: any, inline = false): string => {
+      const body = emitInline(schema, inline);
       // References already have document-scoped aliases; scalars stay inline.
       if (
         schema &&
@@ -443,23 +343,14 @@ class SchemaTypes {
         return this.fragment(body);
       return body;
     };
-    const emitInline = (schema: any, inline: boolean, base: any): string => {
+    const emitInline = (schema: any, inline: boolean): string => {
       if (schema === undefined || schema === true) return "unknown";
       if (schema === false || (schema.not && !Object.keys(schema.not).length))
         return "never";
-      const currentBase =
-        schema &&
-        typeof schema === "object" &&
-        typeof schema.$id === "string" &&
-        schema.$id
-          ? schema
-          : base;
-      if (!inline && targets.has(schema)) {
+      if (!inline && definitionNames.has(schema)) {
         const existing = names.get(schema);
         if (existing) return existing;
-        // Titles and definition names provide readable names; generated TypeBox IDs remain usable fallbacks.
-        const hint =
-          schema.title ?? schema.$id ?? definitionNames.get(schema) ?? "Schema";
+        const hint = schema.title ?? definitionNames.get(schema);
         let nameBase = String(hint).replace(/[^a-zA-Z0-9_$]/g, "_");
         if (!/^[a-zA-Z_$]/.test(nameBase)) nameBase = `Schema_${nameBase}`;
         nameBase = `Brick${nameBase}`;
@@ -472,44 +363,38 @@ class SchemaTypes {
         this.names.add(name);
         names.set(schema, name);
         // names is reserved before the body is rendered, so recursive refs terminate.
-        this.aliases.set(name, emit(schema, true, currentBase));
+        this.aliases.set(name, emit(schema, true));
         return name;
       }
       if (schema.$ref) {
-        const target = resolve(schema.$ref, currentBase);
+        const target = resolve(schema.$ref);
         if (target === undefined)
           throw new Error(`unresolved schema reference '${schema.$ref}'`);
-        const targetBase =
-          target && typeof target === "object"
-            ? (resources.get(target) ?? root)
-            : currentBase;
-        return emit(target, false, targetBase);
+        return emit(target);
       }
       if (Object.hasOwn(schema, "const")) return JSON.stringify(schema.const);
       if (schema.enum) {
         const members = schema.enum.map((value: unknown) =>
           JSON.stringify(value),
         );
-        // As a union of literals is: core's `Union` of `Literal`s is `("A" | "B")`.
+        // Same text as a union of literals.
         return members.length > 1
           ? `(${members.join(" | ")})`
           : members[0] || "never";
       }
       if (schema.anyOf || schema.oneOf)
-        return `(${(schema.anyOf ?? schema.oneOf).map((child: any) => emit(child, false, currentBase)).join(" | ")})`;
+        return `(${(schema.anyOf ?? schema.oneOf).map((child: any) => emit(child)).join(" | ")})`;
       if (schema.allOf) {
         // An Effect object with a rest type holds its own keys beside `allOf`.
         const { allOf, ...own } = schema;
-        const parts = allOf.map((child: any) =>
-          emit(child, false, currentBase),
-        );
-        // TypeBox's `Intersect` names `type: "object"` and no keys: it adds nothing.
+        const parts = allOf.map((child: any) => emit(child));
+        // Beside `allOf`, `type: "object"` with no keys adds nothing.
         if (
           own.properties !== undefined ||
           own.patternProperties !== undefined ||
           own.additionalProperties !== undefined
         )
-          parts.unshift(emit(own, false, currentBase));
+          parts.unshift(emit(own));
         return `(${parts.join(" & ")})`;
       }
       switch (schema.type) {
@@ -522,22 +407,15 @@ class SchemaTypes {
           return "boolean";
         case "null":
           return "null";
-        case "undefined":
-        case "void":
-          return "undefined";
         case "array":
           if (schema.prefixItems)
             return `[${[
-              ...schema.prefixItems.map((child: any) =>
-                emit(child, false, currentBase),
-              ),
+              ...schema.prefixItems.map((child: any) => emit(child)),
               ...(schema.items && typeof schema.items === "object"
-                ? [`...Array<${emit(schema.items, false, currentBase)}>`]
+                ? [`...Array<${emit(schema.items)}>`]
                 : []),
             ].join(", ")}]`;
-          if (Array.isArray(schema.items))
-            return `[${schema.items.map((child: any) => emit(child, false, currentBase)).join(", ")}]`;
-          return `Array<${emit(schema.items, false, currentBase)}>`;
+          return `Array<${emit(schema.items)}>`;
         case "object": {
           // No keys and no key rule, as `Schema.Record(Schema.String, Schema.Unknown)` is: any key.
           if (
@@ -549,17 +427,15 @@ class SchemaTypes {
           const entries = Object.entries(schema.properties ?? {});
           const properties = entries.map(
             ([key, value]) =>
-              `${JSON.stringify(key)}${schema.required?.includes(key) ? "" : "?"}: ${emit(value, false, currentBase)};`,
+              `${JSON.stringify(key)}${schema.required?.includes(key) ? "" : "?"}: ${emit(value)};`,
           );
           // additionalProperties applies to keys matched by neither properties
           // nor patternProperties, so union it instead of discarding it.
           const indexParts = Object.values(schema.patternProperties ?? {}).map(
-            (child) => emit(child, false, currentBase),
+            (child) => emit(child),
           );
           if (schema.additionalProperties) {
-            indexParts.push(
-              emit(schema.additionalProperties, false, currentBase),
-            );
+            indexParts.push(emit(schema.additionalProperties));
           }
           let indexType: string | undefined;
           if (indexParts.length) {
@@ -567,7 +443,7 @@ class SchemaTypes {
             // with their types; otherwise the intersection below rejects
             // valid values. Over-approximating is safe: the server validates.
             for (const [, value] of entries) {
-              const propType = emit(value, false, currentBase);
+              const propType = emit(value);
               if (!indexParts.includes(propType)) indexParts.push(propType);
             }
             indexType = indexParts.join(" | ");

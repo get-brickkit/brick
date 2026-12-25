@@ -1,17 +1,13 @@
 /*
- * The request samples beside Try it, in the languages the reference has always
- * offered (JavaScript, cURL, Python, Go, Java, C#, Rust). Each is a function of
- * the `BuiltRequest` the Send button makes, so a sample is always that call.
- * Their output follows Fumadocs OpenAPI's generators, which the reference used
- * before; the body is the text typed, with JSON indented.
+ * The request samples beside Try it. Each is a function of the `BuiltRequest`
+ * the Send button makes, so a sample is always that call. Ported from Fumadocs
+ * OpenAPI's generators; the body is the text typed, with JSON indented.
  */
 import type { BuiltRequest } from "./api-samples";
 
 export interface CodeLanguage {
   readonly id: string;
   readonly label: string;
-  /** The Shiki-style language name, for a highlighter. */
-  readonly lang: string;
   readonly generate: (request: BuiltRequest) => string;
 }
 
@@ -54,8 +50,8 @@ function csharpRawString(value: string): string {
 const contentTypeOf = (request: BuiltRequest): string | undefined =>
   request.body === undefined ? undefined : request.headers["content-type"];
 
-/** The body as the samples write it: a JSON body indented, anything else as typed. */
-function bodyText(request: BuiltRequest): string | undefined {
+/** A JSON body, indented; undefined when the body is not JSON. */
+function jsonText(request: BuiltRequest): string | undefined {
   if (request.body === undefined) return undefined;
   if (contentTypeOf(request)?.includes("json"))
     try {
@@ -63,48 +59,37 @@ function bodyText(request: BuiltRequest): string | undefined {
     } catch {
       // Not JSON as typed: sent as the text it is.
     }
-  return request.body;
+  return undefined;
 }
 
-/** The headers other than the body's content type, with the cookie where a language wants it as one. */
+/** The body as the samples write it: a JSON body indented, anything else as typed. */
+const bodyText = (request: BuiltRequest): string | undefined =>
+  jsonText(request) ?? request.body;
+
+/** The headers other than the body's content type. */
 const otherHeaders = (request: BuiltRequest): Array<[string, string]> =>
   Object.entries(request.headers).filter(([name]) => name !== "content-type");
 
-const cookieOf = (request: BuiltRequest): string | undefined => request.cookie;
-
 const javascript = (request: BuiltRequest): string => {
-  const text = bodyText(request);
+  const json = jsonText(request);
   const type = contentTypeOf(request);
   const parts: string[] = [];
-  if (text !== undefined)
-    parts.push(
-      type?.includes("json") && isJson(request.body)
-        ? `const body = JSON.stringify(${text})`
-        : `const body = ${jsTemplateLiteral(text)}`,
-    );
+  if (json !== undefined) parts.push(`const body = JSON.stringify(${json})`);
+  else if (request.body !== undefined)
+    parts.push(`const body = ${jsTemplateLiteral(request.body)}`);
   const headers: Record<string, string> = {
     ...(type === undefined ? {} : { "Content-Type": type }),
     ...Object.fromEntries(otherHeaders(request)),
-    ...(cookieOf(request) === undefined ? {} : { cookie: cookieOf(request)! }),
+    ...(request.cookie === undefined ? {} : { cookie: request.cookie }),
   };
   const options = [`method: "${request.method}"`];
   if (Object.keys(headers).length > 0)
     options.push(`headers: ${JSON.stringify(headers, null, 2)}`);
-  if (text !== undefined) options.push("body");
+  if (request.body !== undefined) options.push("body");
   parts.push(
     `fetch(${doubleQuote(request.url)}, {\n${indent(options.join(",\n"))}\n})`,
   );
   return parts.join("\n\n");
-};
-
-const isJson = (text: string | undefined): boolean => {
-  if (text === undefined) return false;
-  try {
-    JSON.parse(text);
-    return true;
-  } catch {
-    return false;
-  }
 };
 
 const curl = (request: BuiltRequest): string => {
@@ -304,13 +289,13 @@ ${indent(lines.join("\n"), 2)}
 
 /** In the order the reference lists them: JavaScript first, as the app's own client makes calls. */
 export const CODE_LANGUAGES: ReadonlyArray<CodeLanguage> = [
-  { id: "js", label: "JavaScript", lang: "js", generate: javascript },
-  { id: "curl", label: "cURL", lang: "bash", generate: curl },
-  { id: "python", label: "Python", lang: "python", generate: python },
-  { id: "go", label: "Go", lang: "go", generate: go },
-  { id: "java", label: "Java", lang: "java", generate: java },
-  { id: "csharp", label: "C#", lang: "csharp", generate: csharp },
-  { id: "rust", label: "Rust", lang: "rust", generate: rust },
+  { id: "js", label: "JavaScript", generate: javascript },
+  { id: "curl", label: "cURL", generate: curl },
+  { id: "python", label: "Python", generate: python },
+  { id: "go", label: "Go", generate: go },
+  { id: "java", label: "Java", generate: java },
+  { id: "csharp", label: "C#", generate: csharp },
+  { id: "rust", label: "Rust", generate: rust },
 ];
 
 /** The sample in a language; an unknown id falls back to the first. */

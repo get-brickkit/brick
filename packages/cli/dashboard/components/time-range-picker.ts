@@ -14,7 +14,6 @@ import {
   presetWindow,
   toInputValue,
   windowFromInputs,
-  type Preset,
 } from "../time-range";
 import {
   Button,
@@ -93,7 +92,7 @@ export const TimeRangePicker = Html.component({
         const start =
           pending === "open"
             ? ($.props.value ?? { from: now - HOUR, to: now })
-            : presetWindow(pending as Preset, now);
+            : presetWindow(pending, now);
         return $.evolve({
           pending: null,
           from: toInputValue(start.from),

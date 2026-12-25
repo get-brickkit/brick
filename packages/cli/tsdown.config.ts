@@ -26,8 +26,5 @@ export default defineConfig({
     "src/lint/oxlint.ts",
   ],
   deps: { alwaysBundle: ["@brickkit/core/client"] },
-  format: ["esm"],
-  outDir: "dist",
-  platform: "node",
   sourcemap: true,
 });

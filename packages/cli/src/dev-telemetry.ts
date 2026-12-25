@@ -24,9 +24,9 @@ import type {
 } from "./dashboard-protocol";
 import { sendToSupervisor } from "./dev-protocol";
 
-/** Read by @brickkit/core's logger; see `createLogger` there. */
+/** Read by @brickkit/core's logger; see `recordLog` there. */
 const LOG_CAPTURE = Symbol.for(GLOBAL_SYMBOL.logsCapture);
-/** The app's function that records a line on the running span; see `recordActive` there. */
+/** The app's function that records a line on the running span; see `recordLog` there. */
 const LOG_RECORD = Symbol.for(GLOBAL_SYMBOL.logsRecord);
 const CONSOLE_CAPTURED = Symbol.for("brickkit.console.captured");
 /**
@@ -82,10 +82,7 @@ export function installTracing(
 function uninstallTracing(): void {
   const globals = globalThis as Record<symbol, unknown>;
   globals[LOG_CAPTURE] = undefined;
-  const restore = (console as unknown as Record<symbol, unknown>)[
-    CONSOLE_CAPTURED
-  ];
-  if (typeof restore === "function") restore();
+  captureConsole()(); // Captured already, so this only returns the restore.
   const listeners = globals[EFFECT_SPAN_LISTENERS] as
     | Set<(records: TelemetryRecord[]) => void>
     | undefined;
@@ -182,7 +179,6 @@ export function reportWorkerError(
 function serializeError(error: unknown): SerializedError {
   if (error instanceof Error) {
     return {
-      name: error.name,
       message: truncate(error.message),
       stack:
         error.stack === undefined
@@ -190,7 +186,7 @@ function serializeError(error: unknown): SerializedError {
           : truncate(error.stack, MAX_STACK_LENGTH),
     };
   }
-  return { name: "Error", message: truncate(String(error)) };
+  return { message: truncate(String(error)) };
 }
 
 function truncate(text: string, limit = MAX_TEXT_LENGTH): string {

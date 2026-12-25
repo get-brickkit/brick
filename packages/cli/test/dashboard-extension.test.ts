@@ -1,15 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as Brick from "@brickkit/core";
-import {
-  cpSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Option } from "effect";
 import {
@@ -29,7 +21,7 @@ import {
 } from "../src/dashboard-extension";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
-import { tempProject } from "./helpers";
+import { tempDir, tempProject } from "./helpers";
 
 const fixture = join(import.meta.dir, "fixtures/dashboard-extension");
 const entry = join(fixture, "index.ts");
@@ -230,7 +222,7 @@ describe("mergeExtensions", () => {
 
 describe("the extension build", () => {
   it("leaves Effect, Effect UI and the UI kit to the page, and compiles its own classes", async () => {
-    const built = await buildDashboardExtension(entry);
+    const built = await buildDashboardExtension(entry, console.warn);
     expect(built.js).toContain('from "@brickkit/cli/dashboard"');
     expect(built.js).toContain('from "@effect/ui/html"');
     expect(built.js).toContain('from "effect"');
@@ -246,39 +238,35 @@ describe("the extension build", () => {
   it("brick build writes it beside the server", async () => {
     // In the package, where the server bundle finds @brickkit/core.
     const outdir = join(await tempProject("dashboard-build"), "out");
-    try {
-      const result = await buildApplication({
+    const result = await buildApplication({
+      entry: join(import.meta.dir, "fixtures/effect-app.ts"),
+      outdir,
+      dashboard: { extension: entry },
+    });
+    expect(result.dashboard).toBe(join(outdir, "dashboard"));
+    expect(
+      readFileSync(join(outdir, "dashboard/extension.js"), "utf8"),
+    ).toContain("@brickkit/cli/dashboard");
+    expect(existsSync(join(outdir, "dashboard/extension.css"))).toBe(true);
+    await expect(
+      buildApplication({
         entry: join(import.meta.dir, "fixtures/effect-app.ts"),
         outdir,
-        dashboard: { extension: entry },
-      });
-      expect(result.dashboard).toBe(join(outdir, "dashboard"));
-      expect(
-        readFileSync(join(outdir, "dashboard/extension.js"), "utf8"),
-      ).toContain("@brickkit/cli/dashboard");
-      expect(existsSync(join(outdir, "dashboard/extension.css"))).toBe(true);
-      await expect(
-        buildApplication({
-          entry: join(import.meta.dir, "fixtures/effect-app.ts"),
-          outdir,
-          dashboard: { theme: { light: { nope: "red" } } },
-        }),
-      ).rejects.toThrow('no token "nope"');
-    } finally {
-      rmSync(dirname(outdir), { recursive: true, force: true });
-    }
+        dashboard: { theme: { light: { nope: "red" } } },
+      }),
+    ).rejects.toThrow('no token "nope"');
   });
 });
 
-describe("the dashboard server with an extension", () => {
-  async function start(
-    options: Partial<Parameters<typeof startDevDashboard>[0]> = {},
-  ) {
-    const store = new DevTelemetryStore();
-    const dashboard = await startDevDashboard({ port: 0, store, ...options });
-    return { store, dashboard, base: `http://localhost:${dashboard.port}` };
-  }
+async function start(
+  options: Partial<Parameters<typeof startDevDashboard>[0]> = {},
+) {
+  const store = new DevTelemetryStore();
+  const dashboard = await startDevDashboard({ port: 0, store, ...options });
+  return { dashboard, base: `http://localhost:${dashboard.port}` };
+}
 
+describe("the dashboard server with an extension", () => {
   it("serves the extension, its styles and the theme, and names them in the page", async () => {
     const { dashboard, base } = await start({
       dashboard: { extension: entry, theme: { radius: "0" } },
@@ -293,7 +281,7 @@ describe("the dashboard server with an extension", () => {
         '<meta name="brick-extension" data-revision="1" data-src="/assets/extension.js?v=1">',
       );
       expect(page).toContain('href="/assets/extension.css?v=1"');
-      expect(page).toContain('href="/assets/brick-theme.css" data-brick-theme');
+      expect(page).toContain('href="/assets/brick-theme.css"');
       const js = await fetch(`${base}/assets/extension.js`);
       expect(js.headers.get("content-type")).toContain("text/javascript");
       expect(await js.text()).toContain("@brickkit/cli/dashboard");
@@ -331,7 +319,7 @@ describe("the dashboard server with an extension", () => {
   });
 
   it("rebuilds as the extension changes, and tells the page", async () => {
-    const folder = mkdtempSync(join(tmpdir(), "brick-extension-"));
+    const folder = tempDir("brick-extension");
     cpSync(fixture, folder, { recursive: true });
     const { dashboard, base } = await start({
       dashboard: { extension: join(folder, "index.ts") },
@@ -362,7 +350,6 @@ describe("the dashboard server with an extension", () => {
     } finally {
       abort.abort();
       dashboard.stop();
-      rmSync(folder, { recursive: true, force: true });
     }
   });
 
@@ -519,73 +506,65 @@ describe("the dashboard server with an extension", () => {
 });
 
 describe("plugin dashboard extensions", () => {
+  const pluginApp = join(import.meta.dir, "fixtures/plugin-app.ts");
+  const comments = {
+    name: "@acme/brick-comments",
+    dashboard: join(import.meta.dir, "fixtures/plugin-dashboard/index.ts"),
+  };
+
   it("the page merges the listed parts and isolates one that fails", async () => {
-    const folder = mkdtempSync(join(tmpdir(), "brick-plugin-ext-"));
+    const folder = tempDir("brick-plugin-ext");
+    const write = (name: string, source: string) =>
+      writeFileSync(join(folder, name), source);
+    write(
+      "app.js",
+      `export default { pages: [{ id: "queues", label: "Queues", url: "/q", after: "overview" }], slots: { "topbar.end": "app", "request.drawer.tabs": [{ id: "a" }] } };`,
+    );
+    write(
+      "plugin.js",
+      `export default { pages: [{ id: "comments", label: "Comments", url: "/c" }, { id: "queues", label: "Dup", url: "/d" }], slots: { "topbar.end": "plugin", "request.drawer.tabs": [{ id: "b" }] }, sidebar: [{ label: "Docs", href: "https://x" }] };`,
+    );
+    write("broken.js", `throw new Error("boom");`);
+    const errors: unknown[][] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => void errors.push(args);
+    let merged: DashboardExtension;
     try {
-      const write = (name: string, source: string) =>
-        writeFileSync(join(folder, name), source);
-      write(
-        "app.js",
-        `export default { pages: [{ id: "queues", label: "Queues", url: "/q", after: "overview" }], slots: { "topbar.end": "app", "request.drawer.tabs": [{ id: "a" }] } };`,
+      const loaded = await loadParts(
+        [
+          { name: "app", src: "./app.js", plugin: false },
+          { name: "@acme/brick-comments", src: "./plugin.js", plugin: true },
+          { name: "@acme/broken", src: "./broken.js", plugin: true },
+        ],
+        pathToFileURL(join(folder, "extension.js")).href,
       );
-      write(
-        "plugin.js",
-        `export default { pages: [{ id: "comments", label: "Comments", url: "/c" }, { id: "queues", label: "Dup", url: "/d" }], slots: { "topbar.end": "plugin", "request.drawer.tabs": [{ id: "b" }] }, sidebar: [{ label: "Docs", href: "https://x" }] };`,
-      );
-      write("broken.js", `throw new Error("boom");`);
-      const errors: unknown[][] = [];
-      const original = console.error;
-      console.error = (...args: unknown[]) => void errors.push(args);
-      let merged: DashboardExtension;
-      try {
-        const loaded = await loadParts(
-          [
-            { name: "app", src: "./app.js", plugin: false },
-            { name: "@acme/brick-comments", src: "./plugin.js", plugin: true },
-            { name: "@acme/broken", src: "./broken.js", plugin: true },
-          ],
-          pathToFileURL(join(folder, "extension.js")).href,
-        );
-        merged = loaded.extension!;
-      } finally {
-        console.error = original;
-      }
-      expect(merged.pages?.map((page) => [page.id, page.section])).toEqual([
-        ["queues", undefined],
-        ["comments", "@acme/brick-comments"],
-      ]);
-      expect(merged.slots?.["topbar.end"]).toBe("app" as never);
-      expect(merged.slots?.["request.drawer.tabs"]?.map((t) => t.id)).toEqual([
-        "a",
-        "b",
-      ]);
-      expect(merged.sidebar).toHaveLength(1);
-      expect(String(errors.map((args) => args[0]))).toContain("@acme/broken");
-      expect(String(errors.map((args) => args[0]))).toContain(
-        "page id queues is taken",
-      );
+      merged = loaded.extension!;
     } finally {
-      rmSync(folder, { recursive: true, force: true });
+      console.error = original;
     }
+    expect(merged.pages?.map((page) => [page.id, page.section])).toEqual([
+      ["queues", undefined],
+      ["comments", "@acme/brick-comments"],
+    ]);
+    expect(merged.slots?.["topbar.end"]).toBe("app" as never);
+    expect(merged.slots?.["request.drawer.tabs"]?.map((t) => t.id)).toEqual([
+      "a",
+      "b",
+    ]);
+    expect(merged.sidebar).toHaveLength(1);
+    expect(String(errors.map((args) => args[0]))).toContain("@acme/broken");
+    expect(String(errors.map((args) => args[0]))).toContain(
+      "page id queues is taken",
+    );
   });
 
   it("brick dev serves the app's extension with its plugins', and keeps going when one fails", async () => {
-    const store = new DevTelemetryStore();
-    const dashboard = await startDevDashboard({
-      port: 0,
-      store,
+    const { dashboard, base } = await start({
       dashboard: { extension: entry },
     });
-    const base = `http://localhost:${dashboard.port}`;
     try {
       await dashboard.setPluginExtensions([
-        {
-          name: "@acme/brick-comments",
-          dashboard: join(
-            import.meta.dir,
-            "fixtures/plugin-dashboard/index.ts",
-          ),
-        },
+        comments,
         { name: "@acme/no-dashboard" },
         { name: "@acme/broken", dashboard: join(fixture, "missing.ts") },
       ]);
@@ -606,22 +585,12 @@ describe("plugin dashboard extensions", () => {
   });
 
   it("serves a plugin's extension when the app has none", async () => {
-    const store = new DevTelemetryStore();
-    const dashboard = await startDevDashboard({ port: 0, store });
-    const base = `http://localhost:${dashboard.port}`;
+    const { dashboard, base } = await start();
     try {
       expect((await (await fetch(`${base}/api/state`)).json()).extension).toBe(
         null,
       );
-      await dashboard.setPluginExtensions([
-        {
-          name: "@acme/brick-comments",
-          dashboard: join(
-            import.meta.dir,
-            "fixtures/plugin-dashboard/index.ts",
-          ),
-        },
-      ]);
+      await dashboard.setPluginExtensions([comments]);
       const loader = await (await fetch(`${base}/assets/extension.js`)).text();
       expect(loader).toContain('"plugin":true');
       expect(
@@ -634,106 +603,82 @@ describe("plugin dashboard extensions", () => {
     }
   });
 
-  const pluginApp = join(import.meta.dir, "fixtures/plugin-app.ts");
-  const comments = {
-    name: "@acme/brick-comments",
-    dashboard: join(import.meta.dir, "fixtures/plugin-dashboard/index.ts"),
-  };
-
   it("brick build writes the app's and its plugins' parts and a loader, and production serves them", async () => {
     const outdir = join(await tempProject("plugin-build"), "out");
-    try {
-      const result = await buildApplication({
-        entry: pluginApp,
-        outdir,
-        dashboard: { extension: entry },
-      });
-      const folder = join(outdir, "dashboard");
-      expect(result.dashboard).toBe(folder);
-      const loader = readFileSync(join(folder, "extension.js"), "utf8");
-      expect(loader).toContain(
-        '[{"name":"app","src":"./extension-0.js","plugin":false},{"name":"@acme/brick-comments","src":"./extension-1.js","plugin":true}]',
-      );
-      expect(readFileSync(join(folder, "extension-1.js"), "utf8")).toContain(
-        "From a plugin",
-      );
-      expect(readFileSync(join(folder, "extension.css"), "utf8")).toContain(
-        ".p-7",
-      );
+    const result = await buildApplication({
+      entry: pluginApp,
+      outdir,
+      dashboard: { extension: entry },
+    });
+    const folder = join(outdir, "dashboard");
+    expect(result.dashboard).toBe(folder);
+    const loader = readFileSync(join(folder, "extension.js"), "utf8");
+    expect(loader).toContain(
+      '[{"name":"app","src":"./extension-0.js","plugin":false},{"name":"@acme/brick-comments","src":"./extension-1.js","plugin":true}]',
+    );
+    expect(readFileSync(join(folder, "extension-1.js"), "utf8")).toContain(
+      "From a plugin",
+    );
+    expect(readFileSync(join(folder, "extension.css"), "utf8")).toContain(
+      ".p-7",
+    );
 
-      const dashboard = await startDevDashboard({
-        port: 0,
-        store: new DevTelemetryStore(),
-        mode: "production",
-        dashboard: { extension: folder },
-      });
-      const base = `http://localhost:${dashboard.port}`;
-      try {
-        expect(await (await fetch(`${base}/assets/extension.js`)).text()).toBe(
-          loader,
-        );
-        expect(
-          await (await fetch(`${base}/assets/extension-0.js`)).text(),
-        ).toContain("@brickkit/cli/dashboard");
-        expect(
-          await (await fetch(`${base}/assets/extension-1.js`)).text(),
-        ).toContain("From a plugin");
-        // The folder already holds its plugins: they are not added again.
-        await dashboard.setPluginExtensions([comments]);
-        expect(await (await fetch(`${base}/assets/extension.js`)).text()).toBe(
-          loader,
-        );
-        expect(
-          await (await fetch(`${base}/assets/extension-0.js`)).text(),
-        ).toContain("@brickkit/cli/dashboard");
-      } finally {
-        dashboard.stop();
-      }
+    const { dashboard, base } = await start({
+      mode: "production",
+      dashboard: { extension: folder },
+    });
+    try {
+      expect(await (await fetch(`${base}/assets/extension.js`)).text()).toBe(
+        loader,
+      );
+      expect(
+        await (await fetch(`${base}/assets/extension-0.js`)).text(),
+      ).toContain("@brickkit/cli/dashboard");
+      expect(
+        await (await fetch(`${base}/assets/extension-1.js`)).text(),
+      ).toContain("From a plugin");
+      // The folder already holds its plugins: they are not added again.
+      await dashboard.setPluginExtensions([comments]);
+      expect(await (await fetch(`${base}/assets/extension.js`)).text()).toBe(
+        loader,
+      );
+      expect(
+        await (await fetch(`${base}/assets/extension-0.js`)).text(),
+      ).toContain("@brickkit/cli/dashboard");
     } finally {
-      rmSync(dirname(outdir), { recursive: true, force: true });
+      dashboard.stop();
     }
   });
 
   it("brick build writes a plugin's extension when the app has none", async () => {
     const outdir = join(await tempProject("plugin-only-build"), "out");
-    try {
-      const result = await buildApplication({ entry: pluginApp, outdir });
-      const folder = join(outdir, "dashboard");
-      expect(result.dashboard).toBe(folder);
-      expect(readFileSync(join(folder, "extension.js"), "utf8")).toContain(
-        '[{"name":"@acme/brick-comments","src":"./extension-0.js","plugin":true}]',
-      );
-      expect(readFileSync(join(folder, "extension-0.js"), "utf8")).toContain(
-        "From a plugin",
-      );
-    } finally {
-      rmSync(dirname(outdir), { recursive: true, force: true });
-    }
+    const result = await buildApplication({ entry: pluginApp, outdir });
+    const folder = join(outdir, "dashboard");
+    expect(result.dashboard).toBe(folder);
+    expect(readFileSync(join(folder, "extension.js"), "utf8")).toContain(
+      '[{"name":"@acme/brick-comments","src":"./extension-0.js","plugin":true}]',
+    );
+    expect(readFileSync(join(folder, "extension-0.js"), "utf8")).toContain(
+      "From a plugin",
+    );
   });
 
   it("brick build fails, naming the plugin, when its extension does not build", async () => {
     const outdir = join(await tempProject("plugin-broken-build"), "out");
-    try {
-      await expect(
-        buildApplication({
-          entry: join(import.meta.dir, "fixtures/plugin-app-broken.ts"),
-          outdir,
-        }),
-      ).rejects.toThrow("plugin @acme/brick-broken failed to build");
-      expect(existsSync(outdir)).toBe(false);
-    } finally {
-      rmSync(dirname(outdir), { recursive: true, force: true });
-    }
+    await expect(
+      buildApplication({
+        entry: join(import.meta.dir, "fixtures/plugin-app-broken.ts"),
+        outdir,
+      }),
+    ).rejects.toThrow("plugin @acme/brick-broken failed to build");
+    expect(existsSync(outdir)).toBe(false);
   });
 
   it("the production dashboard builds plugins' extensions from source", async () => {
-    const dashboard = await startDevDashboard({
-      port: 0,
-      store: new DevTelemetryStore(),
+    const { dashboard, base } = await start({
       mode: "production",
       plugins: [comments, { name: "@acme/no-dashboard" }],
     });
-    const base = `http://localhost:${dashboard.port}`;
     try {
       expect(
         (await (await fetch(`${base}/api/state`)).json()).extension,
@@ -752,13 +697,10 @@ describe("plugin dashboard extensions", () => {
   });
 
   it("the production dashboard has no extension when no plugin ships one", async () => {
-    const dashboard = await startDevDashboard({
-      port: 0,
-      store: new DevTelemetryStore(),
+    const { dashboard, base } = await start({
       mode: "production",
       plugins: [{ name: "@acme/no-dashboard" }],
     });
-    const base = `http://localhost:${dashboard.port}`;
     try {
       expect(
         (await (await fetch(`${base}/api/state`)).json()).extension,
@@ -772,17 +714,13 @@ describe("plugin dashboard extensions", () => {
 
 describe("sharedModules", () => {
   it("names a dashboard build that has app.js but no usable modules.json", () => {
-    const directory = mkdtempSync(join(tmpdir(), "brick-assets-"));
-    try {
-      writeFileSync(join(directory, "app.js"), "");
-      expect(() => sharedModules(directory)).toThrow("modules.json");
-      writeFileSync(join(directory, "modules.json"), "{ not json");
-      expect(() => sharedModules(directory)).toThrow("modules.json");
-      writeFileSync(join(directory, "modules.json"), '{"effect":"effect.js"}');
-      expect(sharedModules(directory)).toEqual({ effect: "effect.js" });
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
+    const directory = tempDir("brick-assets");
+    writeFileSync(join(directory, "app.js"), "");
+    expect(() => sharedModules(directory)).toThrow("modules.json");
+    writeFileSync(join(directory, "modules.json"), "{ not json");
+    expect(() => sharedModules(directory)).toThrow("modules.json");
+    writeFileSync(join(directory, "modules.json"), '{"effect":"effect.js"}');
+    expect(sharedModules(directory)).toEqual({ effect: "effect.js" });
   });
 });
 

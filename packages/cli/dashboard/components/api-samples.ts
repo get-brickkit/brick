@@ -84,7 +84,6 @@ export function exampleText(contentType: string, example: unknown): string {
   if (
     contentType.includes("x-www-form-urlencoded") &&
     typeof example === "object" &&
-    example !== null &&
     !Array.isArray(example)
   )
     return new URLSearchParams(

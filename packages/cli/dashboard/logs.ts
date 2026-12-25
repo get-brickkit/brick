@@ -1,31 +1,28 @@
+import { Schema, type Types } from "effect";
 import {
   ATTR,
   SPAN,
   type TraceSpan,
   type TraceSummary,
 } from "../src/dashboard-protocol";
+import { LOG_LEVELS, levelOf, type LogLevel } from "../src/dashboard-query";
 
-export type LogLevel = "debug" | "info" | "warn" | "error";
-export const LOG_LEVELS: readonly LogLevel[] = [
-  "debug",
-  "info",
-  "warn",
-  "error",
-];
+export { LOG_LEVELS, type LogLevel };
 
 /** One line an action, tool, or endpoint logged while handling a request. */
-export interface LogEntry {
-  id: string;
-  timeMs: number;
-  level: LogLevel;
-  message: string;
-  traceId: string;
+export const LogEntrySchema = Schema.Struct({
+  id: Schema.String,
+  timeMs: Schema.Number,
+  level: Schema.Literals(LOG_LEVELS),
+  message: Schema.String,
+  traceId: Schema.String,
   /** The span it was logged in, such as `action users.create`. */
-  span: string;
+  span: Schema.String,
   /** The request: its route or path, and method. */
-  route: string;
-  method?: string | undefined;
-}
+  route: Schema.String,
+  method: Schema.optional(Schema.String),
+});
+export type LogEntry = Types.Mutable<typeof LogEntrySchema.Type>;
 
 /**
  * Lines are span events named `log` with `log.level` and `log.message`, which
@@ -42,10 +39,6 @@ const EVENT = SPAN.logEvent;
 const ANSI =
   /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\))/g;
 // oxlint-enable no-control-regex
-
-function levelOf(value: unknown): LogLevel {
-  return LOG_LEVELS.find((level) => level === value) ?? "info";
-}
 
 function entriesOf(
   trace: TraceSummary,
@@ -169,7 +162,6 @@ export function queryLogs(
   entries: LogEntry[],
   matchers: LogMatcher[],
 ): LogEntry[] {
-  if (matchers.length === 0) return entries;
   return entries.filter((entry) =>
     matchers.every((matcher) => matches(entry, matcher) !== matcher.negate),
   );
@@ -196,7 +188,7 @@ export function highlightTerms(matchers: LogMatcher[]): string[] {
 /** A message in pieces, those that match one of `terms` marked as hits. */
 export function highlight(
   message: string,
-  terms: string[],
+  terms: readonly string[],
 ): { text: string; hit: boolean }[] {
   const needles = [...new Set(terms)]
     .sort((a, b) => b.length - a.length)
@@ -217,7 +209,6 @@ export const LOG_SINCE = [
   { value: "15m", label: "15m", ms: 15 * 60_000 },
   { value: "1h", label: "1h", ms: 60 * 60_000 },
 ] as const;
-export type LogSince = (typeof LOG_SINCE)[number]["value"];
 
 /** The levels a stored choice names, in order; all of them when nothing was stored. */
 export function parseStoredLevels(stored: string | null): LogLevel[] {

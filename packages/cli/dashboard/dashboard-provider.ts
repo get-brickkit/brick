@@ -17,12 +17,7 @@ import {
   DevTelemetryEventCodec,
   ExtensionBuildCodec,
 } from "./schema";
-import {
-  DashboardStateSchema,
-  initialState,
-  reduce,
-  type DashboardState,
-} from "./state";
+import { DashboardStateSchema, initialState, reduce } from "./state";
 
 export const DashboardProviderMessage = UiSchema.TaggedEnum({
   ReceivedSnapshot: { snapshot: DashboardSnapshotCodec },
@@ -53,10 +48,6 @@ const FollowExtension = Command.make(
     }).pipe(Effect.as(Component.noop)),
 );
 
-/** Whether the app has an extension build the page should be running. */
-const revisionOf = (build: { readonly revision: number } | null) =>
-  build === null ? null : build.revision;
-
 export const DashboardProvider = Html.component({
   name: "DashboardProvider",
   model: DashboardStateSchema,
@@ -73,11 +64,13 @@ export const DashboardProvider = Html.component({
     DashboardProviderMessage.match(message, {
       ReceivedSnapshot: ({ snapshot }) =>
         $.set(reduce($.model, { type: "snapshot", snapshot })).run(
-          FollowExtension.make({ revision: revisionOf(snapshot.extension) }),
+          FollowExtension.make({
+            revision: snapshot.extension?.revision ?? null,
+          }),
         ),
       ReceivedTelemetry: ({ event }) => reduce($.model, event),
       ReceivedExtension: ({ build }) =>
-        $.run(FollowExtension.make({ revision: revisionOf(build) })),
+        $.run(FollowExtension.make({ revision: build?.revision ?? null })),
       ChangedConnection: ({ connected }) =>
         reduce($.model, { type: "connection", connected }),
       ReportedMalformedEvent: ({ name, reason }) => {
@@ -118,5 +111,3 @@ export const DashboardProvider = Html.component({
     ),
   ],
 });
-
-export type { DashboardState };

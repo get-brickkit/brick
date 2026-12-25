@@ -37,56 +37,40 @@ export const RangeChoiceSchema = Schema.Literals(RANGE_CHOICES);
 
 export const RANGE_STORAGE_KEY = "brick-dashboard-requests-range";
 
-export interface Window {
-  from: number;
-  to: number;
-}
-
 export const WindowSchema = Schema.Struct({
   from: Schema.Number,
   to: Schema.Number,
 });
+export type Window = typeof WindowSchema.Type;
 
-/**
- * A choice kept across visits, limited to the values the view offers.
- * localStorage can refuse (a private window, blocked site data), so a miss is
- * the fallback.
- */
+/** localStorage, which a private window or blocked site data can refuse. */
+export const stored = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+/** A choice kept across visits, limited to the values the view offers. */
 export function storedChoice<T extends string>(
   key: string,
   allowed: readonly T[],
   fallback: T,
 ): T {
-  try {
-    const value = localStorage.getItem(key);
-    return allowed.includes(value as T) ? (value as T) : fallback;
-  } catch {
-    return fallback;
-  }
+  const value = stored(key);
+  return allowed.includes(value as T) ? (value as T) : fallback;
 }
 
-/** Keep a choice for the next visit; a refusal just means it is not kept. */
-export function storeChoice(key: string, value: string): void {
+/** Keep a choice for the next visit, or forget it (`null`); a refusal just means it is not kept. */
+export function storeChoice(key: string, value: string | null): void {
   try {
-    localStorage.setItem(key, value);
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
   } catch {
     // Not kept.
   }
 }
-
-/** `LogFilters` as a Schema, for a component's props and Model. */
-export const LogFiltersSchema = Schema.Struct({
-  query: Schema.String,
-  outcomes: Schema.mutable(
-    Schema.Array(Schema.Literals(["ok", "client", "server"])),
-  ),
-  methods: Schema.mutable(Schema.Array(Schema.String)),
-  services: Schema.mutable(Schema.Array(Schema.String)),
-  endpoints: Schema.mutable(Schema.Array(Schema.String)),
-  instances: Schema.mutable(Schema.Array(Schema.String)),
-  sort: Schema.Literals(["recent", "slowest"]),
-  minMs: Schema.optionalKey(Schema.Number),
-});
 
 /**
  * The window to ask history for: a fixed one, or one that ends at `anchor`

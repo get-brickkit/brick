@@ -75,14 +75,14 @@ async function openDatabase(file: string): Promise<Database> {
   // Node prints an experimental-feature warning when this module loads. It is
   // stable enough for a local log, and the warning would only confuse.
   const emit = process.emitWarning;
-  process.emitWarning = ((warning: unknown, ...rest: unknown[]) => {
+  process.emitWarning = (warning: unknown, ...rest: unknown[]) => {
     if (typeof warning === "string" && warning.includes("SQLite")) return;
     return (emit as (...args: unknown[]) => void).call(
       process,
       warning,
       ...rest,
     );
-  }) as typeof process.emitWarning;
+  };
   try {
     const { DatabaseSync } = (await import(specifier)) as {
       DatabaseSync: new (file: string) => Database;
@@ -155,13 +155,6 @@ const OUTCOME_CASE = `CASE
   WHEN http_status >= ${CLIENT_ERROR} THEN 'client'
   ELSE 'ok' END`;
 
-const FACET_COLUMNS: Record<Exclude<Facet, "instance">, string> = {
-  outcome: OUTCOME_CASE,
-  method: "method",
-  service: "service",
-  endpoint: "endpoint",
-};
-
 /** When a stored request finished, the order and cursor of `syncTraces`. */
 const FINISHED_SQL = "COALESCE(end_ms, start_ms)";
 
@@ -223,9 +216,7 @@ function toHistoryTrace(row: Record<string, unknown>): HistoryTrace {
     service: text(row.service),
     action: text(row.action),
     message: text(row.message),
-    ...(row.instance_name !== undefined
-      ? { instance: String(row.instance_name) }
-      : {}),
+    instance: text(row.instance_name),
   };
 }
 
@@ -336,7 +327,7 @@ export class DevHistory {
     this.#dropUnlisted();
     this.prune();
     this.#pruneTimer = setInterval(() => this.prune(), PRUNE_MS);
-    this.#pruneTimer.unref?.();
+    this.#pruneTimer.unref();
   }
 
   #dropUnlisted(): void {
@@ -377,7 +368,7 @@ export class DevHistory {
   #scheduleFlush(): void {
     if (this.#flushTimer) return;
     this.#flushTimer = setTimeout(() => this.flush(), FLUSH_MS);
-    this.#flushTimer.unref?.();
+    this.#flushTimer.unref();
   }
 
   flush(): void {
@@ -493,10 +484,10 @@ export class DevHistory {
         .map((row) => ({ value: String(row.value), count: Number(row.n) }));
     };
     const facets: HistoryFacets = {
-      outcome: count("outcome", FACET_COLUMNS.outcome),
-      method: count("method", FACET_COLUMNS.method),
-      service: count("service", FACET_COLUMNS.service),
-      endpoint: count("endpoint", FACET_COLUMNS.endpoint),
+      outcome: count("outcome", OUTCOME_CASE),
+      method: count("method", "method"),
+      service: count("service", "service"),
+      endpoint: count("endpoint", "endpoint"),
     };
     return this.#instanceSql
       ? { ...facets, instance: count("instance", this.#instanceSql) }
@@ -601,7 +592,7 @@ export class DevHistory {
    */
   searchLogLines(
     search: LogSearch,
-    page: { limit: number; offset: number },
+    limit: number,
   ): { lines: LogLine[]; requestsInWindow: number; linesCapped: boolean } {
     this.flush();
     const { sql, params } = filterSql({
@@ -638,14 +629,13 @@ export class DevHistory {
            json_each(span.value, '$.events') AS event
          WHERE ${clauses.join(" AND ")}
          ORDER BY time_ms DESC, newest.trace_id ASC, span_index ASC, event_index ASC
-         LIMIT ? OFFSET ?`,
+         LIMIT ?`,
       )
       .all(
         ...params,
         MAX_SCANNED_REQUESTS,
         ...filters,
-        needle === undefined ? page.limit : MAX_SCANNED_LOG_LINES,
-        needle === undefined ? page.offset : 0,
+        needle === undefined ? limit : MAX_SCANNED_LOG_LINES,
       );
     const lines = rows
       .map((row) => ({
@@ -664,10 +654,7 @@ export class DevHistory {
       );
     return {
       requestsInWindow,
-      lines:
-        needle === undefined
-          ? lines
-          : lines.slice(page.offset, page.offset + page.limit),
+      lines: lines.slice(0, limit),
       linesCapped:
         needle !== undefined && rows.length === MAX_SCANNED_LOG_LINES,
     };

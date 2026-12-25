@@ -117,7 +117,7 @@ const flagItem = (flag: FlagDoc): Item => [
 ];
 
 /** The help `commander` printed, laid out from what `effect/cli` knows of a command. */
-export function renderHelp(
+function renderHelp(
   root: Command.Command.Any,
   doc: Doc,
   width: number,
@@ -244,7 +244,7 @@ function suggestSimilar(word: string, names: ReadonlyArray<string>): string {
 }
 
 /** A parsing error in the words `commander` used. */
-export function describeError(
+function describeError(
   root: Command.Command.Any,
   error: CliError.NonShowHelpErrors,
   doc: Doc,

@@ -19,8 +19,8 @@ import {
   type Rule,
 } from "../ast";
 
-const rule = (description: string, create: Rule["create"], fixable?: "code") =>
-  defineRule("suggestion", description, create, { fixable });
+const rule = (description: string, create: Rule["create"]) =>
+  defineRule("suggestion", description, create);
 
 /** Collect every definition in the file, then check them once the file is read. */
 function onDefinitions(

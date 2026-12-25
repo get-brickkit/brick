@@ -59,7 +59,8 @@ export function isInternalAppPath(path: string): boolean {
   return resolved[0]?.toLowerCase() === "_brick";
 }
 
-const NOT_COPIED = new Set([
+/** Response headers that fetch has already applied or that mean nothing on the dashboard's own answer. */
+export const NOT_COPIED = new Set([
   "set-cookie",
   "content-length",
   "content-encoding",

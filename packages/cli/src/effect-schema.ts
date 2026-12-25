@@ -41,8 +41,8 @@ const NUMBER_KEYS = [
 const LENGTH_KEYS = ["minItems", "maxItems", "uniqueItems"];
 
 /**
- * A JSON Schema document, as an Effect app writes it, in the form a browser
- * contract holds a socket's output (see `serializeSocketSchema`): each node
+ * A JSON Schema document, as an app writes it, in the form a browser
+ * contract holds a socket's output: each node
  * names its kind in `__brick_kind`, so the client checks what the
  * server sends against it. A `$ref` is written out in
  * place. A definition that refers to itself keeps a `$id` and is referred to
@@ -60,7 +60,7 @@ export function jsonToSocketSchema(root: unknown): unknown {
   let anyCount = 0;
   const any = () => jsonValue(`Json${anyCount++}`);
   const convert = (node: unknown): Json => {
-    if (node === undefined || node === true) return any() as Json;
+    if (node === undefined || node === true) return any();
     if (node === false) return { not: {}, [KIND]: "Never" };
     if (!node || typeof node !== "object")
       throw new Error("Invalid socket schema");
@@ -178,7 +178,7 @@ export function jsonToSocketSchema(root: unknown): unknown {
         };
       }
       case undefined:
-        return any() as Json;
+        return any();
       default:
         throw new Error(`unsupported socket schema type '${schema.type}'`);
     }

@@ -1,6 +1,5 @@
 import type * as Brick from "@brickkit/core";
 import {
-  compactJson,
   cut,
   READ_ONLY,
   text,
@@ -116,7 +115,7 @@ function getOpenapi(documents: Brick.ApiDocument[], args: Args) {
   if (!wanted) {
     const operations = operationsOf(document);
     const listed = operations.slice(0, MAX_OPERATIONS_LISTED);
-    return compactJson({
+    return JSON.stringify({
       documents: documents.map((item) => item.title),
       document: title,
       info: document.info,
@@ -128,11 +127,10 @@ function getOpenapi(documents: Brick.ApiDocument[], args: Args) {
         summary: operation.summary,
         tags: operation.tags,
       })),
-      ...(listed.length < operations.length
-        ? {
-            note: `${operations.length - listed.length} more operations are left out. Ask for one by operation.`,
-          }
-        : {}),
+      note:
+        listed.length < operations.length
+          ? `${operations.length - listed.length} more operations are left out. Ask for one by operation.`
+          : undefined,
     });
   }
   const { method, path, operation } = findOperation(document, wanted);
@@ -141,13 +139,13 @@ function getOpenapi(documents: Brick.ApiDocument[], args: Args) {
     parts: { schemas: unknown; operation: unknown },
     note?: string,
   ) =>
-    compactJson({
+    JSON.stringify({
       document: cut(title, MAX_NAME_CHARS),
       method: method.toUpperCase(),
       path: cut(path, MAX_NAME_CHARS),
       operation: parts.operation,
       referenced: parts.schemas,
-      ...(note ? { note } : {}),
+      note,
     });
   let result = answer({ operation, schemas });
   if (result.length <= MAX_DOCS_CHARS) return result;
@@ -158,7 +156,7 @@ function getOpenapi(documents: Brick.ApiDocument[], args: Args) {
   );
   if (result.length <= MAX_DOCS_CHARS) return result;
   // Still too big: show only its start, as little as it takes to fit (escaping
-  // can double a preview), and in the end none of it.
+  // can double a preview).
   const names = Object.keys(schemas)
     .slice(0, MAX_NAMED_SCHEMAS)
     .map((name) => cut(name, MAX_NAME_CHARS));
@@ -168,12 +166,9 @@ function getOpenapi(documents: Brick.ApiDocument[], args: Args) {
       { operation: { preview: cut(json, chars) }, schemas: names },
       "Cut to fit about 50 KB: the operation itself is too large, so only its start is shown.",
     );
-    if (result.length <= MAX_DOCS_CHARS) return result;
+    if (result.length <= MAX_DOCS_CHARS) break;
   }
-  return answer(
-    { operation: "left out", schemas: names },
-    `The operation is ${json.length} characters long, too large to show even cut down. Read it in the dashboard's APIs view.`,
-  );
+  return result;
 }
 
 interface DocsEntry {
@@ -258,7 +253,10 @@ export function docsTools(sources: McpSources): BuiltInTool[] {
       available: () => docs() !== undefined,
       run: () => {
         const { tree } = docs()!.info();
-        return compactJson({ title: tree.name, pages: pagesOf(tree.children) });
+        return JSON.stringify({
+          title: tree.name,
+          pages: pagesOf(tree.children),
+        });
       },
     },
     {
@@ -288,16 +286,15 @@ export function docsTools(sources: McpSources): BuiltInTool[] {
           throw new Error(
             `No docs page at ${JSON.stringify(path)}. Call list_docs for the paths.`,
           );
-        return compactJson({
+        return JSON.stringify({
           title: page.title,
           description: page.description,
           file: page.path,
           content: cut(page.content, MAX_DOCS_CHARS),
-          ...(page.content.length > MAX_DOCS_CHARS
-            ? {
-                note: `The page is ${page.content.length} characters long and was cut to ${MAX_DOCS_CHARS}.`,
-              }
-            : {}),
+          note:
+            page.content.length > MAX_DOCS_CHARS
+              ? `The page is ${page.content.length} characters long and was cut to ${MAX_DOCS_CHARS}.`
+              : undefined,
         });
       },
     },

@@ -31,7 +31,6 @@ export const RequestsView = Html.component({
       props: {
         ...(traceId === undefined ? {} : { traceId }),
         theme,
-        production: state.mode === "production",
         historyDays: state.historyDays,
         activity: activityOf(state.traces),
       },

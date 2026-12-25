@@ -5,14 +5,12 @@ import { DEFINITION_FILE, isTest, type DefinitionKind } from "../definitions";
 
 // ESTree nodes as ESLint and oxlint hand them to rules. Kept loose on purpose:
 // the rules read a handful of fields and run under both linters.
-// oxlint-disable-next-line typescript/no-explicit-any
 export type Node = any;
 
 export interface RuleContext {
   filename: string;
   cwd?: string;
   settings?: { brick?: Partial<BrickSettings> };
-  options?: unknown[];
   sourceCode: { getText(node?: Node): string; scopeManager?: Node };
   report(descriptor: {
     node: Node;
@@ -23,9 +21,6 @@ export interface RuleContext {
 
 export interface Fixer {
   insertTextBefore(node: Node, text: string): unknown;
-  insertTextAfter(node: Node, text: string): unknown;
-  insertTextBeforeRange(range: [number, number], text: string): unknown;
-  replaceText(node: Node, text: string): unknown;
 }
 
 export interface Rule {
@@ -44,14 +39,14 @@ export function defineRule(
   type: Rule["meta"]["type"],
   description: string,
   create: Rule["create"],
-  options: { fixable?: "code"; schema?: unknown[] } = {},
+  options: { fixable?: "code" } = {},
 ): Rule {
   return {
     meta: {
       type,
       docs: { description },
       fixable: options.fixable,
-      schema: options.schema ?? [],
+      schema: [],
     },
     create,
   };
@@ -61,7 +56,6 @@ export function defineRule(
 export interface BrickSettings {
   root: string;
   services: string;
-  entry: string;
   generated: string;
   /** The variables Brick checks at startup, for `declared-config`, which `brick lint` runs on the bundled app. */
   listedConfig?: string[];
@@ -82,7 +76,6 @@ export function brickSettings(context: RuleContext): BrickSettings {
   return {
     root,
     services: from(given.services ?? PROJECT_DEFAULTS.services),
-    entry: from(given.entry ?? PROJECT_DEFAULTS.entry),
     generated: from(given.generated ?? PROJECT_DEFAULTS.generated),
     verbs: given.verbs,
   };
@@ -206,11 +199,8 @@ export function schemaChain(node: Node): SchemaChain | undefined {
   }
 }
 
-/** Whether a node is an Effect `Schema.*` value, such as `Schema.Struct({ ... })`; `kind` narrows it. */
-export function isSchemaCall(node: Node, kind?: string): boolean {
-  const chain = schemaChain(node);
-  return !!chain && (kind === undefined || chain.kind === kind);
-}
+/** Whether a node is a `Schema.Struct({ ... })`, with what is chained after it. */
+export const isStruct = (node: Node) => schemaChain(node)?.kind === "Struct";
 
 export interface Definition {
   kind: DefinitionKind | "plugin" | "crud";
@@ -364,26 +354,6 @@ export function enclosingFunction(node: Node): Node | undefined {
   for (let current = node.parent; current; current = current.parent)
     if (isFunction(current)) return current;
   return undefined;
-}
-
-/** Directives at the top of a function body or of the program. */
-export function directivesOf(node: Node): string[] {
-  const body =
-    node?.type === "Program"
-      ? node.body
-      : node?.body?.type === "BlockStatement"
-        ? node.body.body
-        : [];
-  const directives: string[] = [];
-  for (const statement of body) {
-    if (
-      statement.type !== "ExpressionStatement" ||
-      typeof statement.directive !== "string"
-    )
-      break;
-    directives.push(statement.directive);
-  }
-  return directives;
 }
 
 export function programOf(node: Node): Node {

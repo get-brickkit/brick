@@ -16,6 +16,8 @@ import {
   formatDuration,
   formatTimestamp,
   isFailure,
+  spanDuration,
+  type TraceBreakdown,
 } from "../format";
 import { logsOfTrace } from "../logs";
 import { HistoryTrace } from "../queries/HistoryTrace";
@@ -24,6 +26,7 @@ import { HistoryTraceCodec, TraceSummaryCodec } from "../schema";
 import {
   Badge,
   Button,
+  Empty,
   TABS_TAB_BUTTON,
   ScrollArea,
   Tabs,
@@ -35,7 +38,7 @@ import {
 } from "../ui";
 import { LogLevelLabel } from "./log-level";
 import { routeLabel } from "./route-label";
-import { Fact, Step } from "./timeline";
+import { Fact, StackTrace, Step } from "./timeline";
 import { Waterfall } from "./waterfall";
 
 /** The built-in tab's value: an extension's tab ids are its own words, and this one cannot collide with a tab id that is a word. */
@@ -106,6 +109,31 @@ const RequestDrawerDef = Html.component({
   },
   restore: false,
 });
+
+/** How many calls or queries ran, and what they took; nothing when none did. */
+const Totals = (
+  h: Html.H<Msg>,
+  title: string,
+  label: string,
+  totals: TraceBreakdown["queries"],
+) =>
+  totals.count > 0
+    ? Step(h, {
+        tone: "muted",
+        title,
+        content: [
+          Fact(h, { label, content: [String(totals.count)] }),
+          Fact(h, {
+            label: "Total time",
+            content: [formatDuration(totals.totalMs)],
+          }),
+          Fact(h, {
+            label: "Slowest",
+            content: [formatDuration(totals.slowestMs)],
+          }),
+        ],
+      })
+    : null;
 
 const CopyButton = (
   h: Html.H<Msg>,
@@ -272,12 +300,7 @@ export const RequestDrawerNoDeps = RequestDrawerDef.make({
                           Fact(h, {
                             label: "Duration",
                             content: [
-                              formatDuration(
-                                breakdown.action.endMs === undefined
-                                  ? undefined
-                                  : breakdown.action.endMs -
-                                      breakdown.action.startMs,
-                              ),
+                              formatDuration(spanDuration(breakdown.action)),
                             ],
                           }),
                         ],
@@ -292,65 +315,13 @@ export const RequestDrawerNoDeps = RequestDrawerDef.make({
                           Fact(h, {
                             label: call.name.replace(/^rpc /, ""),
                             mono: true,
-                            content: [
-                              formatDuration(
-                                call.endMs === undefined
-                                  ? undefined
-                                  : call.endMs - call.startMs,
-                              ),
-                            ],
+                            content: [formatDuration(spanDuration(call))],
                           }).key(call.spanId),
                         ),
                       })
                     : null,
-                  breakdown.fetches.count > 0
-                    ? Step(h, {
-                        tone: "muted",
-                        title: "Outbound HTTP",
-                        content: [
-                          Fact(h, {
-                            label: "Calls",
-                            content: [String(breakdown.fetches.count)],
-                          }),
-                          Fact(h, {
-                            label: "Total time",
-                            content: [
-                              formatDuration(breakdown.fetches.totalMs),
-                            ],
-                          }),
-                          Fact(h, {
-                            label: "Slowest",
-                            content: [
-                              formatDuration(breakdown.fetches.slowestMs),
-                            ],
-                          }),
-                        ],
-                      })
-                    : null,
-                  breakdown.queries.count > 0
-                    ? Step(h, {
-                        tone: "muted",
-                        title: "Database",
-                        content: [
-                          Fact(h, {
-                            label: "Queries",
-                            content: [String(breakdown.queries.count)],
-                          }),
-                          Fact(h, {
-                            label: "Total time",
-                            content: [
-                              formatDuration(breakdown.queries.totalMs),
-                            ],
-                          }),
-                          Fact(h, {
-                            label: "Slowest",
-                            content: [
-                              formatDuration(breakdown.queries.slowestMs),
-                            ],
-                          }),
-                        ],
-                      })
-                    : null,
+                  Totals(h, "Outbound HTTP", "Calls", breakdown.fetches),
+                  Totals(h, "Database", "Queries", breakdown.queries),
                   Step(h, {
                     tone: failed ? "failed" : "ok",
                     title:
@@ -378,20 +349,11 @@ export const RequestDrawerNoDeps = RequestDrawerDef.make({
                       breakdown?.exception?.message ?? source.message ?? "",
                     ),
                   breakdown?.exception?.stack
-                    ? h.details
-                        .class("mt-2")
-                        .children(
-                          h.summary
-                            .class(
-                              "cursor-pointer text-xs text-muted-foreground",
-                            )
-                            .children("Stack trace"),
-                          h.pre
-                            .class(
-                              "mt-2 max-h-60 overflow-auto border bg-muted/50 p-3 font-mono text-xs leading-[18px] [overflow-wrap:anywhere] whitespace-pre-wrap",
-                            )
-                            .children(breakdown.exception.stack),
-                        )
+                    ? StackTrace(
+                        h,
+                        breakdown.exception.stack,
+                        "max-h-60",
+                      ).class("mt-2")
                     : null,
                 )
             : null,
@@ -454,23 +416,13 @@ export const RequestDrawerNoDeps = RequestDrawerDef.make({
             h.div.class("px-3 pt-3 text-sm font-medium").children("Trace"),
             Waterfall(h, { key: trace.traceId, props: { trace, now } }),
           )
-      : h.div
-          .key("waiting")
-          .class(
-            "grid place-items-center gap-1 px-4 py-10 text-center text-sm text-muted-foreground",
-          )
-          .children(
-            missing
-              ? [
-                  h.div("This request is no longer kept"),
-                  h.div
-                    .class("text-xs")
-                    .children(
-                      "Live requests are held in memory; older ones come from history.",
-                    ),
-                ]
-              : h.div("Loading request"),
-          );
+      : Empty(
+          h,
+          missing ? "This request is no longer kept" : "Loading request",
+          missing
+            ? "Live requests are held in memory; older ones come from history."
+            : undefined,
+        ).key("waiting");
 
     const content = tab
       ? ([

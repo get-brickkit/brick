@@ -1,13 +1,17 @@
-import { describeTrace, formatDuration, spanDepths, spanKind } from "@/format";
-import type { LogRow } from "@/filters";
-import { logsOfTrace } from "@/logs";
+import {
+  describeTrace,
+  formatDuration,
+  spanDepths,
+  spanDuration,
+  spanKind,
+} from "./format";
+import type { LogRow } from "./filters";
+import { logsOfTrace } from "./logs";
 import {
   SPAN,
   type TraceSpan,
   type TraceSummary,
 } from "../src/dashboard-protocol";
-
-const pad = (width: number, text: string) => text.padEnd(width);
 
 /** `text` with every line after the first moved in by `spaces`. */
 function indent(text: string, spaces: number): string {
@@ -32,10 +36,7 @@ function describeSpan(
   depth: number,
 ): string {
   const margin = "  ".repeat(depth);
-  const took =
-    span.endMs === undefined
-      ? "running"
-      : formatDuration(span.endMs - span.startMs);
+  const took = formatDuration(spanDuration(span));
   const lines = [
     `${margin}- ${span.name} [${spanKind(span)}] +${formatDuration(span.startMs - trace.startMs)}, ${took}, ${span.status}${span.statusMessage ? `: ${span.statusMessage}` : ""}`,
   ];
@@ -106,7 +107,7 @@ export function requestReport(
     ],
   ];
   for (const [label, text] of facts)
-    if (text !== undefined) out.push(`${pad(12, `${label}:`)}${text}`);
+    if (text !== undefined) out.push(`${label}:`.padEnd(12) + text);
 
   const breakdown = trace ? describeTrace(trace) : undefined;
   const exception = breakdown?.exception;

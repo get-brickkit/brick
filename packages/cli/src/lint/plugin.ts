@@ -1,13 +1,6 @@
-import {
-  fileRules,
-  PRESETS,
-  resolveRules,
-  rules,
-  type PresetName,
-  type Severity,
-} from "./presets";
+import { fileRules, PRESETS, resolveRules, rules } from "./presets";
 import { declaredConfig } from "./rules/declared-config";
-import { resolveProject } from "../config";
+import { resolveProject, type LintPreset, type LintSeverity } from "../config";
 import { projectRules } from "./project";
 
 const FILES = ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
@@ -18,7 +11,7 @@ interface FlatConfig {
   ignores?: string[];
   plugins: Record<string, unknown>;
   settings?: Record<string, unknown>;
-  rules: Record<string, Severity>;
+  rules: Record<string, LintSeverity>;
 }
 
 /** The ESLint flat-config plugin; oxlint loads the same object through `jsPlugins`. */
@@ -26,13 +19,13 @@ export const brick = {
   meta: { name: "brick" },
   // `declared-config` is an app rule: it works on the bundle that `brick lint` makes, and does nothing in an editor.
   rules: { ...rules, "declared-config": declaredConfig },
-  configs: {} as Record<PresetName, FlatConfig> & {
+  configs: {} as Record<LintPreset, FlatConfig> & {
     /** Presets, rule settings, ignores and paths from brick.config.ts, as an ESLint flat-config array. */
     fromProject: typeof fromProject;
   },
 };
 
-for (const name of Object.keys(PRESETS) as PresetName[])
+for (const name of Object.keys(PRESETS) as LintPreset[])
   brick.configs[name] = {
     name: `brick/${name}`,
     plugins: { brick },

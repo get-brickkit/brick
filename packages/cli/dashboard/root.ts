@@ -14,7 +14,6 @@ export const Root = Html.component({
   props: Schema.Struct({ route: AppRoute }),
   model: Schema.Struct({}),
   message: Schema.Never,
-  restore: false,
 }).make({
   init: () => ({}),
   update: ($) => $.model,

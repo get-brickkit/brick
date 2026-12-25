@@ -1,7 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { startDevApplication } from "../src/dev-application";
-import { startProdServer, startWorker } from "../src/runner";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  setDefaultTimeout,
+  spyOn,
+} from "bun:test";
+import { devApplication } from "../src/dev-application";
+import { detach, launch } from "../src/lifecycle";
+import { prodServer, startWorker } from "../src/runner";
 import { CLI, capture, freePort, waitFor, waitForOutput } from "./helpers";
+
+setDefaultTimeout(60_000); // The tests start processes.
 
 const fixture = (name: string) =>
   new URL(`./fixtures/${name}.ts`, import.meta.url).pathname;
@@ -35,10 +46,9 @@ afterEach(async () => {
 describe("event delivery in the runner", () => {
   it("brick start delivers an event after an HTTP write, and exits after finishing deliveries", async () => {
     const port = freePort();
-    const app: any = await startProdServer({
-      entry: fixture("events-prod"),
-      port,
-    });
+    const app: any = await launch(
+      prodServer({ entry: fixture("events-prod"), port }),
+    ).ready;
     apps.push(app);
     const { received } = await import(fixture("events-prod"));
 
@@ -52,8 +62,7 @@ describe("event delivery in the runner", () => {
 
     expect(handlers("SIGTERM")).toHaveLength(before.term.length + 1);
     expect(handlers("SIGINT")).toHaveLength(before.int.length + 1);
-    // Not `once`: signal-exit, bundled with the workflow runtime, re-raises a
-    // signal when it finds no listener left, and `once` removes ours first.
+    // Not `once`: a signal that finds no handler left would kill the process before it exits.
     const exit = spyOn(process, "exit").mockImplementation((() => {}) as never);
     try {
       process.emit("SIGTERM");
@@ -73,10 +82,9 @@ describe("event delivery in the runner", () => {
     );
     seedPending();
     const port = freePort();
-    const app: any = await startProdServer({
-      entry: fixture("events-prod-pending"),
-      port,
-    });
+    const app: any = await launch(
+      prodServer({ entry: fixture("events-prod-pending"), port }),
+    ).ready;
     apps.push(app);
     await waitFor(() => received.some((payload: any) => payload.seeded));
   });
@@ -125,7 +133,7 @@ describe("event delivery in the runner", () => {
       20000,
     );
 
-  it("brick worker refuses an app that only records events, or has none", async () => {
+  it("brick worker refuses an app that only records events", async () => {
     await expect(
       startWorker({ entry: fixture("events-record-only") }),
     ).rejects.toThrow("only records events");
@@ -135,20 +143,18 @@ describe("event delivery in the runner", () => {
     const { seedPending, received } = await import(fixture("events-dev"));
     seedPending();
     const port = freePort();
-    const app: any = await startDevApplication({
-      entry: fixture("events-dev"),
-      port,
-    });
+    const app: any = await detach(
+      devApplication({ entry: fixture("events-dev"), port }),
+    );
     apps.push(app);
     await waitFor(() => received.some((payload: any) => payload.seeded));
   });
 
   it("brick dev delivers an event after an HTTP write", async () => {
     const port = freePort();
-    const app: any = await startDevApplication({
-      entry: fixture("events-dev-http"),
-      port,
-    });
+    const app: any = await detach(
+      devApplication({ entry: fixture("events-dev-http"), port }),
+    );
     apps.push(app);
     const { received } = await import(fixture("events-dev-http"));
 
@@ -179,11 +185,7 @@ describe("signals", () => {
             },
           },
         );
-        let output = "";
-        const reading = (async () => {
-          for await (const chunk of child.stdout)
-            output += new TextDecoder().decode(chunk);
-        })();
+        const { read, finished } = capture(child);
         const groupExited = () => {
           try {
             process.kill(-child.pid, 0);
@@ -198,15 +200,15 @@ describe("signals", () => {
           }
         };
         try {
-          await waitForOutput(() => output, "delivery started ");
+          await waitForOutput(read, "delivery started ");
           const sent = performance.now();
           child.kill("SIGKILL");
           await child.exited;
           await waitFor(groupExited, 4500);
-          await reading;
-          if (mode === "drain") expect(output).toContain("delivery finished");
+          await finished;
+          if (mode === "drain") expect(read()).toContain("delivery finished");
           else {
-            expect(output).not.toContain("delivery finished");
+            expect(read()).not.toContain("delivery finished");
             expect(performance.now() - sent).toBeGreaterThan(2500);
           }
         } finally {
@@ -214,7 +216,7 @@ describe("signals", () => {
             process.kill(-child.pid, "SIGKILL");
           } catch {}
           await child.exited;
-          await reading;
+          await finished;
         }
       },
       15000,
@@ -240,22 +242,18 @@ describe("signals", () => {
           env: { ...process.env, BRICK_TEST_DELIVERY_MS: "1000" },
         },
       );
-      let output = "";
-      const reading = (async () => {
-        for await (const chunk of child.stdout)
-          output += new TextDecoder().decode(chunk);
-      })();
+      const { read, finished } = capture(child);
       try {
-        await waitForOutput(() => output, "delivery started ");
+        await waitForOutput(read, "delivery started ");
         child.kill("SIGINT");
         await waitFor(() => child.exitCode !== null);
         expect(await child.exited).toBe(0);
-        await reading;
-        expect(output).toContain("delivery finished");
+        await finished;
+        expect(read()).toContain("delivery finished");
       } finally {
         child.kill("SIGKILL");
         await child.exited;
-        await reading;
+        await finished;
       }
     },
     15000,
@@ -277,24 +275,20 @@ describe("signals", () => {
         ],
         { stdout: "pipe", stderr: "inherit" },
       );
-      let output = "";
-      const reading = (async () => {
-        for await (const chunk of child.stdout)
-          output += new TextDecoder().decode(chunk);
-      })();
+      const { read, finished } = capture(child);
       try {
-        await waitForOutput(() => output, "delivery started");
+        await waitForOutput(read, "delivery started");
         const sent = performance.now();
         child.kill("SIGTERM");
         expect(await child.exited).toBe(0);
         expect(performance.now() - sent).toBeLessThan(3000);
-        await reading;
-        expect(output).toContain("delivery finished");
-        expect(output).not.toContain("API Gateway");
+        await finished;
+        expect(read()).toContain("delivery finished");
+        expect(read()).not.toContain("API Gateway");
       } finally {
         child.kill("SIGKILL");
         await child.exited;
-        await reading;
+        await finished;
       }
     },
     15000,
@@ -316,30 +310,19 @@ describe("signals", () => {
         ],
         { stdout: "pipe", stderr: "pipe" },
       );
-      let output = "";
-      let errors = "";
-      const reading = Promise.all([
-        (async () => {
-          for await (const chunk of child.stdout)
-            output += new TextDecoder().decode(chunk);
-        })(),
-        (async () => {
-          for await (const chunk of child.stderr)
-            errors += new TextDecoder().decode(chunk);
-        })(),
-      ]);
+      const { read, finished } = capture(child);
       try {
-        await waitForOutput(() => output, "entry loading");
+        await waitForOutput(read, "entry loading");
         child.kill("SIGTERM");
         expect(await child.exited).toBe(0);
-        await reading;
-        expect(errors).toContain(
+        await finished;
+        expect(read()).toContain(
           "[Brick-TS] Could not stop the events: close failed",
         );
       } finally {
         child.kill("SIGKILL");
         await child.exited;
-        await reading;
+        await finished;
       }
     },
     15000,
@@ -362,17 +345,9 @@ describe("signals", () => {
             },
           },
         );
-        let output = "";
-        const reader = child.stdout.getReader();
-        const reading = (async () => {
-          for (;;) {
-            const { value, done } = await reader.read();
-            if (done) return;
-            output += new TextDecoder().decode(value);
-          }
-        })();
+        const { read, finished } = capture(child);
         try {
-          await waitForOutput(() => output, "delivery started ");
+          await waitForOutput(read, "delivery started ");
           const sent = performance.now();
           process.kill(-child.pid, "SIGINT");
           if (mode === "force") {
@@ -381,10 +356,10 @@ describe("signals", () => {
             process.kill(-child.pid, "SIGINT");
           }
           expect(await child.exited).toBe(mode === "force" ? 130 : 0);
-          await reading;
-          if (mode === "drain") expect(output).toContain("delivery finished");
+          await finished;
+          if (mode === "drain") expect(read()).toContain("delivery finished");
           else {
-            expect(output).not.toContain("delivery finished");
+            expect(read()).not.toContain("delivery finished");
             expect(performance.now() - sent).toBeLessThan(
               mode === "force" ? 1500 : 4500,
             );
@@ -396,8 +371,7 @@ describe("signals", () => {
             process.kill(-child.pid, "SIGKILL");
           } catch {}
           await child.exited;
-          await reading;
-          reader.releaseLock();
+          await finished;
         }
       },
       15000,
@@ -413,20 +387,12 @@ describe("signals", () => {
         const child = Bun.spawn([process.execPath, fixture("signal-twice")], {
           stdout: "pipe",
         });
-        const reader = child.stdout.getReader();
-        let output = "";
-        const until = async (text: string) => {
-          while (!output.includes(text)) {
-            const { value, done } = await reader.read();
-            if (done) throw new Error(`exited before printing ${text}`);
-            output += new TextDecoder().decode(value);
-          }
-        };
+        const { read } = capture(child);
         try {
-          await until("ready");
+          await waitForOutput(read, "ready", 4_000);
           child.kill(signal);
           // Two signals sent at once may arrive as one.
-          await until("stopping");
+          await waitForOutput(read, "stopping", 4_000);
           const sent = performance.now();
           child.kill(signal);
           expect(await child.exited).toBe(code);

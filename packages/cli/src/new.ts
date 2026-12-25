@@ -29,9 +29,9 @@ export interface NewOptions {
 }
 
 /** What the command line already said. A missing value is asked for, or takes its default with `--yes`. */
-export type Given = { readonly [K in keyof NewOptions]?: NewOptions[K] };
+export type Given = Partial<NewOptions>;
 
-export const DEFAULTS = {
+const DEFAULTS = {
   database: "sqlite",
   template: "api",
   agent: true,
@@ -95,7 +95,6 @@ export interface BrickkitPackages {
   readonly cli: string;
 }
 
-/** The package.json of a new app. */
 export function packageJson(
   options: NewOptions,
   brickkit: BrickkitPackages,
@@ -202,8 +201,6 @@ export const writeManifest = (dir: string) =>
     services: join(dir, "src/services"),
     generated: join(dir, "_brick"),
   });
-
-// ---- questions ----
 
 // Loaded when a question is asked: the module pulls in `ws` and Node's HTTP, which no other command needs.
 const terminal = Layer.unwrap(
@@ -323,8 +320,6 @@ export function resolveOptions(given: Given, yes: boolean) {
     } satisfies NewOptions;
   });
 }
-
-// ---- the command ----
 
 /** Run `command` in `cwd` with the terminal shared; fails with `what` when it exits non-zero. */
 async function run(what: string, command: string[], cwd: string) {

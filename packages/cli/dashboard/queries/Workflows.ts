@@ -7,9 +7,9 @@ import { Query } from "@effect/ui";
 import { Effect, Schema } from "effect";
 import { ApiError, DashboardApi } from "../api";
 import { WORKFLOW_STATUSES } from "../../src/dashboard-protocol";
-import { RunDetail, RunPage, WorkflowsTag } from "../workflows";
+import { RunDetail, RunPage } from "../workflows";
 
-export const WORKFLOWS_REFRESH = "3 seconds";
+const WORKFLOWS_REFRESH = "3 seconds";
 
 export class ListWorkflowRuns extends Query.Service<ListWorkflowRuns>()(
   "dashboard/ListWorkflowRuns",
@@ -25,7 +25,6 @@ export class ListWorkflowRuns extends Query.Service<ListWorkflowRuns>()(
     error: ApiError,
     staleTime: WORKFLOWS_REFRESH,
     refetchInterval: WORKFLOWS_REFRESH,
-    tags: [WorkflowsTag],
   },
 ) {
   static readonly layer = this.toLayer(
@@ -49,7 +48,6 @@ export class GetWorkflowRun extends Query.Service<GetWorkflowRun>()(
     error: ApiError,
     staleTime: WORKFLOWS_REFRESH,
     refetchInterval: WORKFLOWS_REFRESH,
-    tags: [WorkflowsTag],
   },
 ) {
   static readonly layer = this.toLayer(

@@ -19,13 +19,15 @@ import {
   Timer,
   TriangleAlert,
 } from "lucide";
-import { Clock, Duration, Effect, Layer, Option, Schema, Stream } from "effect";
+import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { REQUEST_FILTER_ID } from "../app";
 import { DashboardProvider } from "../dashboard-provider";
 import {
   hasFilters,
   historyParams,
+  LogFiltersSchema,
+  NO_FILTERS,
   sparkGroups,
   type LogFilters,
   type LogRow,
@@ -43,7 +45,6 @@ import {
   RANGE_STORAGE_KEY,
   RANGES,
   RangeChoiceSchema,
-  LogFiltersSchema,
   WindowSchema,
   historyArgs,
   rangeMs,
@@ -70,7 +71,7 @@ import {
   toRow,
   tracesToCsv,
 } from "../../src/dashboard-query";
-import { historyUrl, type TraceSummary } from "../../src/dashboard-protocol";
+import { historyUrl } from "../../src/dashboard-protocol";
 import { FacetPanel } from "./facet-panel";
 import { RequestDrawer } from "./request-drawer";
 import { routeLabel } from "./route-label";
@@ -133,6 +134,25 @@ const DownloadCsv = Command.make(
     ).pipe(Effect.as(Component.noop)),
 );
 
+const RequestLogModel = Schema.Struct({
+  choice: RangeChoiceSchema,
+  /** A window chosen by time, which wins over `choice`. */
+  custom: Schema.NullOr(WindowSchema),
+  filters: LogFiltersSchema,
+  /** What the search box holds; the stored queries wait for it to settle. */
+  typed: Schema.String,
+  showFilters: Schema.Boolean,
+  /** The present, moved on each second, so running requests keep growing. */
+  now: Schema.Number,
+  /** Where a moving stored window ends: the last time the list moved to the present. */
+  anchor: Schema.Number,
+  /** Asks history again for the same window. */
+  rev: Schema.Number,
+  /** The `activity` the stored list has caught up to. */
+  caughtUp: Schema.String,
+});
+type Shape = typeof RequestLogModel.Type;
+
 const RequestLogDef = Html.component({
   name: "RequestLog",
   props: Schema.Struct({
@@ -140,29 +160,12 @@ const RequestLogDef = Html.component({
     traceId: Schema.optionalKey(Schema.String),
     /** What an extension's drawer tab is told about the dashboard. */
     theme: Schema.Literals(["light", "dark"]),
-    production: Schema.Boolean,
     /** Days of requests kept on disk; zero when history is off. */
     historyDays: Schema.Number,
     /** Changes when the app finishes a request, so history can catch up. */
     activity: Schema.String,
   }),
-  model: Schema.Struct({
-    choice: RangeChoiceSchema,
-    /** A window chosen by time, which wins over `choice`. */
-    custom: Schema.NullOr(WindowSchema),
-    filters: LogFiltersSchema,
-    /** What the search box holds; the stored queries wait for it to settle. */
-    typed: Schema.String,
-    showFilters: Schema.Boolean,
-    /** The present, moved on each second, so running requests keep growing. */
-    now: Schema.Number,
-    /** Where a moving stored window ends: the last time the list moved to the present. */
-    anchor: Schema.Number,
-    /** Asks history again for the same window. */
-    rev: Schema.Number,
-    /** The `activity` the stored list has caught up to. */
-    caughtUp: Schema.String,
-  }),
+  model: RequestLogModel,
   message: RequestLogMessage,
   reads: { dashboard: DashboardProvider },
   queries: {
@@ -177,15 +180,6 @@ const RequestLogDef = Html.component({
   },
   restore: false,
 });
-
-interface Shape {
-  readonly choice: RangeChoice;
-  readonly custom: Window | null;
-  readonly filters: LogFilters;
-  readonly typed: string;
-  readonly anchor: number;
-  readonly rev: number;
-}
 
 /** A chosen time is looked up in history, whatever range is picked beside it. */
 const isLive = (shape: Pick<Shape, "choice" | "custom">, historyDays: number) =>
@@ -223,16 +217,6 @@ const columns = (withDate: boolean) =>
   withDate
     ? "grid-cols-[150px_minmax(0,84px)_minmax(0,1.2fr)_64px_minmax(0,1fr)] max-md:grid-cols-[130px_minmax(0,76px)_minmax(0,1fr)_60px]"
     : "grid-cols-[104px_minmax(0,84px)_minmax(0,1.2fr)_64px_minmax(0,1fr)] max-md:grid-cols-[96px_minmax(0,76px)_minmax(0,1fr)_60px]";
-
-const NO_FILTERS_OF = (sort: LogFilters["sort"]) => ({
-  query: "",
-  outcomes: [],
-  methods: [],
-  services: [],
-  endpoints: [],
-  instances: [],
-  sort,
-});
 
 const requestRow = RequestLogDef.fragment(
   (h, options: { row: LogRow; withDate: boolean; selected: boolean }) => {
@@ -307,7 +291,7 @@ export const RequestLogNoDeps = RequestLogDef.make({
         "live",
       ),
       custom: null,
-      filters: NO_FILTERS_OF("recent"),
+      filters: NO_FILTERS,
       typed: "",
       showFilters: false,
       now,
@@ -335,7 +319,10 @@ export const RequestLogNoDeps = RequestLogDef.make({
       RequestedFacetFilters: ({ filters }) =>
         $.evolve({ filters, typed: filters.query }),
       ClickedClearFilters: () =>
-        $.evolve({ filters: NO_FILTERS_OF($.model.filters.sort), typed: "" }),
+        $.evolve({
+          filters: { ...NO_FILTERS, sort: $.model.filters.sort },
+          typed: "",
+        }),
       ClickedRefresh: () => $.evolve(ask($.model.now)),
       ClickedShowMore: () => $.loadMore("rows"),
       ClickedExport: () => {
@@ -373,9 +360,9 @@ export const RequestLogNoDeps = RequestLogDef.make({
       ),
   ],
   view: (h, model) => {
-    const { traceId, historyDays, theme, production } = h.props;
+    const { traceId, historyDays, theme } = h.props;
     const state = h.reads.dashboard;
-    const traces: ReadonlyArray<TraceSummary> = state.traces;
+    const { traces } = state;
     const lookBack = historyDays > 0;
     const live = isLive(model, historyDays);
     const applied = appliedOf(model);
@@ -422,7 +409,7 @@ export const RequestLogNoDeps = RequestLogDef.make({
       : model.custom
         ? "in the chosen time"
         : `in the last ${range?.text ?? "week"}`;
-    const noRequests = !summary || summary.total === 0;
+    const counted = summary && summary.total > 0 ? summary : undefined;
     // Peers whose latest requests are missing: their last copy failed.
     const failing = (state.peers ?? []).filter((peer) => peer.error);
     const failures = summary ? summary.clientErrors + summary.serverErrors : 0;
@@ -474,10 +461,7 @@ export const RequestLogNoDeps = RequestLogDef.make({
                 label: "Live",
                 dot: model.choice === "live" && !model.custom ? "live" : "idle",
               },
-              ...rangesWithin(historyDays).map((item) => ({
-                value: item.value,
-                label: item.label,
-              })),
+              ...rangesWithin(historyDays),
             ],
             onPick: (value) => {
               const choice = RANGE_CHOICES.find((item) => item === value);
@@ -535,10 +519,7 @@ export const RequestLogNoDeps = RequestLogDef.make({
             key: "order",
             label: "Order",
             value: model.filters.sort,
-            items: SORTS.map((item) => ({
-              value: item.value,
-              label: item.label,
-            })),
+            items: SORTS,
             onPick: (value) =>
               RequestLogMessage.PickedSort({
                 sort: value === "slowest" ? "slowest" : "recent",
@@ -630,20 +611,17 @@ export const RequestLogNoDeps = RequestLogDef.make({
           Metric(h, {
             icon: Activity,
             label: "Requests",
-            value: summary ? formatCount(summary.total) : "—",
+            value: summary && formatCount(summary.total),
             note: filtered ? `${scope}, matching filters` : scope,
             spark: sparks.requests,
           }),
           Metric(h, {
             icon: TriangleAlert,
             label: "Error rate",
-            value:
-              summary && !noRequests
-                ? formatPercent(failures / summary.total)
-                : "—",
-            ...(summary && !noRequests
+            value: counted && formatPercent(failures / counted.total),
+            ...(counted
               ? {
-                  note: `${formatCount(summary.serverErrors)} server, ${formatCount(summary.clientErrors)} client`,
+                  note: `${formatCount(counted.serverErrors)} server, ${formatCount(counted.clientErrors)} client`,
                 }
               : {}),
             spark: sparks.errors,
@@ -651,14 +629,13 @@ export const RequestLogNoDeps = RequestLogDef.make({
           Metric(h, {
             icon: Timer,
             label: "Median duration",
-            value:
-              summary && !noRequests ? formatDuration(summary.medianMs) : "—",
+            value: counted && formatDuration(counted.medianMs),
             note: "of these requests",
           }),
           Metric(h, {
             icon: Gauge,
             label: "Slowest 5%",
-            value: summary && !noRequests ? formatDuration(summary.p95Ms) : "—",
+            value: counted && formatDuration(counted.p95Ms),
             note: "95th percentile",
           }),
         ),
@@ -724,7 +701,7 @@ export const RequestLogNoDeps = RequestLogDef.make({
                   className:
                     "fixed inset-y-0 right-0 z-40 w-[min(100vw,440px)] shadow-xl xl:sticky xl:top-18 xl:z-auto xl:max-h-[calc(100vh-6rem)] xl:w-auto xl:shadow-none",
                   theme,
-                  production,
+                  production: state.mode === "production",
                 },
                 onEmit: {
                   RequestedClose: () =>
@@ -738,12 +715,10 @@ export const RequestLogNoDeps = RequestLogDef.make({
 
 /** The log with the queries it shows provided. */
 export const RequestLog = RequestLogNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(
-      HistoryTraces.layer,
-      HistoryFacets.layer,
-      HistoryVolume.layer,
-      HistorySummary.layer,
-    ),
-  ),
+  Component.provide([
+    HistoryTraces.layer,
+    HistoryFacets.layer,
+    HistoryVolume.layer,
+    HistorySummary.layer,
+  ]),
 );

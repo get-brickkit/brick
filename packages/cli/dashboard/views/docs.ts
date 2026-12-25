@@ -17,7 +17,6 @@ export const DocsView = Html.component({
   model: Schema.Struct({}),
   message: Schema.Never,
   reads: { dashboard: DashboardProvider },
-  restore: false,
 }).make({
   init: () => ({}),
   update: ($) => $.model,
