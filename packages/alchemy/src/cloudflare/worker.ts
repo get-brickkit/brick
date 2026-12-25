@@ -23,7 +23,12 @@ import {
   MAX_DELAY_SECONDS,
   recordingHooks,
 } from "./messages";
-import { CONNECTIONS, remoteBroker, SocketsObject } from "./sockets";
+import {
+  closeRefused,
+  CONNECTIONS,
+  remoteBroker,
+  SocketsObject,
+} from "./sockets";
 import { storageDriver, StorageObject } from "./storage";
 
 type Connection = Effect.Effect<Cloudflare.Hyperdrive.Connection, any, any>;
@@ -386,7 +391,9 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         if (sockets && request.headers.upgrade?.toLowerCase() === "websocket")
-          return yield* sockets.getByName(CONNECTIONS).fetch(request);
+          return closeRefused(
+            yield* sockets.getByName(CONNECTIONS).fetch(request),
+          );
         return yield* Context.get(built!, HttpRouter.HttpRouter).asHttpEffect();
       }) as HttpEffect,
     };

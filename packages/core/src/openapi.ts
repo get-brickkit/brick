@@ -365,14 +365,7 @@ export function generateOpenApiSpec({
     components: {
       schemas,
       ...(authorizes && {
-        securitySchemes: {
-          bearerAuth: {
-            type: "http",
-            scheme: "bearer",
-            bearerFormat: "JWT",
-            description: "Enter your Bearer authentication token",
-          },
-        },
+        securitySchemes,
       }),
     },
   };
@@ -380,6 +373,16 @@ export function generateOpenApiSpec({
     JSON.stringify(spec).replaceAll("#/$defs/", "#/components/schemas/"),
   );
 }
+
+/** What an operation's `security: [{ bearerAuth: [] }]` names. */
+export const securitySchemes = {
+  bearerAuth: {
+    type: "http",
+    scheme: "bearer",
+    bearerFormat: "JWT",
+    description: "Enter your Bearer authentication token",
+  },
+};
 
 const ErrorEnvelope = {
   type: "object",

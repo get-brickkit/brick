@@ -108,7 +108,7 @@ A thrown value that is not a declared failure reaches the test as `InternalServe
 
 `run` has no request, so the service's middleware has nothing to read. Merge a `Layer.succeed(Actor)({ ... })` into the test's layer for each service that the middleware provides. `run` requires that service in its type, so the compiler tells you when it is missing.
 
-To test the middleware itself, send a request instead. `yield* TestApp` gives `{ app, fetch }`:
+To test the middleware itself, send a request instead. `yield* TestApp` gives `{ app, fetch, events }`:
 
 ```ts
 import * as Brick from "@brickkit/core";
@@ -151,11 +151,11 @@ For a database, use SQLite in memory: `Brick.Database("test", { tables, sqlite: 
 
 The app's fibers and the test share one `TestClock`. It starts at the real time and moves only when the test calls `TestClock.adjust` from `effect/testing`. That covers `background` loops, schedules, the outbox's retry delays, and every `Effect.sleep`, including one inside an action.
 
-In a test, nothing delivers events on its own, unless `BRICK_ROLE` is `worker`. After the clock moves, deliver and run what is due by hand:
+In a test, nothing delivers events on its own, unless `BRICK_ROLE` is `worker`. After the clock moves, deliver and run what is due by hand, with the `events` of `TestApp`:
 
-- `app.events.drain()` delivers the events that are due and returns how many ran.
-- `app.events.schedules.drain()` runs the schedules that are due.
-- `app.events.schedules.trigger(name)` makes one schedule due now.
+- `events.drain()` delivers the events that are due and returns how many ran.
+- `events.schedules.drain()` runs the schedules that are due.
+- `events.schedules.trigger(name)` makes one schedule due now.
 
 ```ts
 import * as Brick from "@brickkit/core";
@@ -181,10 +181,8 @@ it("runs the report every hour", () => {
   });
   return Effect.runPromise(
     Effect.gen(function* () {
-      const { app } = yield* TestApp;
-      const schedules = app.events?.schedules;
-      if (!schedules) throw new Error("The app has no schedules");
-      const drain = Effect.promise(() => schedules.drain());
+      const { events } = yield* TestApp;
+      const drain = Effect.promise(() => events.schedules.drain());
       yield* drain;
       expect(runs).toBe(1);
       yield* TestClock.adjust("1 hour");

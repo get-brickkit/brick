@@ -9,7 +9,7 @@ class OpenTransaction extends Context.Service<
 >()("@brickkit/core/OpenTransaction") {}
 
 /** The transaction that drizzle opens on `TDb`: a database like it, on which drizzle sets no `$client`. */
-type TransactionOf<TDb> = TDb extends {
+export type TransactionOf<TDb> = TDb extends {
   transaction(fn: (tx: infer TTx) => any): any;
 }
   ? TTx

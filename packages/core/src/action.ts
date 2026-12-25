@@ -29,7 +29,12 @@ import { auditStage, type AuditOptions } from "./audit";
 import { withMiddleware, type AnyMiddleware, type Clean } from "./middleware";
 import { formDecoder } from "./file-schema";
 import { rateLimitStages, type RateLimits } from "./rate-limit";
-import { runGuard, rejectRemoved } from "./guard";
+import {
+  runGuard,
+  rejectRemoved,
+  type AnyGuarded,
+  type Guarded,
+} from "./guard";
 import { CurrentIdentity } from "./actor";
 import { omittingUndefined } from "./omit-undefined";
 import { sensitiveStage, type Reveal } from "./sensitive";
@@ -122,7 +127,7 @@ export interface ActionConfig<
 > extends ActionConfigBase<TInput, TOutput, TErrors> {
   readonly guard?: (
     params: ActionParams<TInput, TCtx>,
-  ) => Handled<void, EG, RG, GG> & ErrorCheck<EG | Effect.Error<GG>, TErrors>;
+  ) => Guarded<EG, RG, GG> & ErrorCheck<EG | Effect.Error<GG>, TErrors>;
   readonly execute: (
     params: ActionParams<TInput, TCtx>,
   ) => Handled<ResultOf<TOutput, A>, E, R, G> &
@@ -142,7 +147,7 @@ export interface PluginActionChecks {
 /** The declaration of any action, as the pipeline sees it. */
 export type AnyActionConfig = ActionConfigBase<any, any, any> &
   PluginActionChecks & {
-    readonly guard?: (params: any) => AnyHandled<void>;
+    readonly guard?: (params: any) => AnyGuarded;
     readonly execute: (params: any) => AnyHandled<any>;
     /** At most `max` calls per `windowMs`, per key. */
     readonly rateLimit?: RateLimits | undefined;

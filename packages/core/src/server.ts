@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import {
   Cause,
   Clock,
@@ -26,9 +27,12 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
-import { handler } from "./handler";
+import { handler, type Yielded } from "./handler";
+import { resolveAll, type AnyMiddleware } from "./middleware";
 import type {
   AppCheck,
+  EndpointCheck,
+  EndpointsCheck,
   Infrastructure,
   LayerOut,
   StillNeeded,
@@ -39,7 +43,7 @@ import {
   type ArchitectureSchema,
 } from "./architecture";
 import { describeClientContract, type ClientContractSource } from "./contract";
-import { defaultLogger, requestIds } from "./context";
+import { baseContext, defaultLogger, inCall, requestIds } from "./context";
 import { corsHook, type CorsOptions } from "./cors";
 import {
   keepTraceIds,
@@ -76,7 +80,9 @@ import {
   readCapped,
 } from "./body-limit";
 import {
+  checkEndpointMiddleware,
   endpointPaths,
+  isGuarded,
   resolveEndpointDatabase,
   type EndpointContext,
   type EndpointDefinition,
@@ -99,8 +105,13 @@ import {
   type FileStorage,
 } from "./file-storage";
 import { brickLogger } from "./logger";
-import { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
+import {
+  OPENAPI_DEFAULTS,
+  generateOpenApiSpec,
+  securitySchemes,
+} from "./openapi";
 import { getGlobalRegistry } from "./registry";
+import { staticFiles, type StaticOptions } from "./static";
 import { loggerOf, type RequestLoggingOptions } from "./request-logger";
 import {
   AppConfig,
@@ -152,6 +163,8 @@ import {
   type RouteIR,
 } from "./routes";
 import type { AnyService } from "./service";
+import { isForeignService } from "./service-internals";
+import { brickVersion, oneCopyHelp } from "./version";
 import type { AnyTool } from "./tool";
 import {
   createEvents,
@@ -263,6 +276,11 @@ export interface AppOptions<
   documentation?: string | DocumentationOptions;
   /** Raw endpoints (plain routes, not actions), mounted at startup. `app.endpoint()` adds more later. */
   endpoints?: readonly EndpointDefinition[];
+  /**
+   * Serve the files of a folder, such as a built front end, on every path that
+   * no route of the app or of Brick answers: `static: { dir: "./web/dist" }`.
+   */
+  static?: StaticOptions;
   /**
    * CORS for browser callers on other origins. `true` allows the app's own
    * origin; a string, list or predicate names the allowed origins, compared
@@ -453,7 +471,15 @@ export interface App<ROut = any, TNeeds = never> {
   /** The OpenAPI documents the dashboard's APIs view shows: the app's own, when `docs` is on, and `reference.documents`. */
   referenceDocuments(): Promise<ApiDocument[]>;
   /** Register a raw endpoint (a plain route, not an action). One that a built-in route, an action or an earlier endpoint already holds is listed but not served. */
-  endpoint(def: EndpointDefinition): void;
+  endpoint<
+    R = never,
+    G extends Yielded = never,
+    const M extends readonly AnyMiddleware[] = readonly AnyMiddleware[],
+  >(
+    def: EndpointDefinition<any, R, G> & {
+      middleware?: M;
+    } & EndpointCheck<R | Effect.Services<G>, M, ROut, TNeeds>,
+  ): void;
   /** Every endpoint registered, plugins' first, in declaration order. */
   listEndpoints(): EndpointDefinition[];
   /** The architecture `/_brick/services` serves: what the CLI's dashboard and `brick info` read. */
@@ -857,9 +883,12 @@ export function App<
   const TActions extends readonly AnyAction[] = readonly AnyAction[],
   TLayer extends Layer.Layer<never, any, never> | undefined = undefined,
   const TServices extends readonly AnyService[] = readonly AnyService[],
+  TEndpoint extends EndpointDefinition = EndpointDefinition,
 >(
-  options: AppOptions<TActions, TLayer, TServices> &
-    AppCheck<TServices, TActions, TLayer> = {} as never,
+  options: AppOptions<TActions, TLayer, TServices> & {
+    endpoints?: readonly TEndpoint[];
+  } & AppCheck<TServices, TActions, TLayer> &
+    EndpointsCheck<TEndpoint, TLayer> = {} as never,
 ): App<LayerOut<TLayer>, StillNeeded<TServices, TActions, TLayer>> {
   return createApp(options as AppOptions).app as never;
 }
@@ -930,6 +959,11 @@ export function createApp(
   checkRecord("Brick.App()", options.config ?? {});
   const services: readonly AnyService[] =
     options.services ?? getGlobalRegistry().list();
+  const foreign = services.filter(isForeignService);
+  if (foreign.length)
+    console.warn(
+      `[Brick] Two copies of @brickkit/core are installed. This app runs ${brickVersion() || "one copy"}, and another copy made ${foreign.length === 1 ? "the service" : "the services"} ${foreign.map(({ name }) => `"${name}"`).join(", ")}. Storage, rate limits, webhooks and audit can fail between them. ${oneCopyHelp}`,
+    );
   const role = resolveRole(options.role);
   const dashboard = normalizeDashboard(options.dashboard);
   // A dashboard shows what is traced, so having one, or a dev dashboard listening, means tracing.
@@ -968,6 +1002,13 @@ export function createApp(
     webhook?: string,
   ) => {
     const key = routeKey(method, path);
+    if (
+      isCatchAll(path) &&
+      claimed.has(routeKey(method, path === "*" ? "/*" : "*"))
+    )
+      throw new DuplicateNameError(
+        `Brick: '${method} *' and '${method} /*' are one route. Remove one of them.`,
+      );
     if (!claimed.has(key)) {
       claimed.set(key, plugin);
       if (webhook) webhookRoutes.set(key, webhook);
@@ -997,6 +1038,7 @@ export function createApp(
   builtIn("/_brick/services");
   if (localDirs.size) builtIn(LOCAL_FILES_ROUTE);
 
+  const serveFile = options.static && staticFiles(options.static, prefix);
   const endpointDefs: EndpointDefinition[] = [];
   /** The endpoints a route serves: a refused one is not described in OpenAPI. */
   const served = new Set<EndpointDefinition>();
@@ -1019,11 +1061,16 @@ export function createApp(
   // Endpoints beat actions to a route, as in core: they are claimed first.
   const mountedEndpoints: EndpointDefinition[] = [];
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
+    checkEndpointMiddleware(def);
     checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
     endpointRateLimit(def, undefined);
     if (def.onRateLimited && !def.rateLimit)
       throw new Error(
         `Endpoint '${def.method} ${def.path}' sets onRateLimited but no rateLimit, so nothing would ever call it. Add rateLimit, or remove onRateLimited.`,
+      );
+    if (serveFile && def.method === "GET" && isCatchAll(def.path))
+      throw new Error(
+        `Brick: static and the endpoint 'GET ${def.path}' both answer every path. Remove one of them.`,
       );
     const mounted = claim(def.method, def.path, plugin);
     endpointDefs.push(def);
@@ -1098,11 +1145,16 @@ export function createApp(
       services,
     });
     const paths: Record<string, any> = { ...spec.paths };
-    for (const [path, operations] of Object.entries(
-      endpointPaths(endpointDefs.filter((def) => served.has(def))),
-    ))
+    const defs = endpointDefs.filter((def) => served.has(def));
+    for (const [path, operations] of Object.entries(endpointPaths(defs)))
       paths[path] = { ...paths[path], ...operations };
-    return { ...spec, paths };
+    return {
+      ...spec,
+      paths,
+      ...(defs.some(isGuarded) && {
+        components: { ...spec.components, securitySchemes },
+      }),
+    };
   };
   const specJson = cachedJson(openApiDocument, () => {
     const registry = getGlobalRegistry();
@@ -1539,6 +1591,7 @@ export function createApp(
     const database =
       def.database ?? resolveEndpointDatabase(def.service, services);
     const limit = endpointRateLimit(def, storageOfEndpoint(def));
+    const { middleware = [] } = def;
     return HttpRouter.route(
       def.method,
       def.path as `/${string}`,
@@ -1571,6 +1624,18 @@ export function createApp(
                 });
               }
             }
+            // Before the body, so a caller it refuses sends none.
+            const provided = middleware.length
+              ? yield* inCall(
+                  baseContext({ request: web, traceId, requestId }),
+                  resolveAll(
+                    `endpoint ${def.method} ${def.path}`,
+                    middleware,
+                    web,
+                    true,
+                  ),
+                ).pipe(inApp)
+              : Context.empty();
             const body = yield* readBody(web, def.maxBodyBytes);
             const result = yield* Effect.gen(function* () {
               const db = database && (yield* database.Database);
@@ -1597,6 +1662,7 @@ export function createApp(
                   : Effect.failCause(cause);
               }),
               Effect.mapError(httpStatusError),
+              Effect.provideContext(provided),
               inApp,
             );
             return HttpServerResponse.fromWeb(answer(result, set));
@@ -1745,35 +1811,95 @@ export function createApp(
       : []),
   ];
   // 0.16's Elysia answered an unmatched route with its own problem+json and no Brick headers.
-  const notFound = HttpRouter.route(
-    "*",
-    "*",
-    Effect.gen(function* () {
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      log?.(
-        `${request.method} ${new URL(request.url, "http://x").pathname} → 404 (0ms)`,
-      );
-      return HttpServerResponse.text(
-        JSON.stringify({
-          type: "not-found",
-          code: "not-found",
-          status: 404,
-          title: "Not Found",
-        }),
-        { status: 404, contentType: "application/problem+json" },
-      );
-    }),
-  );
+  const notFound = Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    log?.(
+      `${request.method} ${new URL(request.url, "http://x").pathname} → 404 (0ms)`,
+    );
+    return HttpServerResponse.text(
+      JSON.stringify({
+        type: "not-found",
+        code: "not-found",
+        status: 404,
+        title: "Not Found",
+      }),
+      { status: 404, contentType: "application/problem+json" },
+    );
+  });
+  const staticRoutes = serveFile
+    ? (["GET", "HEAD"] as const).map((method) =>
+        HttpRouter.route(
+          method,
+          "/*",
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const web = yield* HttpServerRequest.toWeb(request);
+            // A path of the app has no answer to HEAD, with or without files.
+            const found =
+              method === "HEAD" && matcher().find("GET", request.url)
+                ? Exit.succeed(undefined)
+                : yield* Effect.exit(
+                    Effect.promise(() => serveFile(web, request.url)),
+                  );
+            return yield* Exit.isSuccess(found) && !found.value
+              ? notFound
+              : serve(
+                  () => found as Exit.Exit<Response>,
+                  (file) => HttpServerResponse.fromWeb(file),
+                );
+          }),
+        ),
+      )
+    : [];
 
   // Endpoints added after startup need the router built again; the old one is kept until `stop`, for requests in flight.
   const lateRoutes: ReturnType<typeof endpointRoute>[] = [];
-  const allRoutes = () => [
+  const ownRoutes = () => [
     ...builtIns,
     ...actionRoutes,
     ...endpointRoutes,
     ...lateRoutes,
-    notFound,
+    ...staticRoutes,
   ];
+  /**
+   * What answers a path that no route has: the app's own route on every path,
+   * for its method, or Brick's 404. The router has only this one route for it,
+   * so a route on every path cannot change which of the others a request gets.
+   */
+  const unmatched = (
+    last: ReadonlyMap<string, ReturnType<typeof ownRoutes>[number]>,
+  ) =>
+    HttpRouter.route(
+      "*",
+      "*",
+      last.size
+        ? Effect.gen(function* () {
+            const { method } = yield* HttpServerRequest.HttpServerRequest;
+            const params = yield* HttpRouter.params;
+            const path = params["*"]!.replace(/^\/+/, "");
+            const route = last.get(method);
+            return yield* route && !/^_brick(\/|$)/i.test(path)
+              ? Effect.provideService(route.handler, HttpRouter.RouteContext, {
+                  route,
+                  params: { "*": path },
+                })
+              : notFound;
+          })
+        : notFound,
+    );
+  const allRoutes = () => {
+    const own = ownRoutes();
+    return [
+      ...own.filter(({ path }) => !isCatchAll(path)),
+      unmatched(
+        new Map(
+          own
+            .filter(({ path }) => isCatchAll(path))
+            .map((route) => [route.method, route]),
+        ),
+      ),
+    ];
+  };
   const buildWeb = () =>
     HttpRouter.toWebHandler(HttpRouter.addAll(allRoutes()), {
       disableLogger: true,
@@ -2012,8 +2138,12 @@ export function createApp(
         // Headers a middleware set, under the response's own, as in core; CORS over both.
         for (const [name, value] of Object.entries(carried))
           if (!headers.has(name)) headers.set(name, value);
+        // A file varies by its encoding too, and a cache must know both.
+        const vary = serveFile && headers.get("vary");
         for (const [name, value] of Object.entries(corsHeaders))
           headers.set(name, value);
+        if (vary && corsHeaders.vary)
+          headers.set("vary", mergeVary(vary, corsHeaders.vary));
         response = withHeaders(response, headers);
       }
       return yield* hooked(request, response);
@@ -2158,6 +2288,14 @@ export function createApp(
   const start = () =>
     (starting ??= (async () => {
       refuseMissing(missing);
+      if (
+        options.static &&
+        role !== "worker" &&
+        !existsSync(options.static.dir)
+      )
+        console.warn(
+          `[Brick] static: the folder '${options.static.dir}' does not exist, so its paths answer 404. Build the front end, or start the server in the folder that the path is relative to: it is ${process.cwd()} now.`,
+        );
       checking = !test;
       await runtime.context();
       // A call before the start built the layer without the check.
@@ -2378,9 +2516,22 @@ export function createApp(
     answer: answerInFiber,
     services: Effect.orDie(callServices),
     mounts:
-      role === "worker" ? [] : [...mounts.roots, ...mounts.alone(allRoutes())],
+      role === "worker" ? [] : [...mounts.roots, ...mounts.alone(ownRoutes())],
   };
 }
+
+/** `vary` with the header `name` in it, once. */
+const mergeVary = (vary: string, name: string) =>
+  vary
+    .split(",")
+    .some((item) =>
+      ["*", name.toLowerCase()].includes(item.trim().toLowerCase()),
+    )
+    ? vary
+    : `${vary}, ${name}`;
+
+/** Whether a route is on every path. */
+const isCatchAll = (path: string) => path === "/*" || path === "*";
 
 /**
  * The routes a host's router needs for the app: everything under the prefix and
@@ -2400,11 +2551,14 @@ function hostMounts(prefix: string, preflights: boolean) {
       routes: readonly Pick<HttpRouter.Route, "method" | "path">[],
     ): HostedApp["mounts"] =>
       routes
+        // A host's router asks the route of GET for a HEAD, after the host's own.
         .filter(
-          ({ path }) =>
-            path !== "*" && !roots.some((root) => path.startsWith(`${root}/`)),
+          ({ method, path }) =>
+            method !== "HEAD" &&
+            !roots.some((root) => path.startsWith(`${root}/`)),
         )
-        .flatMap(({ method, path }) => {
+        .flatMap(({ method, path: own }) => {
+          const path = own === "*" ? "/*" : own;
           if (!preflights || preflighted.has(path)) return [{ method, path }];
           preflighted.add(path);
           return [

@@ -513,7 +513,7 @@ export function rateLimitStages(
  * when it is over one. The server turns that into `onRateLimited`'s response, or
  * the same `RATE_LIMITED` (429) and `Retry-After` an action answers.
  *
- * @throws When a limit is not valid, or is `per: "actor"`: an endpoint runs no middleware, so it has no identity.
+ * @throws When a limit is not valid, or is `per: "actor"`: it counts before the endpoint's middleware, so it has no identity.
  */
 export function endpointRateLimit(
   def: { method: string; path: string; rateLimit?: RateLimits | undefined },
@@ -533,7 +533,7 @@ export function endpointRateLimit(
   if (!limits) return undefined;
   if (limits.some(({ per }) => per === "actor"))
     throw new Error(
-      `Endpoint '${name}' limits per "actor", but an endpoint runs no middleware, so it has no actor. Limit per "ip", or give per a function that reads the request.`,
+      `Endpoint '${name}' limits per "actor", but an endpoint's limit counts before its middleware runs, so it has no actor. Limit per "ip", or give per a function that reads the request.`,
     );
   return (call) =>
     Effect.flatMap(

@@ -23,6 +23,8 @@ bun add -d @brickkit/cli
 
 On SQLite, the driver is `@effect/sql-sqlite-bun@4.2.1`.
 
+Upgrade `@brickkit/core` and `@brickkit/cli` together, also in later releases. `brick build` of a newer CLI can fail on an app that has an older core.
+
 ## Run the codemod
 
 The Brick repository has a script that makes most of these changes. Commit your work first, then run it on your whole app at once, because it reads the names of databases and services from other files:
@@ -171,6 +173,33 @@ An app whose services list `uses` may leave out `layer`. Its type then carries w
 
 One check is new at run time: an app does not start when nothing provides a service in a `uses`. Before, the first call that needed the service answered 500.
 
+## Fix the CRUD hooks that no longer compile
+
+This part also applies to an app that upgrades from 0.18.0, 0.18.1 or 0.18.2.
+
+The hooks of `crud()` now have types. `tx` is the open transaction of the service's database, and `data`, `row` and `id` come from the table and its `fields`. Before, `tx` was `any`. Hooks run as before, so an app that compiles needs no change. `tsc` reports the rest:
+
+| What `tsc` reports                                                             | What to change                                                                                                                        |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| An action calls `note.create.run(...)`, and a hook of `note` fails with `Full` | List the class in the action: `errors: [Full]`. Or catch it: `Effect.catchTag("Full", ...)`                                           |
+| The same, with `SchemaError`, `TimeoutError` or `UnknownError`                 | Catch it in the hook, or add `Effect.orDie` there. It answers 500 in both versions                                                    |
+| `$client` is missing in `tx as Db`, or in a call that passes `tx` to a helper  | Remove the cast. Give the parameter of the helper the type `Omit<Db, "$client">`                                                      |
+| A hook written apart takes `{ data: { ownerId?: string } }`                    | Use `{ data: { ownerId?: unknown } }` or `{ data: Record<string, unknown> }`, because a column that no caller sends can also hold SQL |
+| `delete data.title`, for a field that a create requires                        | `delete (data as Partial<typeof data>).title`                                                                                         |
+| A plain `string` goes into a column with an `enum`                             | Assign one of its values, or cast: `data.theme = theme as "light" \| "dark"`                                                          |
+| `data[key]`, where `key` is a `string`                                         | Write through `data as Record<string, unknown>`                                                                                       |
+| SQL goes into a field that the caller sends                                    | Write through `data as Record<string, unknown>`                                                                                       |
+| A `tx` query uses a table with the general type `Table`                        | Type the table with its engine, as `PgTable` or `SQLiteTable`, or annotate the hook: `({ tx }: { tx: any }) => ...`                   |
+| A function that takes any table sets `data.ownerId`                            | Annotate the hook: `({ data }: { data: Record<string, unknown> }) => ...`                                                             |
+
+<Callout type="warn" title="A guard inside access never ran">
+  A record action or a command takes `guard` beside `access`. If `access` was a
+  variable that also held a `guard`, 0.18.2 and earlier compiled it and ignored
+  the guard. The action was open to every caller that the middleware and `scope`
+  let through. `tsc` now reports it. Move the guard out of `access`, and check
+  who called the action.
+</Callout>
+
 ## Check what behaves differently
 
 These changes need no new code in most apps. Read each one, because the compiler does not report them:
@@ -182,6 +211,8 @@ These changes need no new code in most apps. Read each one, because the compiler
 - **An event that crashes its process is parked.** Each claim counts as an attempt, so such an event becomes `dead` after `maxAttempts`. In 0.17, it was claimed again without end. `brick events` lists it.
 - **Each run of a listener or a schedule has a scope of its own.** What `run` opens with `Effect.acquireRelease` closes when that run ends, and not when the app stops. Open something that several runs share in the app's `layer`.
 - **A socket sends only in the running app.** `live.emit` and `live.kick` reach the connections of the app that runs them. Two apps in one process that serve the same service, as in some tests, no longer reach each other's clients.
+- **The typed client learns that a socket was refused.** When the middleware or the `guard` refuses the connection, `ready` rejects with a [`BrickSocketError` that has a `code`](/docs/client/sockets#a-refused-connection-rejects-ready), and the client stops. In 0.17, and in 0.18 up to 0.18.2, it tried again without end. After a refusal, call `connect()` again once the user has signed in. `token` should return a fresh token each time: the client asks for another one after a 401, and stops if it gets the same one. This needs the new client and the new server. The clients of 0.16 to 0.18.2 get the same HTTP 403 as before, and try again as before.
+- **The typed client offers a subprotocol without a `token` too.** Before, only a client with `token` did. If a proxy drops `Sec-WebSocket-Protocol` from the server's answer, a browser refuses the connection, and the client opens on its next try, which offers none. A client with `reconnect: false` has no next try, so let the proxy pass the header on.
 - **A broker of your own can report a gap.** Its subscriber now also takes `{ type: "gap", topic, seq }`, for messages that the broker lost. A broker that never sends it works as before.
 
 ## Move to Cloudflare if you want to

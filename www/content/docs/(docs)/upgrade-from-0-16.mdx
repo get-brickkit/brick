@@ -276,7 +276,7 @@ export const cancel = ordersService.action({
 </Tabs>
 
 - **An anonymous caller stops at the middleware** with a 401. In 0.16, `ctx.user` was `null` and the action ran. Mark each action that anonymous callers need `public: true`. In a public action, `yield* Actor` is a type error.
-- **`guard` fails, and succeeds with nothing.** Drop the trailing `return true`. A guard that succeeds with any value, `false` included, answers 500 and never lets the call through.
+- **`guard` fails, and succeeds with nothing.** Drop the trailing `return true`. A guard that succeeds with any value, `false` included, is a type error. If a cast hides it, the call answers 500 and never goes through.
 - **Helpers read the actor themselves.** A policy that took `ctx.session` becomes an `Effect<void, Forbidden, Actor>`.
 - **A value derived from the request is another middleware.** List it after the one it reads: `middleware: [Authenticated, TeamFromHeader]`.
 - **Jobs provide an actor.** Listeners, schedules, workflows, and webhooks have no request. Where one calls a guarded action, provide a system actor of your own type: `cancel.run(input).pipe(Effect.provideService(Actor, systemActor))`.
@@ -315,6 +315,7 @@ const catalog = defineService("catalog", { middleware: [OptionalActor] });
 
 export const whoami = catalog.action({
   name: "whoami",
+  input: Schema.Struct({}),
   output: Schema.String,
   execute: function* () {
     const actor = yield* Actor;
@@ -792,7 +793,7 @@ Only `per: "actor"` uses the identity. A caller whose identity is `undefined` co
 
 ### Sockets and raw sockets
 
-`service.socket` keeps its options and the `brick.v1` protocol, so client sockets connect unchanged. `input` and `output` are maps of Schemas. Handlers return Effects, and `socket.send`, `emit` and `kick` are Effects that run when you `yield*` them. The middleware replaces `authorize`: it runs at the upgrade and before every message, refuses with 403 at the upgrade, and closes with `1008` afterwards.
+`service.socket` keeps its options and the `brick.v1` protocol, so client sockets connect unchanged. `input` and `output` are maps of Schemas. Handlers return Effects, and `socket.send`, `emit` and `kick` are Effects that run when you `yield*` them. The middleware replaces `authorize`: it runs at the upgrade and before every message, refuses with 403 at the upgrade, or with close code `4401` or `4403` for the new typed client, and closes with `1008` afterwards.
 
 ```ts
 import { defineService, defineMiddleware, Unauthorized } from "@brickkit/core";
@@ -1064,9 +1065,9 @@ test("ships an order", async () => {
 });
 ```
 
-For an action behind a middleware, merge a double of what it provides, such as `Layer.succeed(Actor)({ userId: "u1" })`. `yield* TestApp` gives `{ app, fetch }`, and `createBrickClient` takes that `fetch` for a test over the wire. Call `resetGlobalRegistry()` in `beforeEach` when tests define the same service names again.
+For an action behind a middleware, merge a double of what it provides, such as `Layer.succeed(Actor)({ userId: "u1" })`. `yield* TestApp` gives `{ app, fetch, events }`, and `createBrickClient` takes that `fetch` for a test over the wire. Call `resetGlobalRegistry()` in `beforeEach` when tests define the same service names again.
 
-The app and the test share one `TestClock`. `TestClock.adjust` from `effect/testing` moves `background` loops, schedules, outbox retries, and every sleep. `TestApp.layer` does not start the events, so run what is due with `app.events.schedules.drain()` and `app.events.drain()`.
+The app and the test share one `TestClock`. `TestClock.adjust` from `effect/testing` moves `background` loops, schedules, outbox retries, and every sleep. `TestApp.layer` does not start the events, so run what is due with `events.schedules.drain()` and `events.drain()`.
 
 `action.run` fails with the error itself, not with the JSON an HTTP caller gets. The standard classes such as `NotFound` keep their status in a class annotation, so the instance has no `status` property. Pass the error to `toWireError` from `@brickkit/core` to read `status`, `code` and `details` as the wire sends them:
 

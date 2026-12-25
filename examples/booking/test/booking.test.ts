@@ -91,7 +91,7 @@ const session = <E>(
   const options = bookingApp(recorder);
   return Effect.runPromise(
     Effect.gen(function* () {
-      const { app, fetch } = yield* TestApp;
+      const { app, events, fetch } = yield* TestApp;
       // The test clock starts at the real time. Move it forward to tomorrow 08:00.
       const tomorrow = startOfDay(yield* Clock.currentTimeMillis) + DAY;
       yield* TestClock.setTime(tomorrow + 8 * HOUR);
@@ -118,11 +118,7 @@ const session = <E>(
         api: client(fetch),
         admin,
         fetch,
-        deliver: Effect.gen(function* () {
-          const events =
-            app.events ?? (yield* Effect.die("The app delivers no events"));
-          yield* Effect.promise(() => events.drain());
-        }),
+        deliver: Effect.promise(() => events.drain()),
         serverUrl: () => `http://localhost:${app.listen(0).port}`,
       });
     }).pipe(

@@ -66,6 +66,7 @@ const reports = Brick.Service("reports", {
 reports.action({
   name: "whoami",
   method: "GET",
+  input: Schema.Struct({}),
   output: Schema.Struct({ owner: Schema.String }),
   execute: function* () {
     const actor = yield* Actor;

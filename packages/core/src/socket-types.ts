@@ -1,6 +1,7 @@
 import type { Effect } from "effect";
 import type { AnySchema } from "./action";
 import type { ErrorClasses } from "./errors";
+import type { AnyGuarded } from "./guard";
 import type { AnyHandled } from "./handler";
 
 /** The events of one direction of a socket, each with the Schema of its payload. Payloads travel as JSON. */
@@ -80,7 +81,7 @@ export interface SocketConfig<
   /** Skips the service's middleware: the socket opens with no actor, and its `guard` decides who may join. */
   readonly public?: boolean;
   /** Fails to refuse the upgrade (403) and any later message (close 1008), with `Unauthorized` or `Forbidden`. It runs after the service's middleware, so it may read what it provides. */
-  readonly guard?: (params: { ctx: Ctx }) => AnyHandled<void>;
+  readonly guard?: (params: { ctx: Ctx }) => AnyGuarded;
   /** Rooms the connection is put in when it opens. */
   readonly rooms?: (params: { ctx: Ctx }) => AnyHandled<readonly string[]>;
   /** Decides each room a client asks to join. Without it, client joins are refused. */

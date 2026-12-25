@@ -82,6 +82,7 @@ describe("brick.config.ts validation", () => {
           presets: ["recommended", "layout"],
           rules: { "brick/test-colocated": "warn" },
           ignore: ["src/legacy/**"],
+          verbs: ["enrich"],
         },
       }),
     ).toBeUndefined();
@@ -114,6 +115,9 @@ describe("brick.config.ts validation", () => {
     );
     expect(error({ lint: { rules: { "brick/naming": "loud" } } })).toContain(
       "lint.rules must map rule names",
+    );
+    expect(error({ lint: { verbs: ["enrichLead"] } })).toBe(
+      'brick.config.ts: lint.verbs must be a list of single lowercase words, such as "enrich"',
     );
     expect(error({ dashboard: { theme: { light: { primary: 1 } } } })).toBe(
       "brick.config.ts: dashboard.theme.light must map token names to values",

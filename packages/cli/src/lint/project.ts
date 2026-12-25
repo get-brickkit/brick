@@ -21,6 +21,7 @@ export function projectRules(project: LoadedConfig) {
     services: from(project.services),
     entry: from(project.entry),
     generated: from(project.generated),
+    verbs: lint.verbs,
   };
   return {
     resolved,

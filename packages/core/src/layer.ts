@@ -34,8 +34,10 @@ const withoutBuild = Context.omit(Scope.Scope, Tracer.ParentSpan);
 
 /**
  * Runs an app inside your own Effect app, as a layer of it. Its routes join your `HttpRouter`: the
- * `prefix`, `/_brick/*`, `/_health` and the docs pages, while every other path
- * stays yours. Its callbacks see your services, and a layer that both sides use
+ * `prefix`, `/_brick/*`, `/_health`, the docs pages, and the paths of its
+ * endpoints and webhooks. Every other path stays yours, unless the app has
+ * `static` or an endpoint on `/*`: those take each path that has no route of
+ * yours. Its callbacks see your services, and a layer that both sides use
  * is built once. The app starts when the layer is built and stops when its scope
  * closes. A start that fails fails the layer.
  *

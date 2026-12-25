@@ -422,6 +422,62 @@ function upgradeFolder(folder: string, label: string): boolean {
 
 type Snapshot = { id: string; version: string };
 
+/** A snapshot of drizzle-kit's own CLI on Postgres: what one migration changed, not the whole schema. */
+type DiffSnapshot = Snapshot & { type: "diff"; prevIds: string[] };
+
+const isDiff = (snapshot: Snapshot | undefined): snapshot is DiffSnapshot =>
+  (snapshot as Partial<DiffSnapshot> | undefined)?.type === "diff";
+
+const readSnapshot = (folder: string, name: string): Snapshot =>
+  JSON.parse(readFileSync(join(folder, name, "snapshot.json"), "utf8"));
+
+/**
+ * The whole schema after the migration of a diff snapshot. drizzle-kit's
+ * `reconstruct` refuses a folder that holds the whole-schema snapshots Brick
+ * writes, so it gets only the diffs back to the last of those, which it takes
+ * as the base they start from.
+ */
+async function wholeSnapshot(
+  folder: string,
+  last: DiffSnapshot,
+): Promise<Snapshot> {
+  const { reconstruct, up } = await import("drizzle-kit/api-postgres");
+  const byId = new Map(
+    migrationFolders(folder)
+      .filter((name) => existsSync(join(folder, name, "snapshot.json")))
+      .map((name) => {
+        const snapshot = readSnapshot(folder, name);
+        return [snapshot.id, { name, snapshot }] as const;
+      }),
+  );
+  const files: Record<string, unknown> = {};
+  const ids = new Set([last.id]);
+  // The loop also visits the ids it adds.
+  for (const id of ids) {
+    const found = byId.get(id);
+    // `reconstruct` names the parent that is missing.
+    if (!found) continue;
+    const { name, snapshot } = found;
+    if (isDiff(snapshot)) {
+      files[name] = snapshot;
+      for (const parent of snapshot.prevIds) ids.add(parent);
+    } else
+      files[name] = {
+        ...up(snapshot).snapshot,
+        type: "base",
+        prevIds: [],
+        footprints: [],
+      };
+  }
+  try {
+    return await reconstruct(files, last.id);
+  } catch (error) {
+    throw new ConfigError(
+      `Brick: cannot read the snapshots in ${folder}: ${(error as Error).message}`,
+    );
+  }
+}
+
 /**
  * The schema drizzle-kit reads: the tables, plus the Postgres schemas
  * (namespaces) and enums they use, which drizzle-kit only creates when handed.
@@ -463,9 +519,8 @@ async function generate(
   if (upgradeFolder(folder, label))
     console.log(`${label}: moved ${folder} to drizzle-kit 1.0's layout`);
   const last = migrationFolders(folder).at(-1);
-  const prev: Snapshot | undefined = last
-    ? JSON.parse(readFileSync(join(folder, last, "snapshot.json"), "utf8"))
-    : undefined;
+  const read = last ? readSnapshot(folder, last) : undefined;
+  const prev = isDiff(read) ? await wholeSnapshot(folder, read) : read;
   const schema = drizzleSchema(entry.tables);
   // drizzle-kit's generateMigration upgrades a 0.31 snapshot itself on Postgres, not on SQLite.
   const kit = postgres

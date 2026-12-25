@@ -76,7 +76,7 @@ A frame larger than 64 KiB closes the connection with code `1009`.
 
 The service's middleware runs when the client asks to upgrade, and again before each message. When it fails with `Unauthorized`, the upgrade is refused. A handler, `guard`, `rooms`, and `join` can all read what the middleware provides, such as `yield* Actor`.
 
-`guard` refuses a connection that the middleware let through. To refuse, fail it with `Forbidden` or `Unauthorized`. A refused upgrade answers `403`, and a refused message closes the connection with code `1008`.
+`guard` refuses a connection that the middleware let through. To refuse, fail it with `Forbidden` or `Unauthorized`. A browser cannot read the status of a failed upgrade, so for the typed client Brick accepts the refused connection and closes it at once with code `4401` or `4403` and the error's code. None of the socket's callbacks run for it. Any other client gets a `403`. A refused message closes the connection with code `1008`.
 
 `public: true` skips the middleware. The socket then opens with no actor, and its `guard` decides who may connect.
 

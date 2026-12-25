@@ -170,6 +170,68 @@ export default invoice.command("refund", {
   expect(result.code).toBe(1);
 });
 
+it("runs no app rule on a test file or in a test folder", async () => {
+  const table = "../../src/services/orders/tables/orders.table";
+  const importing = (path: string) =>
+    `import { ordersTable } from "${path}";\n\nexport const seed = ordersTable;\n`;
+  const root = await project({
+    ...BASE,
+    "brick.config.ts": `export default { lint: { presets: ["recommended", "layout"] } };\n`,
+    "test/helpers.ts": `import * as Brick from "@brickkit/core";\n\nexport const make = () => Brick.App({});\n`,
+    "tests/setup.ts": `import * as Brick from "@brickkit/core";\n\nexport const make = () => Brick.App({});\n`,
+    "src/app.test.ts": `import * as Brick from "@brickkit/core";\n\nexport const make = () => Brick.App({});\n`,
+    "test/seed/orders.ts": importing(table),
+    [`${S}/billing/test/seed.ts`]: importing(
+      "../../orders/tables/orders.table",
+    ),
+    [`${S}/billing/__tests__/seed.ts`]: importing(
+      "../../orders/tables/orders.table",
+    ),
+  });
+  const result = await lint(root);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toContain("✔ No lint problems");
+  expect(result.code).toBe(0);
+});
+
+it("checks a service whose own folder is named like a test folder", async () => {
+  const importing = (path: string) =>
+    `import { ordersTable } from "${path}";\n\nexport const source = ordersTable;\n`;
+  const root = await project({
+    ...BASE,
+    "brick.config.ts": `export default { lint: { presets: [] } };\n`,
+    "src/app.ts": `import * as Brick from "@brickkit/core";
+import { orders } from "./services/orders/orders.service";
+
+const tests = Brick.Service("tests");
+export default Brick.App({ services: [orders, tests], requestLogging: false });
+`,
+    [`${S}/tests/lib/report.ts`]: importing("../../orders/schema"),
+    [`${S}/tests/test/seed.ts`]: importing("../../orders/schema"),
+    [`${S}/tests/lib/report.test.ts`]: importing("../../orders/schema"),
+  });
+  const result = await lint(root);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toContain(
+    `${S}/tests/lib/report.ts:1:1  error  Service "tests" imports the table "ordersTable", which "orders" owns.`,
+  );
+  expect(result.stdout).toContain("✖ 1 problem ");
+});
+
+it("names no owner for a table in a folder that is not a service", async () => {
+  const root = await project({
+    ...BASE,
+    "brick.config.ts": `export default { lint: { presets: [] } };\n`,
+    [`${S}/shared/tables/tags.table.ts`]: `import { sqliteTable, text } from "${SQLITE}";\n\nexport const tags = sqliteTable("tags", { id: text("id").primaryKey() });\n`,
+    [`${S}/billing/lib/tags.ts`]: `export { tags } from "../../shared/tables/tags.table";\n`,
+  });
+  const result = await lint(root);
+  expect(result.stdout).toContain(
+    `${S}/billing/lib/tags.ts:1:1  error  Service "billing" imports tags.table.ts from shared/, which is not a service of this app. Move the table into the service that owns it, and call an action of that service from the others.  brick/no-cross-service-tables`,
+  );
+  expect(result.code).toBe(1);
+});
+
 it("refuses to turn off no-cross-service-tables", async () => {
   const root = await project({
     ...BASE,
@@ -271,10 +333,10 @@ it("no-cross-service-tables sees tables re-exported from another service", async
   });
   const result = await lint(root);
   expect(result.stdout).toContain(
-    `${S}/billing/lib/tables.ts:1:1  error  Service "billing" imports orders.table.ts from orders/`,
+    `${S}/billing/lib/tables.ts:1:1  error  Service "billing" imports orders.table.ts, which "orders" owns. Call an action of "orders" instead (yield* someAction.run(input, ctx)), or listen to its events. If no action gives what you need, add one to "orders".`,
   );
   expect(result.stdout).toContain(
-    `${S}/billing/lib/schema.ts:1:1  error  Service "billing" imports table "ordersTable" owned by "orders"`,
+    `${S}/billing/lib/schema.ts:1:1  error  Service "billing" imports the table "ordersTable", which "orders" owns. Call an action of "orders" instead`,
   );
   expect(result.code).toBe(1);
 });

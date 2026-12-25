@@ -14,8 +14,10 @@ import {
   SOCKET_CONTROL,
   SOCKET_MAX_BYTES,
   SOCKET_PROTOCOL,
+  SOCKET_REFUSED_PROTOCOL,
   SOCKET_STOP_CODES,
   SOCKET_TOKEN_PROTOCOL,
+  type StandardErrorCode,
 } from "./protocol";
 import {
   BrickSocketError,
@@ -32,6 +34,15 @@ const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 /** How many `$join` and `$leave` frames wait for their answers at once: half the server's queue, the rest is for the app's messages. */
 const ROOM_WINDOW = SOCKET_BUFFER_MESSAGES / 2;
+
+/** The close codes that refuse a connection, and what they mean without a reason. */
+const REFUSED: Record<number, StandardErrorCode> = {
+  [SOCKET_CLOSE.unauthorized]: "UNAUTHORIZED",
+  [SOCKET_CLOSE.forbidden]: "FORBIDDEN",
+};
+
+/** How many refused tokens in a row are replaced by a new one, before the client stops. */
+const MAX_RENEWALS = 3;
 
 interface RoomRequest {
   event: typeof SOCKET_CONTROL.join | typeof SOCKET_CONTROL.leave;
@@ -111,6 +122,10 @@ export function connectSocket(
   let openedAt = 0;
   let attempts = 0;
   let attempting = false;
+  /** Whether the next attempt without a token offers no subprotocol. */
+  let bareNext = false;
+  /** Refused tokens since the last open. */
+  let renewals = 0;
   let ws: WebSocket | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -194,13 +209,13 @@ export function connectSocket(
   const dropped = (
     info: { code: number; reason: string },
     error?: BrickSocketError,
+    final = SOCKET_STOP_CODES.has(info.code),
   ) => {
     if (status === "closed") return;
     detach();
     ws = undefined;
     if (error) report(error);
-    if (!backoff || SOCKET_STOP_CODES.has(info.code))
-      return finish(info, error);
+    if (!backoff || final) return finish(info, error);
     settleJoins(
       new BrickSocketError("connection", "Socket closed before joining"),
     );
@@ -242,12 +257,36 @@ export function connectSocket(
     retry = undefined;
     void attempt();
   }
+  /** The server refused `token`: tries again if the app has another one now, such as after a cached one expired. */
+  const refusedToken = async (
+    token: string,
+    info: { code: number; reason: string },
+    error: BrickSocketError,
+  ) => {
+    detach();
+    ws = undefined;
+    attempting = true;
+    let next: string | null;
+    try {
+      next = await options.token!();
+    } catch {
+      // No answer yet: the next attempt asks again, and reports a failure.
+      next = null;
+    }
+    attempting = false;
+    if (next === null || (next && next !== token))
+      dropped(info, undefined, false);
+    else dropped(info, error);
+  };
   const attempt = async () => {
     attempting = true;
-    let protocols: string[] | undefined;
+    let token: string | undefined;
+    // A browser fails an offer that a proxy dropped from the answer, and does not say so: until one opens, every other attempt offers none.
+    const bare = !options.token && bareNext;
+    bareNext = !bare;
+    const protocols = [SOCKET_PROTOCOL, SOCKET_REFUSED_PROTOCOL];
     try {
       if (options.token) {
-        let token: string;
         try {
           token = await options.token();
         } catch (cause) {
@@ -267,10 +306,10 @@ export function connectSocket(
               "Socket token must use RFC 6455 token characters, such as a JWT or base64url without = padding",
             ),
           );
-        protocols = [SOCKET_PROTOCOL, SOCKET_TOKEN_PROTOCOL + token];
+        protocols.push(SOCKET_TOKEN_PROTOCOL + token);
       }
       try {
-        ws = protocols ? new WebSocket(url, protocols) : new WebSocket(url);
+        ws = bare ? new WebSocket(url) : new WebSocket(url, protocols);
       } catch (cause) {
         attempting = false;
         return dropped(
@@ -292,7 +331,11 @@ export function connectSocket(
       socket?.close();
     };
     ws.onopen = () => {
+      bareNext = bare;
+      // Never open for the app: the close code that says why follows. `timeoutMs` still runs, in case it is lost.
+      if (ws!.protocol === SOCKET_REFUSED_PROTOCOL) return;
       clearTimeout(timer);
+      renewals = 0;
       openedAt = Date.now();
       // Before any listener runs: a join of the app has no `since`, so ahead of these it would skip the history.
       for (const room of rooms)
@@ -312,7 +355,25 @@ export function connectSocket(
       for (const listener of reconnects) listener();
     };
     ws.onerror = () => failed("Socket connection failed");
-    ws.onclose = ({ code, reason }) => dropped({ code, reason });
+    ws.onclose = ({ code, reason }) => {
+      const info = { code, reason };
+      if (!REFUSED[code]) return dropped(info);
+      const refused = reason || REFUSED[code];
+      const error = new BrickSocketError(
+        "refused",
+        `Socket refused: ${refused}`,
+        { code: refused },
+      );
+      if (
+        code === SOCKET_CLOSE.unauthorized &&
+        ws!.protocol === SOCKET_REFUSED_PROTOCOL &&
+        token !== undefined &&
+        backoff &&
+        renewals++ < MAX_RENEWALS
+      )
+        void refusedToken(token, info, error);
+      else dropped(info, error);
+    };
     ws.onmessage = receive;
     if (options.timeoutMs !== undefined)
       timer = setTimeout(

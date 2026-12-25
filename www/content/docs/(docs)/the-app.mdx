@@ -20,6 +20,7 @@ time.action({
   name: "now",
   public: true,
   method: "GET",
+  input: Schema.Struct({}),
   output: Schema.Struct({ now: Schema.Date }),
   execute: function* () {
     const clock = yield* Clock;

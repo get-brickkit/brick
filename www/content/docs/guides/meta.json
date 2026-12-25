@@ -36,6 +36,7 @@
     "verify-stripe-webhooks",
     "send-email-with-resend",
     "---Frontend---",
+    "serve-a-front-end",
     "mount-brick-in-tanstack-start",
     "use-tanstack-query",
     "---Plugins---",

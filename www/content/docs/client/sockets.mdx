@@ -37,9 +37,44 @@ live.send("say", { room: "room:lobby", text: "hello" });
 
 ## Wait for `ready` before you send
 
-`connect()` returns at once. `live.ready` resolves on the first open, and rejects if the client closes before that. `send()` throws a `BrickSocketError` while the socket is not open, and it does not queue messages. `status` holds the current state: `"connecting"`, `"open"`, `"reconnecting"`, or `"closed"`. `onStatus` calls a listener on every change.
+`connect()` returns at once. `live.ready` resolves on the first open, and rejects if the client closes before that, such as when [the server refuses the connection](#a-refused-connection-rejects-ready). `send()` throws a `BrickSocketError` while the socket is not open, and it does not queue messages. `status` holds the current state: `"connecting"`, `"open"`, `"reconnecting"`, or `"closed"`. `onStatus` calls a listener on every change.
 
 `send()` accepts the message locally. It does not confirm that the server handled it. A message must be JSON under 64 KiB. If more than 1 MiB waits in the browser's send buffer, the client closes with code 4001 and throws a `BrickSocketError` of kind `"backpressure"`.
+
+## A refused connection rejects `ready`
+
+When the socket's middleware or `guard` refuses the caller, `ready` rejects with a `BrickSocketError` of kind `"refused"`. Its `code` is the code of the error that the server raised, such as `UNAUTHORIZED` or `FORBIDDEN`. `onError` receives the same error, `onClose` receives close code 4401 or 4403, and the client stops. It does not start again on its own. Call `connect()` again once the user has signed in.
+
+```ts
+import {
+  BrickSocketError,
+  createBrickClient,
+  type BrickClientSocket,
+} from "@brickkit/core/client";
+
+type AppContract = {
+  chat: { live: BrickClientSocket<{ say: string }, { message: string }, {}> };
+};
+declare const contract: AppContract;
+declare function getSessionToken(): Promise<string>;
+declare function showSignIn(): void;
+const api = createBrickClient({ baseUrl: "http://localhost:4000", contract });
+// ---cut---
+const live = api.chat.live.connect({ token: () => getSessionToken() });
+try {
+  await live.ready;
+} catch (error) {
+  if (!(error instanceof BrickSocketError && error.code === "UNAUTHORIZED"))
+    throw error;
+  showSignIn();
+}
+```
+
+If you pass `token`, the client first checks whether the refused token was only out of date. After close code 4401, it calls `token` again. If the token is a different one, the client connects again after the usual delay, `status` is `"reconnecting"`, and `onClose` runs but `onError` does not. The client stops if the function returns the same token or none, or if three new tokens in a row are refused too. With `reconnect: false`, it stops at the first refusal.
+
+A session can also end between two connections. The server then refuses the reconnect, and `onError` and `onClose` run as above. `ready` has already resolved, so listen to `onError` too.
+
+The client keeps trying when the server refuses the page's origin, does not serve the path, or fails. A browser does not show the HTTP status of a failed upgrade, so `onClose` reports code 1006 for all of these.
 
 ## The browser checks what the server sends
 
@@ -72,7 +107,9 @@ const live = api.chat.live.connect({
 live.onReconnect(() => console.log("back online"));
 ```
 
-The client does not reconnect after a close code that a retry cannot fix: 1000, 1003, 1007, 1008, 1009, 4000, 4401, and 4403.
+The client does not reconnect after a close code that a retry cannot fix: 1000, 1003, 1007, 1008, 1009, 4000, 4401, and 4403. The exception is a 4401 when you pass `token`: the client [connects again with a new token](#a-refused-connection-rejects-ready), up to three times in a row.
+
+The client offers a subprotocol, which a browser needs to see in the server's answer. If a proxy drops the `Sec-WebSocket-Protocol` header, a client without `token` opens on its second try, which offers none. With `reconnect: false` there is no second try, so the proxy must pass the header on.
 
 After a reconnect, the client joins its rooms again. Messages sent while it was offline are lost. If the socket has `replay` on the server, the client sends the last sequence it saw in each room, and the server sends what it missed. When the server's history no longer covers that point, `onGap(room)` fires. Refetch the room's state over HTTP then. A room that the server joined for the connection, rather than a `join()` call, also fires `onGap` after a reconnect, because the client cannot ask for what it missed there. If your code also calls `join()` for such a room, `onGap` fires only when the room had messages while the client was away.
 
@@ -80,7 +117,7 @@ The client sends at most 16 joins and leaves at a time, and sends the next one w
 
 ## A token travels as a subprotocol
 
-Browsers cannot set headers on a WebSocket. Pass `token` and the client sends it as the subprotocol `brick.token.<token>`. The server moves it into an `authorization: Bearer <token>` header, so the socket's middleware reads it as it reads an HTTP call. The function runs before every connect and reconnect, so a fresh token is used each time.
+Browsers cannot set headers on a WebSocket, so the `headers` option of `createBrickClient` does not reach a socket. Pass `token` and the client sends it as the subprotocol `brick.token.<token>`. The server moves it into an `authorization: Bearer <token>` header, so the socket's middleware reads it as it reads an HTTP call. The function runs before every connect and reconnect. Return a token that is valid now, and not one that you read once and kept: [the client stops when a refused token is still the current one](#a-refused-connection-rejects-ready).
 
 ```ts
 import {
