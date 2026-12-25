@@ -26,6 +26,7 @@ import {
 } from "./errors";
 import { requireStorage, storageKey } from "./storage";
 import { ConfigProblem, configsOf, holdConfigs } from "./config";
+import { formObject } from "./form";
 import { recordWebhook } from "./telemetry";
 import { SecretLookupFailed } from "./webhook-verifiers";
 import type { AuditOptions } from "./audit";
@@ -156,18 +157,6 @@ interface Delivery {
   eventId: string | undefined;
 }
 
-function fieldsOf(params: URLSearchParams): Record<string, unknown> {
-  const grouped = new Map<string, string[]>();
-  for (const [name, value] of params)
-    grouped.set(name, [...(grouped.get(name) ?? []), value]);
-  return Object.fromEntries(
-    [...grouped].map(([name, values]) => [
-      name,
-      values.length > 1 ? values : values[0],
-    ]),
-  );
-}
-
 /** The payload of a delivery before its schema checks it, and how it arrived. */
 function payloadOf(name: string, request: Request, rawBody: Uint8Array) {
   const text = new TextDecoder().decode(rawBody);
@@ -180,7 +169,7 @@ function payloadOf(name: string, request: Request, rawBody: Uint8Array) {
         ? new URLSearchParams(text)
         : undefined;
   if (form)
-    return Effect.succeed({ input: fieldsOf(form), wire: "query" as const });
+    return Effect.succeed({ input: formObject(form), wire: "query" as const });
   if (!text) return Effect.succeed({ input: undefined, wire: "json" as const });
   try {
     return Effect.succeed({ input: JSON.parse(text), wire: "json" as const });

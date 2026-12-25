@@ -250,7 +250,7 @@ function collect(
         for (const child of extra)
           collect(child, path, issue.ast, override, out);
       for (const child of issue.issues)
-        if (!missing.includes(child) && !extra.includes(child))
+        if (!isMissing(child) && !isExtra(child))
           collect(child, path, issue.ast, override, out);
       return;
     }
