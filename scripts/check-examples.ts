@@ -10,6 +10,7 @@ import {
   existsSync,
   mkdtempSync,
   readdirSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,6 +38,7 @@ if (import.meta.main) {
   // Bun links the workspace `brick` bin only if dist/bin.js existed at install,
   // which a fresh clone or CI build does not have, so put one on PATH.
   const binDir = mkdtempSync(join(tmpdir(), "brick-bin-"));
+  process.once("exit", () => rmSync(binDir, { recursive: true, force: true }));
   const brick = join(binDir, "brick");
   writeFileSync(brick, `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`);
   chmodSync(brick, 0o755);
