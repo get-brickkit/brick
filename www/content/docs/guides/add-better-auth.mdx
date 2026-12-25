@@ -137,10 +137,10 @@ In the browser, sign in with Better Auth's client from `better-auth/client`. It 
 
 Better Auth's Drizzle adapter awaits its queries, and the queries of a Brick database are Effects. `Brick.PromiseDatabase` gives the adapter the same database with promises. Both use one connection pool, and your actions can read the `user` table.
 
-Install the adapter and the CLI that writes the tables:
+Install the Postgres driver, the adapter, and the CLI that writes the tables:
 
 ```sh
-bun add @better-auth/drizzle-adapter
+bun add @effect/sql-pg @better-auth/drizzle-adapter
 bun add -d auth
 ```
 
@@ -248,13 +248,6 @@ export const appDb = Brick.Database("app", {
 });
 ```
 
-Create the tables with [a migration](/docs/migrations):
-
-```sh
-bunx brick db generate
-bunx brick db migrate
-```
-
 The database opens with the app, so Better Auth is now a service that a layer builds:
 
 ```ts title="src/auth.ts"
@@ -337,6 +330,13 @@ export default Brick.App({
 });
 ```
 
+Set `DATABASE_URL` in `.env`, then create the tables with [a migration](/docs/migrations). `brick db` finds the tables through the services of the app:
+
+```sh
+bunx brick db generate src/app.ts
+bunx brick db migrate src/app.ts
+```
+
 The two `curl` commands above answer the same as before.
 
-This `auth` commits its writes on its own, even when an action calls it inside `runInTransaction`. [Await queries instead](/docs/database#await-queries-instead) explains how a promise database joins a transaction.
+This `auth` commits its writes on its own, so do not call it inside `runInTransaction`: it needs a second connection there. [Await queries instead](/docs/database#await-queries-instead) explains how a promise database joins a transaction.

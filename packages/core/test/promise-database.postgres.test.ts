@@ -10,6 +10,7 @@ import {
   useDatabase,
 } from "./postgres";
 import {
+  failsWhenNoConnectionIsFree,
   promiseDatabaseSuite,
   withPromiseDatabase,
 } from "./promise-database-suite";
@@ -52,6 +53,9 @@ suite("Postgres", () => {
         },
       );
     });
+
+    it("fails instead of waiting for the transactions that hold the pool", () =>
+      withPromiseDatabase(make({ max: 1 }), failsWhenNoConnectionIsFree));
 
     it("says how many rows a write changed", () =>
       withPromiseDatabase(make(), async ({ promised, notes }) => {

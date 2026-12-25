@@ -34,13 +34,16 @@ const postgres = async (
 const sqlite = async (db: Brick.PromiseDatabase<typeof file>) => {
   const rows: { id: number }[] = await db.select().from(notes);
   const first: { id: number } | undefined = await db.query.notes.findFirst();
+  const written: { changes: number; lastInsertRowid: number } = await db
+    .insert(notes)
+    .values({ id: 2 });
   const kept: string = await db.transaction(async (tx) => {
     await tx.insert(notes).values({ id: 1 });
     return "kept";
   });
   // @ts-expect-error the database has no such table
   void db.query.orders;
-  return [rows, first, kept];
+  return [rows, first, written, kept];
 };
 
 Effect.gen(function* () {

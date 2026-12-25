@@ -1,4 +1,4 @@
-import { Context, Effect } from "effect";
+import { Clock, Context, Effect, Option } from "effect";
 import { BeginTransaction, SafeIntegers } from "effect/sql/SqlClient";
 import type { SqlClient } from "effect/sql/SqlClient";
 import {
@@ -25,12 +25,65 @@ import type {
   SQLiteTransactionConfig,
 } from "drizzle-orm/sqlite-core";
 import type { EffectPgQueryResultHKT } from "drizzle-orm/effect-postgres";
-import type { EffectSQLiteBunRunResult } from "drizzle-orm/effect-sqlite-bun";
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import type { DatabaseHandle, RelationsOf } from "./db";
+import { liveClock } from "./events/unref";
 
 /** Runs an Effect as a promise, in the services it was made with: the open transaction is one of them. */
 type Run = <A, E>(effect: Effect.Effect<A, E>) => Promise<A>;
+
+/**
+ * Fails `effect` after 10 seconds, unless `ready` says that it has its
+ * connection by then. A promise carries no transaction, so a query that waits
+ * for the transaction around it cannot be told from one that waits its turn,
+ * and it would hold up every other query forever. The limit is longer than the
+ * 5 seconds after which Postgres's own connect and SQLite's file lock give up.
+ */
+const limitWait = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  ready = () => false,
+): Effect.Effect<A, E | Error, R> =>
+  Effect.raceFirst(
+    effect,
+    Effect.sleep("10 seconds").pipe(
+      Effect.provideService(Clock.Clock, liveClock),
+      Effect.andThen(
+        Effect.suspend(() =>
+          ready()
+            ? Effect.never
+            : Effect.fail(
+                new Error(
+                  "Brick.PromiseDatabase: no connection was free for 10 seconds, most likely because open transactions hold them all (SQLite has one, a Postgres pool has `max`). Inside runInTransaction, yield Brick.PromiseDatabase there, so that it joins. Inside a `transaction` callback, query the `tx` that it receives.",
+                ),
+              ),
+        ),
+      ),
+    ),
+  );
+
+/** Runs `effect` on one connection of `client`: the open transaction's, or one it waits for no longer than the limit. */
+const onConnection = <A, E>(
+  client: SqlClient,
+  effect: Effect.Effect<A, E>,
+): Effect.Effect<A, unknown> =>
+  Effect.flatMap(
+    Effect.serviceOption(client.transactionService),
+    Option.match({
+      onSome: (): Effect.Effect<A, unknown> => effect,
+      onNone: () =>
+        Effect.scoped(
+          Effect.flatMap(limitWait(client.reserve), (connection) =>
+            Effect.provideService(effect, client.transactionService, [
+              // SQLite's client asks its connection, and refuses one with no `BEGIN`.
+              Object.assign(Object.create(connection), {
+                isTransaction: () => true,
+              }),
+              0,
+            ]),
+          ),
+        ),
+    }),
+  );
 
 /** Runs `use` in a transaction of `client`, or in a savepoint when `run` is in one already. */
 const inTransaction = <A>(
@@ -38,19 +91,25 @@ const inTransaction = <A>(
   run: Run,
   use: (run: Run) => Promise<A>,
   begin?: string,
-): Promise<A> =>
-  run(
-    client
-      .withTransaction(
+): Promise<A> => {
+  let started = false;
+  return run(
+    limitWait(
+      client.withTransaction(
         Effect.contextWith((context: Context.Context<never>) =>
           Effect.tryPromise({
-            try: () => use(Effect.runPromiseWith(context)),
+            try: () => {
+              started = true;
+              return use(Effect.runPromiseWith(context));
+            },
             catch: (error) => error,
           }),
         ),
-      )
-      .pipe(Effect.provideService(BeginTransaction, begin)),
+      ),
+      () => started,
+    ).pipe(Effect.provideService(BeginTransaction, begin)),
   );
+};
 
 class PgPromiseSession extends PgAsyncSession<
   EffectPgQueryResultHKT,
@@ -73,9 +132,11 @@ class PgPromiseSession extends PgAsyncSession<
     return new PgAsyncPreparedQuery(
       (params) => {
         const statement = this.client.unsafe(query.sql, params);
-        if (mode === "arrays") return this.runEffect(statement.values);
-        if (mode === "raw") return this.runEffect(statement.raw);
-        return this.runEffect(statement.withoutTransform);
+        const run = (effect: Effect.Effect<unknown, unknown>) =>
+          this.runEffect(onConnection(this.client, effect));
+        if (mode === "arrays") return run(statement.values);
+        if (mode === "raw") return run(statement.raw);
+        return run(statement.withoutTransform);
       },
       query,
       mapper,
@@ -112,9 +173,16 @@ class PgPromiseTransaction extends PgAsyncTransaction<
   }
 }
 
+/** What a write without `returning` gives on SQLite, as `bun:sqlite` reports it. */
+interface SQLiteWritten {
+  /** How many rows the write changed. */
+  readonly changes: number;
+  readonly lastInsertRowid: number;
+}
+
 class SQLitePromiseSession extends SQLiteAsyncSession<
   "async",
-  EffectSQLiteBunRunResult,
+  SQLiteWritten,
   AnyRelations
 > {
   constructor(
@@ -132,9 +200,12 @@ class SQLitePromiseSession extends SQLiteAsyncSession<
     method?: "run" | "all" | "get" | "values",
     mapper?: (rows: any[]) => any,
   ): SQLiteAsyncPreparedQuery<any> {
+    const { client } = this;
+    const run = <A, E>(effect: Effect.Effect<A, E>) =>
+      this.runEffect(onConnection(client, effect));
     const rows = (params: unknown[]) => {
-      const statement = this.client.unsafe(query.sql, params);
-      return this.runEffect(
+      const statement = client.unsafe(query.sql, params);
+      return run(
         (mode === "arrays"
           ? statement.values
           : statement.withoutTransform
@@ -148,7 +219,17 @@ class SQLitePromiseSession extends SQLiteAsyncSession<
         all: rows,
         get: (params) => rows(params).then(([row]) => row),
         run: (params) =>
-          this.runEffect(this.client.unsafe(query.sql, params).raw),
+          run(
+            Effect.andThen(
+              client.unsafe(query.sql, params).raw,
+              Effect.map(
+                client.unsafe<SQLiteWritten>(
+                  "select changes() as changes, last_insert_rowid() as lastInsertRowid",
+                ).withoutTransform,
+                ([written]) => written,
+              ),
+            ),
+          ),
       },
       query,
       mapper,
@@ -182,7 +263,7 @@ class SQLitePromiseSession extends SQLiteAsyncSession<
 
 class SQLitePromiseTransaction extends SQLiteAsyncTransaction<
   "async",
-  EffectSQLiteBunRunResult,
+  SQLiteWritten,
   AnyRelations
 > {
   override transaction<T>(
@@ -204,11 +285,7 @@ export type PromiseDatabase<TDatabase extends DatabaseHandle<any, any, any>> =
   >
     ? TDb extends { $client: PgClient }
       ? PgAsyncDatabase<EffectPgQueryResultHKT, RelationsOf<TTables>>
-      : SQLiteAsyncDatabase<
-          "async",
-          EffectSQLiteBunRunResult,
-          RelationsOf<TTables>
-        >
+      : SQLiteAsyncDatabase<"async", SQLiteWritten, RelationsOf<TTables>>
     : never;
 
 /**
@@ -221,8 +298,9 @@ export type PromiseDatabase<TDatabase extends DatabaseHandle<any, any, any>> =
  * queries join that transaction, a `transaction` of its own is a savepoint of
  * it, and both fail after it ends. Yielded anywhere else, such as in a layer, it
  * joins none: its queries commit on their own, even when an action calls it
- * inside a transaction. There they wait for a free connection, and SQLite has
- * only one, so yield it inside the transaction instead.
+ * inside a transaction. There they need a second connection, which SQLite never
+ * has and a busy Postgres pool may not have, so yield it inside the transaction
+ * instead. A query that gets no connection within 10 seconds fails.
  *
  * @param database - A handle that `Brick.Database` returned.
  * @returns An Effect of the Drizzle database. It needs the handle's `Database`, which the app provides.

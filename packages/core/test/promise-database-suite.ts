@@ -59,6 +59,40 @@ export const rejected = (promise: PromiseLike<unknown>): Promise<unknown> =>
     (error: unknown) => error,
   );
 
+/**
+ * What a database whose only connection is taken does: a query that waits for
+ * the transaction around it would wait forever.
+ */
+export const failsWhenNoConnectionIsFree = ({
+  promised,
+  notes,
+  ids,
+}: Fixture) =>
+  promised
+    .transaction(async (tx: any) => {
+      const errors = await Promise.all([
+        rejected(promised.insert(notes).values(note("query"))),
+        rejected(
+          promised.transaction((other: any) =>
+            other.insert(notes).values(note("transaction")),
+          ),
+        ),
+        // The savepoint that is open holds the turn of the next one.
+        tx.transaction(() => rejected(tx.transaction(async () => {}))),
+      ]);
+      for (const error of errors)
+        expect(messagesOf(error)).toContain(
+          "no connection was free for 10 seconds",
+        );
+      // The transaction ran for longer than the limit, and still commits.
+      await tx.insert(notes).values(note("kept"));
+    })
+    .then(async () => {
+      expect(await ids()).toEqual(["kept"]);
+      await promised.insert(notes).values(note("later"));
+      expect(await ids()).toEqual(["kept", "later"]);
+    });
+
 /** What `Brick.PromiseDatabase` does on either engine. `make` gives a database whose `notes` has an `id`, a `body` and a date, `at`. */
 export function promiseDatabaseSuite(
   engine: string,
