@@ -63,6 +63,7 @@ it("runs everything for code, for the docs pages a test reads, and for the workf
     "www/scripts/docs-pages.ts",
     ".github/workflows/ci.yml",
     "bun.lock",
+    "CHANGELOG.md",
   ])
     expect([file, await reach(["README.md", file])]).toEqual([
       file,

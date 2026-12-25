@@ -157,7 +157,6 @@
     "packages/core/test/workflows.test.ts": 14140,
     "scripts/package-skill.test.ts": 2927,
     "scripts/release-finalize.test.ts": 197,
-    "scripts/release-notes.test.ts": 898,
     "scripts/release-prepare.test.ts": 229,
     "scripts/release-workflow.test.ts": 115,
     "scripts/test-shard.test.ts": 67
