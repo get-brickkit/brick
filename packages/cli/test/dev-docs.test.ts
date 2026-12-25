@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { bundleComponents } from "../src/dashboard-extension";
 import { DevDocs, DocsHost, openDocs } from "../src/dev-docs";
@@ -10,24 +9,17 @@ import {
   nodeVersion,
   runsIf,
   settle,
+  tempDir,
   tempProject,
   waitFor,
 } from "./helpers";
 
-const roots: string[] = [];
-afterEach(async () => {
-  for (const root of roots.splice(0))
-    await rm(root, { recursive: true, force: true });
-});
-
-async function project(files: Record<string, string>): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "brick-docs-"));
-  roots.push(root);
-  for (const [path, content] of Object.entries(files)) {
-    const absolute = join(root, path);
-    await mkdir(join(absolute, ".."), { recursive: true });
-    await writeFile(absolute, content);
-  }
+async function project(
+  files: Record<string, string | Uint8Array>,
+): Promise<string> {
+  const root = tempDir("brick-docs");
+  for (const [path, content] of Object.entries(files))
+    await Bun.write(join(root, path), content);
   return root;
 }
 
@@ -86,7 +78,7 @@ title: Broken
 
 <Unclosed>
 `,
-  "docs/assets/diagram.png": PNG.toString("latin1"),
+  "docs/assets/diagram.png": PNG,
   "docs/notes.txt": "not a page",
   "secret.png": "outside",
 };
@@ -224,7 +216,7 @@ describe("DevDocs", () => {
     try {
       const image = await docs.file("assets/diagram.png");
       expect(image?.type).toBe("image/png");
-      expect(image?.body.byteLength).toBeGreaterThan(0);
+      expect(Buffer.from(image!.body)).toEqual(PNG);
       // Not an image, outside the folder, missing, or a directory.
       expect(await docs.file("notes.txt")).toBeUndefined();
       expect(await docs.file("../secret.png")).toBeUndefined();
@@ -464,7 +456,6 @@ describe("under Node", () => {
       });
       // Bundled inside the package, so Node finds fumadocs-core and Vite there.
       const out = await tempProject("node-docs");
-      roots.push(out);
       const built = await Bun.build({
         entrypoints: [join(import.meta.dir, "../src/dev-docs.ts")],
         outdir: out,

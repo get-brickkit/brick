@@ -18,7 +18,7 @@ function request(
     method: extra.method ?? "GET",
     url: extra.url ?? "/api/state",
     headers: { host: "monitor.example.com", ...headers },
-  } as unknown as IncomingMessage;
+  } as IncomingMessage;
 }
 
 const basic = (user: string, password: string) =>

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { freePort, tempProject, waitFor } from "./helpers";
 
@@ -62,7 +62,6 @@ export default Brick.App({ services: [svc], prefix: "/custom", requestLogging: f
     } finally {
       child.kill();
       await child.exited;
-      await rm(directory, { recursive: true, force: true });
     }
   },
   25000,

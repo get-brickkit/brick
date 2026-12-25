@@ -1,10 +1,15 @@
 import { expect, it } from "bun:test";
-import { rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { freePort, ownFixture, tempProject, waitFor } from "./helpers";
+import { join, resolve } from "node:path";
+import {
+  CLI,
+  freePort,
+  ownFixture,
+  runCli,
+  tempProject,
+  waitFor,
+} from "./helpers";
 
 const root = resolve(import.meta.dir, "../../..");
-const bin = join(root, "packages/cli/src/bin.ts");
 
 for (const mode of ["dev", "start", "build"] as const)
   it(`serves typed sockets through brick ${mode}`, async () => {
@@ -14,41 +19,28 @@ for (const mode of ["dev", "start", "build"] as const)
     let child: ReturnType<typeof Bun.spawn> | undefined;
     let ws: WebSocket | undefined;
     try {
-      if (mode.startsWith("build")) {
-        const build = Bun.spawn(
-          [
-            process.execPath,
-            bin,
-            "build",
-            entry,
-            "--outdir",
-            dir,
-            "--port",
-            String(port),
-          ],
-          { cwd: root, stdout: "pipe", stderr: "pipe" },
+      if (mode === "build") {
+        const build = await runCli(
+          ["build", entry, "--outdir", dir, "--port", String(port)],
+          { cwd: root },
         );
-        const [code, out, err] = await Promise.all([
-          build.exited,
-          new Response(build.stdout).text(),
-          new Response(build.stderr).text(),
-        ]);
-        expect({ code, err, out: out.includes("Compiled") }).toEqual({
+        expect(build).toEqual({
           code: 0,
-          err: "",
-          out: true,
+          stderr: "",
+          stdout: expect.stringContaining("Compiled"),
         });
       }
-      const args = mode.startsWith("build")
-        ? [join(dir, "server.js")]
-        : [
-            bin,
-            mode,
-            entry,
-            "--port",
-            String(port),
-            ...(mode === "dev" ? ["--no-dashboard"] : []),
-          ];
+      const args =
+        mode === "build"
+          ? [join(dir, "server.js")]
+          : [
+              CLI,
+              mode,
+              entry,
+              "--port",
+              String(port),
+              ...(mode === "dev" ? ["--no-dashboard"] : []),
+            ];
       child = Bun.spawn([process.execPath, ...args], {
         cwd: root,
         stdout: "pipe",
@@ -84,15 +76,9 @@ for (const mode of ["dev", "start", "build"] as const)
         ws!.onerror = reject;
       });
       expect(await received).toEqual({ event: "echoed", data: "from client" });
-      ws.close();
-      child.kill();
-      await child.exited;
-      await Promise.all([stdout, stderr]);
     } finally {
       ws?.close();
       child?.kill();
       await child?.exited;
-      await rm(dir, { recursive: true, force: true });
-      await rm(dirname(entry), { recursive: true, force: true });
     }
   }, 30000);

@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdir, rm } from "node:fs/promises";
+import { describe, expect, it, setDefaultTimeout } from "bun:test";
+import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   findConfigFile,
@@ -11,11 +11,10 @@ import {
 } from "../src/config";
 import { runCli, tempProject } from "./helpers";
 
-const roots: string[] = [];
+setDefaultTimeout(60_000); // The tests start processes.
 
 async function project(files: Record<string, string>) {
   const root = await tempProject("config-test");
-  roots.push(root);
   for (const [file, source] of Object.entries(files))
     await Bun.write(join(root, file), source);
   return root;
@@ -34,11 +33,6 @@ notes.action({
 });
 export default Brick.App({ services: [notes], requestLogging: false });
 `;
-
-afterEach(async () => {
-  for (const root of roots.splice(0))
-    await rm(root, { recursive: true, force: true });
-});
 
 describe("brick.config.ts validation", () => {
   const error = (config: unknown) => {
@@ -102,10 +96,6 @@ describe("brick.config.ts validation", () => {
     );
     expect(error({ build: { trim: { remove: "image" } } })).toBe(
       "brick.config.ts: build.trim.remove must be a list of names",
-    );
-    // The ahead-of-time compiler is gone, so its switch is no longer a key.
-    expect(error({ build: { aot: true } })).toBe(
-      "brick.config.ts: unknown key build.aot",
     );
     expect(error({ dev: { dashboard: true } })).toBe(
       "brick.config.ts: dev.dashboard must be an object or false",

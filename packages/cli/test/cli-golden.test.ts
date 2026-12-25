@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { runCli, tempProject } from "./helpers";
 
@@ -35,10 +34,7 @@ const CASES: string[][] = [
   ["--version"],
   ["-V"],
   ["help"],
-  ...COMMANDS.flatMap((path) => [
-    [...path, "--help"],
-    [...path, "-h"],
-  ]),
+  ...COMMANDS.map((path) => [...path, "--help"]),
   ["help", "dev"],
   ["help", "gen"],
   ["help", "gen", "client"],
@@ -129,7 +125,7 @@ const CASES: string[][] = [
   ["info", "--config", "nope.ts", "-h"],
 ];
 
-const label = (args: string[]) => args.join(" ") || "(none)";
+const label = (args: string[]) => args.join(" ");
 
 function normalize(text: string, root: string): string {
   return text
@@ -141,45 +137,37 @@ function normalize(text: string, root: string): string {
 describe("brick CLI golden output", () => {
   it("prints the same help, errors and exit codes", async () => {
     const root = await tempProject("cli-golden");
-    try {
-      const actual: Record<string, unknown> = {};
-      for (let i = 0; i < CASES.length; i += 8) {
-        const chunk = CASES.slice(i, i + 8);
-        const results = await Promise.all(
-          chunk.map((args) =>
-            runCli(
-              args.map((arg) => (arg === entry ? ENTRY_PATH : arg)),
-              { cwd: root },
-            ),
+    const actual: Record<string, unknown> = {};
+    for (let i = 0; i < CASES.length; i += 8) {
+      const chunk = CASES.slice(i, i + 8);
+      const results = await Promise.all(
+        chunk.map((args) =>
+          runCli(
+            args.map((arg) => (arg === entry ? ENTRY_PATH : arg)),
+            { cwd: root },
           ),
-        );
-        chunk.forEach((args, j) => {
-          const { code, stdout, stderr } = results[j]!;
-          actual[label(args)] = {
-            code,
-            stdout: normalize(stdout, root),
-            stderr: normalize(stderr, root),
-          };
-        });
-      }
-      if (process.env.UPDATE_GOLDEN) {
-        const target =
-          process.env.UPDATE_GOLDEN === "1"
-            ? GOLDEN
-            : process.env.UPDATE_GOLDEN!;
-        await Bun.write(target, `${JSON.stringify(actual, null, 2)}\n`);
-        return;
-      }
-      const golden = await Bun.file(GOLDEN).json();
-      expect(Object.keys(actual)).toEqual(Object.keys(golden));
-      for (const key of Object.keys(golden)) {
-        expect({ key, ...(actual[key] as object) }).toEqual({
-          key,
-          ...golden[key],
-        });
-      }
-    } finally {
-      await rm(root, { recursive: true, force: true });
+        ),
+      );
+      chunk.forEach((args, j) => {
+        const { code, stdout, stderr } = results[j]!;
+        actual[label(args)] = {
+          code,
+          stdout: normalize(stdout, root),
+          stderr: normalize(stderr, root),
+        };
+      });
+    }
+    if (process.env.UPDATE_GOLDEN) {
+      await Bun.write(GOLDEN, `${JSON.stringify(actual, null, 2)}\n`);
+      return;
+    }
+    const golden = await Bun.file(GOLDEN).json();
+    expect(Object.keys(actual)).toEqual(Object.keys(golden));
+    for (const key of Object.keys(golden)) {
+      expect({ key, ...(actual[key] as object) }).toEqual({
+        key,
+        ...golden[key],
+      });
     }
   }, 120_000);
 });

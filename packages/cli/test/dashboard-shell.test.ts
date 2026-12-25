@@ -7,17 +7,13 @@ import { DashboardProvider } from "../dashboard/dashboard-provider";
 import type { AppRoute } from "../dashboard/routes";
 import { initialState } from "../dashboard/state";
 
-const route = (_tag: string) => ({ _tag, params: {} }) as unknown as AppRoute;
+const route = (_tag: string) => ({ _tag, params: {} }) as AppRoute;
 const failure = { id: 3 } as never;
 
 const scene = (start: string, test: (s: any) => void) =>
-  Effect.runSync(
-    Effect.scoped(
-      Effect.gen(function* () {
-        test(yield* HtmlScene.make(Shell, { route: route(start) } as never));
-      }),
-    ),
-  );
+  Effect.gen(function* () {
+    test(yield* HtmlScene.make(Shell, { route: route(start) }));
+  }).pipe(Effect.scoped, Effect.runSync);
 
 /** The red dots that mark unread errors: on the bell, and on the collapsed sidebar's link. */
 const dots = (node: any): number =>
@@ -41,7 +37,7 @@ describe("Shell unread errors", () => {
     }));
 
   it("counts the errors the Errors view showed as seen once it is left", () => {
-    const s = Story.start(Shell, { route: route("Errors") } as never)
+    const s = Story.start(Shell, { route: route("Errors") })
       .shared(DashboardProvider, { ...initialState, failures: [failure] })
       .send(ShellMessage.ChangedRoute({ route: route("Requests") }));
     expect(s.model.seenFailure).toBe(3);

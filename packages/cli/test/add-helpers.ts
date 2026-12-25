@@ -8,7 +8,7 @@ import { resolveProject } from "../src/config";
 import { runCli } from "./helpers";
 
 const REPO = resolve(import.meta.dir, "../../..");
-export const TSC = join(REPO, "node_modules/.bin/tsc");
+const TSC = join(REPO, "node_modules/.bin/tsc");
 /** An app laid out by the rules, as `brick lint` with the layout preset wants it. */
 export const BASE: Record<string, string> = {
   // What `brick gen manifest` writes for the files below; `brick add` refreshes it.
@@ -78,7 +78,7 @@ export default Brick.App(appOptions);
 `;
 
 /** An app with a storage, so a public action gets a rate limit and lint has nothing to warn about. */
-export const STORAGE_ENTRY = `import * as Brick from "@brickkit/core";
+const STORAGE_ENTRY = `import * as Brick from "@brickkit/core";
 import "../_brick/services.gen";
 import { orders } from "./services/orders/orders.service";
 
@@ -107,6 +107,21 @@ export const WITH_STORAGE: Record<string, string> = {
     "services: [orders] }",
     "services: [orders], storage: Brick.Storage({ driver: Brick.memory() }) }",
   ),
+};
+
+/** The base app with its service on Postgres, and without its action. */
+export const ON_POSTGRES: Record<string, string | null> = {
+  "src/services/orders/orders.service.ts": `import * as Brick from "@brickkit/core";
+
+const database = Brick.Database("orders", {
+  postgres: "postgres://localhost:5432/orders",
+  tables: {},
+});
+
+export const orders = Brick.Service("orders", { database });
+`,
+  "src/services/orders/actions/ping.action.ts": null,
+  "src/services/orders/actions/ping.test.ts": null,
 };
 
 export const add = (root: string, ...args: string[]) =>
@@ -140,7 +155,7 @@ export async function planIn(
 }
 
 /** Every file under `root`, with its text: what a refused add must leave as it was. */
-export function snapshot(root: string): Record<string, string> {
+function snapshot(root: string): Record<string, string> {
   const out: Record<string, string> = {};
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -170,7 +185,7 @@ export async function refuses(
   expect(snapshot(root)).toEqual(before);
 }
 
-export async function run(command: string[], cwd: string) {
+async function run(command: string[], cwd: string) {
   const child = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
   const [code, stdout, stderr] = await Promise.all([
     child.exited,

@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { capture, freePort, tempProject, waitFor } from "./helpers";
 
@@ -15,7 +15,7 @@ test("brick dev restarts when an imported file outside the entry directory chang
     join(directory, "server/main.ts"),
     'import * as Brick from "@brickkit/core";\nimport { value } from "../shared/value";\nconsole.log("loaded", value);\nexport default Brick.App({ services: [], requestLogging: false });\n',
   );
-  const port = await freePort();
+  const port = freePort();
   const child = Bun.spawn(
     [
       process.execPath,
@@ -40,6 +40,5 @@ test("brick dev restarts when an imported file outside the entry directory chang
     child.kill();
     await child.exited;
     await logs.finished;
-    await rm(directory, { recursive: true, force: true });
   }
 }, 30000);

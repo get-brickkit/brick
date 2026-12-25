@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Html } from "@effect/ui/html";
-import { HtmlServer } from "@effect/ui/html";
+import { Html, HtmlServer } from "@effect/ui/html";
 import { Effect, Schema } from "effect";
 import { Markdown } from "../dashboard/markdown";
 
@@ -15,12 +14,8 @@ const Host = Html.component({
   view: (h) => Markdown(h, h.props.source),
 });
 
-const render = (source: string): Promise<string> =>
-  Effect.runPromise(
-    Effect.scoped(HtmlServer.renderToHtml(Host, { source })).pipe(
-      Effect.map((rendered) => rendered.html),
-    ) as Effect.Effect<string>,
-  );
+const render = async (source: string) =>
+  (await Effect.runPromise(HtmlServer.renderToHtml(Host, { source }))).html;
 
 describe("Markdown", () => {
   it("renders emphasis, code, lists and links as elements", async () => {

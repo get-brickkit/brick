@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { onTestFinished } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { copyFile, mkdir, mkdtemp } from "node:fs/promises";
+import { copyFile, mkdir, rm } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { context, propagation, trace } from "@opentelemetry/api";
 import { GLOBAL_SYMBOL } from "../src/protocol";
@@ -95,21 +96,30 @@ export function capture(child: ReturnType<typeof Bun.spawn>) {
 }
 
 /**
- * A new folder under this package's gitignored `.brick/`, where files written
+ * A new folder, removed when the test that asks for it ends: after its `finally`
+ * and every `afterEach`, so what they stop is done with it. Only a test can ask.
+ */
+export function tempDir(prefix: string, parent = tmpdir()): string {
+  const dir = mkdtempSync(join(parent, `${prefix}-`));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/**
+ * A `tempDir` under this package's gitignored `.brick/`, where files written
  * into it still resolve the package's dependencies (an OS temp folder would
- * not). Remove it when done.
+ * not).
  */
 export async function tempProject(prefix: string): Promise<string> {
   const parent = resolve(import.meta.dir, "../.brick");
   await mkdir(parent, { recursive: true });
-  return mkdtemp(join(parent, `${prefix}-`));
+  return tempDir(prefix, parent);
 }
 
 /**
  * A copy of a fixture in a `tempProject` folder of its own, for `brick dev`.
  * Dev restarts the app on any event in its entry's folder, and other test files
  * write to `fixtures/` and read from it (a read fires an event on macOS).
- * Remove `dirname(entry)` when done.
  */
 export async function ownFixture(name: string): Promise<string> {
   const entry = join(await tempProject(basename(name, ".ts")), name);

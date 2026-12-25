@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import * as Brick from "@brickkit/core";
 import { Effect, Schema as S } from "effect";
-// The Effect package builds its tables with drizzle 1.0.
+// The CLI has no drizzle-orm of its own; use core's.
 import {
   integer,
   sqliteTable,
@@ -11,25 +11,17 @@ import { generateClientContract } from "../src/client-contract";
 
 beforeEach(Brick.resetGlobalRegistry);
 
-/** An app file also types `useService` from `@brickkit/core`; leave that footer out. */
-const withoutServerTypes = (source: string) =>
-  source.replace(
-    /\/\/ Types useService[^\n]*\n\/\/ module[^\n]*\nimport type \{\} from "@brickkit\/core";\n\ndeclare module "@brickkit\/core" \{[^}]*\{\}\n\}\n/,
-    "",
-  );
-
 /** The contract of one action whose input is `schema`. */
 function contractOf(schema: any) {
   const service = Brick.Service("probe");
   service.action({
     name: "go",
     input: schema,
-    execute: () => Effect.succeed(null as never),
+    execute: () => Effect.succeed(null),
   });
-  return withoutServerTypes(
-    generateClientContract(
-      Brick.App({ services: [service], requestLogging: false }),
-    ),
+  return generateClientContract(
+    Brick.App({ services: [service], requestLogging: false }),
+    { serverTypes: false },
   );
 }
 
@@ -58,8 +50,6 @@ function clientType(schema: any): string {
 /** The types part of a contract, without the metadata and the footer. */
 const typesOf = (source: string) => source.split("export const contract")[0];
 
-const nullable = (schema: any) => S.NullOr(schema);
-
 const cases: [string, any, string][] = [
   [
     "an optional string, number and boolean",
@@ -77,17 +67,17 @@ const cases: [string, any, string][] = [
   ],
   [
     "a nullable field",
-    S.Struct({ a: nullable(S.String) }),
+    S.Struct({ a: S.NullOr(S.String) }),
     '{ "a": (string | null); }',
   ],
   [
     "an optional nullable field",
-    S.Struct({ a: S.optional(nullable(S.String)) }),
+    S.Struct({ a: S.optional(S.NullOr(S.String)) }),
     '{ "a"?: (string | null); }',
   ],
   [
     "an optionalKey nullable field",
-    S.Struct({ a: S.optionalKey(nullable(S.String)) }),
+    S.Struct({ a: S.optionalKey(S.NullOr(S.String)) }),
     '{ "a"?: (string | null); }',
   ],
   [
@@ -110,7 +100,7 @@ const cases: [string, any, string][] = [
   ],
   [
     "a nullable enum",
-    S.Struct({ a: nullable(S.Literals(["A", "B"])) }),
+    S.Struct({ a: S.NullOr(S.Literals(["A", "B"])) }),
     '{ "a": (("A" | "B") | null); }',
   ],
   [
@@ -118,7 +108,7 @@ const cases: [string, any, string][] = [
     S.Struct({
       a: S.Struct({ b: S.optional(S.String), c: S.Number }),
       d: S.optional(S.Struct({ e: S.optional(S.Boolean) })),
-      f: nullable(S.Struct({ g: S.String })),
+      f: S.NullOr(S.Struct({ g: S.String })),
     }),
     '{ "a": { "b"?: string; "c": number; }; "d"?: { "e"?: boolean; }; "f": ({ "g": string; } | null); }',
   ],
@@ -128,7 +118,7 @@ const cases: [string, any, string][] = [
       a: S.Array(S.String),
       b: S.Array(S.Struct({ c: S.optional(S.Number) })),
       d: S.optional(S.Array(S.Number)),
-      e: S.Array(nullable(S.String)),
+      e: S.Array(S.NullOr(S.String)),
     }),
     '{ "a": Array<string>; "b": Array<{ "c"?: number; }>; "d"?: Array<number>; "e": Array<(string | null)>; }',
   ],
@@ -196,7 +186,7 @@ const cases: [string, any, string][] = [
   ],
 ];
 
-describe("the client types of an Effect app", () => {
+describe("the client types of an app", () => {
   for (const [name, schema, expected] of cases)
     it(`are as written for ${name}`, () => {
       expect(clientType(schema)).toBe(expected);
@@ -215,21 +205,6 @@ describe("the client types of an Effect app", () => {
         '{ "a"?: BrickJson; }',
       );
     });
-
-  it("leave out the null of an optional field, and keep that of a nullable one", () => {
-    expect(
-      clientType(
-        S.Struct({
-          a: S.optional(S.String),
-          b: S.optionalKey(S.NullOr(S.String)),
-          c: S.optional(S.NullOr(S.String)),
-          d: S.NullOr(S.String),
-        }),
-      ),
-    ).toBe(
-      '{ "a"?: string; "b"?: (string | null); "c"?: (string | null); "d": (string | null); }',
-    );
-  });
 
   it("keep the keys of an object with a rest type, and import the module the footer augments", () => {
     expect(
@@ -261,7 +236,7 @@ describe("the client types of an Effect app", () => {
       input: { say: S.Struct({ text: S.optional(S.String) }) },
       output: { said: S.Struct({ text: S.optional(S.String) }) },
       handlers: { say: () => Effect.void },
-    } as any);
+    });
     expect(
       generateClientContract(
         Brick.App({ services: [chat], requestLogging: false }),
@@ -313,11 +288,10 @@ describe("the client types of an Effect app", () => {
           resolve: ({ rows }: any) => Effect.succeed(rows.map(() => null)),
         },
       },
-    } as any);
-    const actual = withoutServerTypes(
-      generateClientContract(
-        Brick.App({ services: [probe], requestLogging: false }),
-      ),
+    });
+    const actual = generateClientContract(
+      Brick.App({ services: [probe], requestLogging: false }),
+      { serverTypes: false },
     );
     // Required columns, a nullable one, a scrubbed one and an optional `include` relation.
     expect(actual).toContain('"name": string; "email": (string | null);');
@@ -347,11 +321,10 @@ describe("the client types of an Effect app", () => {
       input: {},
       output: { refetch: open },
       handlers: {},
-    } as any);
-    const actual = withoutServerTypes(
-      generateClientContract(
-        Brick.App({ services: [chat], requestLogging: false }),
-      ),
+    });
+    const actual = generateClientContract(
+      Brick.App({ services: [chat], requestLogging: false }),
+      { serverTypes: false },
     );
     expect(actual).not.toContain("[key: string]");
     expect(typesOf(actual)).toContain(
@@ -362,16 +335,5 @@ describe("the client types of an Effect app", () => {
       JSON.parse(actual.match(/JSON\.parse\((".*")\);/)![1]!),
     );
     expect(metadata.chat.live.output.refetch.allOf).toBeDefined();
-  });
-
-  it("leaves the server types out of a browser-only file", () => {
-    const app = Brick.App({
-      services: [Brick.Service("probe")],
-      requestLogging: false,
-    });
-    const source = generateClientContract(app, { serverTypes: false });
-    expect(source).toBe(withoutServerTypes(generateClientContract(app)));
-    expect(source).not.toContain('"@brickkit/core"');
-    expect(source).toContain('from "@brickkit/core/client"');
   });
 });

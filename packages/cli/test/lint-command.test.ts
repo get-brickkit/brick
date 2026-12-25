@@ -1,14 +1,8 @@
-import { afterEach, expect, it } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { expect, it, setDefaultTimeout } from "bun:test";
 import { join, resolve } from "node:path";
+import { runCli, tempDir } from "./helpers";
 
-const cli = resolve(import.meta.dir, "../src/bin.ts");
-const roots: string[] = [];
-
-afterEach(async () => {
-  for (const root of roots.splice(0))
-    await rm(root, { recursive: true, force: true });
-});
+setDefaultTimeout(60_000); // The tests start processes.
 
 const S = "src/services";
 // The app's tables come from the drizzle-orm that @brickkit/core resolves.
@@ -71,26 +65,13 @@ export const billing = Brick.Service("billing");
 };
 
 async function project(files: Record<string, string>) {
-  const root = await mkdtemp(resolve(import.meta.dir, "../.brick-lint-test-"));
-  roots.push(root);
+  const root = tempDir(".brick-lint-test", resolve(import.meta.dir, ".."));
   for (const [file, source] of Object.entries(files))
     await Bun.write(join(root, file), source);
   return root;
 }
 
-async function lint(root: string) {
-  const child = Bun.spawn([process.execPath, cli, "lint"], {
-    cwd: root,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  return { code, stdout, stderr };
-}
+const lint = (root: string) => runCli(["lint"], { cwd: root });
 
 it("passes a project laid out by the rules", async () => {
   const root = await project({
@@ -247,7 +228,7 @@ it("declared-events checks emitted names against the service's catalog", async (
     ...BASE,
     "brick.config.ts": `export default { lint: { presets: [], rules: { "brick/declared-events": "error" } } };\n`,
     [`${S}/billing/billing.service.ts`]: `import * as Brick from "@brickkit/core";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { sqliteTable, text } from "${SQLITE}";
 
 const invoices = sqliteTable("invoices", { id: text("id").primaryKey() });
@@ -256,6 +237,11 @@ export const billing = Brick.Service("billing", {
   events: { charged: Schema.Struct({ id: Schema.String }) },
 });
 billing.resource({ name: "invoice", table: invoices, id: invoices.id });
+billing.action({
+  name: "charge",
+  emits: ["billing.charged", "billing.refunded"],
+  execute: () => Effect.void,
+});
 `,
     [`${S}/billing/listeners/emit.ts`]: `import * as Brick from "@brickkit/core";
 
@@ -270,11 +256,13 @@ export const notCrud = () => Brick.emitEvent("invoice.archive", {});
   const problems = result.stdout
     .split("\n")
     .filter((line) => line.endsWith("brick/declared-events"));
-  expect(problems).toHaveLength(2);
-  expect(problems[0]).toStartWith(`${S}/billing/listeners/emit.ts:4:`);
-  expect(problems[0]).toContain(`"billing.refunded"`);
-  expect(problems[1]).toStartWith(`${S}/billing/listeners/emit.ts:6:`);
-  expect(problems[1]).toContain(`"invoice.archive"`);
+  expect(problems).toHaveLength(3);
+  // What the action's `emits` names.
+  expect(problems[0]).toContain(`"billing.refunded", which is not in`);
+  expect(problems[1]).toStartWith(`${S}/billing/listeners/emit.ts:4:`);
+  expect(problems[1]).toContain(`"billing.refunded"`);
+  expect(problems[2]).toStartWith(`${S}/billing/listeners/emit.ts:6:`);
+  expect(problems[2]).toContain(`"invoice.archive"`);
 });
 
 it("unique-names reports two declarations that share a URL segment", async () => {

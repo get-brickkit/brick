@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { rm } from "node:fs/promises";
-import { dirname } from "node:path";
 import type { DashboardSnapshot } from "../src/dashboard-protocol";
 import {
   CLI,
@@ -15,19 +13,15 @@ import {
 // terminal prints every one, and the Logs view lists those of schedules and
 // listeners next to those of requests.
 const children: ReturnType<typeof Bun.spawn>[] = [];
-const folders: string[] = [];
 afterEach(async () => {
   for (const child of children.splice(0)) {
     child.kill();
     await child.exited;
   }
-  for (const folder of folders.splice(0))
-    await rm(folder, { recursive: true, force: true });
 });
 
 async function dev() {
   const fixture = await ownFixture("dev-logs-app.ts");
-  folders.push(dirname(fixture));
   const port = freePort();
   const dashboardPort = freePort();
   const child = Bun.spawn(
