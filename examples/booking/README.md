@@ -117,7 +117,7 @@ const clientIp: Brick.ClientIp = ({ request, peer }) =>
     : peer;
 ```
 
-The tests provide the address the way a proxy would. They pass a `clientIp` that reads `x-real-ip` to `TestApp.layer`, since a call without a socket has no address. One test starts a real server instead, and shows that six bookings from one peer with six different `x-real-ip` values still meet the limit.
+The tests provide the address the way a proxy would. They pass a `clientIp` that reads `x-real-ip` to `TestApp.layer`, since a call without a socket has no address. One test leaves that out and gives `app.fetch` the socket peer, as `Bun.serve` does. It shows that six bookings from one peer with six different `x-real-ip` values still meet the limit.
 
 ## Migrations
 
