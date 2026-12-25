@@ -214,13 +214,13 @@ An error that the listener does not declare arrives as `{ _tag: "UnknownFailure"
 
 ## Tune the dispatcher in `dispatch`
 
-The dispatcher polls the outbox, claims due rows, and runs their listeners. It also runs right after a commit that recorded an event, so a listener usually starts within milliseconds. Set its options in `Brick.App({ events: { dispatch } })`:
+The dispatcher polls the outbox, claims due rows, and runs their listeners. It also runs right after a commit that recorded an event, so a listener usually starts within milliseconds. When more rows are due than fit in a batch, it claims the next ones as soon as deliveries finish, so a backlog runs as fast as the listeners do. To protect an email provider or another API from that, give its listener a [`concurrency`](#cap-a-listeners-concurrency-and-claim-time). Rows are claimed in the order they are due. Set its options in `Brick.App({ events: { dispatch } })`:
 
 | Option              | Default    | Meaning                                                                    |
 | ------------------- | ---------- | -------------------------------------------------------------------------- |
 | `timer`             | `true`     | Poll on a timer and after each commit. `false` delivers only on `drain()`. |
 | `intervalMs`        | `1000`     | How often to look for due rows.                                            |
-| `batchSize`         | `50`       | Most rows claimed at once.                                                 |
+| `batchSize`         | `50`       | Most deliveries that run at once in one process, for each outbox.          |
 | `maxAttempts`       | `8`        | Attempts before a row is dead, unless the listener sets its own.           |
 | `claimTimeoutMs`    | `60000`    | How long a claimed row may run before it is stopped and claimed again.     |
 | `maxBackoffMs`      | `300000`   | The longest wait before a retry.                                           |
