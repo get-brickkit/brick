@@ -64,8 +64,8 @@ export interface DashboardOptions {
   historyDays?: number;
   /**
    * Show the Schedules and Workflows views, which `brick dev` always has: each
-   * schedule's next run and last runs, and, for an `@brickkit/core` app, its
-   * workflow runs with each run's activities. A signed-in user (one
+   * schedule's next run and last runs, and the app's workflow runs with each
+   * run's activities. A signed-in user (one
    * `auth.authorize` returned as `{ user }`) can also run a schedule now;
    * anyone else the dashboard lets in (by token, or by `authorize` returning
    * `true`) can only look.
@@ -197,7 +197,7 @@ export function normalizeDashboard(
     );
   const peerList =
     peers === undefined ? undefined : normalizePeers(peers, name);
-  if (peerList && peerList.length > 0 && !(Number(historyDays) > 0))
+  if (peerList?.length && !historyDays)
     throw new Error(
       "Brick: dashboard peers need historyDays: the copies of their requests are kept on disk.",
     );
@@ -245,7 +245,7 @@ export function normalizeDashboard(
       );
     if (auth.authorize !== undefined && typeof auth.authorize !== "function")
       throw new Error("Brick: dashboard authorize must be a function.");
-    if ((tokens === undefined || tokens.length === 0) && !auth.authorize)
+    if (!tokens?.length && !auth.authorize)
       throw new Error(
         "Brick: dashboard auth needs a token or an authorize function.",
       );
@@ -283,7 +283,7 @@ function normalizePeers(
   const names = new Set([self ?? "local"]);
   return Object.freeze(
     peers.map((peer) => {
-      const { name, url, token } = peer ?? ({} as DashboardPeer);
+      const { name, url, token } = peer ?? {};
       if (typeof name !== "string" || !INSTANCE_NAME.test(name))
         throw new Error(
           `Brick: a dashboard peer's name must be letters, digits, '-' and '_', not ${JSON.stringify(name)}.`,

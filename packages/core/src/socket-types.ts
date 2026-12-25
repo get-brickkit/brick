@@ -1,5 +1,6 @@
 import type { Effect } from "effect";
 import type { AnySchema } from "./action";
+import type { SocketEventArgs } from "./client/socket-types";
 import type { ErrorClasses } from "./errors";
 import type { AnyGuarded } from "./guard";
 import type { AnyHandled } from "./handler";
@@ -9,9 +10,6 @@ export type SocketSchemas = Record<string, AnySchema>;
 export type SocketPayloads<S extends SocketSchemas> = {
   [K in keyof S]: S[K]["Type"];
 };
-export type SocketEventArgs<Events> = {
-  [K in keyof Events & string]: [event: K, payload: Events[K]];
-}[keyof Events & string];
 
 /** What an `emit` takes beside the event and its payload. */
 export interface SocketEmitOptions {
@@ -180,11 +178,7 @@ export interface SocketBroker {
    */
   subscribe(
     topic: string,
-    deliver: (
-      message:
-        | SocketBrokerMessage
-        | { type: "gap"; topic: string; seq: string },
-    ) => void,
+    deliver: (message: SocketDelivered) => void,
     replay?: SocketReplay,
   ): () => void;
   /** Resolves once messages for a topic just subscribed reach this process. */
@@ -193,9 +187,9 @@ export interface SocketBroker {
 }
 
 /** What a broker hands to its subscribers. */
-export type SocketDelivered = Parameters<
-  Parameters<SocketBroker["subscribe"]>[1]
->[0];
+export type SocketDelivered =
+  | SocketBrokerMessage
+  | { type: "gap"; topic: string; seq: string };
 
 /** What the server knows of one connection's wire. */
 export interface SocketWire {

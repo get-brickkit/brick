@@ -125,21 +125,3 @@ export const afterCommitOn = (
   db: unknown,
   effect: Effect.Effect<void>,
 ): Effect.Effect<void> => clientOf(db)?.afterCommit(effect) ?? effect;
-
-/**
- * `effect` without the transaction `db`'s client has open in the fiber. A fiber
- * forked from inside a transaction inherits it, and fails once it ends (or
- * delivers from an uncommitted row while it is open).
- */
-export const outsideTransaction = <A, E, R>(
-  db: unknown,
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> => {
-  const client = clientOf(db);
-  return client
-    ? (Effect.updateContext(
-        effect,
-        Context.omit(client.transactionService) as any,
-      ) as Effect.Effect<A, E, R>)
-    : effect;
-};

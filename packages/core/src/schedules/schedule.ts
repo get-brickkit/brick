@@ -1,7 +1,6 @@
 import type { Effect } from "effect";
 import { handler, type AnyHandled } from "../handler";
 import {
-  checkTimeZone,
   nextCron,
   parseCron,
   parseDuration,
@@ -161,13 +160,12 @@ export function makeSchedule(config: ScheduleConfig): Schedule {
   let when: Pick<Schedule, "cron" | "timeZone" | "every" | "spec">;
   if (config.cron !== undefined) {
     const timeZone = config.timeZone ?? "UTC";
-    const cron = attempt(() => parseCron(config.cron!));
-    attempt(() => checkTimeZone(timeZone));
-    if (!nextCron(cron, new Date(), timeZone))
+    const cron = attempt(() => parseCron(config.cron));
+    if (!attempt(() => nextCron(cron, new Date(), timeZone)))
       fail(`cron expression '${config.cron}' never fires`);
     when = { cron, timeZone, spec: `cron ${cron.source} ${timeZone}` };
   } else {
-    const every = attempt(() => parseDuration(config.every!));
+    const every = attempt(() => parseDuration(config.every));
     when = { every, spec: `every ${every}` };
   }
   return Object.freeze({
@@ -178,7 +176,7 @@ export function makeSchedule(config: ScheduleConfig): Schedule {
     backoffMs: optionalDuration(config.backoff, 60_000),
     jitterMs: optionalDuration(config.jitter, 0),
     enabled: config.enabled ?? true,
-    run: handler(`schedule ${name}.run`, config.run) as Schedule["run"],
+    run: handler(`schedule ${name}.run`, config.run),
     workflow: config.workflow === true,
   });
 }
@@ -190,7 +188,7 @@ type Timetable = Pick<Schedule, "cron" | "timeZone" | "every">;
 export function timetableOf(spec: string): Timetable {
   const [kind, ...rest] = spec.split(" ");
   if (kind === "every") return { every: Number(rest[0]) };
-  const timeZone = rest.pop()!;
+  const timeZone = rest.pop();
   return { cron: parseCron(rest.join(" ")), timeZone };
 }
 

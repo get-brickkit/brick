@@ -4,6 +4,7 @@ import {
   desc,
   eq,
   inArray,
+  is,
   lt,
   lte,
   min,
@@ -11,13 +12,13 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { PgTable } from "drizzle-orm/pg-core";
 import {
   Cause,
   type Context,
   Effect,
   Exit,
   Fiber,
-  Result,
   Schedule,
   Semaphore,
   type Scope,
@@ -26,7 +27,6 @@ import { nowDate } from "../clock";
 import {
   deliveryOf,
   OUTBOX_STATUSES,
-  outboxEngine,
   type OutboxRow,
   type OutboxStatus,
   type OutboxTable,
@@ -63,6 +63,21 @@ export interface Deliverable {
   readonly retry?: EventListener["retry"];
   readonly run: (delivery: EventDelivery) => Effect.Effect<void, unknown>;
 }
+
+/** Ticks, waiting for what each started, until one starts nothing. Resolves to how many it started. */
+export const drainWith = (
+  tick: Effect.Effect<number>,
+  settled: Effect.Effect<unknown>,
+) =>
+  Effect.gen(function* () {
+    let total = 0;
+    for (;;) {
+      const started = yield* tick;
+      yield* settled;
+      if (started === 0) return total;
+      total += started;
+    }
+  });
 
 /** An outbox row this process claimed. */
 type ClaimedRow = OutboxRow & {
@@ -221,7 +236,7 @@ export function makeDispatcher(config: {
       Effect.forkIn(Effect.setContext(effect, context), scope),
     );
   const table = config.table as any;
-  const postgres = outboxEngine(config.table) === "postgres";
+  const postgres = is(config.table, PgTable);
   const options = resolveDispatchOptions(config.options);
   const inFlight = new Set<Fiber.Fiber<void>>();
   const turn = Semaphore.makeUnsafe(1);
@@ -359,7 +374,7 @@ export function makeDispatcher(config: {
       Effect.onExit((exit) =>
         release(Exit.isSuccess(exit) ? (exit.value as ClaimedRow[]) : []),
       ),
-    ) as Effect.Effect<ClaimedRow[]>;
+    ) as Effect.Effect<ClaimedRow[], unknown>;
   };
 
   const purgeDelivered = Effect.flatMap(nowDate, (date) => {
@@ -374,7 +389,7 @@ export function makeDispatcher(config: {
           eq(table.status, "delivered"),
           lt(table.deliveredAt, new Date(now - options.retainDeliveredMs)),
         ),
-      ) as Effect.Effect<unknown>;
+      ) as Effect.Effect<unknown, unknown>;
   });
 
   /** Still the claim this delivery made: a late outcome must not overwrite the claim that took the row over. */
@@ -489,10 +504,7 @@ export function makeDispatcher(config: {
         onFailure: (cause) => {
           if (Cause.hasInterruptsOnly(cause))
             return Effect.failCause(cause as Cause.Cause<never>);
-          const found = Cause.findError(cause);
-          const error = Result.isSuccess(found)
-            ? found.success
-            : Cause.squash(cause);
+          const error = Cause.squash(cause);
           return fail(
             row,
             error,
@@ -576,15 +588,7 @@ export function makeDispatcher(config: {
       yield* settled;
     }),
     notify: wake,
-    drain: Effect.gen(function* () {
-      let total = 0;
-      for (;;) {
-        const started = yield* tick;
-        yield* settled;
-        if (started === 0) return total;
-        total += started;
-      }
-    }),
+    drain: drainWith(tick, settled),
     counts: Effect.gen(function* () {
       const rows = yield* query<{ status: OutboxStatus; count: number }[]>(
         db

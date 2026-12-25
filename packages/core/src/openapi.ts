@@ -1,4 +1,5 @@
 import type { Schema } from "effect";
+import { errorSchema } from "./endpoints";
 import { classCode, classDescription, classStatus } from "./errors";
 import { toJsonSchemaDocument } from "./json-schema";
 import { fileFields } from "./file-schema";
@@ -33,7 +34,7 @@ type Json = Record<string, any>;
  * What `strict` refuses, as JSON Schema: `true` closes the root object, `"deep"` every inline one too.
  * shortcut: `"deep"` leaves a `$ref` inside the body open, since the named schema may also describe an output; inline it when a user needs it closed.
  */
-const closeObjects = (node: any, strict: boolean | "deep"): any =>
+const closeObjects = (node: unknown, strict: boolean | "deep"): any =>
   !strict || !node || typeof node !== "object"
     ? node
     : Array.isArray(node)
@@ -77,7 +78,7 @@ export function generateOpenApiSpec({
       while ([...keys.values()].includes(key)) key += "_";
       keys.set(name, key);
     }
-    const rewrite = (value: any): any =>
+    const rewrite = (value: unknown): any =>
       Array.isArray(value)
         ? value.map(rewrite)
         : value && typeof value === "object"
@@ -121,6 +122,7 @@ export function generateOpenApiSpec({
       ? schemas[String(root.$ref).split("/").pop()!]
       : root;
     return {
+      target,
       properties: (target?.properties ?? {}) as Json,
       required: (target?.required ?? []) as string[],
     };
@@ -132,7 +134,6 @@ export function generateOpenApiSpec({
   for (const [index, route] of routes.entries()) {
     const { action } = bindings[index]!;
     const { resource } = actionOwners(action);
-    // Resource routes group under `service · resource`.
     const group = resource ? `${route.service} · ${resource}` : route.service;
     if (resource) {
       const own = groups.get(route.service) ?? new Map<string, string>();
@@ -165,15 +166,7 @@ export function generateOpenApiSpec({
       const key = `${status}:${code}`;
       if (alternatives.has(key)) return;
       alternatives.add(key);
-      const schema = {
-        allOf: [
-          { $ref: "#/components/schemas/ErrorEnvelope" },
-          {
-            type: "object",
-            properties: { code: { const: code }, status: { const: status } },
-          },
-        ],
-      };
+      const schema = errorSchema(code, status);
       const existing = responses[String(status)];
       if (existing) {
         existing.description += `; ${message}`;
@@ -256,9 +249,7 @@ export function generateOpenApiSpec({
       responses,
     };
     const root = input && toJson(input);
-    const { properties, required } = root
-      ? propertiesOf(root)
-      : { properties: {}, required: [] };
+    const { target, properties, required } = propertiesOf(root ?? {});
     // A file is not JSON: the document says binary, and the body is a multipart form.
     const files = input ? fileFields(input) : [];
     for (const { key, many, description } of files) {
@@ -301,9 +292,7 @@ export function generateOpenApiSpec({
       const closed = closeObjects(
         merged.length
           ? {
-              ...(root.$ref
-                ? schemas[String(root.$ref).split("/").pop()!]
-                : root),
+              ...target,
               properties: Object.fromEntries(
                 Object.entries(properties).filter(([n]) => !merged.includes(n)),
               ),

@@ -50,6 +50,6 @@ export function handler<F extends (...args: any[]) => unknown>(
     traced ??= Effect.fn(name, { captureStackTrace: false })(
       ((iterator: unknown) => iterator) as never,
     ) as never;
-    return inCall(ctx, traced!(result) as Effect.Effect<unknown>) as never;
+    return inCall(ctx, traced(result) as Effect.Effect<unknown>) as never;
   };
 }

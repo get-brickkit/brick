@@ -44,6 +44,15 @@ export async function readCapped(
   return new Uint8Array(Buffer.concat(chunks));
 }
 
+/** A form as an object: a field sent twice is a list. */
+export const formObject = (form: FormData | URLSearchParams) =>
+  Object.fromEntries(
+    [...Map.groupBy(form, ([name]) => name)].map(([name, fields]) => [
+      name,
+      fields.length > 1 ? fields.map(([, value]) => value) : fields[0]![1],
+    ]),
+  );
+
 /** Throws on a `maxBodyBytes` that is not a positive integer. */
 export function checkBodyLimit(where: string, limit: number | undefined): void {
   if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1))

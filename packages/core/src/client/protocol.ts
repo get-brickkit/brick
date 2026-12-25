@@ -1,10 +1,6 @@
 // The wire contract between a Brick server and its clients. Browser-safe:
 // constants, types and pure helpers, imported by both sides.
-import {
-  ActionExecutionError,
-  ValidationError,
-  type ValidationErrorItem,
-} from "./errors";
+import { ActionExecutionError, ValidationError } from "./errors";
 
 /** The codes every action, listener and socket handler can raise, with their status and default message. */
 export const STANDARD_ERRORS = {
@@ -18,16 +14,6 @@ export const STANDARD_ERRORS = {
 } as const;
 
 export type StandardErrorCode = keyof typeof STANDARD_ERRORS;
-
-/** An error as JSON: the body of a failed HTTP call, and the data of a socket `$error` (with its `event`). */
-export interface WireError {
-  name: string;
-  code: string;
-  message: string;
-  status: number;
-  details?: unknown;
-  errors?: ValidationErrorItem[];
-}
 
 /** Rebuild the error a server sent; `undefined` when the body is not a Brick error. */
 export function decodeError(
@@ -64,7 +50,7 @@ export const SOCKET_TOKEN_PROTOCOL = "brick.token.";
 
 /** Control messages, sent as frames whose event starts with `$`. */
 export const SOCKET_CONTROL = {
-  /** Client: `{room, since?}`. Server ack: `{room, ok, seq?}`. */
+  /** Client: `{room, since?}`. Server ack: `{room, ok, seq?}`. With `assigned: true` it is no ack: the server put the connection in a room with replay. */
   join: "$join",
   /** Client: `{room}`. Server ack: `{room}`. */
   leave: "$leave",
@@ -116,6 +102,8 @@ export const SOCKET_MAX_BYTES = 64 * 1024;
 export const SOCKET_BUFFER_BYTES = 1024 * 1024;
 /** How many messages of one connection may wait for their handlers. */
 export const SOCKET_BUFFER_MESSAGES = 32;
+/** What a close frame has room for beside its code. */
+export const SOCKET_REASON_BYTES = 123;
 const ROOM_MAX_BYTES = 200;
 /** The length of a sequence's signature: base64url of an HMAC, cut short. */
 export const SOCKET_SIGNATURE_LENGTH = 22;
@@ -170,9 +158,7 @@ export function decodeFrame(text: unknown): {
   )
     throw new Error("Invalid socket sequence");
   if (!isSocketEnvelope(message)) throw new Error("Invalid socket envelope");
-  return room === undefined
-    ? message
-    : { ...message, room, seq: seq as string };
+  return room === undefined ? message : { ...message, room, seq };
 }
 
 /** `prefix:value`, at most 200 bytes, without control characters. */

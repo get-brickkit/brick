@@ -1,15 +1,15 @@
-import { Cause, Effect, Exit, Result, Schema, Tracer } from "effect";
-import { createLogger } from "./context";
+import { Cause, Effect, Exit, Option, Schema, Tracer } from "effect";
+import { defaultLogger } from "./context";
 import type { AnySchema } from "./action";
 import { isRefusal } from "./errors";
 import { runGuard, type AnyGuarded } from "./guard";
 import { handler, type AnyHandled } from "./handler";
-import { socketPath } from "./socket";
+import { checkSocketRoute, socketPath } from "./socket";
 import {
   SOCKET_BUFFER_BYTES,
   SOCKET_CLOSE,
   SOCKET_MAX_BYTES,
-} from "./socket-protocol";
+} from "./client/protocol";
 import type { SocketRunner } from "./socket-server";
 import { ATTR, SPAN } from "./client/telemetry-names";
 import { startSocketSpan, type SocketSpan } from "./telemetry";
@@ -155,10 +155,8 @@ export interface RegisteredRawSocket {
   /** One entry per app the route is mounted in. */
   readonly mounts: Set<{ live: number }>;
   readonly handle: RawSocketHandle;
-  /** The frame a client sent, decoded; `undefined` when `schema` rejects it. */
-  readonly decode:
-    | ((value: unknown) => { value: unknown } | undefined)
-    | undefined;
+  /** The frame a client sent, decoded; none when `schema` rejects it. */
+  readonly decode: ((value: unknown) => Option.Option<unknown>) | undefined;
   resolve(request: Request): Effect.Effect<any, unknown, any>;
 }
 
@@ -174,33 +172,18 @@ export function defineRawSocket(
   ) => handler(`${service}.${declared.name}.${callback}`, fn);
   const config: RawSocketConfig<any, any, any, any, any, true> = {
     ...declared,
-    ...(declared.guard && { guard: named("guard", declared.guard) }),
-    ...(declared.state && { state: named("state", declared.state) }),
-    ...(declared.preAuth && {
-      preAuth: {
-        ...declared.preAuth,
-        message: named("preAuth.message", declared.preAuth.message),
-      },
-    }),
-    ...(declared.open && { open: named("open", declared.open) }),
+    guard: declared.guard && named("guard", declared.guard),
+    state: declared.state && named("state", declared.state),
+    preAuth: declared.preAuth && {
+      ...declared.preAuth,
+      message: named("preAuth.message", declared.preAuth.message),
+    },
+    open: declared.open && named("open", declared.open),
     message: named("message", declared.message),
-    ...(declared.close && { close: named("close", declared.close) }),
-    ...(declared.error && { error: named("error", declared.error) }),
-  } as unknown as RawSocketConfig<any, any, any, any, any, true>;
-  if (
-    !config.name ||
-    config.name.split(".").some((part) => !/^[a-zA-Z_][\w-]*$/.test(part))
-  )
-    throw new Error("Invalid socket name");
-  if (
-    config.path !== undefined &&
-    (!config.path.startsWith("/") ||
-      /[?#*]/.test(config.path) ||
-      config.path.split("/").some((segment) => segment.startsWith(":")))
-  )
-    throw new Error(
-      "Socket path must be a static route (relative to its service) without a query or fragment",
-    );
+    close: declared.close && named("close", declared.close),
+    error: declared.error && named("error", declared.error),
+  } as RawSocketConfig<any, any, any, any, any, true>;
+  checkSocketRoute(config);
   if (config.schema && config.parse)
     throw new Error("A raw socket takes a schema or a parse, not both");
   const positive = (value: number | undefined, what: string) => {
@@ -232,12 +215,7 @@ export function defineRawSocket(
       },
       max: config.maxConnections,
     },
-    decode:
-      decodeJson &&
-      ((value) => {
-        const decoded = decodeJson(value);
-        return decoded._tag === "Some" ? { value: decoded.value } : undefined;
-      }),
+    decode: decodeJson,
     resolve,
   };
 }
@@ -289,14 +267,6 @@ export interface RawSocketMount {
   stats(): RawSocketStats;
   /** Forgets the app in each route's `live` count. */
   dispose(): void;
-}
-
-/** Turns a failed run into what its callbacks threw: the typed failure, else the defect. */
-function thrown(cause: Cause.Cause<unknown>): unknown {
-  const found = Cause.findError(cause);
-  if (Result.isSuccess(found)) return found.success;
-  const defect = Cause.findDefect(cause);
-  return Result.isSuccess(defect) ? defect.success : Cause.squash(cause);
 }
 
 /**
@@ -398,7 +368,6 @@ export function mountRawSockets(options: {
     const { config } = definition;
     const name = definition.schema.name;
     const origins = config.allowedOrigins ?? [];
-    const fallbackLogger = createLogger();
 
     const traced = <A, E, R>(
       conn: Connection,
@@ -416,9 +385,8 @@ export function mountRawSockets(options: {
       at: RawSocketPhase,
       cause: Cause.Cause<unknown>,
     ) => {
-      const error = thrown(cause);
+      const error = Cause.squash(cause);
       conn.failure ??= { error };
-      const logger = fallbackLogger;
       let outcome: unknown;
       try {
         if (config.error) {
@@ -435,10 +403,14 @@ export function mountRawSockets(options: {
           );
           if (Exit.isSuccess(hook)) outcome = hook.value;
           else if (!Cause.hasInterruptsOnly(hook.cause))
-            logger.error({ error: thrown(hook.cause), service, socket: name });
-        } else logger.error({ error, service, socket: name, phase: at });
+            defaultLogger.error({
+              error: Cause.squash(hook.cause),
+              service,
+              socket: name,
+            });
+        } else defaultLogger.error({ error, service, socket: name, phase: at });
       } catch (hookError) {
-        logger.error({ error: hookError, service, socket: name });
+        defaultLogger.error({ error: hookError, service, socket: name });
       }
       if (outcome !== "continue" && at !== "close")
         conn.close(SOCKET_CLOSE.serverError, "Socket handler failed");
@@ -488,7 +460,7 @@ export function mountRawSockets(options: {
         return { close: SOCKET_CLOSE.invalidPayload, reason: "Invalid JSON" };
       }
       const decoded = definition.decode(json);
-      return decoded
+      return Option.isSome(decoded)
         ? { data: decoded.value }
         : { close: SOCKET_CLOSE.invalidPayload, reason: "Invalid message" };
     };
@@ -668,9 +640,9 @@ export function mountRawSockets(options: {
       let status: number | undefined;
       if (Exit.isSuccess(exit)) status = exit.value;
       else {
-        const error = thrown(exit.cause);
+        const error = Cause.squash(exit.cause);
         conn.failure = { error };
-        fallbackLogger.error({ error, service, socket: name });
+        defaultLogger.error({ error, service, socket: name });
         status = 500;
       }
       if (status === undefined)

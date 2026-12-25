@@ -5,24 +5,14 @@ import {
   type ConfigProblem,
   type Setting,
 } from "./config";
-import { splitSeq } from "./socket-protocol";
+import { compareSocketSeq } from "./client/protocol";
 import type {
   SocketBroker,
   SocketBrokerMessage,
   SocketDelivered,
   SocketReplay,
 } from "./socket-types";
-
-/** Orders two sequences, signed or not. */
-function compareSocketSeq(a: string, b: string): number {
-  const [a1, a2] = splitSeq(a)[0].split("-").map(BigInt) as [bigint, bigint];
-  const [b1, b2] = splitSeq(b)[0].split("-").map(BigInt) as [bigint, bigint];
-  if (a1 !== b1) return a1 > b1 ? 1 : -1;
-  return a2 === b2 ? 0 : a2 > b2 ? 1 : -1;
-}
-
-// From the global, as @types/bun doesn't export RedisClient from "bun" for the .d.ts build.
-type RedisClient = InstanceType<typeof Bun.RedisClient>;
+import type { RedisClient } from "./storage";
 
 export interface RedisBrokerOptions {
   /** The address, or a `Config` of it, checked when the app starts. Defaults to `REDIS_URL`, then `redis://localhost:6379`. */

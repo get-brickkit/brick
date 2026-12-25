@@ -12,6 +12,7 @@ import {
   ManagedRuntime,
   identity,
   Option,
+  Predicate,
   Result,
   Scope,
   type Tracer,
@@ -76,6 +77,7 @@ import {
 import {
   checkBodyLimit,
   declaresOver,
+  formObject,
   payloadTooLarge,
   readCapped,
 } from "./body-limit";
@@ -95,7 +97,6 @@ import {
   asFailure,
   causeOf,
   isQuiet,
-  isTagged,
   toErrorResponse,
 } from "./errors";
 import {
@@ -184,8 +185,6 @@ import { BackgroundScope } from "./background";
 import { ProcessRole, resolveRole, type Role } from "./role";
 import { WorkflowState } from "./workflows";
 import { AppBroker, localBroker, socketPath } from "./socket";
-
-export type { RequestLoggingOptions };
 
 export interface AppOptions<
   TActions extends readonly AnyAction[] = readonly AnyAction[],
@@ -558,8 +557,6 @@ const toHttp = (answer: Answer) =>
           headers: answer.headers,
         });
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const isBunServer = (value: unknown): value is BunServer =>
   typeof (value as BunServer | undefined)?.requestIP === "function";
 
@@ -626,15 +623,6 @@ const definedParams = (params: Readonly<Record<string, string | undefined>>) =>
 
 /** The path parameters of the matched route, decoded. */
 const pathParams = Effect.map(HttpRouter.params, definedParams);
-
-/** A multipart form as an object: a field sent twice is a list. */
-const formObject = (form: FormData | URLSearchParams) =>
-  Object.fromEntries(
-    [...new Set(form.keys())].map((key) => {
-      const values = form.getAll(key);
-      return [key, values.length > 1 ? values : values[0]];
-    }),
-  );
 
 const utf8 = new TextDecoder();
 /**
@@ -728,7 +716,7 @@ const readActionBody = (
       ? new TextDecoder().decode(bounded)
       : yield* readText();
     let body: unknown;
-    // As core reads it: JSON only when the content type says so and there is text, a form as its fields, a text type as the text itself, and any other type or no type as no body.
+    // As 0.16 read it: JSON only when the content type says so and there is text, a form as its fields, a text type as the text itself, and any other type or no type as no body.
     if (type.includes("json"))
       try {
         body = text ? (JSON.parse(text) ?? undefined) : undefined;
@@ -741,7 +729,8 @@ const readActionBody = (
       body = text ? formObject(new URLSearchParams(text)) : undefined;
     else body = type.startsWith("text/") ? text || undefined : undefined;
     const merged =
-      Object.keys(params).length && (body === undefined || isPlainObject(body))
+      Object.keys(params).length &&
+      (body === undefined || Predicate.isObject(body))
         ? { ...body, ...params }
         : body === undefined && isObjectSchema(action.config.input)
           ? {}
@@ -1042,24 +1031,16 @@ export function createApp(
   const endpointDefs: EndpointDefinition[] = [];
   /** The endpoints a route serves: a refused one is not described in OpenAPI. */
   const served = new Set<EndpointDefinition>();
-  let endpointRevision = 0;
   const logger = defaultLogger;
   const pluginEndpoint = (endpoint: PluginEndpoint): EndpointDefinition => ({
-    method: endpoint.method,
-    path: endpoint.path,
-    service: endpoint.service,
-    plugin: endpoint.plugin,
-    ...(endpoint.summary && { summary: endpoint.summary }),
-    ...(endpoint.description && { description: endpoint.description }),
-    ...(endpoint.tags && { tags: endpoint.tags }),
+    ...endpoint,
     handler: ({ params, query, body, headers, request, set, ...call }) =>
       endpoint.handler(
         { params, query, body, headers, request, set },
         { request, ...call },
       ),
   });
-  // Endpoints beat actions to a route, as in core: they are claimed first.
-  const mountedEndpoints: EndpointDefinition[] = [];
+  // Endpoints beat actions to a route: they are claimed first.
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
     checkEndpointMiddleware(def);
     checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
@@ -1075,16 +1056,12 @@ export function createApp(
     const mounted = claim(def.method, def.path, plugin);
     endpointDefs.push(def);
     if (mounted) served.add(def);
-    endpointRevision++;
     return mounted;
   };
   for (const service of services)
-    for (const endpoint of getPluginEndpoints(service, prefix)) {
-      const def = pluginEndpoint(endpoint);
-      if (mountEndpoint(def, true)) mountedEndpoints.push(def);
-    }
-  for (const def of options.endpoints ?? [])
-    if (mountEndpoint(def)) mountedEndpoints.push(def);
+    for (const endpoint of getPluginEndpoints(service, prefix))
+      mountEndpoint(pluginEndpoint(endpoint), true);
+  for (const def of options.endpoints ?? []) mountEndpoint(def);
 
   // A webhook at an absolutePath may not sit on, or under, a route Brick serves itself, whatever the method.
   const reserved = [
@@ -1145,7 +1122,7 @@ export function createApp(
       services,
     });
     const paths: Record<string, any> = { ...spec.paths };
-    const defs = endpointDefs.filter((def) => served.has(def));
+    const defs = [...served];
     for (const [path, operations] of Object.entries(endpointPaths(defs)))
       paths[path] = { ...paths[path], ...operations };
     return {
@@ -1158,7 +1135,7 @@ export function createApp(
   };
   const specJson = cachedJson(openApiDocument, () => {
     const registry = getGlobalRegistry();
-    return [registry, registry.revision + endpointRevision];
+    return [registry, registry.revision + endpointDefs.length];
   });
 
   // The app's databases: its services', and those the endpoints given at startup name.
@@ -1177,7 +1154,7 @@ export function createApp(
   );
   const hosted = [...handles.values()].filter(
     (database) => "Client" in database,
-  ) as unknown as HostedDatabase<string, any>[];
+  ) as HostedDatabase<string, any>[];
   const storages = new Set([
     ...(options.storage ? [options.storage] : []),
     ...services.flatMap((service) =>
@@ -1208,7 +1185,7 @@ export function createApp(
       broker,
     ].flatMap(configsOf),
   ];
-  const infrastructure = [
+  const infrastructure: Layer.Layer<never, any, never>[] = [
     Layer.succeed(ProcessRole)(role),
     Layer.succeed(BackgroundScope)(backgroundScope),
     Layer.succeed(AppBroker)(broker),
@@ -1230,16 +1207,13 @@ export function createApp(
   ];
   // A host's logs go where the host sends them.
   const logs = host ? Layer.empty : loggerLayer;
-  const infrastructureLayer = Layer.mergeAll(
-    logs,
-    ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
-  );
-  // The app's layer is built with the logger, tracer, role and databases in reach, so a `background` layer in it logs and traces like a request does. Merged between the logger and the rest, as before: it may replace the logger, and never the services Brick provides.
+  const infrastructureLayer = Layer.mergeAll(logs, ...infrastructure);
+  // The app's layer is built with the logger, tracer, role and databases in reach, so a `background` layer in it logs and traces like a request does. Merged between the logger and the rest: it may replace the logger, and never the services Brick provides.
   const provided: Layer.Layer<never, any, never> = options.layer
     ? Layer.mergeAll(
         logs,
-        ownLayer(options.layer, infrastructureLayer, () => configs()),
-        ...(infrastructure as unknown as [Layer.Layer<never, any, never>]),
+        ownLayer(options.layer, infrastructureLayer, configs),
+        ...infrastructure,
       )
     : infrastructureLayer;
   /** What the services say they need, and `context` does not have. */
@@ -1295,13 +1269,10 @@ export function createApp(
       );
     }),
   ).pipe(Layer.provideMerge(AppConfig.layer), Layer.provideMerge(provided));
-  const base: Layer.Layer<never, any, never> = waiting.length
-    ? (Layer.mergeAll(
-        ...(waiting.map((database) => database.layer) as unknown as [
-          Layer.Layer<never, any, never>,
-        ]),
-      ).pipe(Layer.provideMerge(checked)) as Layer.Layer<never, any, never>)
-    : checked;
+  const base: Layer.Layer<never, any, never> = Layer.mergeAll(
+    Layer.empty,
+    ...waiting.map((database) => database.layer),
+  ).pipe(Layer.provideMerge(checked));
   if (options.events)
     rejectRemoved("Brick.App({ events })", options.events, [
       "listeners",
@@ -1342,12 +1313,8 @@ export function createApp(
     telemetry,
     dashboard,
   });
-  const appLayer = events
-    ? (events.layer.pipe(Layer.provideMerge(base)) as unknown as Layer.Layer<
-        never,
-        any,
-        never
-      >)
+  const appLayer: Layer.Layer<never, any, never> = events
+    ? events.layer.pipe(Layer.provideMerge(base))
     : base;
   // What the app itself provides, which the services of a host never replace.
   let own: Context.Context<never> = Context.empty();
@@ -1392,13 +1359,8 @@ export function createApp(
     const error = Cause.squash(cause);
     if (isQuiet(error)) return;
     // A failure keeps the error it stands for as `cause`.
-    failures.set(
-      request,
-      (error instanceof BrickError || isTagged(error)) &&
-        causeOf(error) !== undefined
-        ? causeOf(error)
-        : error,
-    );
+    const source = asFailure(error) && causeOf(error);
+    failures.set(request, source === undefined ? error : source);
   };
 
   /** What `respond` answers, as `toAnswer` makes it, or the error JSON of its failure, with the trace ids echoed. */
@@ -1651,7 +1613,7 @@ export function createApp(
                 requestId,
               });
             }).pipe(
-              // A thrown `{ status }` is a defect here, as it is a throw in core.
+              // A thrown `{ status }` is a defect here.
               Effect.catchCause((cause) => {
                 const thrown = Cause.findDefect(cause);
                 const failure = Result.isSuccess(thrown)
@@ -1672,12 +1634,12 @@ export function createApp(
       ),
     );
   };
-  const endpointRoutes = mountedEndpoints.map(endpointRoute);
+  const endpointRoutes = [...served].map(endpointRoute);
 
   const dashboardTools = new Map<string, { tool: AnyTool; service: string }>();
   for (const service of services)
     for (const tool of service.listTools()) {
-      if ((tool.config as { dashboard?: boolean }).dashboard !== true) continue;
+      if (tool.config.dashboard !== true) continue;
       if ((DASHBOARD_MCP_TOOLS as readonly string[]).includes(tool.name))
         throw new DuplicateNameError(
           `Brick: the tool '${tool.name}' is marked dashboard: true, but the dashboard's MCP endpoint has a tool of that name. Rename yours.`,
@@ -1919,11 +1881,9 @@ export function createApp(
   const unanswered = (cause: Cause.Cause<unknown>) =>
     Effect.runSync(HttpServerError.causeResponse(cause))[0];
   let matching: FindMyWay.Router<number> | undefined;
-  let matcherLate = 0;
   /** Which of `allRoutes` a request is for: the index of an action's route, or -1 for one that `router` serves. Effect's own matcher, so both read a path alike. */
   const matcher = () => {
-    if (matcherLate === lateRoutes.length && matching) return matching;
-    matcherLate = lateRoutes.length;
+    if (matching) return matching;
     const made = FindMyWay.make<number>();
     const others = [...builtIns, ...endpointRoutes, ...lateRoutes];
     for (const [index, { method, path }] of routes.entries())
@@ -2094,15 +2054,14 @@ export function createApp(
   /** `onError`, then `onResponse`, on what the app is about to send. */
   const replaced = (request: Request, response: Response) =>
     Effect.gen(function* () {
-      if (onError && response.status >= 500 && failures.has(request)) {
-        const sent = response;
-        const replacement = yield* runHook("onError", () =>
-          onError({ error: failures.get(request), request, response: sent }),
-        );
-        if (replacement?.value instanceof Response)
-          response = keepTraceIds(replacement.value, response);
-      }
-      return response;
+      if (!onError || response.status < 500 || !failures.has(request))
+        return response;
+      const replacement = yield* runHook("onError", () =>
+        onError({ error: failures.get(request), request, response }),
+      );
+      return replacement?.value instanceof Response
+        ? keepTraceIds(replacement.value, response)
+        : response;
     });
   const hooked = (request: Request, response: Response) =>
     Effect.gen(function* () {
@@ -2135,7 +2094,7 @@ export function createApp(
       const corsHeaders = policy?.headers ?? {};
       if (Object.keys(carried).length || Object.keys(corsHeaders).length) {
         const headers = new Headers(response.headers);
-        // Headers a middleware set, under the response's own, as in core; CORS over both.
+        // Headers a middleware set, under the response's own; CORS over both.
         for (const [name, value] of Object.entries(carried))
           if (!headers.has(name)) headers.set(name, value);
         // A file varies by its encoding too, and a cache must know both.
@@ -2180,24 +2139,15 @@ export function createApp(
   };
 
   // In a host the routes run in the request's own fiber, so they keep its scope and services.
-  let hostRoutes:
-    | {
-        late: number;
-        handle: ReturnType<HttpRouter.HttpRouter["asHttpEffect"]>;
-      }
-    | undefined;
-  const routedInFiber = Effect.suspend(() => {
-    if (hostRoutes?.late !== lateRoutes.length)
-      hostRoutes = {
-        late: lateRoutes.length,
-        handle: Effect.runSync(
-          Effect.tap(HttpRouter.make, (router) =>
-            router.addAll(allRoutes()),
-          ) as Effect.Effect<HttpRouter.HttpRouter>,
-        ).asHttpEffect(),
-      };
-    return hostRoutes!.handle;
-  });
+  let hostRoutes: ReturnType<HttpRouter.HttpRouter["asHttpEffect"]> | undefined;
+  const routedInFiber = Effect.suspend(
+    () =>
+      (hostRoutes ??= Effect.runSync(
+        Effect.tap(HttpRouter.make, (router) =>
+          router.addAll(allRoutes()),
+        ) as Effect.Effect<HttpRouter.HttpRouter>,
+      ).asHttpEffect()),
+  );
   const answerInFiber: HostedApp["answer"] = Effect.gen(function* () {
     const incoming = yield* HttpServerRequest.HttpServerRequest;
     const web = yield* HttpServerRequest.toWeb(incoming);
@@ -2471,6 +2421,8 @@ export function createApp(
         const route = endpointRoute(def);
         lateRoutes.push(route);
         stale = true;
+        matching = undefined;
+        hostRoutes = undefined;
         if (role !== "worker") host?.mount(mounts.alone([route]));
       }
     },

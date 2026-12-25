@@ -192,7 +192,7 @@ export const EarlyReads = Context.Reference<
 >("@brickkit/core/EarlyReads", { defaultValue: () => undefined });
 
 /** Reads a config: once per app inside one, and straight from the fiber's `ConfigProvider` outside. */
-export const readConfig = <A>(
+const readConfig = <A>(
   config: Config.Config<A>,
 ): Effect.Effect<A, ConfigProblem> =>
   Effect.gen(function* () {

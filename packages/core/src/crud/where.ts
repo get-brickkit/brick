@@ -176,11 +176,7 @@ export const MAX_WHERE_DEPTH = 20;
  * recurses, and a deep enough filter would overflow the stack.
  */
 export function whereDepthExceeded(input: unknown): boolean {
-  const root =
-    input && typeof input === "object"
-      ? (input as { where?: unknown }).where
-      : undefined;
-  if (!root || typeof root !== "object") return false;
+  const root = (input as { where?: unknown } | null | undefined)?.where;
   const stack: { node: unknown; depth: number }[] = [{ node: root, depth: 0 }];
   while (stack.length > 0) {
     const { node, depth } = stack.pop()!;

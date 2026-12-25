@@ -54,7 +54,7 @@ const run = <E, R>(name: string, effect: Effect.Effect<unknown, E, R>) =>
       root: true,
       attributes: { [ATTR.background]: name },
     }),
-    Effect.catchCause(() => Effect.void),
+    Effect.ignoreCause,
   );
 
 /**

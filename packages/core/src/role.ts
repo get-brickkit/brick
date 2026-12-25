@@ -1,6 +1,6 @@
 import { Context } from "effect";
 
-export const ROLES = ["api", "worker", "all"] as const;
+const ROLES = ["api", "worker", "all"] as const;
 
 /**
  * What a process does. `api` serves HTTP and only records events; `worker`
@@ -19,11 +19,8 @@ export class ProcessRole extends Context.Service<ProcessRole, Role>()(
  *
  * @throws When the value is not one of `api`, `worker` or `all`.
  */
-export function resolveRole(
-  option: Role | undefined,
-  env: string | undefined = process.env.BRICK_ROLE,
-): Role {
-  const fromEnv = env?.trim();
+export function resolveRole(option: Role | undefined): Role {
+  const fromEnv = process.env.BRICK_ROLE?.trim();
   const value = fromEnv || option || "all";
   if (!(ROLES as readonly string[]).includes(value))
     throw new Error(

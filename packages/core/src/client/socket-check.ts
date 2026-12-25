@@ -6,7 +6,7 @@
 type Schema = Record<string, any>;
 
 /** The kinds a socket schema may hold: JSON values only. */
-export const SOCKET_SCHEMA_KINDS: ReadonlySet<string> = new Set([
+const SOCKET_SCHEMA_KINDS: ReadonlySet<string> = new Set([
   "Array",
   "Boolean",
   "Integer",
@@ -235,7 +235,7 @@ function matches(schema: Schema, refs: Schema[], value: unknown): boolean {
 /**
  * A function that says whether a value is one the contract's schema describes.
  *
- * @param schema - A schema as `serializeSocketSchema` or the CLI's contract holds it.
+ * @param schema - A schema as the CLI's contract holds it.
  * @throws When the schema is not one of the kinds a socket schema may hold.
  */
 export function socketChecker(schema: unknown): (value: unknown) => boolean {

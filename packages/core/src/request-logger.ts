@@ -6,12 +6,12 @@ export interface RequestLoggingOptions {
 }
 
 /** One log line: `METHOD /path → status (Nms)`. */
-export const formatLog = (
+const formatLog = (
   method: string,
   path: string,
-  status: string | number,
+  status: number,
   elapsedMs: number,
-): string => `${method} ${path} → ${String(status)} (${elapsedMs}ms)`;
+): string => `${method} ${path} → ${status} (${elapsedMs}ms)`;
 
 /**
  * The sink the options name: `undefined` when logging is off (`false`, or

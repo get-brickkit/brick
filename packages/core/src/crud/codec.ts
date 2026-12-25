@@ -1,22 +1,14 @@
-import { Schema, SchemaTransformation } from "effect";
+import { Schema, type SchemaAST, SchemaTransformation } from "effect";
 import type { Column } from "drizzle-orm";
 import type { AnySchema } from "../action";
-import { BadRequest, NotFound } from "../errors";
+import { BadRequest } from "../errors";
 import { NUMBER_IN_PATH, isJsonDeclaration } from "../json-schema";
 
 const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 
-/** A failure thrown while building a query: `perform` turns it into the call's failure. */
-export const reject = (
-  code: "BAD_REQUEST" | "NOT_FOUND",
-  message: string,
-): BadRequest | NotFound =>
-  code === "BAD_REQUEST"
-    ? new BadRequest({ message })
-    : new NotFound({ message });
-
+/** Throws a bad request while a query is built: `perform` turns it into the call's failure. */
 export const invalid = (message: string): never => {
-  throw reject("BAD_REQUEST", message);
+  throw new BadRequest({ message });
 };
 
 export type ColumnKind =
@@ -32,16 +24,14 @@ export type ColumnKind =
 
 /** What a column holds, from drizzle's `dataType` (`"number int53"`, `"object date"`). */
 export function kindOf(column: Column): ColumnKind {
-  const [type, constraint] = String(column.dataType).split(" ");
+  const [type, constraint] = column.dataType.split(" ");
   if ((column as { dimensions?: number }).dimensions) return "array";
   if (type === "object")
-    return constraint === "date"
-      ? "date"
-      : constraint === "json"
-        ? "json"
-        : constraint === "buffer"
-          ? "buffer"
-          : "custom";
+    return constraint === "date" ||
+      constraint === "json" ||
+      constraint === "buffer"
+      ? constraint
+      : "custom";
   return type as ColumnKind;
 }
 
@@ -187,7 +177,7 @@ const NOT_JSON = new Set([
 /** @throws When the schema holds a value JSON can't carry. */
 export function checkJsonSchema(schema: AnySchema): void {
   const seen = new Set<object>();
-  const walk = (ast: any): void => {
+  const walk = (ast: SchemaAST.AST): void => {
     if (seen.has(ast)) return;
     seen.add(ast);
     if (isJsonDeclaration(ast)) return;
@@ -196,14 +186,17 @@ export function checkJsonSchema(schema: AnySchema): void {
         `CRUD schema '${ast._tag}' is not JSON-safe; use string date-time or decimal strings`,
       );
     if (ast._tag === "Suspend") return walk(ast.thunk());
-    for (const child of [
-      ...(ast.propertySignatures?.map((p: any) => p.type) ?? []),
-      ...(ast.indexSignatures?.map((i: any) => i.type) ?? []),
-      ...(ast.elements ?? []),
-      ...(ast.rest ?? []),
-      ...(ast.types ?? []),
-    ])
-      walk(child);
+    const children: readonly SchemaAST.AST[] =
+      ast._tag === "Objects"
+        ? [...ast.propertySignatures, ...ast.indexSignatures].map(
+            ({ type }) => type,
+          )
+        : ast._tag === "Arrays"
+          ? [...ast.elements, ...ast.rest]
+          : ast._tag === "Union"
+            ? ast.types
+            : [];
+    children.forEach(walk);
   };
   walk(Schema.toType(schema).ast);
 }
@@ -223,9 +216,8 @@ export const UNFILTERABLE_TYPES = new Set<ColumnKind>([
 
 /** The JSON value of a column: what `read` shows and `create` and `update` take. */
 export function columnSchema(column: Column): AnySchema {
-  const c = column as Column & { enumValues?: string[] };
   let schema: AnySchema;
-  if (c.enumValues?.length) schema = Schema.Literals(c.enumValues);
+  if (column.enumValues?.length) schema = Schema.Literals(column.enumValues);
   else
     switch (kindOf(column)) {
       case "string":
@@ -249,19 +241,17 @@ export function columnSchema(column: Column): AnySchema {
       default:
         schema = Schema.Unknown;
     }
-  return c.notNull ? schema : Schema.NullOr(schema);
+  return column.notNull ? schema : Schema.NullOr(schema);
 }
 
 /** The schema without its `null` member, for filter values. */
 export function withoutNull(schema: AnySchema): AnySchema {
-  const { ast } = schema as { ast: any };
+  const { ast } = schema;
   if (ast._tag !== "Union") return schema;
-  const rest = ast.types.filter((member: any) => member._tag !== "Null");
+  const rest = ast.types.filter((member) => member._tag !== "Null");
   return rest.length === ast.types.length
     ? schema
-    : (Schema.Union(
-        rest.map((member: any) => Schema.make(member)),
-      ) as unknown as AnySchema);
+    : Schema.Union(rest.map((member) => Schema.make<AnySchema>(member)));
 }
 
 /** The schema of a resource's `:id`: a string on the wire for a number column, as paths carry it. */
