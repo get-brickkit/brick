@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Cause, Effect } from "effect";
+import { BeforeSchemaChange } from "./config";
 import {
   getTableColumns,
   getTableName,
@@ -289,6 +290,11 @@ const readMigrations = (
  * the turn, with no time limit; on SQLite the database's write lock does, for up
  * to 5 seconds. A process with no pending migration takes no lock.
  *
+ * In the `layer` of an app that starts, it checks the app's config before it
+ * applies anything, so a missing variable stops the start and leaves the schema
+ * as it was. A `ConfigProvider` in that layer has to be around the migration:
+ * `Layer.provideMerge(migrated, ConfigProvider.layer(...))`.
+ *
  * @param database - A handle from `Brick.Database`.
  * @param migrationsFolder - The folder of migrations, relative to the working folder. One that does not exist fails.
  * @example
@@ -353,6 +359,7 @@ export const migrateDatabase = <TDb>(
       }),
       Effect.orElseSucceed(() => migrations),
     );
+    if (unapplied.length) yield* Effect.flatten(BeforeSchemaChange);
     // A SQLite table rebuild turns foreign keys off around its `DROP TABLE`,
     // which SQLite ignores inside the transaction drizzle runs it in, so the
     // drop would fire the children's ON DELETE actions. Turn them off on the

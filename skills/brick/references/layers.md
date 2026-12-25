@@ -65,6 +65,7 @@ export default Brick.App({
 - `brick lint` (`declared-config`) warns about a `Config` that it is sure is missing from these lists. Do not list one on a service that does not read it.
 - These options take a `Config` as it is: `sqlite` and `postgres` of `Database`, a webhook's `secret`, the `url` of `redis()` and `redisBroker()`, and the bucket and credentials of `s3()`. Never `Effect.runSync` it for them.
 - `start()`, `serve()` and `listen()` check all of them before the app serves, so `brick dev` and `brick start` do too. One error lists every missing and invalid name, never a value.
-- The check runs after the `layer` is built. A layer that migrates has changed the database by then, and a layer that misses a value of its own fails first.
+- Without a `layer`, the check runs before a database opens. With one, it runs before `migrateDatabase` or `runPatches` applies anything pending, and again after the `layer` is built. Other work in the layer, `syncSchema` included, can run first.
+- A `ConfigProvider` in the `layer` goes around the rest: `Layer.provideMerge(migrated, ConfigProvider.layer(...))`. With `Layer.merge`, a pending migration does not see it, and the start fails.
 - `Brick.App()`, `brick gen`, `brick build` and `TestApp.layer` do not check.
 - Values come from the environment, or from a `ConfigProvider` in the app's `layer`. In a test: `ConfigProvider.layer(ConfigProvider.fromEnvRecord({ STRIPE_KEY: "sk_test" }))`.
