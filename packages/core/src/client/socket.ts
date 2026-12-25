@@ -122,6 +122,8 @@ export function connectSocket(
   let openedAt = 0;
   let attempts = 0;
   let attempting = false;
+  /** Whether the next attempt without a token offers no subprotocol. */
+  let bareNext = false;
   /** Refused tokens since the last open. */
   let renewals = 0;
   let ws: WebSocket | undefined;
@@ -279,6 +281,9 @@ export function connectSocket(
   const attempt = async () => {
     attempting = true;
     let token: string | undefined;
+    // A browser fails an offer that a proxy dropped from the answer, and does not say so: until one opens, every other attempt offers none.
+    const bare = !options.token && bareNext;
+    bareNext = !bare;
     const protocols = [SOCKET_PROTOCOL, SOCKET_REFUSED_PROTOCOL];
     try {
       if (options.token) {
@@ -304,7 +309,7 @@ export function connectSocket(
         protocols.push(SOCKET_TOKEN_PROTOCOL + token);
       }
       try {
-        ws = new WebSocket(url, protocols);
+        ws = bare ? new WebSocket(url) : new WebSocket(url, protocols);
       } catch (cause) {
         attempting = false;
         return dropped(
@@ -326,6 +331,7 @@ export function connectSocket(
       socket?.close();
     };
     ws.onopen = () => {
+      bareNext = bare;
       // Never open for the app: the close code that says why follows. `timeoutMs` still runs, in case it is lost.
       if (ws!.protocol === SOCKET_REFUSED_PROTOCOL) return;
       clearTimeout(timer);

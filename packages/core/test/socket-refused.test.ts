@@ -290,3 +290,67 @@ describe("an upgrade that stays HTTP", () => {
     }
   });
 });
+
+describe("a client without a token", () => {
+  /** A server that notes what each upgrade offered, and answers it with `upgrade`. */
+  async function offers(
+    upgrade: (
+      offered: boolean,
+      bun: Bun.Server<undefined>,
+      r: Request,
+    ) => boolean,
+    until: number,
+    token?: () => string,
+  ) {
+    const seen: boolean[] = [];
+    const sockets: Bun.ServerWebSocket<undefined>[] = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(request, bun) {
+        const offered = request.headers.has("sec-websocket-protocol");
+        seen.push(offered);
+        return upgrade(offered, bun, request)
+          ? undefined
+          : new Response(null, { status: 502 });
+      },
+      // Every connection that opened drops, so the client comes back.
+      websocket: {
+        open: (ws) => {
+          sockets.push(ws);
+          setTimeout(() => ws.close(1011), 5);
+        },
+        message() {},
+      },
+    });
+    const { live } = connect(`http://localhost:${server.port}`, token);
+    try {
+      await waitFor(() => seen.length >= until);
+      return { seen: seen.slice(0, until), opened: sockets.length };
+    } finally {
+      live.close();
+      await server.stop(true);
+    }
+  }
+
+  // Bun's client accepts an answer without the subprotocol it offered. A browser does not: the 502 stands for that.
+  const stripped = (offered: boolean, bun: Bun.Server<undefined>, r: Request) =>
+    !offered && bun.upgrade(r);
+
+  it("connects without the subprotocol when a proxy loses it, and stays so once open", async () => {
+    const { seen, opened } = await offers(stripped, 4);
+    expect(seen).toEqual([true, false, false, false]);
+    expect(opened).toBeGreaterThanOrEqual(2);
+  });
+
+  it("offers the subprotocol again after an open, and in turn while nothing opens", async () => {
+    const open = await offers((_, bun, r) => bun.upgrade(r), 3);
+    expect(open.seen).toEqual([true, true, true]);
+    const down = await offers(() => false, 4);
+    expect(down.seen).toEqual([true, false, true, false]);
+  });
+
+  it("does not change what a client with a token offers", async () => {
+    const { seen } = await offers(stripped, 3, () => "good");
+    expect(seen).toEqual([true, true, true]);
+  });
+});

@@ -107,7 +107,7 @@ Every action response, success or error, carries `x-request-id` and `x-trace-id`
 
 ## Socket connection
 
-A socket is a WebSocket upgrade on `GET` at the socket's route. A client offers the `brick.v1` subprotocol, and the server names the one it chose in `Sec-WebSocket-Protocol`. A browser fails the connection when it offered a subprotocol and the answer names none, so a proxy must pass the header on.
+A socket is a WebSocket upgrade on `GET` at the socket's route. A client offers the `brick.v1` subprotocol, and the server names the one it chose in `Sec-WebSocket-Protocol`. A client may offer none, and then the answer names none.
 
 | Subprotocol           | Meaning                                                                                                                                                         |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
