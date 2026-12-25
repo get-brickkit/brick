@@ -25,6 +25,8 @@ afterCreate: ({ row }) =>
 
 The `feed` action is written for you. It lists the rows of the `activity` table, which is what your listener writes.
 
+The feed is shared: `activity` has no owner, so Bob sees the title of each note that Alice creates. That is fine for this demo, and wrong for private notes. In a real app, put the `ownerId` in the event, store it in `activity`, and filter `feed` by `Actor`, as the `scope` of `note` does.
+
 ## Assignment
 
 1. In `src/notes.ts`, add `outbox` to the tables of `database`. Import it from `./schema`.
