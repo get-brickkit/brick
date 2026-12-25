@@ -21,7 +21,7 @@ export async function patchFixture(engine: Engine, url?: string) {
   const database: Brick.AnyDatabaseHandle =
     engine === "sqlite"
       ? Brick.Database("main", { sqlite: ":memory:", tables })
-      : Brick.Database("main", { postgres: url!, tables, max: 4 });
+      : Brick.Database("main", { postgres: url!, tables, max: 3 });
   const runtime = ManagedRuntime.make(database.layer);
   if (engine === "postgres")
     cleanupAfterAll(

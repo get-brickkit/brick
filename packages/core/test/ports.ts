@@ -2,7 +2,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const PORT_CLAIMS = join(tmpdir(), "brick-test-ports");
+/** Read before `setup.ts` gives the tests a temp folder of their own: every test process must see the claims. */
+export const PORT_CLAIMS = join(tmpdir(), "brick-test-ports");
 const serve = Bun.serve;
 
 /** Claim a port for this process. A claim outlives its process (bun test fires no exit event), so a dead process's claim is taken over. */

@@ -1,4 +1,5 @@
 import { expect, it, setDefaultTimeout } from "bun:test";
+import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { runCli, tempDir } from "./helpers";
 
@@ -66,6 +67,8 @@ export const billing = Brick.Service("billing");
 
 async function project(files: Record<string, string>) {
   const root = tempDir(".brick-lint-test", resolve(import.meta.dir, ".."));
+  // .gitignore names the folder, and oxlint skips what git ignores: a repo of its own ends that.
+  await mkdir(join(root, ".git"));
   for (const [file, source] of Object.entries(files))
     await Bun.write(join(root, file), source);
   return root;
