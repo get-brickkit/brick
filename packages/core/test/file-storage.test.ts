@@ -31,6 +31,7 @@ import {
   signFileLink,
 } from "../src/file-storage";
 import { TestApp } from "../src/testing";
+import { fakeS3 } from "./fake-s3";
 import { get, track } from "./helpers";
 
 const root = mkdtempSync(join(tmpdir(), "brick-files-"));
@@ -753,108 +754,6 @@ describe("the local files route", () => {
   });
 });
 
-/**
- * A stand-in for S3. It also does multipart: `uploads` says what happened to each, `failPart` makes one part answer 500,
- * and `partDelayMs` makes each part slow. Paths stay as they came on the wire, percent-encoded.
- */
-function fakeS3(status?: number, failPart?: number, partDelayMs = 0) {
-  const objects = new Map<string, { body: ArrayBuffer; type: string }>();
-  const requests: { method: string; path: string }[] = [];
-  /** Objects removed by a DELETE, not the aborts of uploads. */
-  const deleted: string[] = [];
-  const uploads = {
-    started: 0,
-    parts: [] as number[],
-    completed: 0,
-    aborted: 0,
-    open: new Set<string>(),
-    inFlight: 0,
-    maxInFlight: 0,
-  };
-  const pending = new Map<string, Map<number, ArrayBuffer>>();
-  const types = new Map<string, string>();
-  const server = Bun.serve({
-    port: 0,
-    fetch: async (request) => {
-      const url = new URL(request.url);
-      const path = url.pathname;
-      const uploadId = url.searchParams.get("uploadId");
-      requests.push({ method: request.method, path });
-      if (status) return new Response("<Error/>", { status });
-      if (request.method === "POST" && url.searchParams.has("uploads")) {
-        const id = `upload-${++uploads.started}`;
-        uploads.open.add(id);
-        pending.set(id, new Map());
-        types.set(id, request.headers.get("content-type") ?? "");
-        return new Response(
-          `<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
-        );
-      }
-      if (request.method === "PUT" && uploadId) {
-        const number = Number(url.searchParams.get("partNumber"));
-        uploads.maxInFlight = Math.max(uploads.maxInFlight, ++uploads.inFlight);
-        const body = await request.arrayBuffer();
-        if (partDelayMs) await Bun.sleep(partDelayMs);
-        uploads.inFlight--;
-        if (number === failPart)
-          return new Response("<Error><Code>InternalError</Code></Error>", {
-            status: 500,
-          });
-        uploads.parts.push(body.byteLength);
-        pending.get(uploadId)!.set(number, body);
-        return new Response(null, { headers: { etag: `"part-${number}"` } });
-      }
-      if (request.method === "POST" && uploadId) {
-        const parts = [...pending.get(uploadId)!.entries()]
-          .sort(([a], [b]) => a - b)
-          .map(([, part]) => part);
-        objects.set(path, {
-          body: await new Blob(parts).arrayBuffer(),
-          type: types.get(uploadId) ?? "",
-        });
-        uploads.open.delete(uploadId);
-        uploads.completed++;
-        return new Response(
-          `<CompleteMultipartUploadResult><ETag>"x"</ETag></CompleteMultipartUploadResult>`,
-        );
-      }
-      if (request.method === "DELETE" && uploadId) {
-        uploads.open.delete(uploadId);
-        uploads.aborted++;
-        return new Response(null, { status: 204 });
-      }
-      if (request.method === "PUT") {
-        objects.set(path, {
-          body: await request.arrayBuffer(),
-          type: request.headers.get("content-type") ?? "",
-        });
-        return new Response(null, { status: 200 });
-      }
-      if (request.method === "DELETE") {
-        deleted.push(path);
-        objects.delete(path);
-        return new Response(null, { status: 204 });
-      }
-      const object = objects.get(path);
-      return object
-        ? new Response(object.body, {
-            headers: { "content-type": object.type },
-          })
-        : new Response("<Error><Code>NoSuchKey</Code></Error>", {
-            status: 404,
-          });
-    },
-  });
-  return {
-    server,
-    requests,
-    deleted,
-    uploads,
-    objects,
-    endpoint: `http://localhost:${server.port}`,
-  };
-}
-
 describe("the s3 driver, against a local stand-in", () => {
   it("connects and reads a Config only on a call, from the app it runs in", async () => {
     const fake = fakeS3();
@@ -1031,6 +930,31 @@ describe("the s3 driver, against a local stand-in", () => {
           .url(crypto.randomUUID(), { expiresInMs: 30 * 24 * 3600_000 }),
       ),
     ).toContain("at most 7 days");
+  });
+
+  it("puts the bucket in the host with virtualHostedStyle, also when a Config sets the rest", async () => {
+    for (const bucket of ["crm", Config.succeed("crm")]) {
+      const link = async (options: Brick.S3StorageOptions) =>
+        run(
+          Brick.Storage({
+            driver: Brick.s3({
+              bucket,
+              accessKeyId: "AK",
+              secretAccessKey: "SK",
+              virtualHostedStyle: true,
+              ...options,
+            }),
+          })
+            .in("acme", { ids: "key" })
+            .url("k"),
+        );
+      expect(await link({ region: "eu-west-1" })).toStartWith(
+        "https://crm.s3.eu-west-1.amazonaws.com/acme/k?",
+      );
+      expect(
+        await link({ endpoint: "https://crm.s3.example.com" }),
+      ).toStartWith("https://crm.s3.example.com/acme/k?");
+    }
   });
 
   it("refuses a prefix that leaves the bucket's folder", () => {
@@ -1336,6 +1260,36 @@ describe("keys on the wire and on disk", () => {
     expect((await run(acme.get(longest)))?.size).toBe(1);
   });
 
+  it("keeps the old file when the source of a local put cannot be read, and takes a stored file as the source", async () => {
+    const files = localFiles();
+    const folder = join(root, `store-${dirs}`, "files", digest("acme"));
+    const acme = files.in("acme", { ids: "key" });
+    await run(acme.put(new Blob(["old content"]), { id: "k" }));
+    await failure(acme.put(Bun.file(join(root, "missing.png")), { id: "k" }));
+    expect(await (await run(acme.get("k")))?.text()).toBe("old content");
+    const itself = Bun.file(join(folder, "k"));
+    expect((await run(acme.put(itself, { id: "k" }))).size).toBe(11);
+    expect(await (await run(acme.get("k")))?.text()).toBe("old content");
+    expect(readdirSync(folder).sort()).toEqual(["k", "k.type"]);
+  });
+
+  it("keeps one whole file when two local puts to an id overlap", async () => {
+    const acme = localFiles().in("acme", { ids: "key" });
+    for (let round = 0; round < 10; round++) {
+      await run(
+        Effect.all(
+          [1, 2].map((n) =>
+            acme.put(new Blob([new Uint8Array(3 * MiB).fill(n)]), { id: "k" }),
+          ),
+          { concurrency: "unbounded" },
+        ),
+      );
+      const stored = await (await run(acme.get("k")))!.arrayBuffer();
+      const bytes = Buffer.from(stored);
+      expect(bytes.equals(Buffer.alloc(3 * MiB, bytes[0]))).toBe(true);
+    }
+  });
+
   it("keeps the old file and its type when a local putStream cannot write the type", async () => {
     const files = localFiles();
     const folder = join(root, `store-${dirs}`, "files", digest("acme"));
@@ -1343,8 +1297,8 @@ describe("keys on the wire and on disk", () => {
     await run(
       acme.put(new Blob(["old"]), { id: "k", contentType: "text/plain" }),
     );
-    const write = Bun.write;
-    const full = spyOn(Bun, "write").mockImplementation(((
+    const write = fsPromises.writeFile;
+    const full = spyOn(fsPromises, "writeFile").mockImplementation(((
       path: any,
       ...rest: any[]
     ) =>
@@ -1606,6 +1560,8 @@ describe("streaming writes", () => {
         Effect.flip(acme.putStream(failing, { maxBytes: BIG, id: "cut" })),
       );
       expect(error).toBeInstanceOf(Boom);
+      // Bun's client starts and aborts the upload on its own time: either may come after the effect has ended.
+      await until(() => fake.uploads.aborted === 1);
       expect(fake.uploads.open.size).toBe(0);
       expect(await run(acme.get("cut"))).toBeUndefined();
       // The failure came before the first part went out: nothing was left.

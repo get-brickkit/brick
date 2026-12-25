@@ -182,6 +182,19 @@ function Todos() {
 
 `api.todo.list({})` returns `Promise<{ id: number; title: string; done: boolean }[]>`, the action's output type. A failed call rejects with an error that carries the wire `code` and `status`. [Calls and errors](/docs/client/calls-and-errors) lists them.
 
+## Know what needs Bun
+
+`vite dev` and Start's production server run on Node or on Bun. A mounted app serves its actions, its [files](/docs/files-and-storage), and a Postgres database on both. Node must be version 22 or later.
+
+These parts of Brick need Bun:
+
+- SQLite databases
+- `redis()` and `redisBroker()`
+- the `static` option of `Brick.App()`
+- `app.listen()`, and with it sockets
+
+To use the first three in the mounted app, run the server on Bun: `bunx --bun vite dev`. Serve sockets from a [separate Brick process](/docs/client/react-and-tanstack-start#appfetch-serves-http-and-nothing-else), because `app.fetch` never serves them.
+
 ## Run it
 
 ```sh
