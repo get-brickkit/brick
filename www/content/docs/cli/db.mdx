@@ -87,7 +87,7 @@ To go on, use the first of these ways that fits:
    - **On SQLite**, it gives each table that both branches changed the columns that the app declares. When nothing is left to change, it holds `SELECT 1;`. Do not edit the older migrations: `migrate` [keeps the columns that a rebuild did not know](/docs/migrations#each-migration-runs-once-per-database).
    - **On Postgres**, it can repeat a change that those databases have, or get from a folder they have not run. Delete that change in the new `migration.sql`, and leave `SELECT 1;` when nothing remains.
 
-`--merge` does not help when the branches contradict each other: one drops or renames what the other changes, or both add the same column. `brick db migrate` then fails with the error of the database, such as `duplicate column name`, and changes nothing. In that case, delete the folders of one branch and of the merge, and run `brick db generate` again. Copy the rows of each database that ran a deleted folder into a new one.
+`--merge` does not help when the branches contradict each other: one drops or renames what the other changes, or both add the same column. `brick db migrate` can then fail with the error of the database, such as `duplicate column name`, and it changes nothing when it does. In that case, delete the folders of one branch and of the merge, and run `brick db generate` again. Copy the rows of each database that ran a deleted folder into a new one.
 
 Then check the result. Run `brick db migrate` and `brick db push` on an empty database and on a copy of each one you keep. Push must print `no schema changes` on all of them.
 

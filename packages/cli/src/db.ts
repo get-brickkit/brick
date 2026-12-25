@@ -740,7 +740,7 @@ const CHECK =
 
 /** What `--merge` cannot settle, and the way on that fits every such pair of branches. */
 const CONTRADICTION =
-  "`--merge` does not help when the branches contradict each other: one drops or renames what the other changes, or both add the same column. `brick db migrate` then fails with the error of the database, and changes nothing. In that case, delete the folders of one branch and of the merge, run `brick db generate` again, and copy the rows of each database that ran a deleted folder into a new one.";
+  "`--merge` does not help when the branches contradict each other: one drops or renames what the other changes, or both add the same column. `brick db migrate` can then fail with the error of the database, and it changes nothing when it does. In that case, delete the folders of one branch and of the merge, run `brick db generate` again, and copy the rows of each database that ran a deleted folder into a new one.";
 
 /** What to do about two branches that `previousSchema` cannot combine. */
 function branchConflict(
