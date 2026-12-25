@@ -71,6 +71,20 @@ Read the SQL before you commit it. drizzle-kit cannot tell a renamed table or co
 
 On Postgres, `drizzle-kit generate` writes snapshots that hold only the change of one migration. `brick db generate` reads such a folder and adds to it. The snapshot that Brick writes holds the whole schema, and drizzle-kit's own CLI refuses a folder that contains one. After you run `brick db generate` in a folder, use only `brick db` there.
 
+### After two git branches are merged
+
+Two branches that each ran `brick db generate` both follow the same earlier snapshot. After the merge, `generate` compares the app's tables with the result of both:
+
+- **The branches changed different tables.** `generate` combines the snapshots. The next migration holds only its own change, and its snapshot names both branches in `prevIds`.
+- **Both branches changed the same table.** `generate` stops, names the table and the folders, and writes nothing. It also stops when both made the same change, or when one branch references a column that the other removed. The snapshots alone cannot say what the SQL of both branches leaves. For example, a SQLite rebuild from one branch drops a column that the other branch added.
+
+To go on after it stops, use one of these ways:
+
+- **Only databases you can recreate ran the later branch's migrations.** Copy any SQL you wrote by hand, delete the folders that the message names, and run `brick db generate` again. It writes the change again, after the other branch. Recreate the databases that ran the deleted folders.
+- **A database you keep ran both.** Add the id that the message prints to `prevIds` in the `snapshot.json` it names, and run `brick db generate` again. The new migration can repeat a change that your databases already have. Delete that change from its `migration.sql`, and leave `SELECT 1;` when nothing remains.
+
+Then apply the whole folder to an empty database with `brick db migrate`, and run `brick db push` on it. `no schema changes` means that the migrations and the app's tables agree.
+
 ## migrate applies what has not run yet
 
 `brick db migrate` opens its own connection to each database and applies the migrations that the database has not recorded. It records each one by name in the `__drizzle_migrations` table, in the `drizzle` schema on Postgres, as drizzle's own migrator does. So you can run it on every deploy.
@@ -151,7 +165,7 @@ Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no
 
 ## Exit codes
 
-| Code | When                                                                                                                                                          |
-| :--- | :------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `0`  | The command wrote, applied, or pushed the changes, or found none.                                                                                             |
-| `1`  | The app has no database with tables, two databases share a name, a folder has no migrations, a statement failed, or `push` would lose data without `--force`. |
+| Code | When                                                                                                                                                                                                      |
+| :--- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | The command wrote, applied, or pushed the changes, or found none.                                                                                                                                         |
+| `1`  | The app has no database with tables, two databases share a name, a folder has no migrations, two merged branches changed the same table, a statement failed, or `push` would lose data without `--force`. |

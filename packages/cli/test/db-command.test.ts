@@ -546,15 +546,19 @@ describe("brick db on a migrations folder Brick 0.16 wrote", () => {
       BRICK_DB_V2: "1",
     };
     expect((await runDb("generate", v2Only, { out: scratch })).code).toBe(0);
-    const snapshot = await readFile(
-      join(
-        scratch,
-        "notes",
-        (await readdir(join(scratch, "notes")))[0]!,
-        "snapshot.json",
+    const { prevIds: _, ...written } = JSON.parse(
+      await readFile(
+        join(
+          scratch,
+          "notes",
+          (await readdir(join(scratch, "notes")))[0]!,
+          "snapshot.json",
+        ),
+        "utf8",
       ),
-      "utf8",
     );
+    // drizzle-kit 0.31 wrote no `prevIds`.
+    const snapshot = JSON.stringify(written);
     const out = await copy("sqlite");
     const notes = join(out, "notes");
     // One database 0.16 migrated before the second entry, one after it.
@@ -773,6 +777,65 @@ describe("brick db generate after a diff snapshot of drizzle-kit's CLI", () => {
     expect((await runDb("generate", v2, { out })).code).toBe(0);
     expect(await migrationSql(notes, 3)).toBe(
       'ALTER TABLE "notes" ALTER COLUMN "body" SET NOT NULL;',
+    );
+  });
+
+  /** The folder two branches leave: each adds one diff to the base snapshot. */
+  async function branches(change: (diff: any) => void) {
+    const out = join(await tempRoot(), "drizzle");
+    const notes = join(out, "notes");
+    await cp(diffs, notes, { recursive: true });
+    const second = await snapshotOf(notes, optionalBody);
+    const first = await snapshotOf(notes, addTitle);
+    second.prevIds = first.prevIds;
+    change(second);
+    const save = () =>
+      writeFile(
+        join(notes, optionalBody, "snapshot.json"),
+        JSON.stringify(second),
+      );
+    await save();
+    return { out, notes, first, second, save };
+  }
+
+  it("stops on two diffs of one table from merged branches, and goes on when one follows both", async () => {
+    const { out, first, second, save } = await branches(() => {});
+    const stopped = await runDb("generate", v3, { out });
+    expect(stopped.code).toBe(1);
+    expect(stopped.out).toContain("changes to public.notes cannot");
+    expect(stopped.out).toContain(`add "${first.id}" to \`prevIds\``);
+    second.prevIds.push(first.id);
+    await save();
+    // drizzle-kit applies both diffs.
+    expect((await runDb("generate", v3, { out })).out).toContain(
+      "no schema changes",
+    );
+  });
+
+  it("combines diffs of different tables from merged branches", async () => {
+    const { out, notes } = await branches((diff) => {
+      const row = { table: "tags", name: "label", type: "text" };
+      diff.deltas = [
+        {
+          op: "create",
+          row: {
+            schema: "public",
+            ...row,
+            typeSchema: null,
+            notNull: false,
+            dimensions: 0,
+            default: null,
+            generated: null,
+            identity: null,
+            entityType: "columns",
+          },
+        },
+      ];
+    });
+    // The app has the title of one branch, and not the label of the other.
+    expect((await runDb("generate", v2, { out })).code).toBe(0);
+    expect(await migrationSql(notes, 3)).toBe(
+      'ALTER TABLE "tags" DROP COLUMN "label";',
     );
   });
 
