@@ -41,10 +41,25 @@ describe("resource declarations", () => {
   });
 
   it("rejects duplicate declarations", () => {
-    const service = Brick.Service("declaration_lifecycle");
+    const service = Brick.Service("declaration_lifecycle", {
+      database: Brick.Database("declaration_lifecycle", {
+        tables: { rows },
+        sqlite: ":memory:",
+      }),
+    });
     service.resource({ name: "row", table: rows });
     expect(() => service.resource({ name: "row", table: rows })).toThrow(
       `duplicate resource "row"`,
+    );
+    // `crud` takes over a resource that exists, so only this order throws.
+    Brick.crud(service, {
+      name: "taken",
+      table: rows,
+      access: "public",
+      fields: {},
+    });
+    expect(() => service.resource({ name: "taken", table: rows })).toThrow(
+      "declare the resource before the crud",
     );
   });
 });

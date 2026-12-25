@@ -30,12 +30,13 @@ export default defineConfig({
 - Read its `note:` lines. They name what is missing: an outbox table, a webhook secret, the workflow engine layer.
 - An action in a service without middleware gets `public: true`. It also gets a `rateLimit` when the app has a `storage`. Otherwise a `note:` says to add both.
 - A schedule is refused until a database has a `scheduleTable()`.
-- It sees only the app entry and the files under the services folder. For a database in `src/database.ts`, it says that no database has the table. Keep a shared one in `src/services/shared/database.ts`. A new table for a shared database is an `add this yourself:` line.
+- It finds an outbox or schedule table in the app entry, in the files under the services folder, and in the project files that they import by a relative path, a `#` import, or a `@/` or `~/` alias. It does not read packages. A new table for a shared database is an `add this yourself:` line.
 - A new command refuses every call until you replace its `guard`. So does a tool in a service without middleware.
 
 ## Lint
 
 - `brick lint` runs the app rules too. The editor plugin does not, so run the command after each change.
+- Browser code under `web/` can import a Markdown, `.txt`, CSS, PDF, image, font, audio or video file from outside it with `?raw` or `?url`, such as `../CHANGELOG.md?raw`. Any other kind, `.json` too, and any path with a dot folder is an error.
 - With the `strict` preset, an action name starts with a verb from Brick's own list. Add a verb of your app to `lint.verbs` in `brick.config.ts`.
 
 ## Generate

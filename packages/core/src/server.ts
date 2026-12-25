@@ -172,11 +172,13 @@ import { isForeignService } from "./service-internals";
 import { brickVersion, oneCopyHelp } from "./version";
 import type { AnyTool } from "./tool";
 import {
+  API_WITHOUT_LISTENERS,
   createEvents,
   Events,
   type AppEvents,
   type EventsDefinition,
 } from "./events/hub";
+import { isOutboxTable } from "./events/outbox";
 import type { EventsOptions } from "./events/types";
 import {
   mountSockets,
@@ -541,6 +543,17 @@ const plain = (text: string, type: string, status: number): Plain => ({
 const isPlain = (answer: Answer): answer is Plain =>
   !HttpServerResponse.isHttpServerResponse(answer);
 
+/** Whether a `Response` can be made with this status: not with the 0 of `Response.error()`, and with a 101 on Bun but not on Node. */
+const canAnswer = (status: number) => {
+  if (status >= 200 && status <= 599) return true;
+  try {
+    new Response(null, { status });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** A `Response` the action returns is answered as it is, whatever `status` says. */
 const success = (result: unknown, status = 200): Answer =>
   result instanceof Response
@@ -560,6 +573,12 @@ const toHttp = (answer: Answer) =>
           status: answer.status,
           headers: answer.headers,
         });
+
+/**
+ * How long a `streamBody` request may stay idle under `app.listen`. Bun's 10 s also counts while the handler reads
+ * nothing, as `putStream` does when a slow S3 holds its parts. Not 0: a client that sends nothing must be cut.
+ */
+const STREAM_IDLE_SECONDS = 60;
 
 const isBunServer = (value: unknown): value is BunServer =>
   typeof (value as BunServer | undefined)?.requestIP === "function";
@@ -1051,6 +1070,10 @@ export function createApp(
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
     checkEndpointMiddleware(def);
     checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
+    if (def.streamBody && def.maxBodyBytes !== undefined)
+      throw new Error(
+        `Endpoint '${def.method} ${def.path}' sets streamBody and maxBodyBytes, but Brick does not read the body it would cap. Remove maxBodyBytes and cap the stream in the handler, as putStream does with maxBytes.`,
+      );
     endpointRateLimit(def, undefined);
     if (def.onRateLimited && !def.rateLimit)
       throw new Error(
@@ -1308,16 +1331,27 @@ export function createApp(
     options.events || listeners.length || schedules.length
       ? { ...options.events, listeners, schedules }
       : undefined;
-  if (!eventsOptions)
+  const events =
+    eventsOptions && createEvents(eventsOptions, services, telemetry, role);
+  if (!events && role === "api")
     for (const service of services) {
       const ref = Object.values(service.events).find((event) => event.plugin);
       if (ref)
         throw new Error(
-          `${ref.plugin} emits events on service "${service.name}", so the app needs events: Brick.App({ events: { ... } })`,
+          `${ref.plugin} emits events on service "${service.name}", but ${API_WITHOUT_LISTENERS}.`,
         );
     }
-  const events =
-    eventsOptions && createEvents(eventsOptions, services, telemetry, role);
+  // With an outbox and nothing to deliver, `emitEvent` still checks the event, and records nothing as no listener wants it.
+  // Internal: `app.events` stays undefined, and nothing polls a table that may not exist yet.
+  // Not with the role `api`: there `emitEvent` fails, see API_WITHOUT_LISTENERS.
+  const eventsLayer =
+    events?.layer ??
+    (role !== "api" &&
+    services.some((service) =>
+      Object.values(service.database?.tables ?? {}).some(isOutboxTable),
+    )
+      ? createEvents({ dispatch: false }, services).layer
+      : undefined);
   const definition = Object.freeze({
     services: Object.freeze([...services]),
     prefix,
@@ -1337,8 +1371,8 @@ export function createApp(
     telemetry,
     dashboard,
   });
-  const appLayer: Layer.Layer<never, any, never> = events
-    ? events.layer.pipe(Layer.provideMerge(base))
+  const appLayer: Layer.Layer<never, any, never> = eventsLayer
+    ? eventsLayer.pipe(Layer.provideMerge(base))
     : base;
   // What the app itself provides, which the services of a host never replace.
   let own: Context.Context<never> = Context.empty();
@@ -1401,7 +1435,16 @@ export function createApp(
     const answered = (
       answer: Answer,
       failure?: ReturnType<typeof toErrorResponse>,
-    ) => {
+    ): Answer => {
+      // Effect's router never answers a request whose response it cannot make.
+      if (!canAnswer(answer.status))
+        return failed(
+          Cause.die(
+            new Error(
+              `Brick: no response can have the status ${answer.status}`,
+            ),
+          ),
+        );
       const echoed = {
         "x-trace-id": ids.traceId,
         "x-request-id": ids.requestId,
@@ -1413,7 +1456,7 @@ export function createApp(
       Object.assign(answer.headers, echoed);
       return answer;
     };
-    const failed = (cause: Cause.Cause<unknown>) => {
+    const failed = (cause: Cause.Cause<unknown>): Answer => {
       const envelope = toErrorResponse(cause, {
         logger,
         requestId: ids.requestId,
@@ -1622,7 +1665,11 @@ export function createApp(
                   ),
                 ).pipe(inApp)
               : Context.empty();
-            const body = yield* readBody(web, def.maxBodyBytes);
+            // Only for a caller that got this far: the others keep Bun's 10 s.
+            if (def.streamBody) server?.timeout(web, STREAM_IDLE_SECONDS);
+            const body = def.streamBody
+              ? undefined
+              : yield* readBody(web, def.maxBodyBytes);
             const result = yield* Effect.gen(function* () {
               const db = database && (yield* database.Database);
               return yield* run({
@@ -2247,6 +2294,7 @@ export function createApp(
     | (ListeningServer & {
         stop(force?: boolean): unknown;
         requestIP(request: Request): { address: string } | null;
+        timeout(request: Request, seconds: number): void;
       })
     | undefined;
   // Delivery and schedules start once; a failure is for the caller, who may try again.

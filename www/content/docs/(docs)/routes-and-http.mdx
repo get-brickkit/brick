@@ -118,9 +118,19 @@ export default Brick.App({
 });
 ```
 
-The middleware runs after the rate limit and before the body is read, so a caller that it refuses cannot make the app read a large upload. Its failures answer the same error JSON as an action's. A `resolve` that needs the body, such as a signature check, must read `request.clone()`.
+The middleware runs after the rate limit and before the body is read, so a caller that it refuses cannot make the app read a large upload. Its failures answer the same error JSON as an action's. A `resolve` that needs the body, such as a signature check, must read `request.clone()`, except with [`streamBody`](#a-large-upload-can-stream-to-the-handler).
 
 In an endpoint that sets `middleware`, a handler that reads `Actor` does not compile when neither that list nor the app's `layer` provides it. TypeScript cannot check this when `Brick.App({ endpoints })` has no `layer`, when the endpoint is typed `EndpointDefinition`, or when it sets no `middleware`: every request to such an endpoint answers 500. In OpenAPI, an endpoint with middleware shows that it needs authentication.
+
+### A large upload can stream to the handler
+
+By default Brick reads the whole body into memory before the handler runs, and passes it as `body`: the JSON value, or the text of any other body. Set `streamBody: true` to start the handler before the body has arrived. The handler then reads the body from `request.body`, and `body` is `undefined`.
+
+An endpoint cannot set both `streamBody` and `maxBodyBytes`: the app fails at startup. Cap the bytes in the handler, as `putStream` does with `maxBytes`. See [Large files stream to storage](/docs/files-and-storage#large-files-stream-to-storage) for an example.
+
+Under `app.listen`, a request to such an endpoint is cut after 60 seconds in which no byte of the body moved, because the client sent none or the handler read none. A caller that the rate limit or the middleware refuses does not get this time. In [your own `Bun.serve`](/docs/files-and-storage#large-files-stream-to-storage), its `idleTimeout` decides, which is 10 seconds by default.
+
+Middleware still runs first. With `streamBody`, do not read `request.clone()` in a middleware: the copy keeps in memory every byte that the handler has not read yet.
 
 ### An endpoint on `/*` takes what no other route does
 
