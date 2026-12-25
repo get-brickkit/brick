@@ -8,7 +8,7 @@ The approved angular knot is the published Brick identity.
 - `mockups/`: stationery, laptop sticker, and apparel concepts.
 - `brand-kit.zip`: downloadable package of these assets.
 
-The website's `/brand` page presents these assets. Shared logo components and the favicon use `/brand/logo.svg`.
+The website's `/brand` page presents these assets. Shared logo components use `/brand/logo.svg`. The favicon files in `public/` show the mark in white on a near-black tile, so it reads on light and dark tabs.
 
 ## Usage
 
