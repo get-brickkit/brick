@@ -70,7 +70,7 @@ export default Brick.App({ services: [bank], layer: Migrated });
 ## Migrations
 
 - After a table changes, run `brick db generate` and read the SQL. A rename can come out as a drop and an add, which loses the data.
-- After two git branches with migrations are merged, `brick db generate` combines them when they changed different tables that do not depend on each other's change. Otherwise it stops and prints how to go on: `/docs/cli/db.md`.
+- After two git branches with migrations are merged, `brick db generate` combines them when they changed different tables that do not depend on each other's change. Otherwise it stops and prints how to go on: `/docs/cli/db.md`. Do what a line that starts with `Do not migrate` says before you migrate, or a SQLite database loses a column with its values. Commit every `snapshot.json`: without the last one of a merged branch, `generate` writes that change again.
 - `brick db migrate` applies the folder in a deploy step. `migrateDatabase(database, folder)` does it in a layer when the app starts. The folder holds one `<timestamp>_<name>/migration.sql` per migration. It is relative to the working folder, and `brick build` leaves it out: a missing one fails with both paths.
 - On SQLite, migrating stops when a table rebuild would lose a column from another git branch. The error says how to go on. Never drop the column to get past it. Deploy the `snapshot.json` files with the SQL: without them there is no check.
 - Processes that migrate at the same time take turns, with a Postgres advisory lock or the SQLite write lock. An API and a worker that start together may both migrate.

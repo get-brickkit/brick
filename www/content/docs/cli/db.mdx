@@ -76,23 +76,32 @@ On Postgres, `drizzle-kit generate` writes snapshots that hold only the change o
 Two branches that each ran `brick db generate` both follow the same earlier snapshot. After the merge, `generate` compares the app's tables with the result of both:
 
 - **The branches changed different tables.** `generate` combines the snapshots. The next migration holds only its own change, and its snapshot names both branches in `prevIds`.
-- **The changes touch.** `generate` stops, names the tables and the folders, and writes no migration for any database. This happens when both branches changed the same table, even in the same way. It also happens when one branch altered or removed something that a table the other branch changed needs: its Postgres schema, an enum it uses, or a table it references.
+- **The changes touch.** `generate` stops, names the tables and the folders, and writes no migration for any database. This happens when both branches changed the same table, even in the same way. It also happens when one branch altered or removed something that a table the other branch changed needs: its Postgres schema, an enum it uses, or a table it references. An enum that only gained values does not count.
 
 `generate` stops there because the snapshots do not say what the SQL of both branches leaves. For example, a SQLite rebuild from one branch drops a column that the other branch added.
 
 To go on, use the first of these ways that fits:
 
 1. **No database you keep ran the migrations of one of the branches.** Delete the folders of that branch, which the message names, and run `brick db generate` again. Copy out any SQL you wrote by hand first. `generate` writes the change again, after the other branch. Recreate the databases that ran the deleted folders.
-2. **Databases you keep ran both.** Add the id that the message prints to `prevIds` in the `snapshot.json` it names, and run `brick db generate` again. If the new `migration.sql` repeats a change that those databases have, delete it there. Leave `SELECT 1;` when nothing remains.
+2. **Databases you keep ran both, or one ran each.** Add the id that the message prints to `prevIds` in the `snapshot.json` it names, and run `brick db generate` again. If the new `migration.sql` repeats a change that those databases have, or get from a folder they have not run, delete it there. Leave `SELECT 1;` when nothing remains.
 
-Then check the result. Run `brick db migrate` and `brick db push` on an empty database and on a copy of one you keep. Push must print `no schema changes` on both.
+On SQLite, look for a line in the message that starts with `Do not migrate`. A table rebuild from one branch copies only the columns that branch knew. A database that ran only the other branch then loses the new column, with its values and without an error. The message names the table, the columns and both migrations. Before you migrate such a database:
+
+1. Take the rebuild out of its old migration, from `PRAGMA foreign_keys=OFF` to `PRAGMA foreign_keys=ON`. Leave `SELECT 1;` when nothing remains.
+2. Put it at the end of the new migration, and add the column to its `CREATE TABLE`, `INSERT` and `SELECT`. If the new migration already has a rebuild of that table that copies the column, keep that one instead.
+
+Databases that ran the old migration do not run it again, and every database then ends with the column and its values.
+
+Then check the result. Run `brick db migrate` and `brick db push` on an empty database and on a copy of each one you keep. Push must print `no schema changes` on all of them.
 
 - **Push changes the empty database.** A migration lost something, such as a SQLite rebuild without a column of the other branch. Add it to the `migration.sql` that lost it. Databases that ran that migration do not run it again.
-- **Push changes only the copy.** Make that change by hand in the databases you keep.
+- **Push changes only a copy.** If that database ran both branches, make the change there by hand. If it ran only one, do not migrate it: a migration would drop something there, and the values with it.
 
 `generate` stops once for each pair of branches that touch, so a folder with several old merges can stop several times. A merge that you settled does not stop it again.
 
-`generate` also stops when a snapshot that another one follows is missing, and when two different snapshots have the same id. The message names the folders.
+`generate` also stops when a snapshot that another one follows is missing, and when two different snapshots have the same id. The message names the folders and what to do.
+
+`generate` cannot see one case: the last migration of a merged branch has no `snapshot.json`, and a folder of the other branch sorts after it. It then writes that change again, so keep every `snapshot.json` in git.
 
 ## migrate applies what has not run yet
 
