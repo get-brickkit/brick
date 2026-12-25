@@ -141,9 +141,7 @@ export function billingApp(emailFailures = 0) {
   ) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const { app, fetch } = yield* TestApp;
-        const events = app.events;
-        if (!events) throw new Error("The app has no events");
+        const { events, fetch } = yield* TestApp;
         const send = (request: Request) =>
           Effect.promise(async () => {
             const response = await fetch(request);
