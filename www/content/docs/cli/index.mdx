@@ -13,6 +13,8 @@ cd my-app
 bun dev
 ```
 
+In a project that has `@brickkit/cli` installed, run it as `bunx brick`, such as `bunx brick dev`. A `package.json` script needs only `brick`. These pages leave `bunx` out.
+
 The entry is a module that exports the value `Brick.App()` returns, as its default export or as `app`. It does not call `listen()`, because each command decides how to run the app:
 
 ```ts title="src/app.ts"

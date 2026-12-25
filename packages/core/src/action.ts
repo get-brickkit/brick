@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Schema, SchemaAST } from "effect";
 import {
   handler,
   type AnyHandled,
@@ -335,10 +335,15 @@ export function stagesOf(
     // No body at all: the schema's own decoding, so a default or a transformation still applies.
     absent: Schema.decodeUnknownEffect(input),
   };
-  const check = output && {
-    value: Schema.decodeUnknownEffect(Schema.toType(output)),
-    json: Schema.encodeUnknownEffect(Schema.toCodecJson(output)),
-  };
+  const valueOutput = output && Schema.toType(output);
+  const jsonOutput = output && Schema.toCodecJson(output);
+  const check = valueOutput &&
+    jsonOutput && {
+      value: Schema.decodeUnknownEffect(valueOutput),
+      json: Schema.encodeUnknownEffect(jsonOutput),
+      ast: (wire: boolean) =>
+        wire ? SchemaAST.flip(jsonOutput.ast) : valueOutput.ast,
+    };
   const all = { errors: "all" } as const;
   // `strict` is about the input's keys: the output check still drops extra ones.
   const strictInput = {
@@ -479,7 +484,10 @@ export function stagesOf(
                       invalid(name, "output", issuesOf(error, result)),
                       Effect.isEffect(result)
                         ? "The handler returned an Effect as its result. Write `return yield* ...`"
-                        : issuesForLog(error),
+                        : issuesForLog(
+                            error,
+                            check.ast(call.wire !== undefined),
+                          ),
                     ),
                 ),
               );

@@ -16,7 +16,7 @@ You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/doc
 import * as Brick from "@brickkit/core";
 import { lt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Layer } from "effect";
+import { Clock, Effect, Layer } from "effect";
 
 const sessions = sqliteTable("sessions", {
   id: text("id").primaryKey(),
@@ -36,10 +36,11 @@ auth.schedule({
   name: "delete-expired-sessions",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
-  run: function* ({ slot, ctx }) {
+  run: function* ({ ctx }) {
+    const now = new Date(yield* Clock.currentTimeMillis);
     const deleted = yield* ctx.db
       .delete(sessions)
-      .where(lt(sessions.expiresAt, new Date(slot)))
+      .where(lt(sessions.expiresAt, now))
       .returning({ id: sessions.id });
     yield* Effect.log(`Deleted ${deleted.length} expired sessions`);
   },
@@ -58,7 +59,7 @@ export default Brick.App({
 
 On PostgreSQL, call `scheduleTable("postgres")` and define `sessions` with `drizzle-orm/pg-core`.
 
-A schedule runs outside any request. Its `ctx` holds the service's database as `db`, and its `config` when it lists one. `slot` is the time the run was due. Compare against it instead of the clock, so a run that starts late or is retried deletes the same rows.
+A schedule runs outside any request. Its `ctx` holds the service's database as `db`, and its `config` when it lists one. The run compares against the time now, from Effect's `Clock`, so a run that starts late deletes every session that has expired by then. `run` also receives `slot`, the time the run was due. After downtime, that is the oldest missed time, which can be days ago.
 
 A run that fails is retried 3 times, with a wait of 1 minute that doubles on each retry. Set `maxAttempts` and `backoff` on the schedule to change that. If no process was running at 03:00, the first process to start runs the missed night once. Set `catchUp: "skip"` to wait for the next night instead.
 

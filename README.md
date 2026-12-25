@@ -69,7 +69,7 @@ Start it, and it restarts when you save a file:
 bunx brick dev src/app.ts
 ```
 
-This serves `http://localhost:4000/api/pages/get?id=home`.
+This serves `http://localhost:4000/api/pages/get?id=home`, and a dashboard at `http://127.0.0.1:9400`.
 
 Inspect the same app without starting it:
 
@@ -78,7 +78,7 @@ bunx brick gen openapi src/app.ts --output openapi.json
 bunx brick info src/app.ts
 ```
 
-The entry module must export the app, as its default export or as `app`, and must not call `.listen()`: `brick dev` and `brick start` do that. The [CLI reference](https://www.brickkit.dev/docs/cli) covers every command.
+Every command that takes an entry needs a module that exports the app, as its default export or as `app`, and does not call `.listen()`: `brick dev` and `brick start` do that. To start the server yourself, call `.listen()` in a separate file. The [CLI reference](https://www.brickkit.dev/docs/cli) covers every command.
 
 ## Packages
 
