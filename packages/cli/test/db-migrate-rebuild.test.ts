@@ -568,8 +568,8 @@ describe("migrate completes a SQLite rebuild", () => {
       "no such table: notes",
     );
 
-    // "copy out the SQL you wrote by hand in them"
-    expect(message).toContain("First copy out the SQL you wrote by hand");
+    // "copy out the SQL you wrote by hand in it"
+    expect(message).toContain("copy out the SQL you wrote by hand");
     const byHand = await readFile(await fileOf(out, "a1"), "utf8");
     // "delete the folders of one branch and of the merge, run `brick db generate` again"
     expect(message).toContain("the folders of one branch and of the merge");

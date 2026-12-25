@@ -740,7 +740,7 @@ const CHECK =
 
 /** What to do before the folders of a branch go: `generate` cannot know a rename. */
 const BY_HAND =
-  "First copy out the SQL you wrote by hand in them. A rename that you wrote comes back as a drop and an add, or as a new table and a `DROP TABLE`, which loses the rows: put your `RENAME` in their place before you migrate.";
+  "Before you delete a folder, copy out the SQL you wrote by hand in it. A rename that you wrote comes back as a drop and an add, or as a new table and a `DROP TABLE`, which loses the rows: put your `RENAME` in their place before you migrate.";
 
 /** What `--merge` cannot settle, and the way on that fits every such pair of branches. */
 const CONTRADICTION =
