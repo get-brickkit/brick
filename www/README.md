@@ -257,4 +257,6 @@ The AI chat (`/api/chat`) reads these secrets from the Worker environment. Set t
 - `OPENAI_BASE_URL`
 - `OPENAI_MODEL`
 
+One client may send 10 chat requests a minute. The `CHAT_RATE_LIMITER` binding in `wrangler.json` counts them by IP address, separately in each Cloudflare location. Its `namespace_id` is a number of our choice that no other Worker of the account may use. Without the binding, `/api/chat` answers 503. `src/lib/chat-limits.ts` holds the limits on messages and length.
+
 `wrangler.json` has no comments on purpose: Nitro merges it into `.output/server/wrangler.json`, and its parser rejects the trailing commas the formatter adds to `.jsonc`.

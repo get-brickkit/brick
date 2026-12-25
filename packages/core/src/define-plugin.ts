@@ -34,7 +34,7 @@ import {
 import type { AnyResource, Resource } from "./resource";
 import { definitionSite } from "./definition-site";
 import { configNames, readable, type ConfigRecord } from "./config";
-import { rejectRemoved } from "./guard";
+import { refuseIgnored, rejectRemoved } from "./guard";
 import { sensitivePointer } from "./sensitive";
 import type { AnyService, Service } from "./service";
 import { internalsOf } from "./service-internals";
@@ -268,6 +268,7 @@ export function Plugin<
 >(manifest: PluginManifest<O, S, T, E, RA, SA>): PluginFactory<O, RA, SA> {
   const { name } = manifest;
   rejectRemoved(`Plugin "${name}"`, manifest, ["secrets"]);
+  refuseIgnored("plugin", `Plugin "${name}"`, manifest);
   validateName(name);
   if (!manifest.resource && !manifest.service && !manifest.app)
     throw new Error(

@@ -175,7 +175,7 @@ One check is new at run time: an app does not start when nothing provides a serv
 
 ## Fix the CRUD hooks that no longer compile
 
-This part also applies to an app that upgrades from 0.18.0 to 0.18.3.
+This part also applies to an app that now runs any version between 0.18.0 and 0.18.4.
 
 The hooks of `crud()` now have types. `tx` is the open transaction of the service's database, and `data`, `row` and `id` come from the table and its `fields`. Before, `tx` was `any`. Hooks run as before, so an app that compiles needs no change. `tsc` reports the rest:
 
@@ -193,12 +193,15 @@ The hooks of `crud()` now have types. `tx` is the open transaction of the servic
 | A function that takes any table sets `data.ownerId`                            | Annotate the hook: `({ data }: { data: Record<string, unknown> }) => ...`                                                             |
 
 <Callout type="warn" title="A guard inside access never ran">
-  A record action or a command takes `guard` beside `access`. If `access` was a
-  variable that also held a `guard`, 0.18.2 and earlier compiled it and ignored
-  the guard. The action was open to every caller that the middleware and `scope`
-  let through. `tsc` now reports it. Move the guard out of `access`, and check
-  who called the action.
+  A record action or a command takes `guard` beside `access`. If `access` also
+  held a `guard`, 0.18.4 and earlier ignored the guard, and `tsc` did not report
+  it when `access` was a variable. The action was open to every caller that the
+  middleware and `scope` let through. `tsc` now reports it, and an app that
+  `tsc` does not check fails when the action is declared. Move the guard out of
+  `access`, and check who called the action.
 </Callout>
+
+An access option that Brick would ignore now stops the app at its definition: `guard`, `authorize`, `access`, `scope`, `middleware` or `rateLimit` in a place that does not read it. Before, Brick ignored most of them without a word, such as a `scope` beside the `access` of `crud()`, a `delete` inside it, or a `rateLimit` on a socket. The error names the definition, and says what to write instead. Check who could reach that definition until now. A `public` that nothing reads is a warning. Only `public: false` on an endpoint without `middleware` stops the app, because anyone may call that endpoint.
 
 ## Check what behaves differently
 

@@ -29,6 +29,7 @@ import {
   type UIToolInvocation,
 } from "ai";
 import { Markdown } from "../markdown";
+import { chatFailure, MAX_QUESTION, messagesToSend } from "@/lib/chat-limits";
 
 export type ChatUIMessage = UIMessage<
   never,
@@ -125,10 +126,12 @@ function AISearchInput() {
     () => localStorage.getItem(StorageKeyInput) ?? "",
   );
   const isLoading = status === "streaming" || status === "submitted";
+  const length = input.trim().length;
+  const tooLong = length > MAX_QUESTION;
   const onStart = (e?: SyntheticEvent) => {
     e?.preventDefault();
     const message = input.trim();
-    if (message.length === 0) return;
+    if (message.length === 0 || tooLong) return;
 
     trackEvent("ask-ai-message");
     void sendMessage({
@@ -137,7 +140,7 @@ function AISearchInput() {
         {
           type: "data-client",
           data: {
-            location: location.href,
+            location: location.href.slice(0, 2_000),
           },
         },
         {
@@ -155,13 +158,16 @@ function AISearchInput() {
   }, [isLoading]);
 
   return (
-    <form className="flex items-start pe-2" onSubmit={onStart}>
+    <form className="flex flex-wrap items-start pe-2" onSubmit={onStart}>
       <Input
         value={input}
         placeholder={isLoading ? "AI is answering..." : "Ask a question"}
         autoFocus
         className="p-3"
         disabled={status === "streaming" || status === "submitted"}
+        aria-label="Your question"
+        aria-invalid={tooLong}
+        aria-describedby={tooLong ? "nd-ai-limit" : undefined}
         onChange={(e) => {
           setInput(e.target.value);
           localStorage.setItem(StorageKeyInput, e.target.value);
@@ -191,17 +197,34 @@ function AISearchInput() {
         <button
           key="bn"
           type="submit"
+          aria-label="Send"
           className={cn(
             buttonVariants({
               variant: "default",
               className: "transition-all rounded-full mt-2",
             }),
           )}
-          disabled={input.length === 0}
+          disabled={input.length === 0 || tooLong}
         >
           <Send className="size-4" />
         </button>
       )}
+      {/* The region stays, and only its first text is read: the count changes with every key. */}
+      <p
+        id="nd-ai-limit"
+        role="status"
+        className="w-full px-3 text-xs text-fd-error"
+      >
+        {tooLong && (
+          <span className="flex justify-between gap-2 pb-2">
+            Your message is too long. The limit is{" "}
+            {MAX_QUESTION.toLocaleString("en")} characters.
+            <span aria-hidden="true" className="tabular-nums">
+              {length.toLocaleString("en")}
+            </span>
+          </span>
+        )}
+      </p>
     </form>
   );
 }
@@ -262,7 +285,10 @@ function Input(props: ComponentProps<"textarea">) {
           shared,
         )}
       />
-      <div className={cn(shared, "break-all invisible")}>
+      {/* Sizes the box to its text, up to a height at which the textarea scrolls. */}
+      <div
+        className={cn(shared, "break-all invisible max-h-40 overflow-hidden")}
+      >
         {`${props.value?.toString() ?? ""}\n`}
       </div>
     </div>
@@ -345,6 +371,14 @@ export function AISearch({
     id: "search",
     transport: new DefaultChatTransport({
       api: "/api/chat",
+      fetch: (async (...request: Parameters<typeof fetch>) => {
+        const response = await fetch(...request);
+        if (!response.ok) throw new Error(chatFailure(response.status));
+        return response;
+      }) as typeof fetch,
+      prepareSendMessagesRequest: ({ messages }) => ({
+        body: { messages: messagesToSend(messages) },
+      }),
     }),
   });
 
@@ -394,17 +428,20 @@ function AISearchPanelList() {
         </div>
       ) : (
         <div className="flex flex-col px-3 gap-4">
+          {messages.map((item) => (
+            <Message key={item.id} message={item} />
+          ))}
           {chat.error && (
-            <div className="p-2 bg-fd-secondary text-fd-secondary-foreground border rounded-lg">
+            <div
+              role="alert"
+              className="p-2 bg-fd-secondary text-fd-secondary-foreground border rounded-lg"
+            >
               <p className="text-xs text-fd-muted-foreground mb-1">
-                Request Failed: {chat.error.name}
+                Request Failed
               </p>
               <p className="text-sm">{chat.error.message}</p>
             </div>
           )}
-          {messages.map((item) => (
-            <Message key={item.id} message={item} />
-          ))}
         </div>
       )}
     </List>

@@ -100,8 +100,9 @@ export function redirectFor(path: string): string | undefined {
 }
 
 export function canonicalRedirect(pathname: string): string | undefined {
-  const slashless =
-    pathname.length > 1 ? pathname.replace(/\/+$/, "") || "/" : pathname;
+  // A browser reads `//evil.com` and `/\evil.com` in Location as another site.
+  const local = pathname.replace(/^[/\\]+/, "/");
+  const slashless = local.length > 1 ? local.replace(/\/+$/, "") : local;
   const target =
     redirectFor(slashless) ?? (slashless === pathname ? undefined : slashless);
   if (!target || target === pathname) return undefined;

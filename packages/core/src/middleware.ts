@@ -1,6 +1,7 @@
 import { Context, Effect, Option } from "effect";
 import { CurrentIdentity, identityOf, type Identity } from "./actor";
 import type { ErrorCheck, ErrorClass, ErrorClasses } from "./errors";
+import { refuseIgnored } from "./guard";
 import { handler, type Handled, type Yielded } from "./handler";
 
 /** What `Brick.Middleware` returns: it resolves the caller from the request and provides it as a service. */
@@ -101,6 +102,7 @@ export function Middleware<
   }) => Handled<A, E, R, G> & ErrorCheck<E | Effect.Error<G>, Listed<TError>>;
   readonly identity?: (value: A) => Identity | null | undefined;
 }): Middleware<Id, A, R | Effect.Services<G>> {
+  refuseIgnored("middleware", `Middleware '${config.provides.key}'`, config);
   const resolve = handler(`${config.provides.key}.resolve`, config.resolve);
   const error = config.error;
   return {

@@ -355,3 +355,39 @@ describe("workflowRuns", () => {
     }
   });
 });
+
+it("does not show the text of a schema's error, which may hold the value", async () => {
+  const value = "customer-key-123456";
+  const Told = Schema.String.check(
+    Schema.makeFilter((text: string) => `custom says ${text}`),
+  );
+  class Made extends Schema.Class<Made>("Made")({ told: Told }) {}
+  const flow = Brick.Workflow.make("Refused", {
+    payload: { made: Schema.Boolean },
+    idempotencyKey: ({ made }) => String(made),
+  });
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  const { runtime, runs } = await open(
+    flow.toLayer(({ made }) =>
+      made
+        ? Effect.sync(() => void new Made({ told: value }))
+        : Effect.orDie(Schema.decodeUnknownEffect(Told)(value)).pipe(
+            Effect.asVoid,
+          ),
+    ),
+  );
+  try {
+    for (const made of [true, false])
+      await runtime.runPromiseExit(flow.execute({ made }));
+    const page = await runs.list();
+    expect(page.runs).toHaveLength(2);
+    const details = await Promise.all(page.runs.map(({ id }) => runs.get(id)));
+    const text = JSON.stringify([page, details]);
+    expect(text).toContain("A schema refused a value");
+    expect(text).toContain("Schema validation failed");
+    expect(text).not.toContain(value);
+  } finally {
+    await runtime.dispose();
+    log.mockRestore();
+  }
+});

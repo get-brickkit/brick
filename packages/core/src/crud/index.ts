@@ -1,7 +1,8 @@
 import { Effect, Schema } from "effect";
 import { getTableColumns, type Column, type Table } from "drizzle-orm";
 import { setActionAccess } from "../access";
-import { rejectRemoved } from "../guard";
+import { HOOK_NAMES } from "../plugin-hooks";
+import { refuseIgnored, refuseIgnoredIn, refuseInherited } from "../guard";
 import type { AnySchema } from "../action";
 import { actionMeta, type PluginRouteBinding } from "../action-meta";
 import { inlineAuditOptions, isAuditTable } from "../audit";
@@ -161,8 +162,31 @@ export function crud<
   const { name, table, access } = options;
   if (!name || name.includes("/") || name.includes("."))
     throw new Error(`Invalid resource name '${name}'`);
-  if (typeof access === "object")
-    rejectRemoved(`Resource '${name}' access`, access, ["authorize"]);
+  const owner = `CRUD resource '${name}' in service '${service.name}'`;
+  refuseIgnored("crud", owner, options);
+  if (access && access !== "public") {
+    refuseIgnored("crudAccess", `${owner}, in \`access\``, access);
+    // One guard decides for every operation. Own keys only: a class may have a `get` method.
+    for (const operation of Object.keys(methods))
+      if (
+        Object.hasOwn(access, operation) &&
+        (access as Record<string, unknown>)[operation] != null
+      )
+        throw new Error(
+          `${owner}, in \`access\`: \`${operation}\` would be ignored here. \`access\` has one \`guard\` for all operations: refuse the caller there when \`operation\` is "${operation}". To close it to everyone, write operations: { ${operation}: false } beside \`access\`.`,
+        );
+  }
+  for (const map of ["operations", "hooks", "routes"] as const)
+    if (options[map])
+      refuseIgnored("crudOperation", `${owner}, in \`${map}\``, options[map]);
+  refuseIgnoredIn(
+    "crudOperation",
+    `${owner}, in \`operations\`, operation`,
+    options.operations || {},
+  );
+  refuseInherited(`${owner}, in \`hooks\``, options.hooks ?? {}, HOOK_NAMES);
+  for (const [key, policy] of Object.entries(options.fields))
+    refuseIgnored("crudField", `${owner}, field '${key}'`, policy);
   if (options.operations === false) return {} as any;
   const columns: Record<string, Column> = getTableColumns(table);
   const idColumn: Column | undefined = options.id ?? primaryColumn(table);
@@ -375,7 +399,7 @@ export function crud<
   const { perform, performBulk, guard } = operations({
     service,
     events: options.events !== false,
-    access,
+    access: access as "public" | CrudAccess,
     hooks: (options.hooks ?? {}) as CrudHooks,
     resource: { name, table, id: idColumn, idField },
     fields,
@@ -389,7 +413,12 @@ export function crud<
         return hooks ? [{ hooks, resource }] : [];
       }),
   });
-  const controls = copyControls(options.routes);
+  const controls = copyControls(
+    options.routes,
+    "crudRoute",
+    `${owner}, in \`routes\`, operation`,
+    Object.keys(methods),
+  );
   // Every operation's segment, switched off or not, so turning one on cannot clash with a resource action.
   for (const { path } of Object.values(methods))
     if (/^\/[a-z-]+$/.test(path))

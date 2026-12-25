@@ -152,7 +152,7 @@ import {
   type PluginEndpoint,
 } from "./plugin";
 import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
-import { rejectRemoved } from "./guard";
+import { refuseIgnored, refuseIgnoredIn, rejectRemoved } from "./guard";
 import { checkRecordAccess } from "./resource";
 import type { AnyDatabaseHandle, HostedDatabase } from "./db";
 import type { EventListener } from "./events/types";
@@ -191,6 +191,7 @@ import { BackgroundScope } from "./background";
 import { ProcessRole, resolveRole, type Role } from "./role";
 import { WorkflowState } from "./workflows";
 import { AppBroker, localBroker, socketPath } from "./socket";
+import { prettyCause } from "./validation-issues";
 
 export interface AppOptions<
   TActions extends readonly AnyAction[] = readonly AnyAction[],
@@ -987,6 +988,11 @@ export function createApp(
     requestLogging = true,
   } = options;
   rejectRemoved("Brick.App()", options, ["secrets"]);
+  refuseIgnored("app", "Brick.App()", options);
+  refuseIgnoredIn("pages", "Brick.App()", {
+    static: options.static,
+    reference: options.reference,
+  });
   checkRecord("Brick.App()", options.config ?? {});
   const services: readonly AnyService[] =
     options.services ?? getGlobalRegistry().list();
@@ -1084,6 +1090,7 @@ export function createApp(
   });
   // Endpoints beat actions to a route: they are claimed first.
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
+    refuseIgnored("endpoint", `Endpoint '${def.method} ${def.path}'`, def);
     checkEndpointMiddleware(def);
     checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
     if (def.streamBody && def.maxBodyBytes !== undefined)
@@ -2128,7 +2135,7 @@ export function createApp(
       Effect.map((value) => ({ value })),
       Effect.catchCause((cause) =>
         Effect.sync(() => {
-          logger.error(`The ${name} hook failed`, {}, Cause.pretty(cause));
+          logger.error(`The ${name} hook failed`, {}, prettyCause(cause));
           return undefined;
         }),
       ),
@@ -2401,7 +2408,7 @@ export function createApp(
       }
       ready.then(startEvents).catch((error) => {
         console.error(
-          `[Brick] The app failed to start: ${Cause.pretty(Cause.fail(error))}`,
+          `[Brick] The app failed to start: ${prettyCause(Cause.fail(error))}`,
         );
         app
           .stop()

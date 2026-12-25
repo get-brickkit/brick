@@ -1,5 +1,6 @@
 import { Cause, Effect, Exit } from "effect";
 import { decodeResult, type WorkflowState } from "./workflows";
+import { prettyCause } from "./validation-issues";
 
 /** Where a run is: still going, finished with a result, or finished with an error. */
 export type RunStatus = "running" | "completed" | "failed";
@@ -97,6 +98,14 @@ type Row = {
 
 const failure = (cause: Cause.Cause<unknown>): RunError => {
   const error = Cause.squash(cause);
+  // It was saved as text, which may quote the value, and without what the schema expected.
+  const { name, _tag } = (error ?? {}) as { name?: unknown; _tag?: unknown };
+  if (name === "SchemaError" || _tag === "SchemaError")
+    return {
+      name: "SchemaError",
+      message:
+        "A schema refused a value. The text is not shown, since it may hold the value",
+    };
   return {
     name: error instanceof Error ? error.name : "Error",
     message:
@@ -104,7 +113,7 @@ const failure = (cause: Cause.Cause<unknown>): RunError => {
         ? error.message
         : typeof error === "string"
           ? error
-          : Cause.pretty(cause),
+          : prettyCause(cause),
     ...(error instanceof Error && error.stack && { stack: error.stack }),
   };
 };

@@ -36,6 +36,7 @@ import { executionContext } from "./execution";
 import { query } from "./query";
 import { pollUnref } from "./unref";
 import type { DispatchOptions, EventDelivery, EventListener } from "./types";
+import { shownError } from "../validation-issues";
 
 /** How many outbox rows are in each state. */
 export type OutboxCounts = Record<OutboxStatus, number>;
@@ -189,7 +190,7 @@ function decideRetry(
 }
 
 const logError = (error: unknown) =>
-  Effect.sync(() => console.error("[Brick events]", error));
+  Effect.sync(() => console.error("[Brick events]", shownError(error)));
 
 /** A write whose failure is logged, not raised. */
 const logged = (write: Effect.Effect<unknown, unknown>) =>
@@ -457,10 +458,11 @@ export function makeDispatcher(config: {
 
   const fail = (
     row: OutboxRow,
-    error: unknown,
+    failed: unknown,
     maxAttempts: number,
     decision: "retry" | "dead",
   ) => {
+    const error = shownError(failed);
     const message = error instanceof Error ? error.message : String(error);
     if (decision === "dead" || row.attempts >= maxAttempts)
       return park(row, message);

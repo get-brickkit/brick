@@ -185,7 +185,7 @@ A service with middleware needs no rate limit from `brick add`, because the midd
 
 A command refuses every call until you change it. Its `guard` fails with `Forbidden`, and `decide` returns `{ set: {} }`. It sets `access: "public"`, so any row loads once the guard passes; use `{ scope }` to limit the rows per caller. Replace the guard with a check of the caller, and `decide` with your rules.
 
-A tool takes no `rateLimit`, so a tool in a service with no middleware gets the same refusing `guard`. A `note:` says so.
+A tool in a service with no middleware gets the same refusing `guard`, because the MCP endpoint does no authentication. A `note:` says so. A tool also takes a `rateLimit`, as an action does.
 
 ## Flags
 

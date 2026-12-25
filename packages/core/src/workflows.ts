@@ -22,6 +22,7 @@ import type { DatabaseHandle } from "./db";
 import { liveClock, pollUnref } from "./events/unref";
 import { ProcessRole } from "./role";
 import { makeStore, runIdOf } from "./workflow-store";
+import { prettyCause } from "./validation-issues";
 
 export {
   Activity,
@@ -306,7 +307,7 @@ export function workflowEngine<TClient = never>(
                     done: true,
                     ...(failed && {
                       failed: true,
-                      error: Cause.pretty(
+                      error: prettyCause(
                         (result.exit as Exit.Failure<unknown, unknown>).cause,
                       ).slice(0, 4000),
                     }),
@@ -439,7 +440,7 @@ export function workflowEngine<TClient = never>(
                           : Effect.sync(() => {
                               console.error(
                                 `[Brick] Workflow run ${instance.executionId} ended, but its end could not be saved; trying again:`,
-                                Cause.pretty(cause),
+                                prettyCause(cause),
                               );
                               unsaved.set(instance.executionId, write);
                             }),
@@ -720,7 +721,7 @@ export function workflowEngine<TClient = never>(
           : Effect.sync(() =>
               console.error(
                 `[Brick] Workflow engine ${what} failed:`,
-                Cause.pretty(cause),
+                prettyCause(cause),
               ),
             ),
       );

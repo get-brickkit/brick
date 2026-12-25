@@ -32,15 +32,21 @@ import { formDecoder } from "./file-schema";
 import { rateLimitStages, type RateLimits } from "./rate-limit";
 import {
   runGuard,
-  rejectRemoved,
+  refuseIgnored,
   type AnyGuarded,
   type Guarded,
 } from "./guard";
 import { CurrentIdentity } from "./actor";
 import { omittingUndefined } from "./omit-undefined";
-import { sensitiveStage, type Reveal } from "./sensitive";
+import {
+  checksEncoded,
+  encodeLeft,
+  hasSensitive,
+  sensitiveStage,
+  type Reveal,
+} from "./sensitive";
 import { traceAction } from "./telemetry";
-import { issuesForLog, issuesOf } from "./validation-issues";
+import { issuesForLog, issuesOf, withoutThrownText } from "./validation-issues";
 
 import { HTTP_METHODS, type HttpMethod } from "./client/http";
 export { HTTP_METHODS, type HttpMethod };
@@ -314,11 +320,6 @@ export function stagesOf(
   // A public action skips the middleware, so it never sees what it provides.
   const middlewares = config.public ? [] : host.middleware;
   const output = config.runtimeOutput ?? config.output;
-  const sensitive = sensitiveStage(
-    { ...config, output },
-    `Service '${host.name}' action '${name}'`,
-    `${spanName}.reveal`,
-  );
   const rateLimit = rateLimitStages(config, host);
   const audit = auditStage(
     config,
@@ -345,6 +346,38 @@ export function stagesOf(
         wire ? SchemaAST.flip(jsonOutput.ast) : valueOutput.ast,
     };
   const all = { errors: "all" } as const;
+  const failsOutput =
+    (result: unknown, ran: SchemaAST.AST) => (error: Schema.SchemaError) =>
+      withLogNote(
+        invalid(name, "output", issuesOf(error, result)),
+        Effect.isEffect(result)
+          ? "The handler returned an Effect as its result. Write `return yield* ...`"
+          : issuesForLog(error, ran),
+      );
+  const checkOutput = (as: "value" | "json", result: unknown) =>
+    Effect.mapErrorEager(
+      withoutThrownText(
+        `the output schema of action '${name}'`,
+        omittingUndefined<unknown, Schema.SchemaError, never>((value) =>
+          check![as](value, all),
+        )(result),
+      ),
+      failsOutput(result, check!.ast(as === "json")),
+    );
+  const sensitive = sensitiveStage(
+    { ...config, output },
+    `Service '${host.name}' action '${name}'`,
+    (whole, left) =>
+      withoutThrownText(
+        `the output schema of action '${name}'`,
+        encodeLeft(output!.ast, whole, left, (error, ran) =>
+          failsOutput(whole, ran)(error),
+        ),
+      ),
+    `${spanName}.reveal`,
+  );
+  /** The `sensitive` stage encodes what it leaves of the output. */
+  const encodesLater = hasSensitive(output);
   // `strict` is about the input's keys: the output check still drops extra ones.
   const strictInput = {
     ...all,
@@ -367,7 +400,7 @@ export function stagesOf(
       options?: Parameters<typeof issuesOf>[2],
     ) =>
       Effect.fail(invalid(name, "input", issuesOf(error, call.input, options)));
-    return Effect.catchEager(
+    const decoded = Effect.catchEager(
       run(strictInput) as Effect.Effect<unknown, Schema.SchemaError>,
       (error) =>
         !strictRoot
@@ -386,6 +419,7 @@ export function stagesOf(
               }),
             ),
     );
+    return withoutThrownText(`the input schema of action '${name}'`, decoded);
   };
   return [
     ...(dashboard
@@ -470,28 +504,16 @@ export function stagesOf(
       ? [
           {
             name: "output",
-            run: (call, next) => {
-              const encode = omittingUndefined<
-                unknown,
-                Schema.SchemaError,
-                never
-              >((value) => check[call.wire ? "json" : "value"](value, all));
-              return Effect.flatMap(next(call), (result) =>
-                Effect.mapErrorEager(
-                  encode(result),
-                  (error: Schema.SchemaError) =>
-                    withLogNote(
-                      invalid(name, "output", issuesOf(error, result)),
-                      Effect.isEffect(result)
-                        ? "The handler returned an Effect as its result. Write `return yield* ...`"
-                        : issuesForLog(
-                            error,
-                            check.ast(call.wire !== undefined),
-                          ),
-                    ),
-                ),
-              );
-            },
+            run: (call, next) =>
+              Effect.flatMap(next(call), (result) => {
+                if (!call.wire || !encodesLater)
+                  return checkOutput(call.wire ? "json" : "value", result);
+                const value = checkOutput("value", result);
+                // What it encodes to has checks too, which the stage cannot ask of a part.
+                return checksEncoded(output!.ast)
+                  ? Effect.tap(value, (whole) => checkOutput("json", whole))
+                  : value;
+              }),
           } satisfies Stage,
         ]
       : []),
@@ -529,9 +551,11 @@ export function createAction(
   host: ActionHost,
   config: AnyActionConfig,
 ): AnyAction {
-  rejectRemoved(`Service '${host.name}' action '${config.name}'`, config, [
-    "authorize",
-  ]);
+  refuseIgnored(
+    "action",
+    `Service '${host.name}' action '${config.name}'`,
+    config,
+  );
   checkErrorClasses(
     `Service '${host.name}' action '${config.name}'`,
     config.errors,

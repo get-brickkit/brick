@@ -1,4 +1,4 @@
-import { Schema, SchemaAST, SchemaIssue } from "effect";
+import { Cause, Effect, Exit, Schema, SchemaAST, SchemaIssue } from "effect";
 import type { ValidationIssue } from "./errors";
 
 type Issue = SchemaIssue.Issue;
@@ -423,4 +423,106 @@ export function issuesForLog(error: Schema.SchemaError, schema: Ast): string {
   const lines = [...found];
   const more = lines.length - MAX_LOGGED;
   return `${lines.slice(0, MAX_LOGGED).join("; ")}${more > 0 ? `; and ${more} more` : ""}`;
+}
+
+/** An error with a text of our own, and the lines of the stack of `original` that say where it was thrown. */
+function retold(original: Error, message: string, cause?: unknown): Error {
+  const frames = (original.stack ?? "")
+    .split("\n")
+    .filter((line) => /^\s+at /.test(line));
+  return Object.assign(
+    new Error(message, cause === undefined ? undefined : { cause }),
+    {
+      name: original.name,
+      stack: [`${original.name}: ${message}`, ...frames].join("\n"),
+    },
+  );
+}
+
+/** `issuesForLog`, for a schema that is known only by the issue it gave. */
+const foundBy = (issue: Issue): string =>
+  "ast" in issue
+    ? issuesForLog(new Schema.SchemaError(issue), issue.ast)
+    : "A schema refused a value";
+
+/**
+ * `error` as a log, a span or a stored row may show it. The error of a schema
+ * that refused a value (`SchemaError`, or what `make`, a class constructor and a
+ * workflow's payload throw) quotes the value, a record's key or a custom
+ * message, so what it found is written from the schema alone.
+ */
+export function shownError(
+  error: unknown,
+  above: readonly unknown[] = [],
+): unknown {
+  if (!(error instanceof Error)) return error;
+  if (above.includes(error)) return new Error("A cause that leads back here");
+  if (Schema.isSchemaError(error)) return retold(error, foundBy(error.issue));
+  const { cause } = error;
+  if (SchemaIssue.isIssue(cause) && !("_tag" in error))
+    return retold(error, `${error.message}: ${foundBy(cause)}`);
+  const shown = SchemaIssue.isIssue(cause)
+    ? new Error(foundBy(cause))
+    : shownError(cause, [...above, error]);
+  if (shown === cause) return error;
+  // A failure keeps its class, which its status and code come from.
+  return "_tag" in error
+    ? Object.create(Object.getPrototypeOf(error), {
+        ...Object.getOwnPropertyDescriptors(error),
+        cause: { value: shown },
+      })
+    : retold(error, error.message, shown);
+}
+
+/** `reason` with another error, and with the spans it went through: they say where it happened. */
+export function withHeld(
+  reason: Cause.Reason<unknown>,
+  shown: (held: unknown) => unknown,
+): Cause.Reason<unknown> {
+  if (Cause.isInterruptReason(reason)) return reason;
+  const held = Cause.isFailReason(reason) ? reason.error : reason.defect;
+  const next = shown(held);
+  return next === held
+    ? reason
+    : (Cause.isFailReason(reason)
+        ? Cause.makeFailReason(next)
+        : Cause.makeDieReason(next)
+      ).annotate(Cause.reasonAnnotations(reason));
+}
+
+/** `cause`, with each error as `shownError` gives it. */
+export const shownCause = <E>(cause: Cause.Cause<E>): Cause.Cause<unknown> =>
+  Cause.fromReasons(
+    cause.reasons.map((reason) => withHeld(reason, (held) => shownError(held))),
+  );
+
+/** `Cause.pretty`, for a log: see `shownError`. */
+export const prettyCause = (cause: Cause.Cause<unknown>): string =>
+  Cause.pretty(shownCause(cause));
+
+/**
+ * `decoding`, in which a check or a transformation that throws says so in the
+ * log without the text of its error, which may hold the value.
+ */
+export function withoutThrownText<A, E, R>(
+  schema: string,
+  decoding: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  return Exit.isExit(decoding) && Exit.isSuccess(decoding)
+    ? decoding
+    : Effect.catchDefect(decoding, (defect) => {
+        // A missing service is a mistake in the app, and its key holds no value.
+        if (
+          defect instanceof Error &&
+          defect.message.startsWith("Service not found: ")
+        )
+          return Effect.die(defect);
+        const thrown = defect instanceof Error ? defect : new Error();
+        return Effect.die(
+          retold(
+            thrown,
+            `${schema} threw ${defect === thrown ? "this error" : "a value that is no Error"}. Its text is not logged, since it may hold the value`,
+          ),
+        );
+      });
 }

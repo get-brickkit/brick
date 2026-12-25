@@ -35,6 +35,7 @@ import type {
   SocketSession,
   SocketWire,
 } from "./socket-types";
+import { prettyCause, shownError } from "./validation-issues";
 
 /** `Brick.App({ sockets })`. */
 export interface SocketsOptions {
@@ -325,7 +326,7 @@ function mountSocket(
     return Result.isSuccess(found) ? found.success : error;
   };
   const describe = (error: unknown) =>
-    error instanceof Failed ? Cause.pretty(error.cause) : error;
+    error instanceof Failed ? prettyCause(error.cause) : shownError(error);
   /** Joins a room; resolves once the broker delivers its messages here. With replay they are held in `joining` until `receiveFrom`. */
   const enter = async (connection: Connection, topic: string) => {
     if (connection.rooms.has(topic)) return;

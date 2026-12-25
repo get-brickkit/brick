@@ -1,5 +1,6 @@
-import { Cause, Logger, References } from "effect";
+import { Logger, References } from "effect";
 import { printLog } from "./context";
+import { prettyCause } from "./validation-issues";
 
 const LEVELS = {
   Fatal: "error",
@@ -24,7 +25,7 @@ const LEVELS = {
 export const brickLogger: Logger.Logger<unknown, void> = Logger.make(
   ({ message, logLevel, cause, fiber }) => {
     const args: unknown[] = Array.isArray(message) ? [...message] : [message];
-    if (cause.reasons.length) args.push(Cause.pretty(cause));
+    if (cause.reasons.length) args.push(prettyCause(cause));
     const level = LEVELS[logLevel as keyof typeof LEVELS] ?? "info";
     const { requestId, traceId, ...own } = fiber.getRef(
       References.CurrentLogAnnotations,

@@ -108,13 +108,53 @@ order.command("badLoad", {
   decide: () => ({}),
 });
 
+// A variable: an object written in place would fail for any key that is not declared.
+const crudAccess = {
+  scope: () => Effect.succeed(undefined),
+  guard: () => Effect.void,
+};
 order.command("guarded", {
   // @ts-expect-error `guard` goes beside `access`, not inside it, as the message says.
-  access: { guard: () => Effect.void },
+  access: crudAccess,
   decide: () => ({}),
 });
 order.command("guardedBeside", {
   access: "public",
   guard: () => Effect.void,
   decide: () => ({}),
+});
+
+const stored = Brick.Service("stored", {
+  database: Brick.Database("stored", {
+    tables: { orders },
+    sqlite: ":memory:",
+  }),
+});
+const refuse = () => Effect.fail(new Brick.Forbidden({ message: "No" }));
+Brick.crud(stored, {
+  name: "order",
+  table: orders,
+  access: {
+    guard: refuse,
+    // @ts-expect-error `rateLimit` goes beside `access`, not inside it.
+    rateLimit: { per: "ip", max: 1, windowMs: 1 },
+  },
+  fields: { id: { read: true } },
+});
+Brick.crud(stored, {
+  name: "order",
+  table: orders,
+  access: { guard: refuse },
+  fields: {
+    id: { read: true },
+    // @ts-expect-error A field has no guard.
+    status: { read: true, guard: refuse },
+  },
+});
+Brick.crud(stored, {
+  name: "order",
+  table: orders,
+  // @ts-expect-error `write` is no option of `access`: it would be ignored.
+  access: { guard: refuse, write: refuse },
+  fields: { id: { read: true } },
 });

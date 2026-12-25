@@ -23,6 +23,7 @@ import type { MigrationMeta } from "drizzle-orm/migrator";
 import type { SqlError } from "effect/sql/SqlError";
 import type { DatabaseHandle, DatabaseService } from "./db";
 import { isDatabaseHandle } from "./db";
+import { prettyCause } from "./validation-issues";
 
 const warn = (message: string) =>
   Effect.sync(() => console.warn(`[Brick DB] ${message}`));
@@ -414,7 +415,7 @@ export const migrateDatabase = <TDb>(
     ).pipe(
       Effect.catchCause((cause) =>
         /EXECUTE of SELECT \.\.\. INTO is not implemented/.test(
-          Cause.pretty(cause),
+          prettyCause(cause),
         )
           ? Effect.fail(
               new Error(

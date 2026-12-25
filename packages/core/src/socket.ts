@@ -4,6 +4,7 @@ import { Context, Data, Effect, Option } from "effect";
 import { handler, type AnyHandled } from "./handler";
 import { kebabCase } from "./routes";
 import { onTransactionCommit } from "./events/transaction";
+import { refuseInSocket } from "./sensitive";
 import { socketCodecs } from "./socket-schema";
 import {
   SOCKET_MAX_BYTES,
@@ -182,6 +183,14 @@ export function defineServiceSocket<
   const close = traced("close", config.close);
   if ([...Object.keys(input), ...Object.keys(output)].some(isControlEvent))
     throw new Error("Socket event names starting with $ are reserved");
+  for (const [event, schema] of [input, output].flatMap((schemas) =>
+    Object.entries<SocketSchemas[string]>(schemas),
+  )) {
+    refuseInSocket(
+      `Socket '${config.name}' of service "${service}": event "${event}"`,
+      schema,
+    );
+  }
   const maxRooms = config.maxRooms ?? 100;
   if (!Number.isInteger(maxRooms) || maxRooms < 1)
     throw new Error("Socket maxRooms must be a positive integer");

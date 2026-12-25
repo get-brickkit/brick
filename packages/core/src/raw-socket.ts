@@ -13,6 +13,7 @@ import {
 import type { SocketRunner } from "./socket-server";
 import { ATTR, SPAN } from "./client/telemetry-names";
 import { startSocketSpan, type SocketSpan } from "./telemetry";
+import { refuseInSocket } from "./sensitive";
 
 /** Frames one connection may have waiting for its handlers. */
 const RAW_QUEUE_FRAMES = 1024;
@@ -186,6 +187,11 @@ export function defineRawSocket(
   checkSocketRoute(config);
   if (config.schema && config.parse)
     throw new Error("A raw socket takes a schema or a parse, not both");
+  if (config.schema)
+    refuseInSocket(
+      `Raw socket '${config.name}' of service "${service}": the schema`,
+      config.schema,
+    );
   const positive = (value: number | undefined, what: string) => {
     if (value !== undefined && !(Number.isInteger(value) && value > 0))
       throw new Error(`Raw socket ${what} must be a positive integer`);

@@ -7,6 +7,7 @@ import {
   type AnySchema,
 } from "./action";
 import { fileFields } from "./file-schema";
+import { refuseIgnored } from "./guard";
 import { isObjectSchema } from "./routes";
 
 /** What a tool tells MCP clients about itself. */
@@ -51,6 +52,7 @@ export function makeTool(
   host: ActionHost,
   config: AnyActionConfig & ToolOptions,
 ): AnyTool {
+  refuseIgnored("tool", `Service '${host.name}' tool '${config.name}'`, config);
   if (config.input && !isObjectSchema(config.input))
     throw new Error(`Tool '${config.name}' input must be an object schema`);
   if (config.input && fileFields(config.input).length)

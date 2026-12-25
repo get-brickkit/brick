@@ -283,7 +283,7 @@ import { ${service.id} } from "${service.from}";
 export const ${names.id} = ${service.id}.tool({
   name: "${names.id}",
   description: "Say what ${names.id} does, for the agent that reads this.",
-${guarded ? `  // Refuses every call, as the service has no middleware and a tool takes no rateLimit. Replace it with a check of the caller.\n  guard: () => Effect.fail(new Brick.Forbidden({ message: "${names.id} needs a guard" })),\n` : ""}  input: Schema.Struct({}),
+${guarded ? `  // Refuses every call, as the service has no middleware and the MCP endpoint does no authentication. Replace it with a check of the caller.\n  guard: () => Effect.fail(new Brick.Forbidden({ message: "${names.id} needs a guard" })),\n` : ""}  input: Schema.Struct({}),
   output: Schema.Struct({ ok: Schema.Boolean }),
   execute: () => Effect.succeed({ ok: true }),
 });

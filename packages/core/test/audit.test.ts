@@ -103,6 +103,51 @@ function withRename(options: Parameters<typeof fixture>[0] = {}) {
   return { ...made, rename };
 }
 
+it("a tool and a plugin's action are recorded, with their own audit options", async () => {
+  const made = fixture();
+  const audit = {
+    resource: "note",
+    record: ({ input }: { input: { readonly id: number } }) => input.id,
+  };
+  const options = {
+    input: Schema.Struct({ id: Schema.Number }),
+    audit,
+    execute: () => Effect.succeed("done"),
+  };
+  made.service.tool({ name: "close", http: true, ...options });
+  made.service.use(
+    Brick.Plugin({
+      name: "@test/open",
+      service: ({ routes }) => {
+        routes.action({
+          name: "open",
+          path: "/open",
+          method: "POST",
+          ...options,
+        });
+      },
+    })(),
+  );
+  const app = serve(made.service);
+  for (const path of ["close", "open"])
+    expect(
+      (
+        await postJson(
+          app,
+          `/api/notes/${path}`,
+          { id: 7 },
+          { "x-session": "a" },
+        )
+      ).status,
+    ).toBe(200);
+  expect(
+    made.rows().map((row) => [row.action, row.resource, row.record_id]),
+  ).toEqual([
+    ["close", "note", "7"],
+    ["open", "note", "7"],
+  ]);
+});
+
 describe("a plain action is recorded", () => {
   it("over HTTP: who, what, which record, and the ids to find the request", async () => {
     const { service, rows } = withRename();

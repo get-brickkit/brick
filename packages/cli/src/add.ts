@@ -710,11 +710,11 @@ export function planAdd(
       break;
     case "tool":
       unshared(inService("action", "webhook"), `service ${service.name}`);
-      // A tool takes no rateLimit, so a public one (the service has no middleware) refuses every call until its guard checks the caller.
+      // An agent may call any tool, so one in a service with no middleware refuses every call until its guard checks the caller.
       write(file, templates.tool(def, here, !middleware));
       if (!middleware)
         plan.notes.push(
-          `${camel} refuses every call until you replace its guard with a check of the caller: a tool takes no rateLimit, and the MCP endpoint does no authentication.`,
+          `${camel} refuses every call until you replace its guard with a check of the caller: its service has no middleware, and the MCP endpoint does no authentication.`,
         );
       if (!calls("createMcpHandler"))
         plan.notes.push(

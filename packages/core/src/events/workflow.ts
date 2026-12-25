@@ -2,6 +2,7 @@ import { Cause, Context, Effect, Layer, Schema, type Scope } from "effect";
 import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { Schedule, ScheduleRun } from "../schedules/schedule";
 import type { EventDelivery, EventListener } from "./types";
+import { prettyCause } from "../validation-issues";
 
 /** What a run of a workflow listener starts with: the delivery, without `attempt`. */
 const EventFields = {
@@ -99,7 +100,7 @@ export const registerWorkflow = (
             if (!Cause.hasInterruptsOnly(cause))
               console.error(
                 `[Brick] Workflow ${"on" in part ? "listener" : "schedule"} '${part.name}' failed:`,
-                Cause.pretty(cause),
+                prettyCause(cause),
               );
           }),
         ),

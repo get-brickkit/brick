@@ -52,7 +52,7 @@ export default Brick.App({ services: [notes] });
 ```
 
 - `service.tool({ name, description, input, output, execute })` is not an HTTP action. Set `http: true` only when it needs a route too.
-- A tool takes `guard` and `errors` as an action does. It cannot take files.
+- A tool takes `guard`, `rateLimit`, `audit` and `errors` as an action does. It cannot take files.
 - `createMcpRegistry({ services })` lists only tools, never plain actions.
 - `createMcpHandler({ registry, serverInfo })` returns a function from a `Request` to an Effect. Mount it with `Brick.ServicePlugin` and `routes.endpoint({ scope: "app", path: "/mcp" })`, as above.
 - The handler does no authentication. Each `tools/call` runs the middleware of the tool's service against the MCP request.
