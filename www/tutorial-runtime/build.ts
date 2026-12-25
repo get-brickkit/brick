@@ -33,7 +33,7 @@ const browserShims: Bun.BunPlugin = {
     build.onResolve({ filter: /^@brickkit\/core$/ }, () => ({
       path: join(www, "../packages/core/src/index.ts"),
     }));
-    // db.ts loads the Bun SQLite client and drizzle's Bun driver; the wasm ones have the same shape.
+    // db.ts loads the Bun SQLite client, and drizzle's session and codecs for it; the wasm ones have the same shape.
     build.onResolve(
       { filter: /^@effect\/sql-sqlite-bun\/SqliteClient$/ },
       () => ({
@@ -41,11 +41,11 @@ const browserShims: Bun.BunPlugin = {
       }),
     );
     build.onResolve(
-      { filter: /^(@effect\/sql-pg\/PgClient|drizzle-orm\/effect-postgres)$/ },
+      { filter: /^(@effect\/sql-pg\/|drizzle-orm\/effect-postgres\/)/ },
       () => ({ path: join(shims, "no-postgres.js") }),
     );
-    build.onResolve({ filter: /^drizzle-orm\/effect-sqlite-bun$/ }, () => ({
-      path: fromWww("drizzle-orm/effect-sqlite-wasm"),
+    build.onResolve({ filter: /^drizzle-orm\/effect-sqlite-bun\// }, () => ({
+      path: join(shims, "drizzle-sqlite.js"),
     }));
   },
 };

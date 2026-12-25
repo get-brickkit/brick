@@ -72,7 +72,7 @@ A worker prints `Brick compiled worker running, serving no HTTP`. On `SIGINT` or
 
 ## What the bundle leaves out
 
-The bundle includes the database driver your app has installed, `@effect/sql-sqlite-bun` or `@effect/sql-pg`. The other driver stays an import that never runs, so you do not need it installed.
+The bundle includes the database driver your app has installed, `@effect/sql-sqlite-bun` or `@effect/sql-pg`. You do not need the other driver. If the app opens a database whose driver was not installed when you built it, the server fails with an error that names the package to install.
 
 In `server.js`, the production dashboard is the one part that stays outside. Its pages ship as files with `@brickkit/cli`, so a built server whose app passes `dashboard` to `Brick.App()` imports `@brickkit/cli/production-dashboard` at run time. Install `@brickkit/cli` next to `server.js` in that case. Without a dashboard, the bundle needs nothing installed.
 

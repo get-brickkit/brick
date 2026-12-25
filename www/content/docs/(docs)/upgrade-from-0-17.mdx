@@ -23,6 +23,8 @@ bun add -d @brickkit/cli
 
 On SQLite, the driver is `@effect/sql-sqlite-bun@4.2.1`.
 
+Upgrade `@brickkit/core` and `@brickkit/cli` together, also in later releases. `brick build` of a newer CLI can fail on an app that has an older core.
+
 ## Run the codemod
 
 The Brick repository has a script that makes most of these changes. Commit your work first, then run it on your whole app at once, because it reads the names of databases and services from other files:
