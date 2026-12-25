@@ -393,7 +393,8 @@ export const devServer = (options: DevServerOptions = {}) =>
           }
           // A watcher misses what changes before it runs, and on macOS that is a moment after `watch` returns.
           clearTimeout(recheck);
-          if (stopped) return;
+          // While it restarts, this is the list of the worker that is closing. The next one reads the files anew.
+          if (stopped || restarting) return;
           recheck = setTimeout(() => {
             for (const [file, readAt] of Object.entries(message.files))
               if (file !== contract && changedAt(file) !== readAt)
