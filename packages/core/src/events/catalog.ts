@@ -1,7 +1,8 @@
-import { Effect, Schema } from "effect";
+import { Effect, Schema, SchemaAST } from "effect";
 import type { AnySchema } from "../action";
 import { omittingUndefined } from "../omit-undefined";
 import { sensitivePointer } from "../sensitive";
+import { issuesForLog, withoutThrownText } from "../validation-issues";
 
 /**
  * One declared event. Pass it to `service.listener({ on })` for a typed payload,
@@ -68,23 +69,38 @@ export function makeEvents<const C extends Record<string, AnySchema>>(
  * @throws (as a defect) When the payload does not match.
  */
 export const encodePayload = (ref: EventRef, payload: unknown) =>
-  omittingUndefined((value) =>
-    Schema.encodeUnknownEffect(Schema.toCodecJson(ref.schema))(value, {
-      errors: "all",
-    }),
-  )(payload).pipe(
-    Effect.catch((error) =>
-      Effect.die(
-        new Error(
-          `Event "${ref.name}" payload does not match its schema: ${error.message}`,
-        ),
-      ),
-    ),
-  );
+  checked(
+    ref,
+    SchemaAST.flip(Schema.toCodecJson(ref.schema).ast),
+    omittingUndefined((value) =>
+      Schema.encodeUnknownEffect(Schema.toCodecJson(ref.schema))(value, {
+        errors: "all",
+      }),
+    )(payload),
+  ).pipe(Effect.orDie);
 
 /** The payload of a delivery, decoded with the event's schema. */
 export const decodePayload = (ref: EventRef, payload: unknown) =>
-  Schema.decodeUnknownEffect(Schema.toCodecJson(ref.schema))(payload);
+  checked(
+    ref,
+    Schema.toCodecJson(ref.schema).ast,
+    Schema.decodeUnknownEffect(Schema.toCodecJson(ref.schema))(payload),
+  );
+
+/** Says what is wrong with a payload from its schema alone: the text goes to the log and the outbox. */
+const checked = <A, R>(
+  { name }: EventRef,
+  /** The schema that `coding` runs. */
+  ast: SchemaAST.AST,
+  coding: Effect.Effect<A, Schema.SchemaError, R>,
+) =>
+  Effect.mapError(
+    withoutThrownText(`The payload schema of event "${name}"`, coding),
+    (error) =>
+      new Error(
+        `Event "${name}" payload does not match its schema: ${issuesForLog(error, ast)}`,
+      ),
+  );
 
 /** The writes a resource's CRUD events report. Payloads are `CrudEventPayload`. */
 const CRUD_EVENT_OPERATIONS = ["create", "update", "delete"] as const;

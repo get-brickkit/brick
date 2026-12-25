@@ -191,6 +191,7 @@ import { BackgroundScope } from "./background";
 import { ProcessRole, resolveRole, type Role } from "./role";
 import { WorkflowState } from "./workflows";
 import { AppBroker, localBroker, socketPath } from "./socket";
+import { prettyCause } from "./validation-issues";
 
 export interface AppOptions<
   TActions extends readonly AnyAction[] = readonly AnyAction[],
@@ -2134,7 +2135,7 @@ export function createApp(
       Effect.map((value) => ({ value })),
       Effect.catchCause((cause) =>
         Effect.sync(() => {
-          logger.error(`The ${name} hook failed`, {}, Cause.pretty(cause));
+          logger.error(`The ${name} hook failed`, {}, prettyCause(cause));
           return undefined;
         }),
       ),
@@ -2407,7 +2408,7 @@ export function createApp(
       }
       ready.then(startEvents).catch((error) => {
         console.error(
-          `[Brick] The app failed to start: ${Cause.pretty(Cause.fail(error))}`,
+          `[Brick] The app failed to start: ${prettyCause(Cause.fail(error))}`,
         );
         app
           .stop()

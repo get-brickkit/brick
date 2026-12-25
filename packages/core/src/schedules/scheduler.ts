@@ -38,6 +38,7 @@ import {
   type ScheduleRunRecord,
   type ScheduleTable,
 } from "./table";
+import { shownError } from "../validation-issues";
 
 /** A due time this late, on its first try, counts as missed for `catchUp: "skip"`, and one that another version of the app set is this version's to take. */
 const MISSED_AFTER_MS = 60_000;
@@ -116,7 +117,7 @@ export interface Scheduler {
 }
 
 const logError = (error: unknown) =>
-  Effect.sync(() => console.error("[Brick schedules]", error));
+  Effect.sync(() => console.error("[Brick schedules]", shownError(error)));
 
 /**
  * Runs an app's schedules from one schedule table, shared by every process
@@ -436,7 +437,7 @@ export function makeScheduler(config: {
           onFailure: (cause) => {
             if (Cause.hasInterruptsOnly(cause))
               return Effect.failCause(cause as Cause.Cause<never>);
-            const error = Cause.squash(cause);
+            const error = shownError(Cause.squash(cause));
             return Effect.flatMap(nowDate, (now) => {
               runs.unshift(
                 record(

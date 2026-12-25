@@ -33,6 +33,7 @@ import { SecretLookupFailed } from "./webhook-verifiers";
 import type { AuditOptions } from "./audit";
 import { isObjectSchema } from "./routes";
 import type { RateLimits } from "./rate-limit";
+import { prettyCause } from "./validation-issues";
 
 /** What a verifier sees of a delivery. */
 export interface WebhookRequest {
@@ -427,7 +428,7 @@ export function createWebhook(
               Effect.catchCause((cause) =>
                 Effect.logWarning(
                   "Webhook handled, but its id was not recorded; a retry may run it again",
-                  Cause.pretty(cause),
+                  prettyCause(cause),
                 ),
               ),
             );

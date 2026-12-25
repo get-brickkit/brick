@@ -55,7 +55,8 @@ export const lendBook = library.action({
 - A successful call answers 200. `status: 201`, or any other 2xx, changes it, and OpenAPI documents it. `204` and `205` answer without a body.
 - An action without an `output` may return a `Response`, which is answered as it is, whatever `status` says. With an `output`, a `Response` fails the check and answers 500. When the lint rule does not see that every result is a `Response`, make `execute` a generator that ends with `const response: Response = yield* ...; return response;`.
 - The generated client reads only JSON and plain text. For an event stream, it waits for the whole body and then throws `BrickTransportError: Unparsable response body`. Call such an action with `fetch`, or with `EventSource` when it is a `GET`.
-- `Sensitive(schema)` marks a secret in the output. Brick removes the field unless `reveal` allows it, so make the field `Schema.optionalKey`.
+- `Sensitive(schema)` marks a secret in the output. Brick removes the field unless `reveal` allows it, so make the field `Schema.optionalKey`. A mark inside a `Map`, `Set` or `Option`, or on a record's keys, removes the whole container: return an array of rows to remove only the field.
+- A `Sensitive` value of the input or output is `[REDACTED]` in the call's logs, errors and traces, also when it sits in a `Map` (keys too), `Set`, `Option`, `Redacted`, `URL`, `Date`, bytes or a record's keys. Register a secret that `execute` loads with `yield* Brick.redact(value)`. Socket events and event payloads refuse a mark at startup, and a workflow stores its payload and result in clear. The audit log's `recordId` and `meta`, a `console.log`, and a part or a reformatted copy of a secret are not redacted.
 - `UploadedFile` fields make the input a form. See `files.md`.
 
 ## Call or read another service

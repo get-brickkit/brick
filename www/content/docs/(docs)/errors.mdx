@@ -90,6 +90,8 @@ Declare a class of your own when a client must tell the case apart from the othe
 
 Infrastructure errors are those of a database query, a transaction, file storage, the rate-limit store and the event outbox. They need no declaring. When one happens the call answers `500` with a generic message, and the cause goes to the log.
 
+When a schema refuses a value, the lines that Brick logs name the declared fields and the types they should have. They leave out the value, the keys of a record, and the text of a custom check, since each may hold a secret. This covers outputs, event payloads, and an error of a schema that `execute` fails with. A line of your own is printed as you write it: `Effect.logError("bad", error)` and `error.message` still show the schema's own text, which may hold the value.
+
 A third-party library fails with its own error types, or with `unknown`. Map each one to an error you declared, or end the call with `Effect.orDie`:
 
 ```ts

@@ -6,6 +6,7 @@ import { OtlpSerialization, OtlpTracer } from "effect/observability";
 import { Statement } from "effect/sql";
 import { codeOf, failureOfCause, statusOf } from "./errors";
 import { ATTR, GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
+import { shownCause } from "./validation-issues";
 
 const MAX_TEXT_LENGTH = 500;
 const MAX_STATEMENT_LENGTH = 2000;
@@ -151,6 +152,11 @@ class BrickSpan extends Tracer.NativeSpan {
   readonly #sql: boolean;
   readonly #options: SpanOptions;
   readonly #otlp: Tracer.Tracer | undefined;
+  /** Set while a call with secrets writes to the span, for the `fetch` spans that no tracer of the call makes. */
+  redacting?: {
+    text(value: string): string;
+    tracer(base: Tracer.Tracer): Tracer.Tracer;
+  };
   #started = false;
   #failure: { message: string } | undefined;
   #logs = 0;
@@ -245,8 +251,11 @@ class BrickSpan extends Tracer.NativeSpan {
     this.#fail(Cause.squash(cause), endTime);
   }
 
-  override end(endTime: bigint, exit: Exit.Exit<unknown, unknown>): void {
+  override end(endTime: bigint, ended: Exit.Exit<unknown, unknown>): void {
     if (this.status._tag === "Ended") return;
+    const exit = Exit.isFailure(ended)
+      ? Exit.failCause(shownCause(ended.cause))
+      : ended;
     this.#begin();
     if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
       this.#record(exit.cause, endTime);
@@ -674,8 +683,10 @@ export function instrumentFetch(): void {
       const method = (
         init?.method ?? (input instanceof Request ? input.method : "GET")
       ).toUpperCase();
-      const span = brickTracer.span({
-        name: truncate(`${method} ${url.host}${url.pathname}`),
+      const { redacting } = parent;
+      const shown = (text: string) => truncate(redacting?.text(text) ?? text);
+      const span = (redacting?.tracer(brickTracer) ?? brickTracer).span({
+        name: shown(`${method} ${url.host}${url.pathname}`),
         parent: Option.some(parent),
         annotations: Context.empty(),
         links: [],
@@ -685,7 +696,7 @@ export function instrumentFetch(): void {
         sampled: true,
       });
       span.attribute(ATTR.httpMethod, method);
-      span.attribute(ATTR.urlFull, truncate(`${url.origin}${url.pathname}`));
+      span.attribute(ATTR.urlFull, shown(`${url.origin}${url.pathname}`));
       span.attribute(ATTR.serverAddress, url.hostname);
       const fail = (error: unknown) => {
         span.end(nowNanos(), Exit.die(error));

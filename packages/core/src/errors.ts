@@ -7,6 +7,7 @@ import type {
 import { Cause, Data, Effect, Schema } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 import type { StorageError, StorageUnavailableError } from "./storage-errors";
+import { prettyCause } from "./validation-issues";
 
 declare module "effect/Schema" {
   namespace Annotations {
@@ -453,7 +454,7 @@ function logServerFailure(
     return logger.error(
       "Server action error",
       { requestId },
-      Cause.pretty(cause),
+      prettyCause(cause),
     );
   const trail = causeOf(failure);
   const note = logNotes.get(failure);
@@ -501,7 +502,7 @@ export function toFailure(
     logServerFailure(known, cause, { logger, requestId });
     return known;
   }
-  logger.error("Unexpected action error", { requestId }, Cause.pretty(cause));
+  logger.error("Unexpected action error", { requestId }, prettyCause(cause));
   // For `Brick.App({ onError })`; not enumerable, so the answer never carries the cause.
   const failure = Object.defineProperty(new InternalServerError(), "cause", {
     value: Cause.squash(cause),

@@ -2,9 +2,21 @@
 import { expect, it, spyOn } from "bun:test";
 import { SQL } from "bun";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Schema, SchemaGetter, SchemaIssue } from "effect";
+import {
+  Cause,
+  Context,
+  Effect,
+  Layer,
+  Schema,
+  SchemaGetter,
+  SchemaIssue,
+  SchemaTransformation,
+} from "effect";
 import * as Brick from "../src";
-import { postJson, track } from "./helpers";
+import { asFailure } from "../src/errors";
+import { prettyCause, shownError } from "../src/validation-issues";
+import { OUTBOX_DDL, waitFor } from "./events-helpers";
+import { postJson, sqliteFile, track } from "./helpers";
 
 /** Calls the action that `config` makes, and gives its answer, what the server logged and what its spans recorded. */
 async function callOf(config: object) {
@@ -375,4 +387,197 @@ it("says how to pick another port when the port is taken", () => {
   } finally {
     taken.stop(true);
   }
+});
+
+const KEY = "customer-key-123456";
+const Told = Schema.String.check(
+  Schema.makeFilter((value: string) => `custom says ${value}`),
+);
+const Thrown = Schema.String.check(
+  Schema.makeFilter((value: string) => {
+    throw new RangeError(`thrown for ${value}`);
+  }),
+);
+class Made extends Schema.Class<Made>("Made")({ told: Told }) {}
+
+it.each([
+  [
+    "output with a custom message",
+    { output: Told, execute: () => Effect.succeed(KEY) },
+  ],
+  [
+    "output with a check that throws",
+    { output: Thrown, execute: () => Effect.succeed(KEY) },
+  ],
+  [
+    "input with a check that throws",
+    {
+      input: Schema.Struct({
+        held: Thrown.pipe(Schema.withDecodingDefaultKey(Effect.succeed(KEY))),
+      }),
+      execute: () => Effect.void,
+    },
+  ],
+  [
+    "record key in an output",
+    {
+      output: Schema.Record(Schema.String, Schema.Number),
+      execute: () => Effect.succeed({ [KEY]: "x" }),
+    },
+  ],
+  [
+    "class made in execute",
+    { execute: () => Effect.sync(() => new Made({ told: KEY })) },
+  ],
+  [
+    "schema that execute decodes with",
+    { execute: () => Schema.decodeUnknownEffect(Told)(KEY).pipe(Effect.orDie) },
+  ],
+  [
+    "cause that execute logs",
+    {
+      execute: () =>
+        Schema.decodeUnknownEffect(Told)(KEY).pipe(
+          Effect.catchCause((cause) => Effect.logError("not decoded", cause)),
+        ),
+    },
+  ],
+])("logs an %s without the value", async (_, config) => {
+  const { log, spans, body } = await callOf(config);
+  expect(log).toMatch(/not decoded|action 'sell'|action error/);
+  for (const seen of [log, spans, body]) expect(seen).not.toContain(KEY);
+  // Where it went wrong is still told.
+  expect(log).toMatch(/Failed a check|threw this error|<key>: Expected number/);
+});
+
+it("logs and stores a refused event payload without the value", async () => {
+  const { file, sqlite } = sqliteFile();
+  const database = Brick.Database("main", {
+    tables: { outbox: Brick.outboxTable("sqlite") },
+    sqlite: file,
+  });
+  const orders = Brick.Service("orders", {
+    database,
+    events: {
+      sent: Schema.Struct({ told: Told }),
+      loose: Schema.Struct({ told: Schema.String }),
+    },
+  });
+  // As after a deploy that made the schema of a stored event stricter.
+  const stricter = Brick.Service("orders", {
+    events: { loose: Schema.Struct({ told: Told }) },
+  });
+  const pay = orders.action({
+    name: "pay",
+    input: Schema.Struct({ stored: Schema.Boolean }),
+    execute: ({ input }) =>
+      Brick.emitEvent(input.stored ? orders.events.loose : orders.events.sent, {
+        told: KEY,
+      }),
+  });
+  expect(pay.name).toBe("pay");
+  orders.listener({
+    name: "strict",
+    on: stricter.events.loose,
+    maxAttempts: 1,
+    run: () => Effect.void,
+  } as any);
+  const migrate = Layer.effectDiscard(
+    Effect.flatMap(database.Database, (db) => db.run(OUTBOX_DDL)),
+  ).pipe(Layer.provide(database.layer));
+  const lines: string[] = [];
+  const log = spyOn(console, "error").mockImplementation((...args) => {
+    lines.push(args.map((arg) => Bun.inspect(arg)).join(" "));
+  });
+  try {
+    const app = track(
+      Brick.App({
+        services: [orders],
+        layer: Layer.merge(database.layer, migrate) as any,
+        requestLogging: false,
+      } as any),
+    );
+    expect(
+      (await postJson(app, "/api/orders/pay", { stored: false })).status,
+    ).toBe(500);
+    expect(
+      (await postJson(app, "/api/orders/pay", { stored: true })).status,
+    ).toBe(200);
+    const stored = () =>
+      (sqlite.query("select last_error as e from brick_outbox").get() as any)
+        ?.e as string | null | undefined;
+    await waitFor(() => Boolean(stored()));
+    expect(stored()).toContain("/told: Failed a check");
+  } finally {
+    log.mockRestore();
+  }
+  expect(lines.join("\n")).toContain("/told: Failed a check");
+  expect(lines.join("\n")).not.toContain(KEY);
+});
+
+it("keeps the class of a failure whose cause is a schema's error", () => {
+  const cause = Effect.runSync(
+    Effect.flip(Schema.decodeUnknownEffect(Told)(KEY)),
+  );
+  const failure = Object.assign(new Brick.NotFound({ message: "no order" }), {
+    cause,
+  });
+  const shown = shownError(failure);
+  expect(shown).toBeInstanceOf(Brick.NotFound);
+  expect(asFailure(shown)).toBeDefined();
+  expect(Bun.inspect(shown)).not.toContain(KEY);
+  expect(prettyCause(Cause.fail(failure))).not.toContain(KEY);
+});
+
+it("shows an error whose causes lead back to it", () => {
+  const first = new Error("first");
+  first.cause = new Error("second", { cause: first });
+  expect(prettyCause(Cause.die(first))).toContain("second");
+});
+
+it("says where a schema's error came from, and which service it lacks", async () => {
+  const thrown = await callOf({
+    execute: function* () {
+      return yield* Schema.decodeUnknownEffect(Told)(KEY).pipe(Effect.orDie);
+    },
+  });
+  expect(thrown.log).toMatch(/at (action )?shop\.sell/);
+  expect(thrown.log).toContain("at POST /api/shop/sell");
+  expect(thrown.log).not.toContain(KEY);
+
+  class Lacking extends Context.Service<Lacking, string>()("t/Key") {}
+  const keyed = Schema.String.pipe(
+    Schema.decodeTo(
+      Schema.String,
+      SchemaTransformation.transformEffect<string, string, any, any>({
+        decode: (text) => Effect.as(Effect.service(Lacking), text),
+        encode: (text) => Effect.as(Effect.service(Lacking), text),
+      }),
+    ),
+  );
+  const lacking = await callOf({
+    output: keyed as any,
+    execute: () => Effect.succeed(KEY),
+  });
+  expect(lacking.status).toBe(500);
+  expect(lacking.log).toContain("Service not found: t/Key");
+});
+
+it("names the field when what is left of a sensitive output does not encode", async () => {
+  const token = Schema.optionalKey(Brick.Sensitive(Schema.String));
+  const { status, log } = await callOf({
+    output: Schema.Struct({ id: Schema.String, secret: token }).pipe(
+      Schema.decodeTo(
+        Schema.Struct({ id: Schema.String, token }),
+        SchemaTransformation.transform<any, any>({
+          decode: ({ id, secret }) => ({ id, token: secret }),
+          encode: ({ id, token }) => ({ id: token && id, secret: token }),
+        }),
+      ),
+    ) as any,
+    execute: () => Effect.succeed({ id: "a", token: KEY }),
+  });
+  expect(status).toBe(500);
+  expect(log).toContain("/id: Expected string");
+  expect(log).not.toContain(KEY);
 });

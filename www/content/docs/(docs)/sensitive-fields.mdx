@@ -33,7 +33,7 @@ A call to `getCredential` answers `{ "id": "c1" }`. The token never leaves the s
 
 ## Output fields are removed unless revealed
 
-After the output is checked, Brick removes each sensitive field unless `reveal` allows it for this call. An HTTP call, an in-process `run` and an MCP tool call get the same result.
+After the output is checked, Brick removes each sensitive field unless `reveal` allows it for this call. An HTTP call, an in-process `run` and an MCP tool call get the same result. A field that `Schema.encodeKeys` renames is removed under its new name too, and `reveal` gets the name in your schema.
 
 - **No `reveal`, or `false`.** The field is always removed.
 - **`reveal: true`.** The field is always sent. Use it for an action whose job is to show a secret once, such as creating an API key.
@@ -83,15 +83,26 @@ The `keys` service has an [`Authenticated` middleware](/docs/authentication) who
 
 The response must still match its schema after the field is gone. So unless `reveal` is `true`, a sensitive output field must be optional (`Schema.optionalKey`) wherever it appears. Brick refuses at startup a required field, an array item, and other shapes that removal would break, with a message that names the path.
 
+Brick cannot remove a part of a `Map`, `Set`, `Option` or another container type, or the keys of a `Schema.Record`. A mark inside one removes the whole container from the output. So `Schema.ReadonlyMap(Schema.String, Row)`, where `Row` has a sensitive field, must be optional too. To remove only the field, return an array of `Row`.
+
+When a struct decodes from another struct with `Schema.decodeTo`, mark the field on both sides, under the same name. `Schema.encodeKeys` may rename it. If only the side it decodes from has the mark, Brick cannot tell where the secret goes, so the mark covers the whole decoded value.
+
+A check on the whole output, such as "the token or the URL is set", runs before the field is removed.
+
 The typed client and OpenAPI follow the same rule. The field is optional, and with `reveal: true` it is required. A sensitive input field is `writeOnly: true` in OpenAPI.
 
 ## Logs and errors hide the value for the whole call
 
-While a call with a sensitive input or output field runs, Brick collects the values at those paths. Its logger, the error responses, the span events and the dashboard replace them with `[REDACTED]`:
+While a call with a sensitive input or output field runs, Brick collects the values at those paths. Its logger, the error responses, the spans and the dashboard replace them with `[REDACTED]`:
 
 - A string of 8 characters or more is replaced wherever it appears, also inside a longer line.
 - A shorter string, or a number of 4 digits or more, is replaced only when it is a whole value, such as `{ pin: "4821" }`. Inside `` `pin=${pin}` `` it is not matched, so log a short secret as its own value.
 - A boolean, or a number under 4 digits, is removed from the output but not redacted from logs.
+- When you mark a whole `Map`, `Set`, `Option`, `Redacted` or other container, every value in it is hidden as above, at any depth, and so are the keys of a `Map` or a `Schema.Record` that have 8 characters or more. The field names of a struct stay readable. When the mark is on a part of the container, only that part is hidden.
+- A `URL` is hidden as its full text, and its password, path and query alone. A `Date` is hidden as `toISOString`, `String`, `toUTCString` and `getTime` write it. Bytes are hidden as UTF-8, Base64 and hex text.
+- The JSON form of the value is hidden too, when it differs from the value that `execute` gets. So is a percent-encoded form, as a URL has it, and each part of a text that holds JSON.
+
+This covers the message, annotations and log spans of `Effect.log` lines. In a trace, it covers the name, attributes, events, links and failure of each span that starts in the call, and what the call adds to the span it runs in.
 
 The output's values are known only when `execute` returns. A secret that `execute` loads and logs before then is not yet in the set, so register it with `redact` as soon as you have it:
 
@@ -108,7 +119,7 @@ const key = Effect.gen(function* () {
 });
 ```
 
-`redact` does nothing outside a call that has a sensitive field.
+`redact` has no schema, so it takes the keys of a `Map` but not the keys of an object. It does nothing outside a call that has a sensitive field.
 
 ## CRUD fields can be written but not read
 
@@ -119,13 +130,18 @@ A [`crud`](/docs/resources-and-crud) field whose `schema` is `Sensitive` cannot 
 Brick fails at startup, naming the owner and the path, for:
 
 - a mark in an event payload. Carry an id in the event and load the secret in the listener.
+- a mark in a socket's input or output events, or in the schema of a raw socket. Call an action for the secret.
 - a mark inside a recursive schema (`Schema.suspend`), which the walk does not follow. Move the secret out of it.
 
 Keep a secret out of the path, such as `path: "/reset/:token"`. The request log and the trace record the path, and a mark does not hide it there. Take the value in the body.
+
+Keep a secret out of a workflow's payload and result. The workflow engine stores both to resume the run, and the dashboard shows them, whatever the schema marks.
 
 ## The design has limits
 
 - Only Brick's logger, spans and error responses are covered. A direct `console.log` or a logger of your own sees the raw value.
 - A plain action that calls a `reveal: true` action in-process and logs the result is not covered. The inner call's set closes when it returns.
-- Fields are matched by path, not by union branch. When one branch marks `/token`, a `token` in any branch is removed.
+- Brick hides the forms listed above and no others. A part of a secret, a hash of it, or a date in a format of your own is logged as it is.
+- The [audit log](/docs/audit-log) stores the `recordId` and `meta` you give it, with no redaction.
+- Fields are matched by path, not by union branch. When one branch marks `/token`, a `token` in any branch is removed. The same holds for the items of a `Schema.TupleWithRest` after its fixed ones.
 - A call keeps at most 10,000 values. Past that, its log lines are replaced whole with `[REDACTED: too many sensitive values in this call]`. Give an input that marks an unbounded record or array a maximum size.

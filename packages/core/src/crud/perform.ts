@@ -54,6 +54,7 @@ import type {
 } from "./types";
 import { statements } from "./statement";
 import { condition } from "./where";
+import { prettyCause } from "../validation-issues";
 
 /** Each bulk operation runs its single-row operation once per item. */
 export const bulkOperations: Record<
@@ -565,7 +566,7 @@ export function operations(model: CrudModel) {
         // The write is committed: report the failure, keep the result.
         Effect.logError(
           `${resource.name} afterCommit hook failed`,
-          Cause.pretty(cause),
+          prettyCause(cause),
         ),
       ),
     ) as Effect.Effect<void, never, any>;
