@@ -46,6 +46,8 @@ For the site, run this from the root:
 bun run check:www
 ```
 
+To list the files, exports and dependencies that nothing uses, run `bun run unused`. It is not part of `check` or CI. `knip.jsonc` holds its entry points: add a file there when something finds it by its name or path, and no import shows that.
+
 The Postgres suites (`*.postgres.test.ts`) skip unless `TEST_DATABASE_URL` points at a database. They write to the database, so use a dedicated one:
 
 ```sh
