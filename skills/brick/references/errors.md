@@ -55,7 +55,7 @@ export const payOrSkip = (cents: number) =>
 - The wire `code` is the tag in SCREAMING_SNAKE_CASE: `CARD_DECLINED`. A `brickCode` annotation overrides it.
 - The wire `details` are the error's other fields.
 - `run` fails with the union of the declared and the standard errors, so `Effect.catchTag` is checked.
-- Never throw. A thrown value is a defect and answers 500 `INTERNAL_SERVER_ERROR`, even when it carries `status` and `code`.
-- An error class that code outside an action throws keeps its status only when it extends `BrickError`: `super({ code, status, message })`.
+- Never throw. A thrown value is not typed.
+- A thrown value keeps its status only when it is a `Schema.TaggedError` with an `httpApiStatus`, which the standard errors are, or extends `BrickError` (`super({ code, status, message })`). Anything else answers 500 `INTERNAL_SERVER_ERROR`, even when it carries `status` and `code`.
 - There is no `error` helper, `error.CODE()`, `defineError` or `errors: { CODE: ... }` map.
 - In a test, read `status`, `code` and `details` with `toWireError(error)`: see `testing.md`.

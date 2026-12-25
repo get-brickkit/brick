@@ -30,6 +30,7 @@ export default defineConfig({
 - Read its `note:` lines. They name what is missing: an outbox table, a webhook secret, the workflow engine layer.
 - An action in a service without middleware gets `public: true`. It also gets a `rateLimit` when the app has a `storage`. Otherwise a `note:` says to add both.
 - A schedule is refused until a database has a `scheduleTable()`.
+- It sees only the app entry and the files under the services folder. For a database in `src/database.ts`, it says that no database has the table. Keep a shared one in `src/services/shared/database.ts`. A new table for a shared database is an `add this yourself:` line.
 - A new command refuses every call until you replace its `guard`. So does a tool in a service without middleware.
 
 ## Lint
@@ -48,7 +49,8 @@ export default defineConfig({
 - `brick start` runs in production. `brick start --role worker` serves no HTTP: see `background.md`.
 - The CLI loads the default export of `Brick.App(...)`, or the export named `app`. The entry must not call `listen()`.
 - `app.listen(port)` and `app.stop()` run the app without the CLI. `app.start()` only builds the layer.
-- `brick build` writes `server.js` for `bun`.
+- `brick build` writes `dist/brick/server.js`. Run it with `bun dist/brick/server.js`. The port is `PORT`, else the `--port` of the build, else 4000.
+- The build leaves out the folders that the app reads at run time. Ship `drizzle/`, when the app calls `migrateDatabase`, and the `static` folder, at the same path from the working folder.
 - `brick build --compile` writes one executable that holds Bun. It needs Bun 1.5 or later and runs on the platform that built it. Type errors stop it. `eval` and `new Function` throw, unless `build.trim.allow` in `brick.config.ts` lists `interpreter`.
 
 ## Inspect

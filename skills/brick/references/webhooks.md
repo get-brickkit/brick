@@ -53,3 +53,59 @@ export default Brick.App({
 - A lookup that finds none answers the same 401 as a bad signature.
 - A lookup that fails or dies answers 503, so the provider retries. The log and the trace name only the class of the error.
 - The lookup runs before the signature check and before `rateLimit`. Keep it to one cheap read.
+
+## Sign a delivery in a test
+
+```ts title="src/hooks.test.ts"
+import * as Brick from "@brickkit/core";
+import { TestApp } from "@brickkit/core/testing";
+import { expect, it } from "bun:test";
+import { Clock, Effect, Schema } from "effect";
+import { createHmac } from "node:crypto";
+
+const key = Buffer.from("test key");
+const hooks = Brick.Service("hooks");
+hooks.webhook({
+  name: "paid",
+  verify: Brick.standardWebhooks({
+    secret: `whsec_${key.toString("base64")}`,
+  }),
+  input: Schema.Struct({ invoiceId: Schema.String }),
+  execute: () => Effect.void,
+});
+
+it("accepts a signed delivery", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { fetch } = yield* TestApp;
+      const body = JSON.stringify({ invoiceId: "inv_1" });
+      const seconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+      const signature = createHmac("sha256", key)
+        .update(`msg_1.${seconds}.${body}`)
+        .digest("base64");
+      const response = yield* Effect.promise(() =>
+        fetch("/api/hooks/paid", {
+          method: "POST",
+          body,
+          headers: {
+            "content-type": "application/json",
+            "webhook-id": "msg_1",
+            "webhook-timestamp": String(seconds),
+            "webhook-signature": `v1,${signature}`,
+          },
+        }),
+      );
+      expect(response.status).toBe(200);
+    }).pipe(
+      Effect.provide(
+        TestApp.layer({
+          services: [hooks],
+          storage: Brick.Storage({ driver: Brick.memory() }),
+        }),
+      ),
+    ),
+  ));
+```
+
+- The key is the base64 after `whsec_`, decoded. The signed text is `<id>.<timestamp>.<body>`, with the timestamp in seconds.
+- For `stripeSignature`, sign `<timestamp>.<body>` in hex with the whole secret, and send `stripe-signature: t=<timestamp>,v1=<signature>`.

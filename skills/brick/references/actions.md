@@ -53,7 +53,7 @@ export const lendBook = library.action({
 - `method` is `POST` unless set. `GET` and `DELETE` read the input from the query string.
 - Path parameters join the input by name, as strings. Use `Schema.NumberFromString` for a number.
 - A successful call answers 200. `status: 201`, or any other 2xx, changes it, and OpenAPI documents it. `204` and `205` answer without a body.
-- A returned `Response` is answered as it is, whatever `status` says.
+- An action without an `output` may return a `Response`, which is answered as it is, whatever `status` says. With an `output`, a `Response` fails the check and answers 500.
 - `Sensitive(schema)` marks a secret in the output. Brick removes the field unless `reveal` allows it, so make the field `Schema.optionalKey`.
 - `UploadedFile` fields make the input a form. See `files.md`.
 
@@ -85,6 +85,7 @@ export const lendAgain = reminders.action({
 - When no action returns the data you need, add one to the service that owns the table. Or listen to its events and keep your own copy.
 - `useService(service, { from })` gives each action as a method, without importing the action modules.
 - The caller's actor crosses when the target's middleware provides the same service. Without a request, provide an actor: see `auth.md`.
+- `run` takes the decoded input, a `Date` and not a string, and skips the schema's transforms. A schema that lowercases an email does so over HTTP and not in `run`. Normalize in `execute` when both paths need it.
 - `action.run` is an Effect. Outside an app, provide the layer with `Effect.provide`.
 
 ## Logs

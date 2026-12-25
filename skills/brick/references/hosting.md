@@ -8,6 +8,7 @@ For TanStack Start, `Bun.serve` or another server that passes requests to `app.f
 
 - Nothing starts event delivery, schedules or a plugin's start hooks. Call `await app.start()` and `await app.events?.start()`, or run `brick worker` beside it. Otherwise Brick warns once, at the first request.
 - `app.fetch` does not serve sockets.
+- On a Node server (Vite, TanStack Start, Nitro), Postgres and `s3()` work. SQLite, `redis()`, `redisBroker()`, `static` and `app.listen()` need Bun.
 
 ## Inside an Effect app
 

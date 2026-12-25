@@ -94,6 +94,27 @@ export const publish = resource.command("publish", {
 - A `Sensitive` field cannot be `read`, `filter` or `sort`.
 - `rateLimit` takes one limit or a list for every operation, or a map by operation name: `{ create: { per: "ip", max: 10, windowMs: 60_000 } }`. An empty `{}` throws.
 
+## Call it
+
+```ts title="src/calls.ts"
+import { Effect } from "effect";
+import { note } from "./notes";
+
+export const rename = Effect.gen(function* () {
+  const { items } = yield* note.list.run({
+    where: { field: "id", op: "eq", value: "n1" }, // or { and: [...] }, { or: [...] }
+    orderBy: [{ field: "title", direction: "asc" }],
+    limit: 20,
+  });
+  for (const { id } of items)
+    yield* note.update.run({ id, data: { title: "Renamed" } });
+});
+```
+
+- A field's option is `filter`, and a call takes `where`. `where` accepts only the operators that the field's `filter` lists.
+- `list` returns `{ items, limit, offset }`, with `total` when you pass `includeTotal: true`. `create` takes the fields at the top level, and `update` takes `{ id, data }`.
+- The typed client takes the same shapes: `api.notes.note.update({ id, data })`.
+
 ## Hooks
 
 - Hooks run in the write's transaction. One that fails rolls the write back.

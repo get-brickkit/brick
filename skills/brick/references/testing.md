@@ -62,6 +62,8 @@ it("greets, and answers 404 for nobody", () =>
 - `yield* TestApp` gives `{ app, fetch, events }`. `fetch` needs no port.
 - Merge `Layer.succeed(Actor)({ id: "u1" })` in for what the service's middleware provides. `run` needs it.
 - Use `Brick.Database(name, { tables, sqlite: ":memory:" })`, with `syncSchema(database)` in the test's layer.
+- `fetch` has no client address, so a `per: "ip"` limit never counts. Pass `clientIp: () => "203.0.113.1"` to `TestApp.layer` to test one.
+- `run` takes decoded input and skips the schema's transforms, such as a trim or a `NumberFromString`. Test those with `fetch`: see `actions.md`.
 - Import the generated manifest (`import "../_brick/services.gen"`) or the action files. Without them, no route is registered and every one answers 404.
 - `TestApp.layer` does not check `uses` or the config. `actions: [ship, cancel]`, a literal array, makes the compiler check the layer.
 - There is no `createTestApp`.

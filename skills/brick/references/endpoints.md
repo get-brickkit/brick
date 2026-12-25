@@ -57,12 +57,14 @@ export default Brick.App({
 - Use one for a redirect, a page or a format that an action cannot answer. Its path is outside the `/api` prefix. It has no schemas and is not in the typed client.
 - Set `maxBodyBytes` on one that reads a body. Brick reads the whole body before the handler runs, with no limit unless you set one.
 - An endpoint on `/*` takes only what no other route answers.
+- It uses `Brick.Files` that any service of the app lists: see `files.md`.
 - A plugin mounts one with `routes.endpoint`: see `plugins.md`. For a signed provider callback, use a webhook: see `webhooks.md`.
 
 ## Serve a built front end
 
 - `static: { dir: "./web/dist", spa: true, immutable: "assets" }` serves the folder. Never write a handler that reads files.
-- `spa` answers `index.html` for a page that is not a file. `immutable` names the folder with hashed file names.
+- `spa` answers `index.html` for a page that is not a file, and only to a request that accepts `text/html`. A browser that opens a page sends that. Plain `curl` gets a 404, so test with `curl -H "accept: text/html"`.
+- `immutable` names the folder with hashed file names.
 - A relative `dir` starts at the working folder of the process.
 - `brick build` does not include the folder. Ship it beside the output, at the same path.
 - API routes always win over a file.

@@ -36,7 +36,7 @@ export default Brick.App({
 
 - `rateLimit` takes one limit or a list. Each allows `max` calls per `windowMs` for a key. Every limit in the list applies.
 - A call over a limit answers 429 `RATE_LIMITED` with `Retry-After`.
-- `per: "ip"` counts by client address.
+- `per: "ip"` counts by client address. A call without one, such as `run` or the `fetch` of `TestApp`, passes uncounted. In a test, set `clientIp: () => "203.0.113.1"`.
 - `per` as a function of `{ input, ctx }` returns the key. It sees no actor and no identity.
 - Both count before the middleware, so refused calls count too.
 - `per: "actor"` counts after the middleware, by the `id` of its `identity`. A caller with no identity counts by IP. It needs a middleware with an `identity`: see `auth.md`.

@@ -6,7 +6,7 @@ Docs: `https://www.brickkit.dev/docs/schedules.md`, `/docs/guides/run-a-nightly-
 import * as Brick from "@brickkit/core";
 import { lt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Config } from "effect";
+import { Clock, Config } from "effect";
 
 export const sessions = sqliteTable("sessions", {
   id: text("id").primaryKey(),
@@ -23,10 +23,9 @@ accounts.schedule({
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
   maxAttempts: 3, // the default
-  run: function* ({ slot, ctx }) {
-    yield* ctx.db
-      .delete(sessions)
-      .where(lt(sessions.expiresAt, new Date(slot)));
+  run: function* ({ ctx }) {
+    const now = new Date(yield* Clock.currentTimeMillis);
+    yield* ctx.db.delete(sessions).where(lt(sessions.expiresAt, now));
   },
 });
 ```
@@ -36,6 +35,7 @@ accounts.schedule({
 - `run` receives the run and `ctx.db`. What else it reads from the layer must be in the service's `uses`: see `layers.md`.
 - Never write a job with `setInterval`. A schedule runs once per due time across all processes, survives restarts and retries failures.
 - A failed run is tried again up to `maxAttempts` times in all (3 by default). The first wait is `backoff` (`"1m"`), and it doubles.
+- `slot` is the time that the run was due, as an ISO string, and not the time now. After downtime it is the oldest missed time. For "now", read the Effect `Clock`, as above.
 - `runKey` is the same on every retry. Use it as an idempotency key.
 - `catchUp: "skip"` skips a due time that no process was up for. The default, `"once"`, runs it once.
 - `jitter: "5m"` adds a random delay, and `enabled: false` stops the schedule.
