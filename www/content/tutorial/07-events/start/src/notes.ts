@@ -21,7 +21,7 @@ export const notesService = Brick.Service("notes", {
   middleware: [Authenticated],
 });
 
-// Written for you: it lists what the listener recorded.
+// Written for you: it lists what the listener recorded, for every user.
 export const feed = notesService.action({
   name: "feed",
   method: "GET",
