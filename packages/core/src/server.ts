@@ -26,9 +26,12 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
-import { handler } from "./handler";
+import { handler, type Yielded } from "./handler";
+import { resolveAll, type AnyMiddleware } from "./middleware";
 import type {
   AppCheck,
+  EndpointCheck,
+  EndpointsCheck,
   Infrastructure,
   LayerOut,
   StillNeeded,
@@ -39,7 +42,7 @@ import {
   type ArchitectureSchema,
 } from "./architecture";
 import { describeClientContract, type ClientContractSource } from "./contract";
-import { defaultLogger, requestIds } from "./context";
+import { baseContext, defaultLogger, inCall, requestIds } from "./context";
 import { corsHook, type CorsOptions } from "./cors";
 import {
   keepTraceIds,
@@ -76,7 +79,9 @@ import {
   readCapped,
 } from "./body-limit";
 import {
+  checkEndpointMiddleware,
   endpointPaths,
+  isGuarded,
   resolveEndpointDatabase,
   type EndpointContext,
   type EndpointDefinition,
@@ -99,7 +104,11 @@ import {
   type FileStorage,
 } from "./file-storage";
 import { brickLogger } from "./logger";
-import { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
+import {
+  OPENAPI_DEFAULTS,
+  generateOpenApiSpec,
+  securitySchemes,
+} from "./openapi";
 import { getGlobalRegistry } from "./registry";
 import { loggerOf, type RequestLoggingOptions } from "./request-logger";
 import {
@@ -455,7 +464,15 @@ export interface App<ROut = any, TNeeds = never> {
   /** The OpenAPI documents the dashboard's APIs view shows: the app's own, when `docs` is on, and `reference.documents`. */
   referenceDocuments(): Promise<ApiDocument[]>;
   /** Register a raw endpoint (a plain route, not an action). One that a built-in route, an action or an earlier endpoint already holds is listed but not served. */
-  endpoint(def: EndpointDefinition): void;
+  endpoint<
+    R = never,
+    G extends Yielded = never,
+    const M extends readonly AnyMiddleware[] = readonly AnyMiddleware[],
+  >(
+    def: EndpointDefinition<any, R, G> & {
+      middleware?: M;
+    } & EndpointCheck<R | Effect.Services<G>, M, ROut, TNeeds>,
+  ): void;
   /** Every endpoint registered, plugins' first, in declaration order. */
   listEndpoints(): EndpointDefinition[];
   /** The architecture `/_brick/services` serves: what the CLI's dashboard and `brick info` read. */
@@ -859,9 +876,12 @@ export function App<
   const TActions extends readonly AnyAction[] = readonly AnyAction[],
   TLayer extends Layer.Layer<never, any, never> | undefined = undefined,
   const TServices extends readonly AnyService[] = readonly AnyService[],
+  TEndpoint extends EndpointDefinition = EndpointDefinition,
 >(
-  options: AppOptions<TActions, TLayer, TServices> &
-    AppCheck<TServices, TActions, TLayer> = {} as never,
+  options: AppOptions<TActions, TLayer, TServices> & {
+    endpoints?: readonly TEndpoint[];
+  } & AppCheck<TServices, TActions, TLayer> &
+    EndpointsCheck<TEndpoint, TLayer> = {} as never,
 ): App<LayerOut<TLayer>, StillNeeded<TServices, TActions, TLayer>> {
   return createApp(options as AppOptions).app as never;
 }
@@ -1026,6 +1046,7 @@ export function createApp(
   // Endpoints beat actions to a route, as in core: they are claimed first.
   const mountedEndpoints: EndpointDefinition[] = [];
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
+    checkEndpointMiddleware(def);
     checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
     endpointRateLimit(def, undefined);
     if (def.onRateLimited && !def.rateLimit)
@@ -1105,11 +1126,16 @@ export function createApp(
       services,
     });
     const paths: Record<string, any> = { ...spec.paths };
-    for (const [path, operations] of Object.entries(
-      endpointPaths(endpointDefs.filter((def) => served.has(def))),
-    ))
+    const defs = endpointDefs.filter((def) => served.has(def));
+    for (const [path, operations] of Object.entries(endpointPaths(defs)))
       paths[path] = { ...paths[path], ...operations };
-    return { ...spec, paths };
+    return {
+      ...spec,
+      paths,
+      ...(defs.some(isGuarded) && {
+        components: { ...spec.components, securitySchemes },
+      }),
+    };
   };
   const specJson = cachedJson(openApiDocument, () => {
     const registry = getGlobalRegistry();
@@ -1546,6 +1572,7 @@ export function createApp(
     const database =
       def.database ?? resolveEndpointDatabase(def.service, services);
     const limit = endpointRateLimit(def, storageOfEndpoint(def));
+    const { middleware = [] } = def;
     return HttpRouter.route(
       def.method,
       def.path as `/${string}`,
@@ -1578,6 +1605,18 @@ export function createApp(
                 });
               }
             }
+            // Before the body, so a caller it refuses sends none.
+            const provided = middleware.length
+              ? yield* inCall(
+                  baseContext({ request: web, traceId, requestId }),
+                  resolveAll(
+                    `endpoint ${def.method} ${def.path}`,
+                    middleware,
+                    web,
+                    true,
+                  ),
+                ).pipe(inApp)
+              : Context.empty();
             const body = yield* readBody(web, def.maxBodyBytes);
             const result = yield* Effect.gen(function* () {
               const db = database && (yield* database.Database);
@@ -1604,6 +1643,7 @@ export function createApp(
                   : Effect.failCause(cause);
               }),
               Effect.mapError(httpStatusError),
+              Effect.provideContext(provided),
               inApp,
             );
             return HttpServerResponse.fromWeb(answer(result, set));

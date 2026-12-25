@@ -179,7 +179,7 @@ describe("rateLimit on endpoints", () => {
     expect((await get(app, "/late", { "x-ip": "1.1.1.1" })).status).toBe(429);
   });
 
-  it("refuses per actor, since an endpoint runs no middleware", () => {
+  it("refuses per actor, since it counts before the middleware", () => {
     const actor: Brick.EndpointDefinition = {
       method: "GET",
       path: "/me",
@@ -188,7 +188,7 @@ describe("rateLimit on endpoints", () => {
       handler: () => Effect.succeed("ok"),
     };
     expect(() => Brick.App({ services: [], endpoints: [actor] })).toThrow(
-      `Endpoint 'GET /me' limits per "actor", but an endpoint runs no middleware`,
+      `Endpoint 'GET /me' limits per "actor", but an endpoint's limit counts before its middleware runs`,
     );
     const app = track(Brick.App({ services: [], requestLogging: false }));
     expect(() => app.endpoint(actor)).toThrow('limits per "actor"');
