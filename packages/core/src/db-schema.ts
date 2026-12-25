@@ -289,13 +289,13 @@ const readMigrations = (
  * Such a rebuild copies only the columns that its git branch knew. So the copy
  * is completed from the table as it is when the migration runs: a column from
  * another branch, or one that somebody added by hand, stays with its values, its
- * index and its reference. A `UNIQUE` or `CHECK` of another branch comes back
- * with the migration of `brick db generate --merge`. A column that the rebuild
- * drops on purpose goes. A
- * column or an index that two branches both added or dropped is changed once.
- * This reads the `snapshot.json` files beside the migrations. Without them, only
- * a column that the rebuild itself creates is kept. A rebuild written by hand in
- * another form than drizzle-kit's runs as it is.
+ * index and its reference. A `UNIQUE`, a `CHECK`, a foreign key over several
+ * columns or a generated column of another branch goes, and comes back with the
+ * migration of `brick db generate --merge`. A column that the rebuild drops on
+ * purpose goes. A column or an index that two branches both added or dropped is
+ * changed once. This reads the `snapshot.json` files beside the migrations:
+ * without them, only a column that the rebuild itself creates is kept. A rebuild
+ * written by hand in another form than drizzle-kit's runs as it is.
  *
  * Processes that start together take turns: the second waits for the first to
  * finish, then finds the migrations applied. On Postgres an advisory lock holds

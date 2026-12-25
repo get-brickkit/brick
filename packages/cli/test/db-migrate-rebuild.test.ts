@@ -15,8 +15,10 @@ import { Effect } from "effect";
 import { sql } from "../../core/node_modules/drizzle-orm";
 import {
   check,
+  foreignKey,
   index,
   integer,
+  primaryKey,
   sqliteTable,
   text,
 } from "../../core/node_modules/drizzle-orm/sqlite-core";
@@ -533,27 +535,45 @@ describe("migrate completes a SQLite rebuild", () => {
     ]);
   });
 
-  it("and `generate --merge` gives the column its UNIQUE and CHECK again", async () => {
+  it("and `generate --merge` brings back what a copy cannot keep", async () => {
+    const pairs = sqliteTable("pairs", { a: text("a"), b: text("b") }, (it) => [
+      primaryKey({ columns: [it.a, it.b] }),
+    ]);
     const table = (body: string) => ({
+      pairs,
       notes: sqliteTable(
         "notes",
         {
           id: text("id").primaryKey(),
           body: body === "body!" ? text("body").notNull() : text("body"),
           slug: text("slug").unique(),
+          loud: text("loud").generatedAlwaysAs(sql`upper(slug)`),
         },
-        (it) => [check("notes_slug", sql`length(${it.slug}) > 1`)],
+        (it) => [
+          check("notes_slug", sql`length(${it.slug}) > 1`),
+          foreignKey({
+            columns: [it.body, it.slug],
+            foreignColumns: [pairs.a, pairs.b],
+          }),
+        ],
       ),
     });
     for (const rebuildFirst of [true, false]) {
-      const branches = [[REBUILT], [table("body!")]] as const;
+      const branches = [
+        [{ pairs, notes: notes(REBUILT) }],
+        [table("body!")],
+      ] as const;
       const [first, second] = rebuildFirst ? branches : branches.toReversed();
-      const folder = await merged([...first!], [...second!]);
+      const folder = await merged([...first!], [...second!], {
+        pairs,
+        notes: notes(MAIN),
+      });
       const { out } = folder;
       const wanted = table("body");
       const kept = newDatabase(out);
       const ran = rebuildFirst ? folder.b : folder.a;
       await run("migrate", table("body!"), ran, { at: kept });
+      query(kept, "INSERT INTO pairs VALUES ('b', 'kept')");
       query(kept, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
       await run("generate", wanted, out, { merge: true, name: "merge" });
       for (const at of [kept, newDatabase(out)]) {
@@ -562,7 +582,7 @@ describe("migrate completes a SQLite rebuild", () => {
         if (at !== kept)
           query(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
         expect(query(at, "SELECT * FROM notes")).toEqual([
-          { id: "1", body: "b", slug: "kept" },
+          { id: "1", body: "b", slug: "kept", loud: "KEPT" },
         ]);
         expect(() =>
           query(at, "INSERT INTO notes VALUES ('2', 'b', 'kept')"),
@@ -570,6 +590,9 @@ describe("migrate completes a SQLite rebuild", () => {
         expect(() =>
           query(at, "INSERT INTO notes VALUES ('2', 'b', 'k')"),
         ).toThrow("CHECK constraint failed");
+        expect(
+          query(at, "SELECT * FROM pragma_foreign_key_list('notes')"),
+        ).toHaveLength(2);
       }
     }
   });
