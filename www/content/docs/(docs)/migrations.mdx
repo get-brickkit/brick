@@ -66,7 +66,7 @@ On SQLite, Drizzle Kit writes some changes as a rebuild of the table, such as a 
 
 A rebuild that Drizzle Kit wrote copies only the columns that its git branch knew. After you merge two branches, one can rebuild a table that the other gave a new column. `brick db migrate` and `migrateDatabase` complete the copy when they run it, from the table as it is in that database:
 
-- **A column that the rebuild did not know stays**, with its values, index, default and reference to another table. It can come from another branch, from `brick db push`, or from SQL that you ran by hand. The log names the column.
+- **A column that the rebuild did not know stays**, with its values, index, default and reference to another table. It can come from another branch, from `brick db push`, or from SQL that you ran by hand. The log names the column. A `UNIQUE` or `CHECK` of its table does not stay: run [`brick db generate --merge`](/docs/cli/db#after-two-git-branches-are-merged) before you deploy the merge, and its migration writes them again.
 - **A column that the rebuild drops on purpose goes.** Its own branch knew the column and left it out.
 - **A change that two branches both made is made once**, such as the same new column, or the same index dropped twice.
 

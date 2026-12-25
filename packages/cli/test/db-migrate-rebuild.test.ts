@@ -12,7 +12,9 @@ import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
+import { sql } from "../../core/node_modules/drizzle-orm";
 import {
+  check,
   index,
   integer,
   sqliteTable,
@@ -529,6 +531,47 @@ describe("migrate completes a SQLite rebuild", () => {
     expect(query(at, "SELECT * FROM notes")).toEqual([
       { id: "1", body: "b", owner: "u", state: "s" },
     ]);
+  });
+
+  it("and `generate --merge` gives the column its UNIQUE and CHECK again", async () => {
+    const table = (body: string) => ({
+      notes: sqliteTable(
+        "notes",
+        {
+          id: text("id").primaryKey(),
+          body: body === "body!" ? text("body").notNull() : text("body"),
+          slug: text("slug").unique(),
+        },
+        (it) => [check("notes_slug", sql`length(${it.slug}) > 1`)],
+      ),
+    });
+    for (const rebuildFirst of [true, false]) {
+      const branches = [[REBUILT], [table("body!")]] as const;
+      const [first, second] = rebuildFirst ? branches : branches.toReversed();
+      const folder = await merged([...first!], [...second!]);
+      const { out } = folder;
+      const wanted = table("body");
+      const kept = newDatabase(out);
+      const ran = rebuildFirst ? folder.b : folder.a;
+      await run("migrate", table("body!"), ran, { at: kept });
+      query(kept, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
+      await run("generate", wanted, out, { merge: true, name: "merge" });
+      for (const at of [kept, newDatabase(out)]) {
+        await run("migrate", wanted, out, { at });
+        await clean(wanted, out, at);
+        if (at !== kept)
+          query(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
+        expect(query(at, "SELECT * FROM notes")).toEqual([
+          { id: "1", body: "b", slug: "kept" },
+        ]);
+        expect(() =>
+          query(at, "INSERT INTO notes VALUES ('2', 'b', 'kept')"),
+        ).toThrow("UNIQUE constraint failed");
+        expect(() =>
+          query(at, "INSERT INTO notes VALUES ('2', 'b', 'k')"),
+        ).toThrow("CHECK constraint failed");
+      }
+    }
   });
 
   it("with a column that somebody added to one database by hand", async () => {
