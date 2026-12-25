@@ -202,6 +202,36 @@ describe("migrate before a SQLite rebuild that would lose a column", () => {
     );
   });
 
+  it("stops when a branch that never had the table migrates in between", async () => {
+    const { out } = await merged([TITLE], [REBUILT]);
+    // Another first migration, of a branch with one other table.
+    const other = join(out, "main", "20000101000000_other");
+    await cp(join(await fileOf(out, "main"), ".."), other, { recursive: true });
+    await writeFile(
+      join(other, "migration.sql"),
+      "CREATE TABLE other (id text);",
+    );
+    await edit(join(other, "snapshot.json"), (json) =>
+      JSON.stringify({ ...JSON.parse(json), id: randomUUID(), ddl: [] }),
+    );
+    const between = join(
+      out,
+      "main",
+      (await fileOf(out, "b1")).split("/").at(-2)!.replace("_b1", "_a9"),
+    );
+    await cp(other, between, { recursive: true });
+    const { id } = JSON.parse(
+      await readFile(join(other, "snapshot.json"), "utf8"),
+    );
+    await writeFile(join(between, "migration.sql"), "SELECT 1;");
+    await edit(join(between, "snapshot.json"), (json) =>
+      JSON.stringify({ ...JSON.parse(json), id: randomUUID(), prevIds: [id] }),
+    );
+    expect(
+      await run("migrate", MAIN, out, { at: newDatabase(out) }).catch(String),
+    ).toContain("does not copy title");
+  });
+
   it("names a column that only this database has", async () => {
     const { out } = await merged([REBUILT], [REBUILT]);
     await rm(join(await fileOf(out, "b1"), ".."), { recursive: true });

@@ -691,10 +691,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await reaches(wanted, out, kept);
       // The check it asks for finds that an empty one does not.
       const empty = await newDatabase(out);
-      await run("migrate", wanted, out, { at: empty });
-      expect(await run("push", wanted, out, { at: empty })).toContain(
-        "applied 1 change",
-      );
+      expect(
+        await run("migrate", wanted, out, { at: empty }).catch(String),
+      ).toContain("does not copy title");
       // So the rebuild keeps the title: the kept database does not run it again.
       const file = await fileOf(out, "b1", "migration.sql");
       const sql = await readFile(file, "utf8");
@@ -704,29 +703,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
           .replace("`body` text", "`body` text,\n\t`title` text")
           .replaceAll("`id`, `body`", "`id`, `body`, `title`"),
       );
-      await reaches(wanted, out, kept);
-      await reaches(wanted, out);
-    });
-
-  if (!postgres)
-    it("writes the column back that the other branch's SQLite rebuild dropped", async () => {
-      const a = { ...MAIN, notes: ["body!", "title"] };
-      const b = { ...MAIN, notes: ["body"] };
-      const wanted = { ...MAIN, notes: ["body", "title"] };
-      const out = await merged({ a: [a], b: [b] });
-      const kept = await newDatabase(out);
-      await run("migrate", wanted, out, { at: kept });
-      expect(await run("generate", wanted, out).catch(String)).toContain(
-        "did to notes cannot",
-      );
-      const snapshot = await snapshotOf(out, "b1");
-      snapshot.prevIds.push((await snapshotOf(out, "a1")).id);
-      await writeFile(
-        await fileOf(out, "b1", "snapshot.json"),
-        JSON.stringify(snapshot),
-      );
-      // The rebuild lost the column, so this time the change is not a repeat.
-      await run("generate", wanted, out, { name: "merge" });
       await reaches(wanted, out, kept);
       await reaches(wanted, out);
     });

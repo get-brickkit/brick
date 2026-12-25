@@ -198,8 +198,9 @@ export function findLostColumns(
           ([it]) => after.has(it) || !before.has(it),
         );
         const added = [...after].filter(([it]) => !before.has(it));
-        // Without the table, nothing of it is left.
-        state.set(table, new Map(after.size ? [...kept, ...added] : []));
+        // A migration drops a table that it knew. One from a branch without it changes nothing.
+        const dropped = before.size > 0 && !after.size;
+        state.set(table, new Map(dropped ? [] : [...kept, ...added]));
       }
     }
     if (losses.length) return losses;
