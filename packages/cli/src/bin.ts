@@ -22,3 +22,9 @@ if (Exit.isFailure(exit)) {
   console.error(`Fatal error: ${Cause.pretty(exit.cause)}`);
   process.exit(1);
 }
+
+// The command is done: `dev`, `start` and `worker` never get here. A timer, pool
+// or client the app opened when it was imported would keep the process alive.
+// Nothing to flush: Bun's `console.log`, which prints every result, returns once
+// the pipe took it all. Waiting on `process.stdout.end` hangs when the app logs.
+process.exit(0);
