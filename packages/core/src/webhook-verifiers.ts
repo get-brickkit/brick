@@ -2,6 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Cause, Clock, Effect, Redacted } from "effect";
 import type { Handled, Yielded } from "./handler";
 import { holdConfigs, readSetting, type Setting } from "./config";
+import { formFields } from "./form";
 import type { WebhookRequest, WebhookVerifier } from "./webhook";
 
 type SecretInput = Setting | Redacted.Redacted<string>;
@@ -371,9 +372,10 @@ export function twilioSignature<R = never, Y extends Yielded = never>(
           const form = new URLSearchParams(
             Buffer.from(request.rawBody).toString(),
           );
-          for (const name of [...new Set(form.keys())].sort())
+          const fields = formFields(form);
+          for (const name of [...fields.keys()].sort())
             // As Twilio's own libraries do: a repeated name adds each distinct value, sorted.
-            for (const value of [...new Set(form.getAll(name))].sort())
+            for (const value of [...new Set(fields.get(name))].sort())
               signed += name + value;
         }
         return matchesAnyWithoutShortCircuit(

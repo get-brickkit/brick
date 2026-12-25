@@ -98,6 +98,7 @@ import {
   localFilesRoute,
   type FileStorage,
 } from "./file-storage";
+import { formObject } from "./form";
 import { brickLogger } from "./logger";
 import { OPENAPI_DEFAULTS, generateOpenApiSpec } from "./openapi";
 import { getGlobalRegistry } from "./registry";
@@ -600,15 +601,6 @@ const definedParams = (params: Readonly<Record<string, string | undefined>>) =>
 
 /** The path parameters of the matched route, decoded. */
 const pathParams = Effect.map(HttpRouter.params, definedParams);
-
-/** A multipart form as an object: a field sent twice is a list. */
-const formObject = (form: FormData | URLSearchParams) =>
-  Object.fromEntries(
-    [...new Set(form.keys())].map((key) => {
-      const values = form.getAll(key);
-      return [key, values.length > 1 ? values : values[0]];
-    }),
-  );
 
 const utf8 = new TextDecoder();
 /**
