@@ -241,7 +241,7 @@ export function keepingColumns(
 ): { migrations: MigrationMeta[]; session: Session } {
   const snapshots = new Snapshots(folder, migrations);
   /** The indexes to make again once a new table has its name. */
-  const indexes = new Map<string, { name: string; sql: string }[]>();
+  const indexes = new Map<string, { sql: string; columns: string[] }[]>();
 
   const columnsOf = (tx: Tx, table: string) =>
     tx.all(
@@ -322,12 +322,15 @@ export function keepingColumns(
       const found = (yield* tx.all(
         sql`select name, sql from sqlite_master where type = 'index' and sql is not null and lower(tbl_name) = ${key(old!)}`,
       )) as { name: string; sql: string }[];
-      indexes.set(
-        key(table!),
-        knownIndexes
-          ? found.filter((it) => !knownIndexes.has(key(it.name)))
-          : [],
-      );
+      const unknown: { sql: string; columns: string[] }[] = [];
+      for (const index of found) {
+        if (!knownIndexes || knownIndexes.has(key(index.name))) continue;
+        const on = (yield* tx.all(
+          sql`select name from pragma_index_info(${index.name}) where name is not null`,
+        )) as { name: string }[];
+        unknown.push({ sql: index.sql, columns: on.map((it) => key(it.name)) });
+      }
+      indexes.set(key(table!), unknown);
     });
 
   /** Adds a column to the new, empty table as the old one has it. */
@@ -371,19 +374,21 @@ export function keepingColumns(
       ].join(" ");
     });
 
-  /** Makes the indexes again that went with the old table, when their columns are still there. */
+  /** Makes the indexes again that went with the old table, except one on a column that is gone too. */
   const restoreIndexes = (tx: Tx, table: string) =>
     Effect.gen(function* () {
       const present = new Set(
         (yield* columnsOf(tx, table)).map((it) => key(it.name)),
       );
       for (const index of indexes.get(key(table)) ?? []) {
-        // The names in an index are quoted by drizzle-kit; one without a column of the table is left out.
-        const named = [...index.sql.matchAll(/[`"]([^`"]+)[`"]/g)]
-          .slice(2)
-          .map(([, name]) => key(name!));
-        if (!named.every((name) => present.has(name))) continue;
-        yield* tx.run(sql.raw(index.sql));
+        // SQLite would read a missing name in double quotes as a text.
+        if (!index.columns.every((name) => present.has(name))) continue;
+        // An expression or a WHERE can name a column too, which only SQLite can tell.
+        yield* Effect.catchIf(
+          tx.run(sql.raw(index.sql)),
+          (error) => /no such column/.test(String((error as Error).cause)),
+          () => Effect.void,
+        );
       }
       indexes.delete(key(table));
     });

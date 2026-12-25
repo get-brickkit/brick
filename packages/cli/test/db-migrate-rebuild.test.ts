@@ -610,6 +610,31 @@ describe("migrate completes a SQLite rebuild", () => {
     ]);
   });
 
+  it("without an index made by hand on a column that it drops", async () => {
+    const out = join(await tempProject("db-rebuild"), "drizzle");
+    await run("generate", ["body!", "gone"], out, { name: "main" });
+    const at = newDatabase(out);
+    await run("migrate", MAIN, out, { at });
+    for (const index of [
+      "plain ON notes (gone)",
+      "expression ON notes (lower(gone))",
+      "partial ON notes (body) WHERE gone IS NULL",
+      "kept ON notes (body)",
+      'quoted ON notes ("body")',
+    ])
+      query(at, `CREATE INDEX ${index}`);
+    query(at, "INSERT INTO notes VALUES ('1', 'b', 'x')");
+    await run("generate", REBUILT, out, { name: "rebuild" });
+    await run("migrate", REBUILT, out, { at });
+    expect(query(at, "SELECT * FROM notes")).toEqual([{ id: "1", body: "b" }]);
+    expect(
+      query(
+        at,
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
+      ),
+    ).toEqual([{ name: "kept" }, { name: "quoted" }]);
+  });
+
   it("applies nothing when a migration fails after it", async () => {
     const { out, b } = await merged([REBUILT], [TITLE]);
     const at = newDatabase(out);
