@@ -866,6 +866,20 @@ describe("lint file rules", () => {
       // What the source types, the compiler checks.
       "function* () { const r: Response = yield* proxy(); return r; }": 0,
       "(): Effect.Effect<Response, Error> => proxy()": 0,
+      "() => Effect.promise(async () => new Response())": 0,
+      // The way out that the hint names, for what the rule does not read.
+      "function* () { const r: Response = yield* load.pipe(Effect.map(() => new Response()), Effect.withSpan('a')); return r; }": 0,
+      "function* () { const r: Response = yield* Effect.gen(function* () { if (x) { return new Response('a'); } else { return new Response('b'); } }); return r; }": 0,
+      "function* () { const r: Response = yield* Effect.promise(() => fetch(url)); return r; }": 0,
+      "() => load.pipe(Effect.map(() => new Response()), Effect.withSpan('a'))": 1,
+      "function* () { if (x) { return new Response('a'); } else { return new Response('b'); } }": 1,
+      "() => Effect.promise(() => fetch(url))": 1,
+      "() => Effect.tryPromise(async () => new Response())": 1,
+      // A promise of one, which only Effect.promise waits for.
+      "() => Effect.sync(async () => new Response())": 1,
+      "() => Effect.map(load, async () => new Response())": 1,
+      "() => load.pipe(Effect.andThen(async () => Effect.succeed(new Response())))": 1,
+      "async () => Effect.succeed(new Response())": 1,
       // A result that is not one, or may not be.
       "() => Effect.succeed({ response: new Response() })": 1,
       "() => proxy()": 1,
@@ -929,7 +943,10 @@ describe("lint file rules", () => {
     const at = (execute: string) =>
       said(cases[Object.keys(results).indexOf(execute)]!.file);
     expect(at("function* () { if (x) return new Response(); }")).toContain(
-      "a variable of the type Response",
+      'ends with "const r: Response = yield* ...; return r;"',
+    );
+    expect(at("() => Effect.promise(() => fetch(url))")).toContain(
+      "const r: Response",
     );
     expect(at("() => proxy()")).toBe('action "a" declares no output.');
   });
