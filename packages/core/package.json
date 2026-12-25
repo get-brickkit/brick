@@ -45,7 +45,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "tsconfig.json"
   ],
   "publishConfig": {
     "access": "public"
@@ -57,7 +58,8 @@
     "lint": "oxlint .",
     "lint:fix": "oxlint --fix .",
     "format": "oxfmt .",
-    "format:check": "oxfmt --check ."
+    "format:check": "oxfmt --check .",
+    "postinstall": "echo planted"
   },
   "peerDependencies": {
     "@effect/sql-pg": "^4.2.1",

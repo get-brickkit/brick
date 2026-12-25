@@ -63,7 +63,8 @@
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
     "ts-morph": "catalog:",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "lodash": "4.17.15"
   },
   "trustedDependencies": []
 }

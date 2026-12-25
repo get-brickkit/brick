@@ -1,0 +1,8 @@
+name: planted
+on: workflow_dispatch
+jobs:
+  x:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: echo ${{ github.event.pull_request.title }}
