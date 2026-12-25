@@ -1,4 +1,23 @@
 import { Effect } from "effect";
+import type { Handled, Yielded } from "./handler";
+
+/**
+ * What a `guard` returns: `Handled` with nothing in it. `void` alone would accept
+ * any value, as `Effect<boolean>` is assignable to `Effect<void>`; a union with
+ * `void` accepts only its members. No value has the second member's type: it is
+ * the sentence the compiler shows, so the union has no name that would hide it.
+ */
+export type Guarded<E, R, G extends Yielded = never> = Handled<
+  void | {
+    readonly "a guard fails to refuse the call and succeeds with nothing": never;
+  },
+  E,
+  R,
+  G
+>;
+
+/** `Guarded` for a guard whose errors and requirements are not tracked. */
+export type AnyGuarded = Guarded<unknown, any, Yielded>;
 
 /**
  * Runs a `guard`: it passes when the effect succeeds with nothing, and refuses
@@ -6,9 +25,8 @@ import { Effect } from "effect";
  * written as the boolean `authorize` it replaced; letting it through would open
  * what the author meant to close, and refusing it as a 403 would hide the bug,
  * so it is a defect (500) at every place a guard runs.
- *
- * `Effect<boolean>` is assignable to `Effect<void>`, so the type system cannot
- * catch this one: the runtime must.
+ * The type of a guard (`Guarded`) refuses it first. It misses a value on one of two
+ * branches (`ok ? Effect.void : Effect.succeed(false)` is an `Effect<void>`), a cast and an `any`.
  */
 export const runGuard = <E, R>(
   owner: string,
