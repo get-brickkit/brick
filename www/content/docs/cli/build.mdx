@@ -99,7 +99,7 @@ These are medians on an Apple M-series Mac with Bun 1.5.0. The first four rows a
 
 The last row is the exception. Once Bun's just-in-time compiler has optimized a small action, `server.js` answers it with less CPU. Measure your own app before you compile it for throughput alone.
 
-Files that your app reads at run time stay outside the executable. Ship the migrations folder that `migrateDatabase` reads beside it, at the same path from the working folder.
+Files that your app reads at run time stay outside the executable. Ship the migrations folder that `migrateDatabase` reads, and the folder of the [`static` option](/docs/guides/serve-a-front-end), beside it, at the same path from the working folder.
 
 The executable differs from `server.js` in these ways:
 
