@@ -8,8 +8,8 @@ Brick on [Effect](https://effect.website): services, actions, CRUD, events, sche
 
 ```bash
 bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6
-bun add @effect/sql-sqlite-bun   # SQLite on Bun
-bun add @effect/sql-pg           # PostgreSQL
+bun add effect @effect/sql-sqlite-bun   # SQLite on Bun
+bun add effect @effect/sql-pg           # PostgreSQL
 ```
 
 ## Example

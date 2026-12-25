@@ -176,6 +176,55 @@ bank.action({
 
 [Run a transaction](/docs/guides/run-a-transaction) walks through a transfer between two rows. [Events and listeners](/docs/events-and-listeners) records events in the same transaction.
 
+## Await queries instead
+
+Some libraries, such as Better Auth's Drizzle adapter, await their queries. `Brick.PromiseDatabase(database)` gives them the same database with promises. It has your tables, supports `transaction`, and opens no connection of its own:
+
+```ts
+import * as Brick from "@brickkit/core";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { Effect, Schema } from "effect";
+
+const users = pgTable("users", { id: text("id").primaryKey() });
+const database = Brick.Database("accounts", {
+  postgres: "postgres://localhost:5432/accounts",
+  tables: { users },
+});
+const accounts = Brick.Service("accounts", { database });
+// ---cut---
+/** A library that awaits its queries. */
+const register = async (
+  db: Brick.PromiseDatabase<typeof database>,
+  id: string,
+) => {
+  await db.insert(users).values({ id });
+};
+
+accounts.action({
+  name: "register",
+  public: true,
+  input: Schema.Struct({ id: Schema.String }),
+  execute: ({ input, ctx }) =>
+    Brick.runInTransaction(ctx.db, () =>
+      Effect.gen(function* () {
+        const db = yield* Brick.PromiseDatabase(database);
+        yield* Effect.promise(() => register(db, input.id));
+      }),
+    ),
+});
+```
+
+The place where you yield it decides the transaction:
+
+- **Inside `runInTransaction`**, as here, its queries join the transaction. A `transaction` of its own is a savepoint. After the transaction ends, every query on it fails.
+- **Anywhere else**, such as in a layer, it joins no transaction. Its queries commit on their own, even when an action uses it inside `runInTransaction`. There, each query needs a second connection. SQLite has only one, and a Postgres pool has none left when `max` transactions do the same at once. A query that gets no connection within 10 seconds fails, with an error that says so.
+
+For the same reason, query the `tx` inside a `transaction` callback, and not the outer database.
+
+A failed query rejects with Drizzle's error. The code of the Postgres error is in `error.cause.reason.cause.code`, and not in `error.cause.code` as with `postgres-js`. For a duplicate key, check that `error.cause?.reason?._tag` is `"UniqueViolation"`.
+
+The queries fail after the app stops, because the app closes the connections. [Add Better Auth](/docs/guides/add-better-auth#keep-the-users-in-your-postgres-database) builds sign-in on such a database.
+
 ## Framework tables live in your database
 
 Some features keep their state in a table that you add to `tables`. Brick makes the Drizzle table, and your migrations create it:

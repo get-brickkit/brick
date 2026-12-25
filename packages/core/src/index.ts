@@ -35,6 +35,7 @@ export {
   isDatabaseHandle,
   timestamptzText,
 } from "./db";
+export { PromiseDatabase } from "./promise-database";
 export {
   buildFtsMatchQuery,
   ensureResourceIndexes,
