@@ -71,6 +71,8 @@ export const sqliteOutside: BunPlugin = {
       contents: `const absent = () => { throw Object.assign(new Error("Cannot find package '${driver}'"), { code: "ERR_MODULE_NOT_FOUND" }); };
 export class SQLiteTable { static [Symbol.for("drizzle:entityKind")] = "SQLiteTable"; }
 export class SQLiteDialect { sqlToQuery() { absent(); } }
+class Absent { constructor() { absent(); } }
+export { Absent as SQLiteAsyncDatabase, Absent as SQLiteAsyncPreparedQuery, Absent as SQLiteAsyncSession, Absent as SQLiteAsyncTransaction };
 export { absent as index, absent as integer, absent as migrate, absent as real, absent as sqliteTable, absent as text };`,
       loader: "js",
     }));

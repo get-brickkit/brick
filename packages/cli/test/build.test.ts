@@ -1,6 +1,7 @@
 import { expect, it } from "bun:test";
-import { mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { cp, mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { missingDriversThrow, sqliteOutside } from "../src/optional-drivers";
 import {
   capture,
@@ -340,6 +341,41 @@ it("leaves out drizzle's SQLite dialect for Brick alone, not for an app's own pa
   );
   expect(await bundled("@acme/core")).toContain("the real one");
   expect(await bundled("@brickkit/core")).toContain("Cannot find package");
+});
+
+it("bundles all of core for an app without the SQLite driver, and it loads", async () => {
+  const dir = tempDir("brick-no-sqlite");
+  const core = join(root, "packages/core");
+  const app = join(dir, "node_modules/@brickkit/core");
+  await cp(join(core, "dist"), join(app, "dist"), { recursive: true });
+  const manifest = await Bun.file(join(core, "package.json")).json();
+  await Bun.write(join(app, "package.json"), JSON.stringify(manifest));
+  const { dependencies, peerDependencies } = manifest;
+  for (const name of Object.keys({ ...dependencies, ...peerDependencies })) {
+    if (name === "@effect/sql-sqlite-bun") continue;
+    const found = [core, root]
+      .map((from) => join(from, "node_modules", name))
+      .find((path) => existsSync(path));
+    if (!found) continue;
+    await mkdir(join(dir, "node_modules", dirname(name)), { recursive: true });
+    await symlink(realpathSync(found), join(dir, "node_modules", name));
+  }
+  await Bun.write(
+    join(dir, "entry.js"),
+    `import * as Brick from "@brickkit/core"; console.log(typeof { ...Brick }.App);`,
+  );
+  // A name that the stub does not have fails here, or when the bundle loads.
+  await Bun.build({
+    entrypoints: [join(dir, "entry.js")],
+    outdir: join(dir, "out"),
+    target: "bun",
+    plugins: [missingDriversThrow, sqliteOutside],
+  });
+  const bundle = await Bun.file(join(dir, "out/entry.js")).text();
+  expect(bundle).toContain("Cannot find package '@effect/sql-sqlite-bun'");
+  const ran = Bun.spawnSync(["bun", join(dir, "out/entry.js")]);
+  expect(ran.stderr.toString()).toBe("");
+  expect(ran.stdout.toString()).toBe("function\n");
 });
 
 it("a compiled app throws for a database driver that is not installed, and only when it asks for it", async () => {
