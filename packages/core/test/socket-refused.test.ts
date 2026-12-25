@@ -169,20 +169,62 @@ describe("a refused socket", () => {
       JSON.stringify({ event, data: { room: "doc:1" } }),
     );
     expect(
-      await dial(url, ["brick.v1"], (ws) => {
+      await dial(url, ["brick.v1", "brick.refused"], (ws) => {
         for (const frame of frames) ws.send(frame);
       }),
-    ).toEqual({ chosen: "brick.v1", code: 4401, reason: "UNAUTHORIZED" });
+    ).toEqual({ chosen: "brick.refused", code: 4401, reason: "UNAUTHORIZED" });
     await Bun.sleep(20);
     expect(ran).toEqual(["middleware"]);
   });
 
-  it("is told by the protocol the server chooses, when the client offers it", async () => {
-    const { url } = serve();
-    expect(await dial(url, ["brick.v1", "brick.refused"])).toMatchObject({
-      chosen: "brick.refused",
-      code: 4401,
+  for (const [name, answers, asked] of [
+    ["a new token", ["expired", "good"], 3],
+    ["a refresh that fails once", ["expired", undefined, "good"], 3],
+  ] as const)
+    it(`connects again with ${name}`, async () => {
+      const { url } = serve();
+      let calls = 0;
+      const { live, errors, closes, statuses } = connect(url, () => {
+        const token = answers[Math.min(calls++, answers.length - 1)];
+        if (!token) throw new Error("offline");
+        return token;
+      });
+      await live.ready;
+      expect(closes).toEqual([{ code: 4401, reason: "SESSION_EXPIRED" }]);
+      expect(statuses).toEqual(["reconnecting", "open"]);
+      expect(errors).toEqual([]);
+      expect(calls).toBe(asked);
     });
+
+  it("stops when each new token is refused as well", async () => {
+    const { url, ran } = serve();
+    let calls = 0;
+    const { live, errors, closes } = connect(url, () => `bad${calls++}`);
+    await expect(live.ready).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await Bun.sleep(50);
+    expect(ran).toEqual(Array(4).fill("middleware"));
+    expect(closes).toHaveLength(4);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("stays closed when the app closes it while the token is asked again", async () => {
+    const { url, ran } = serve();
+    const again = Promise.withResolvers<string>();
+    let calls = 0;
+    const live = createBrickClient({
+      baseUrl: url,
+      contract,
+    }).chat.live.connect({
+      token: () => (calls++ ? again.promise : "expired"),
+      reconnect: { minDelayMs: 5, maxDelayMs: 10 },
+    });
+    await waitFor(() => calls === 2);
+    live.close();
+    again.resolve("good");
+    await expect(live.ready).rejects.toMatchObject({ kind: "connection" });
+    await Bun.sleep(50);
+    expect(live.status).toBe("closed");
+    expect(ran).toEqual(["middleware"]);
   });
 
   it("ends a client whose session is gone when it reconnects", async () => {
@@ -213,10 +255,16 @@ describe("an upgrade that stays HTTP", () => {
       .join(", "),
   });
 
-  it("without brick.v1, or from an origin that is not allowed", async () => {
+  it("for a client that does not offer brick.refused, or from an origin that is not allowed", async () => {
     const { url, ran } = serve({ allowedOrigins: ["https://app.test"] });
     expect(await upgradeStatus(url + PATH)).toBe(403);
-    expect(ran.splice(0)).toEqual(["middleware"]);
+    // The clients of 0.16 to 0.18.2, which retry: a token that is stale for a moment must not stop them.
+    expect(
+      await upgradeStatus(url + PATH, {
+        "sec-websocket-protocol": "brick.v1, brick.token.expired",
+      }),
+    ).toBe(403);
+    expect(ran.splice(0)).toEqual(["middleware", "middleware"]);
     expect(
       await upgradeStatus(url + PATH, {
         ...offered(),

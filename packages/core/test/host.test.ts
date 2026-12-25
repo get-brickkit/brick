@@ -2,7 +2,13 @@ import { describe, expect, it } from "bun:test";
 import { Config, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import * as Brick from "../src";
-import { needsOf, socketsOf, withOptions, type HostSocket } from "../src/host";
+import {
+  needsOf,
+  socketsOf,
+  withOptions,
+  type HostSocket,
+  type HostSocketServer,
+} from "../src/host";
 import { waitFor } from "./events-helpers";
 import { hostSuite } from "./host-suite";
 
@@ -221,7 +227,7 @@ describe("socketsOf", () => {
         const { app: running } = yield* Brick.RunningApp;
         const sockets = socketsOf(running)!;
         const closed: unknown[] = [];
-        let accepted: { data: unknown; headers?: HeadersInit } | undefined;
+        let accepted: Parameters<HostSocketServer["upgrade"]>[1] | undefined;
         const answer = yield* Effect.promise(() =>
           sockets.upgrade(
             new Request("http://host/api/host_refused/live", {
@@ -242,11 +248,12 @@ describe("socketsOf", () => {
         yield* Effect.promise(async () => sockets.open(socket));
         sockets.message(socket, JSON.stringify({ event: "x", data: 1 }));
         sockets.close(socket, 1006, "");
-        return { answer, headers: accepted.headers, closed };
+        const { headers, refusal } = accepted;
+        return { answer, headers, refusal, closed };
       });
     const seen = await Effect.runPromise(
       Effect.scoped(
-        Effect.all([upgrade(), upgrade("brick.v1, brick.refused")]),
+        Effect.all([upgrade("brick.v1"), upgrade("brick.v1, brick.refused")]),
       ).pipe(
         Effect.provide(
           Brick.layer(app).pipe(
@@ -261,6 +268,7 @@ describe("socketsOf", () => {
       {
         answer: undefined,
         headers: { "Sec-WebSocket-Protocol": "brick.refused" },
+        refusal: { code: 4403, reason: "FORBIDDEN" },
         closed: [[4403, "FORBIDDEN"]],
       },
     ]);

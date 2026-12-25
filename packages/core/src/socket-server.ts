@@ -97,23 +97,24 @@ function upgradeRefused(
     status === 401
       ? [SOCKET_CLOSE.unauthorized, "UNAUTHORIZED"]
       : [SOCKET_CLOSE.forbidden, "FORBIDDEN"];
-  const reason = byteLength(code) <= SOCKET_REASON_BYTES ? code : standard;
-  return server.upgrade(request, {
+  const refusal = {
+    code: close,
+    reason: byteLength(code) <= SOCKET_REASON_BYTES ? code : standard,
+  };
+  const options = {
     data: {
       mounted: {
-        open: (ws) => ws.close(close, reason),
+        open: (ws: Bun.ServerWebSocket) =>
+          ws.close(refusal.code, refusal.reason),
         message() {},
         async close() {},
       },
     },
-    headers: {
-      "Sec-WebSocket-Protocol": protocols(request).includes(
-        SOCKET_REFUSED_PROTOCOL,
-      )
-        ? SOCKET_REFUSED_PROTOCOL
-        : SOCKET_PROTOCOL,
-    },
-  });
+    headers: { "Sec-WebSocket-Protocol": SOCKET_REFUSED_PROTOCOL },
+    // For a `HostSocketServer`; Bun does not read it.
+    refusal,
+  };
+  return server.upgrade(request, options);
 }
 
 /** Carries a failed run to the place that decides what it means for the connection. */
@@ -566,7 +567,6 @@ function mountSocket(
             definition.allowMissingOrigin === false
       )
         return new Response("Socket origin refused", { status: 403 });
-      const offersBrick = protocols(request).includes(SOCKET_PROTOCOL);
       let session: SocketSession;
       try {
         session = await attempt(definition.connect(resolved));
@@ -576,7 +576,8 @@ function mountSocket(
         if (!denied) logger.error(where, describe(error));
         else if (
           failure.refusal &&
-          offersBrick &&
+          // A client that does not know it would take the accepted connection for an open one, and stop for good.
+          protocols(request).includes(SOCKET_REFUSED_PROTOCOL) &&
           upgradeRefused(request, server, failure.refusal)
         )
           return undefined;
@@ -586,7 +587,7 @@ function mountSocket(
       }
       const upgraded = server.upgrade(request, {
         data: { mounted, session },
-        ...(offersBrick && {
+        ...(protocols(request).includes(SOCKET_PROTOCOL) && {
           headers: { "Sec-WebSocket-Protocol": SOCKET_PROTOCOL },
         }),
       });

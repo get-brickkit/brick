@@ -43,7 +43,7 @@ live.send("say", { room: "room:lobby", text: "hello" });
 
 ## A refused connection rejects `ready`
 
-When the socket's middleware or `guard` refuses the caller, `ready` rejects with a `BrickSocketError` of kind `"refused"`. Its `code` is the code of the error that the server raised, such as `UNAUTHORIZED` or `FORBIDDEN`. `onError` receives the same error, `onClose` receives close code 4401 or 4403, and the client does not try again.
+When the socket's middleware or `guard` refuses the caller, `ready` rejects with a `BrickSocketError` of kind `"refused"`. Its `code` is the code of the error that the server raised, such as `UNAUTHORIZED` or `FORBIDDEN`. `onError` receives the same error, `onClose` receives close code 4401 or 4403, and the client stops. It does not start again on its own. Call `connect()` again once the user has signed in.
 
 ```ts
 import {
@@ -69,6 +69,8 @@ try {
   showSignIn();
 }
 ```
+
+If you pass `token`, the client first checks whether the refused token was only out of date. After close code 4401, it calls `token` again. If the token is a different one, the client connects again after the usual delay, `status` is `"reconnecting"`, and `onClose` runs but `onError` does not. The client stops if the function returns the same token or none, or if three new tokens in a row are refused too. With `reconnect: false`, it stops at the first refusal.
 
 A session can also end between two connections. The server then refuses the reconnect, and `onError` and `onClose` run as above. `ready` has already resolved, so listen to `onError` too.
 
@@ -113,7 +115,7 @@ The client sends at most 16 joins and leaves at a time, and sends the next one w
 
 ## A token travels as a subprotocol
 
-Browsers cannot set headers on a WebSocket, so the `headers` option of `createBrickClient` does not reach a socket. Pass `token` and the client sends it as the subprotocol `brick.token.<token>`. The server moves it into an `authorization: Bearer <token>` header, so the socket's middleware reads it as it reads an HTTP call. The function runs before every connect and reconnect, so a fresh token is used each time.
+Browsers cannot set headers on a WebSocket, so the `headers` option of `createBrickClient` does not reach a socket. Pass `token` and the client sends it as the subprotocol `brick.token.<token>`. The server moves it into an `authorization: Bearer <token>` header, so the socket's middleware reads it as it reads an HTTP call. The function runs before every connect and reconnect. Return a token that is valid now, and not one that you read once and kept: [the client stops when a refused token is still the current one](#a-refused-connection-rejects-ready).
 
 ```ts
 import {
@@ -167,6 +169,10 @@ live.onClose(({ code, reason }) => console.log("closed", code, reason));
 ```
 
 Every `on…` method returns a function that removes the listener. `close()` closes the connection with code 1000, and the client does not reconnect.
+
+## A proxy must pass the subprotocol on
+
+The client offers the `brick.v1` subprotocol on every connection, also without a `token`. The server answers with the one it chose, in the `Sec-WebSocket-Protocol` header. A browser refuses a connection whose answer lacks that header, and `onClose` reports code 1006. If sockets work on the server's own port but not through your proxy, check that the proxy passes `Sec-WebSocket-Protocol` in both directions.
 
 ## Sockets need a listening server
 

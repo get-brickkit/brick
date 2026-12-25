@@ -32,7 +32,7 @@ export interface BrickSocketConnectOptions {
   signal?: AbortSignal;
   /** Limits each opening attempt. */
   timeoutMs?: number;
-  /** Called on every connect and reconnect; sent as the `brick.token.<token>` subprotocol. */
+  /** Called on every connect and reconnect, and after the server refused the last token; sent as the `brick.token.<token>` subprotocol. Return a fresh token: the client stops when it gets the refused one again. */
   token?: () => string | Promise<string>;
   /** On by default. `false` ends the client at the first close. */
   reconnect?: false | BrickSocketReconnectOptions;
