@@ -39,6 +39,14 @@ describe("extractSnippets", () => {
     ]);
   });
 
+  test("takes every block of a Markdown file, which the agent skill is", () => {
+    const [snippet] = extractSnippets(
+      "SKILL.md",
+      "---\nname: s\n---\n\nA { brace.\n\n```ts\nconst a = 1;\n```\n",
+    );
+    expect(snippet).toMatchObject({ line: 7, code: "const a = 1;" });
+  });
+
   test("leaves a draft alone", () => {
     expect(
       extractSnippets(

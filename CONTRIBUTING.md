@@ -19,7 +19,7 @@ A version that more than one package uses is in `catalog` in the root `package.j
 - `packages/core/` is `@brickkit/core`: services, actions, CRUD, events, schedules, workflows, sockets, `Brick.App()` and the testing helpers, all on Effect. Its browser client is in `src/client`, published as `@brickkit/core/client` and `@brickkit/core/tanstack-query`.
 - `packages/cli/` is `@brickkit/cli`, the `brick` binary: `dev`, `start`, `build`, `gen`, `lint`, `db` and `info`. Details live in `packages/cli/README.md`.
 - `packages/alchemy/` is `@brickkit/alchemy`: it runs an app on Cloudflare through Alchemy. `@brickkit/core` never imports Alchemy, which is a beta; what an adapter needs of core is in `@brickkit/core/host`.
-- `www/` is the docs site. Content lives in `www/content/docs`. The agent skill lives in `skills/brick/SKILL.md`.
+- `www/` is the docs site. Content lives in `www/content/docs`. The agent skill lives in `skills/brick`: `SKILL.md`, and one file per topic in `references/`.
 - `examples/<name>/` holds example apps that use the workspace packages, so no npm publish is needed to try a framework change. `bun scripts/check-examples.ts` lints, typechecks and tests every one, and runs in `bun run test` and in CI.
 
 ## Make a first change

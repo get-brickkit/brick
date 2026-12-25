@@ -19,7 +19,7 @@ Apps and typed clients written for 0.16 keep working, so the wire does not chang
 - **Global `Symbol.for` keys** use the `brickkit.core.*` namespace, and context keys the `@brickkit/core/*` one. 0.16 used other names (`brickkit.storage.files`, `brick.audit` and so on), so a new key must not reuse one with a different shape. The only keys shared on purpose are the CLI protocol keys in `GLOBAL_SYMBOL`: logs capture and record, dashboard key, events started. Keep those identical, and chain rather than overwrite a global function.
 - **Verify Effect APIs** against the d.ts in `packages/core/node_modules/effect` and its `ai-docs`; never write them from memory. Effect 4 differs from 3: `Context.Service`, `effect/Schema`, `effect/http`.
 - **Polling loops** use the unref clock and catch defects as well as failures, so one throw never stops them.
-- **The agent skill** is `skills/brick/SKILL.md`, and the `@brickkit/core` build copies it into `dist/skills/brick`. A change to the public API updates it in the same PR.
+- **The agent skill** is the folder `skills/brick`, and the `@brickkit/core` build copies it into `dist/skills/brick`. `SKILL.md` is the short start, and `references/<topic>.md` holds the facts of one topic. A change to the public API updates the reference file of its topic in the same PR. A new reference file needs a row in the table of `SKILL.md`, which stays under 8 KB.
 
 ## Checks
 
