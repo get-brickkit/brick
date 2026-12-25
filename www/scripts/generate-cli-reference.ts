@@ -92,7 +92,7 @@ const ITEM_SECTIONS = new Set([
   "Commands",
 ]);
 
-// The text is the help of our own commands. A backslash in it stays one, as inside a code span.
+// The text is the help of our own commands, so a backslash in it is there on purpose.
 // codeql[js/incomplete-sanitization]
 const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/</g, "&lt;");
 // codeql[js/incomplete-sanitization]

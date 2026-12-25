@@ -10,7 +10,7 @@ const DIST = /^dist\/[\w.-]+\.(js|d\.ts)(\.map)?$/;
 /** What each package ships besides package.json, README.md and LICENSE. A new kind of file is added here on purpose. */
 const FILES: Record<string, RegExp[]> = {
   "@brickkit/alchemy": [DIST],
-  "@brickkit/core": [DIST, /^dist\/skills\/brick\/SKILL\.md$/],
+  "@brickkit/core": [DIST, /^dist\/skills\/brick\/[\w./-]+\.md$/],
   "@brickkit/cli": [
     DIST,
     /^dist\/lint\/[\w.-]+\.(js|d\.ts)(\.map)?$/,

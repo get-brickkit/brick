@@ -593,7 +593,7 @@ export function startDevDashboard(
     const abort = new AbortController();
     response.on("close", () => abort.abort());
     try {
-      // Every caller builds `target` on the origin of the app or checks that it has it.
+      // The caller sets the origin of `target` or checks it: the app's, or the inspector's port on 127.0.0.1.
       // codeql[js/request-forgery]
       const upstream = await fetch(target, {
         method: request.method,

@@ -13,7 +13,7 @@ if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
   documents='[A-Z_]+\.md|banner-(dark|light)\.svg|packages/[a-z]+/(README|DESIGN)\.md|\.github/(ISSUE_TEMPLATE/.*|PULL_REQUEST_TEMPLATE\.md|FUNDING\.yml)'
   rest=$(grep -vE "^($documents)$" <<< "$changed" || true)
   [ -n "$rest" ] || { www=false; packages=false; }
-  # Only the site, without the docs pages: a test of core reads those.
-  grep -qvE '^www/' <<< "$rest" || grep -q '^www/content/docs/' <<< "$rest" || packages=false
+  # Only the site, without the docs pages and the scripts: tests outside www read and import those.
+  grep -qvE '^www/' <<< "$rest" || grep -qE '^www/(content/docs|scripts)/' <<< "$rest" || packages=false
 fi
 printf 'packages=%s\nwww=%s\n' "$packages" "$www" | tee -a "$GITHUB_OUTPUT"

@@ -53,7 +53,8 @@ const EXCEPTIONS: Record<"source" | "installScript", Record<string, string>> = {
 /** The files that say what the checks of supply-chain.yml let through, as git paths. */
 const RULES = [
   ".github/workflows/supply-chain.yml",
-  ".github/zizmor.yml",
+  ".github/actionlint.y*ml",
+  ".github/zizmor.y*ml",
   ".gitleaks.toml",
   ".gitleaksignore",
   "bunfig.toml",

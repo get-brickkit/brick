@@ -60,6 +60,7 @@ it("runs everything for code, for the docs pages a test reads, and for the workf
     "packages/cli/templates/base/README.md",
     "skills/brick/SKILL.md",
     "www/content/docs/(docs)/a.mdx",
+    "www/scripts/docs-pages.ts",
     ".github/workflows/ci.yml",
     "bun.lock",
   ])
