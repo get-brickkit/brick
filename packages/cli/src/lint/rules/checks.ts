@@ -366,8 +366,10 @@ export const checkRules: Record<string, Rule> = {
           const hint =
             missing.includes("output") &&
             definition.kind === "action" &&
-            /\bResponse\b/.test(context.sourceCode.getText(execute ?? node))
-              ? " An action that only ever returns a Response needs no output: return new Response(...) or a variable of the type Response."
+            /\bResponse\b|\bfetch\(/.test(
+              context.sourceCode.getText(execute ?? node),
+            )
+              ? ' If its only result is a Response, it needs no output, but the rule must see that: make execute a generator that ends with "const r: Response = yield* ...; return r;".'
               : "";
           if (missing.length)
             context.report({

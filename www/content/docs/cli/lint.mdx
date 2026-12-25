@@ -279,7 +279,18 @@ uptime.action({
 });
 ```
 
-The rule reads the source only, so it does not know what a helper returns. When a helper makes the `Response`, give the variable its type, and the compiler checks it: `const response: Response = yield* proxy(url); return response;`. An action that returns a `Response` in one case and data in another is still flagged. Fail with an error, such as `Brick.NotFound`, instead of returning a `Response` for it.
+The rule reads the source only, so it does not know what a helper returns. It also does not follow every shape, such as a `return` in each branch of an `if`, or a last pipe step of `Effect.withSpan`. For those, make `execute` a generator that ends with one `return` of a typed variable, and the compiler checks the type:
+
+```ts nocheck="a code sample of a rule, with names it does not define"
+execute: function* ({ input }) {
+  const response: Response = yield* proxy(input.url).pipe(Effect.withSpan("proxy"));
+  return response;
+},
+```
+
+An action that returns a `Response` in one case and data in another is still flagged. Fail with an error, such as `Brick.NotFound`, instead of returning a `Response` for it.
+
+The generated client reads only JSON and plain text. For an event stream, it waits for the whole body and then throws `BrickTransportError: Unparsable response body`, so call such an action with `fetch`, or with `EventSource` when it is a `GET`.
 
 ### path-params-in-input
 
