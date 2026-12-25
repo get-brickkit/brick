@@ -17,8 +17,10 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { Clock, Config, Effect, Stream } from "effect";
+import { abortable, releasedLate } from "./byte-stream";
 import { NotFound } from "./errors";
 import { holdConfigs, configsOf, readSetting, type Setting } from "./config";
+import { fetchS3Client, type S3Client, type S3Settings } from "./s3-client";
 import { StorageError } from "./storage-errors";
 
 /** What `put` returns: the id to keep, and what was stored. */
@@ -131,7 +133,7 @@ export interface FileDriver {
 }
 
 /**
- * Options of the `s3()` storage driver. Settings left out come from Bun's `S3_*` and `AWS_*` environment variables.
+ * Options of the `s3()` storage driver. Settings left out come from the `S3_*` and `AWS_*` environment variables.
  * The bucket, the credentials, the region and the endpoint also take an Effect `Config`, read from the running app's
  * `ConfigProvider` and checked when the app starts.
  */
@@ -152,6 +154,11 @@ export interface S3StorageOptions {
   region?: Setting;
   /** An S3-compatible endpoint, such as R2 or MinIO. */
   endpoint?: Setting;
+  /**
+   * Puts the bucket in the host instead of the path, for a store that takes only that. An `endpoint` must then name
+   * the bucket itself: `"https://my-bucket.s3.example.com"`.
+   */
+  virtualHostedStyle?: boolean;
 }
 
 const DEFAULT_EXPIRY_MS = 5 * 60_000;
@@ -214,35 +221,6 @@ function relativeKey(id: unknown, local: boolean): string | undefined {
   )
     ? undefined
     : id;
-}
-
-/** Stops iterating `source` when `signal` aborts, even while it waits for the next chunk. */
-export async function* abortable(
-  source: AsyncIterable<Uint8Array>,
-  signal: AbortSignal | undefined,
-): AsyncGenerator<Uint8Array> {
-  const iterator = source[Symbol.asyncIterator]();
-  // A new promise each turn: a promise that outlives the turns would hold every chunk raced against it.
-  let stop: ((reason: unknown) => void) | undefined;
-  const onAbort = () => stop?.(signal!.reason);
-  signal?.addEventListener("abort", onAbort, { once: true });
-  try {
-    for (;;) {
-      signal?.throwIfAborted();
-      const next = await new Promise<IteratorResult<Uint8Array>>(
-        (resolve, reject) => {
-          stop = reject;
-          iterator.next().then(resolve, reject);
-        },
-      );
-      if (next.done) return;
-      yield next.value;
-    }
-  } finally {
-    signal?.removeEventListener("abort", onAbort);
-    // Not awaited: a source stuck on its next chunk would hold this up.
-    void Promise.resolve(iterator.return?.()).catch(() => {});
-  }
 }
 
 /** The error of a stream the caller gave, kept apart from the storage's own. */
@@ -392,7 +370,7 @@ export function scoped(
                   key,
                   // Runs in the caller's fiber context: its spans, log annotations and `Clock`.
                   Stream.toAsyncIterableWith(
-                    stream.pipe(
+                    releasedLate(stream).pipe(
                       Stream.mapError((cause) => new SourceFailure(cause)),
                       Stream.mapEffect((chunk) =>
                         (received += chunk.byteLength) > maxBytes
@@ -532,12 +510,13 @@ export function localFileDirs(storages: readonly object[]): Set<string> {
 
 /**
  * File storage in S3 or an S3-compatible store (R2, MinIO), through Bun's
- * built-in client. Nothing connects or reads credentials until the first call.
- * With `local`, files are written under that directory instead.
+ * built-in client, or through `fetch` where there is no Bun, such as an app
+ * mounted in a Node server. Nothing connects or reads credentials until the
+ * first call. With `local`, files are written under that directory instead.
  *
- * @param options - `bucket`, `prefix`, `local`, `publicUrl`, and the credentials and
- * `endpoint` Bun's client takes, each a string or a `Config`; left out,
- * Bun's `S3_*` and `AWS_*` environment variables apply.
+ * @param options - `bucket`, `prefix`, `local`, `publicUrl`, `virtualHostedStyle`, and the
+ * credentials, `region` and `endpoint`, each a string or a `Config`; left out,
+ * the `S3_*` and `AWS_*` environment variables apply.
  */
 export function s3(options: S3StorageOptions = {}): FileDriver {
   const prefix = options.prefix ?? "";
@@ -556,7 +535,7 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
     );
   if (SETTINGS.some((name) => Config.isConfig(options[name])))
     return configured(options);
-  let client: Bun.S3Client | undefined;
+  let client: S3Client | undefined;
   // Read here, not at import; passed to the client, which reads the environment only at process start.
   const bucket = () =>
     (options.bucket as string) ||
@@ -572,11 +551,15 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
   const open = () => {
     if (client) return client;
     check();
-    const settings: Record<string, string> = {};
+    const settings: S3Settings = { bucket: "" };
     for (const name of SETTINGS)
       if (options[name] !== undefined) settings[name] = options[name] as string;
     settings.bucket = bucket()!;
-    return (client = new Bun.S3Client(settings));
+    if (options.virtualHostedStyle) settings.virtualHostedStyle = true;
+    return (client =
+      typeof Bun === "undefined"
+        ? fetchS3Client(settings)
+        : new Bun.S3Client(settings));
   };
   const presign = (
     key: string,
@@ -597,7 +580,10 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
     try {
       return await run();
     } catch (error) {
-      const code = (error as { code?: unknown }).code;
+      // Node's fetch keeps the code of a failed connection in `cause`.
+      const { code = (error as { cause?: any }).cause?.code } = error as {
+        code?: unknown;
+      };
       throw new Error(
         `File storage: S3 failed ${operation} a file${typeof code === "string" ? ` (${code})` : ""}`,
       );
@@ -617,7 +603,7 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
       const client = open();
       const source = abortable(chunks, signal);
       let failure: { error: unknown } | undefined;
-      // Bun reads the body as it needs it, so memory stays bounded. A stream that errors makes Bun abort the multipart
+      // The client reads the body as it needs it, so memory stays bounded. A stream that errors makes it abort the multipart
       // upload and leave the object that was there; nothing completes a half upload.
       const body = new ReadableStream<Uint8Array>(
         {
@@ -651,6 +637,7 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
           partSize: S3_PART_SIZE,
           queueSize: S3_QUEUE_SIZE,
           retry: S3_PART_RETRIES,
+          signal,
         });
       } catch (error) {
         if (failure) throw failure.error;
@@ -952,16 +939,12 @@ const outsideDir = () =>
   );
 
 function localDriver(dir: string, prefix: string, origin: string): FileDriver {
-  return {
+  const driver: FileDriver = {
     kind: "file",
     prefix,
     local: dir,
     write: async (key, file, contentType) => {
-      await makeFolder(dir, dirname(join(dir, key)));
-      const path = await localPath(dir, key);
-      if (!path) throw outsideDir();
-      await Bun.write(`${path}.type`, contentType);
-      await Bun.write(path, file);
+      await driver.writeStream!(key, file.stream(), contentType);
     },
     writeStream: async (key, chunks, contentType, signal) => {
       await makeFolder(dir, dirname(join(dir, key)));
@@ -973,19 +956,17 @@ function localDriver(dir: string, prefix: string, origin: string): FileDriver {
       const typeDraft = `${path}.type.${randomBytes(6).toString("hex")}.part`;
       let size = 0;
       try {
-        await Bun.write(draft, "");
-        const sink = Bun.file(draft).writer();
+        const sink = await open(draft, "w");
         try {
           for await (const chunk of abortable(chunks, signal)) {
             size += chunk.byteLength;
-            sink.write(chunk);
             // Waits for the disk: this is what keeps memory bounded.
-            await sink.flush();
+            await sink.writeFile(chunk);
           }
         } finally {
-          await sink.end();
+          await sink.close();
         }
-        await Bun.write(typeDraft, contentType);
+        await writeFile(typeDraft, contentType);
         await rename(draft, path);
         await rename(typeDraft, `${path}.type`);
         return size;
@@ -1005,6 +986,7 @@ function localDriver(dir: string, prefix: string, origin: string): FileDriver {
     sign: async (key, expiresInMs, contentDisposition, now = Date.now()) =>
       `${origin}${LOCAL_FILES_ROUTE}?token=${await signFileLink(dir, { dirDigest: sha256(dir), key, expiresAt: now + expiresInMs, disposition: contentDisposition })}`,
   };
+  return driver;
 }
 
 /** Answers `/_brick/files?token=…`: a signed link the local driver made, until it expires. */

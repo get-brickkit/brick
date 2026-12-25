@@ -15,7 +15,8 @@ export { Execution } from "./events/execution";
 export { RecordingHooks } from "./events/recording-hooks";
 export { workflowDefinition } from "./events/workflow";
 export { checkConfigs, configNames } from "./config";
-export { abortable, inlineType } from "./file-storage";
+export { abortable, parts } from "./byte-stream";
+export { inlineType } from "./file-storage";
 export { nextCron } from "./schedules/cron";
 export type { AppNeeds };
 
