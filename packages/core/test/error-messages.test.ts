@@ -2,7 +2,7 @@
 import { expect, it, spyOn } from "bun:test";
 import { SQL } from "bun";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect, Schema } from "effect";
+import { Effect, Schema, SchemaGetter, SchemaIssue } from "effect";
 import * as Brick from "../src";
 import { postJson, track } from "./helpers";
 
@@ -69,7 +69,85 @@ const Entries = Schema.Record(
   Schema.Struct({ key: Schema.optional(Brick.Sensitive(Key)) }),
 );
 
+interface Tree {
+  readonly size: number;
+  readonly children: ReadonlyArray<Tree>;
+}
+const Tree = Schema.Struct({
+  size: Schema.Number,
+  children: Schema.Array(Schema.suspend((): Schema.Codec<Tree> => Tree)),
+});
+const Texts = Schema.Array(Schema.String);
+
+/** A field whose `encode` fails with the issue that `build` makes of the value. */
+const refusing = (build: (value: string) => SchemaIssue.Issue) =>
+  Schema.Struct({
+    at: Schema.String.pipe(
+      Schema.decodeTo(Schema.Struct({ id: Schema.String, texts: Texts }), {
+        decode: SchemaGetter.transform((id: string) => ({ id, texts: [] })),
+        encode: SchemaGetter.transformEffect(({ id }) =>
+          Effect.fail(build(id)),
+        ),
+      }),
+    ),
+  });
+
 it.each<[string, Schema.Top, unknown, string]>([
+  ...(
+    [
+      ["a nullable number", Schema.NullOr(Schema.Number), "number"],
+      ["an optional number", Schema.optional(Schema.Number), "number"],
+      ["an optional boolean", Schema.optional(Schema.Boolean), "boolean"],
+      ["an optional nullable", Schema.NullishOr(Schema.Number), "number"],
+    ] as const
+  ).map(([what, at, type]): [string, Schema.Top, unknown, string] => [
+    what,
+    Schema.Struct({ at }),
+    { at: "hunter2" },
+    `/at: Expected ${type}`,
+  ]),
+  [
+    "a nullable string",
+    Schema.Struct({ at: Schema.NullOr(Schema.String) }),
+    { at: 7 },
+    "/at: Expected string",
+  ],
+  [
+    "a type that a transformation made",
+    refusing(
+      (id) => new SchemaIssue.InvalidType(Schema.Literal(id).ast, id, {}),
+    ),
+    { at: { id: "hunter2", texts: [] } },
+    "/at: Failed a check",
+  ],
+  [
+    "a struct that a transformation made",
+    refusing(
+      (id) =>
+        new SchemaIssue.Composite(Schema.Struct({ [id]: Schema.String }).ast, [
+          new SchemaIssue.Pointer([id], new SchemaIssue.MissingKey(undefined)),
+        ]),
+    ),
+    { at: { id: "hunter2", texts: [] } },
+    "/at: Failed a check",
+  ],
+  [
+    "an array position that a transformation made",
+    refusing(
+      () =>
+        new SchemaIssue.Composite(Texts.ast, [
+          new SchemaIssue.Pointer([4242], new SchemaIssue.InvalidValue()),
+        ]),
+    ),
+    { at: { id: "hunter2", texts: [] } },
+    "/at/<key>: Failed a check",
+  ],
+  [
+    "a recursive schema",
+    Tree,
+    { size: 1, children: [{ size: "hunter2", children: [] }] },
+    "/children/0/size: Expected number",
+  ],
   [
     "a custom message",
     Schema.Struct({ key: Key }),

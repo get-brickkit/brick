@@ -328,53 +328,86 @@ const MAX_LOGGED = 5;
 
 const isAbsent = (ast: Ast) => ast._tag === "Undefined" || ast._tag === "Null";
 
+/** The nodes of a schema. What a declaration holds is left out: its own code writes the issues there. */
+function nodesOf(ast: Ast, nodes = new Set<Ast>()): Set<Ast> {
+  if (nodes.has(ast)) return nodes;
+  nodes.add(ast);
+  const children: ReadonlyArray<Ast> =
+    ast._tag === "Objects"
+      ? [...ast.propertySignatures, ...ast.indexSignatures].map(
+          ({ type }) => type,
+        )
+      : ast._tag === "Arrays"
+        ? [...ast.elements, ...ast.rest]
+        : ast._tag === "Union"
+          ? ast.types
+          : ast._tag === "Suspend"
+            ? [ast.thunk()]
+            : [];
+  for (const child of children) nodesOf(child, nodes);
+  for (const link of ast.encoding ?? []) nodesOf(link.to, nodes);
+  return nodes;
+}
+
+/** The type a value has before the transformations of `ast` run. */
+const sourceOf = (ast: Ast): Ast =>
+  ast.encoding ? sourceOf(ast.encoding.at(-1)!.to) : ast;
+
 /**
  * What a failed check found, as text for a log: at most five fields, each with
- * the type it should have. It names only the fields that the schema declares:
- * a record's key is written `<key>`. A custom check or message is not repeated.
+ * its type when that has a plain name. `schema` is the one that was run. Names
+ * and types come only from its nodes: a record's key is written `<key>`, and a
+ * custom check, a custom message and an issue that a transformation built are
+ * not repeated.
  */
-export function issuesForLog(error: Schema.SchemaError): string {
+export function issuesForLog(error: Schema.SchemaError, schema: Ast): string {
   const found = new Set<string>();
-  const visit = (issue: Issue, path: string, parent?: Ast): void => {
+  const nodes = nodesOf(schema);
+  const visit = (
+    issue: Issue,
+    path: string,
+    parent?: Ast,
+    transformed = false,
+  ): void => {
     const add = (message: string | undefined) =>
       void found.add(
         `${path && `${path}: `}${message ?? "Expected another type"}`,
       );
+    if ("ast" in issue && !nodes.has(issue.ast)) return add("Failed a check");
     switch (issue._tag) {
       case "Pointer": {
         let ast = parent;
         for (const key of issue.path) {
           const declared =
             ast?._tag === "Arrays"
-              ? typeof key === "number"
+              ? // A transformation may write any number here.
+                typeof key === "number" && !transformed
               : ast?._tag === "Objects" &&
                 ast.propertySignatures.some(({ name }) => name === key);
           path += declared ? pointer([key]) : "/<key>";
           // Only the first key belongs to `parent`; the parser writes one key for each pointer.
           ast = undefined;
         }
-        return visit(issue.issue, path);
+        return visit(issue.issue, path, undefined, transformed);
       }
       case "Composite":
-        for (const child of issue.issues) visit(child, path, issue.ast);
+        for (const child of issue.issues)
+          visit(child, path, issue.ast, transformed);
         return;
       case "AnyOf": {
         // An optional or nullable field says what is wrong inside its type; any other union is named as one.
+        const present = issue.ast.types.filter((type) => !isAbsent(type));
+        if (present.length !== 1) return add(typeMessage(issue.ast));
         const inner = issue.issues.filter(
           (child) => !("ast" in child && isAbsent(child.ast)),
         );
-        if (
-          inner.length &&
-          issue.ast.types.length === 2 &&
-          issue.ast.types.some(isAbsent)
-        )
-          return inner.forEach((child) => visit(child, path));
-        return add(typeMessage(issue.ast));
+        if (!inner.length) return add(typeMessage(sourceOf(present[0]!)));
+        return inner.forEach((child) =>
+          visit(child, path, undefined, transformed),
+        );
       }
       case "Encoding":
-        return issue.ast._tag === "Number" || issue.ast._tag === "Boolean"
-          ? add(typeMessage(issue.ast))
-          : visit(issue.issue, path);
+        return visit(issue.issue, path, undefined, true);
       case "InvalidType":
         return add(typeMessage(issue.ast));
       case "MissingKey":
