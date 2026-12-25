@@ -15,7 +15,11 @@ import { dashboardHost } from "./dashboard-host";
 import { ROUTES } from "./dashboard-protocol";
 import { ownModule } from "./own-module";
 import type { DashboardExtensionOptions } from "./dashboard-extension";
-import type { WorkerMessage, WorkerOptions } from "./dev-protocol";
+import {
+  changedAt,
+  type WorkerMessage,
+  type WorkerOptions,
+} from "./dev-protocol";
 import {
   attempt,
   attemptSync,
@@ -149,6 +153,9 @@ const isHidden = (path: string) =>
     .split(/[\\/]/)
     .some((name) => name.startsWith(".") && !name.startsWith(".env"));
 
+/** By when a new file watcher surely runs. The system does not say when it starts. */
+const WATCHERS_RUN_MS = 1000;
+
 /**
  * What `brick dev` runs: start the application, restart it when its files
  * change, and serve the dashboard beside it. The app runs in a worker process
@@ -213,6 +220,7 @@ export const devServer = (options: DevServerOptions = {}) =>
     let frontend: Subprocess | undefined;
     let stopped = false;
     let pending: ReturnType<typeof setTimeout> | undefined;
+    let recheck: ReturnType<typeof setTimeout> | undefined;
     let restarting = false;
     let dirty = false;
     const dependencyFiles = new Set<string>();
@@ -254,6 +262,7 @@ export const devServer = (options: DevServerOptions = {}) =>
         yield* Effect.gen(function* () {
           while (dirty && !stopped) {
             dirty = false;
+            clearTimeout(recheck);
             console.log(
               trigger === "changes"
                 ? "\n📝 Changes detected. Restarting server..."
@@ -373,8 +382,8 @@ export const devServer = (options: DevServerOptions = {}) =>
             `http://localhost:${port}`,
           );
           return;
-        case "brick:dependencies":
-          for (const file of message.files) {
+        case "brick:dependencies": {
+          for (const file of Object.keys(message.files)) {
             if (file === contract) continue;
             dependencyFiles.add(file);
             const directory = dirname(file);
@@ -391,7 +400,21 @@ export const devServer = (options: DevServerOptions = {}) =>
               }).pipe(Scope.provide(scope)),
             );
           }
+          // A watcher misses what changes before it runs, and on macOS that is a moment after `watch` returns.
+          clearTimeout(recheck);
+          // While it restarts, this is the list of the worker that is closing. The next one reads the files anew.
+          if (stopped || restarting) return;
+          recheck = setTimeout(() => {
+            for (const [file, readAt] of Object.entries(message.files))
+              if (
+                file !== contract &&
+                !isDatabaseFile(file) &&
+                changedAt(file) !== readAt
+              )
+                return scheduleRestart();
+          }, WATCHERS_RUN_MS);
           return;
+        }
       }
     };
 
@@ -503,6 +526,7 @@ export const devServer = (options: DevServerOptions = {}) =>
       Effect.sync(() => {
         stopped = true;
         clearTimeout(pending);
+        clearTimeout(recheck);
       }),
     );
     yield* onProcess("exit", () => {

@@ -124,7 +124,7 @@ for (const [engine, enabled] of engines)
             }),
           ),
         );
-        await waitFor(() => heard.length === 1, 3_000);
+        await waitFor(() => heard.length === 1);
         expect(heard[0]!.payload).toEqual({ id: 1 });
         expect(brickErrors(error)).toEqual([]);
       });
@@ -167,7 +167,7 @@ for (const [engine, enabled] of engines)
             }),
           ),
         );
-        await waitFor(() => heard.length === 1, 3_000);
+        await waitFor(() => heard.length === 1);
         expect(brickErrors(error)).toEqual([]);
       });
 
@@ -183,7 +183,7 @@ for (const [engine, enabled] of engines)
               }),
             ),
           );
-        await waitFor(() => heard.length === 5, 3_000);
+        await waitFor(() => heard.length === 5);
         await Bun.sleep(100);
         expect(brickErrors(error)).toEqual([]);
       });

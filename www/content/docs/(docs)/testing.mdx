@@ -149,7 +149,7 @@ For a database, use SQLite in memory: `Brick.Database("test", { tables, sqlite: 
 
 ## One test clock runs the app and the test
 
-The app's fibers and the test share one `TestClock`. It starts at the real time and moves only when the test calls `TestClock.adjust` from `effect/testing`. That covers `background` loops, schedules, the outbox's retry delays, and every `Effect.sleep`, including one inside an action.
+The app's fibers and the test share one `TestClock`. It starts at the real time and moves only when the test calls `TestClock.adjust` from `effect/testing`. That covers `background` loops, schedules, the outbox's retry delays, and every `Effect.sleep`, including one inside an action. The workflow engine renews its leases and looks for lost runs in real time, so moving the clock by days stays fast. A run's `DurableClock` still follows the `TestClock`.
 
 In a test, nothing delivers events on its own, unless `BRICK_ROLE` is `worker`. After the clock moves, deliver and run what is due by hand, with the `events` of `TestApp`:
 

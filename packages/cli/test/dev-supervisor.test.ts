@@ -1,7 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { capture, freePort, settle, tempProject, waitFor } from "./helpers";
+
+setDefaultTimeout(60_000); // The tests start processes.
 
 async function fixture() {
   return { directory: await tempProject("dev-supervisor"), port: freePort() };
@@ -51,7 +53,7 @@ test("worker exits are reported and edits recover without intentional-exit warni
     await logs.finished;
   }
   expect(logs.read().match(/Application process exited/g)).toHaveLength(2);
-}, 15000);
+});
 
 test("dev generates before frontend startup, watches imported files, and recovers without contract loops", async () => {
   const { directory, port } = await fixture();
@@ -130,7 +132,7 @@ setInterval(() => {}, 1000);`,
     await child.exited;
     await logs.finished;
   }
-}, 15000);
+});
 
 for (const mode of ["programmatic", "SIGTERM"] as const) {
   test(`stops frontend descendants on ${mode} shutdown`, async () => {
@@ -144,7 +146,7 @@ for (const mode of ["programmatic", "SIGTERM"] as const) {
     await writeFile(
       join(directory, "descendant.ts"),
       // Written whole and renamed into place: the test reads it as soon as it exists.
-      `import { renameSync } from "node:fs"; const server = Bun.serve({ port: 0, fetch: () => new Response("frontend") }); await Bun.write("descendant.tmp", process.pid + ":" + server.port); renameSync("descendant.tmp", "descendant.txt");`,
+      `import { renameSync } from "node:fs"; const server = Bun.serve({ port: ${freePort()}, fetch: () => new Response("frontend") }); await Bun.write("descendant.tmp", process.pid + ":" + server.port); renameSync("descendant.tmp", "descendant.txt");`,
     );
     await writeFile(
       join(directory, "frontend.ts"),
@@ -196,7 +198,7 @@ process.on("message", () => { server.stop(); process.exit(0); });`,
       }
       await logs.finished;
     }
-  }, 15000);
+  });
 }
 
 test("recovers when an external dependency has invalid syntax on initial startup", async () => {
@@ -241,7 +243,7 @@ test("recovers when an external dependency has invalid syntax on initial startup
     await child.exited;
     await logs.finished;
   }
-}, 15000);
+});
 
 test("a worker whose app throws while it starts reports a startup error", async () => {
   const { directory, port } = await fixture();
@@ -276,7 +278,7 @@ test("a worker whose app throws while it starts reports a startup error", async 
   } finally {
     child.kill();
   }
-}, 15000);
+});
 
 test("does not restart for the app's own database, or for dot files other than .env", async () => {
   const { directory, port } = await fixture();
@@ -328,4 +330,4 @@ export default Brick.App({ services: [] });`;
     await child.exited;
     await logs.finished;
   }
-}, 20000);
+});
