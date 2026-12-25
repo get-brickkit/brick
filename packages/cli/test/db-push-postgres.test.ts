@@ -186,6 +186,7 @@ describe("brick db generate on Postgres schemas", () => {
     const without = { t: pgTable("t", { id: id() }) };
     for (const [create, drop] of [
       ["CREATE DOMAIN d AS next", "DROP DOMAIN d"],
+      ["CREATE DOMAIN d AS next[]", "DROP DOMAIN d"],
       ["CREATE TYPE c AS (n next)", "DROP TYPE c"],
       ["CREATE TABLE theirs (n next)", "SELECT 1"],
     ] as const) {

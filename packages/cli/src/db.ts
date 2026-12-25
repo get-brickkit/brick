@@ -543,8 +543,9 @@ const ENUM_USES = `
   UNION ALL
   SELECT types.nspname || '.' || type.typname, NULL
   FROM pg_catalog.pg_type domain
-  JOIN pg_catalog.pg_type type ON type.oid = domain.typbasetype AND type.typtype = 'e'
-  JOIN pg_catalog.pg_namespace types ON types.oid = type.typnamespace`;
+  JOIN pg_catalog.pg_type type ON domain.typbasetype IN (type.oid, type.typarray) AND type.typtype = 'e'
+  JOIN pg_catalog.pg_namespace types ON types.oid = type.typnamespace
+  WHERE domain.typtype = 'd'`;
 const typeOf = (use: Record<string, unknown>) => use.type;
 
 /**
