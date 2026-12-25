@@ -627,6 +627,18 @@ const answer = (
         },
       );
 
+/** `error`, or for a port that something else listens on, one that says what to do. */
+const portTaken = (error: unknown, port: number | string): unknown =>
+  (error as { code?: unknown } | undefined)?.code === "EADDRINUSE"
+    ? Object.assign(
+        new Error(
+          `Brick: port ${port} is already in use. Stop what listens on it, or use another one: set PORT, or pass --port to the brick command.`,
+          { cause: error },
+        ),
+        { code: "EADDRINUSE" },
+      )
+    : error;
+
 /** The path parameters of a matched route, without the optional ones it did not have. */
 const definedParams = (params: Readonly<Record<string, string | undefined>>) =>
   Object.fromEntries(
@@ -2344,17 +2356,21 @@ export function createApp(
           ? sockets.upgrade(request, bun)
           : respondTo(request);
       void server?.stop(true);
-      server = Bun.serve({
-        port,
-        fetch: (request, bun) =>
-          isReady
-            ? handle(request, bun)
-            : ready.then(() => {
-                isReady = true;
-                return handle(request, bun);
-              }),
-        websocket: sockets?.websocket ?? { message() {} },
-      });
+      try {
+        server = Bun.serve({
+          port,
+          fetch: (request, bun) =>
+            isReady
+              ? handle(request, bun)
+              : ready.then(() => {
+                  isReady = true;
+                  return handle(request, bun);
+                }),
+          websocket: sockets?.websocket ?? { message() {} },
+        });
+      } catch (error) {
+        throw portTaken(error, port);
+      }
       ready.then(startEvents).catch((error) => {
         console.error(
           `[Brick] The app failed to start: ${Cause.pretty(Cause.fail(error))}`,

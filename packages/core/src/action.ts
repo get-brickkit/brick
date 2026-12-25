@@ -474,7 +474,19 @@ export function stagesOf(
                 Effect.mapErrorEager(
                   encode(result),
                   (error: Schema.SchemaError) =>
-                    invalid(name, "output", issuesOf(error, result)),
+                    invalid(
+                      name,
+                      "output",
+                      Effect.isEffect(result)
+                        ? [
+                            {
+                              path: "",
+                              message:
+                                "The handler returned an Effect as its result. Write `return yield* ...`",
+                            },
+                          ]
+                        : issuesOf(error, result),
+                    ),
                 ),
               );
             },

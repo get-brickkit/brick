@@ -29,6 +29,25 @@ export type Run<T> =
       ? Effect.Effect<A, Effect.Error<Y>, Effect.Services<Y>>
       : never;
 
+/** The error for a callback that returned no Effect and no generator. TypeScript refuses one, but `any` lets it through. */
+function notHandled(name: string, result: any): TypeError {
+  const found =
+    typeof result?.then === "function"
+      ? "a Promise"
+      : typeof result?.next === "function"
+        ? "an async generator"
+        : result === undefined
+          ? "nothing"
+          : "a plain value";
+  return new TypeError(
+    `The callback of '${name}' returned ${found}. Write it as function* and yield* each step (yield* Effect.promise(() => ...) for a Promise), or return an Effect.`,
+  );
+}
+
+const isGenerator = (result: any): boolean =>
+  typeof result?.next === "function" &&
+  typeof result[Symbol.asyncIterator] !== "function";
+
 /**
  * Makes a callback that may be a generator function return an Effect. A
  * generator runs under `Effect.fn(name)`: one span per call. A callback that
@@ -45,6 +64,13 @@ export function handler<F extends (...args: any[]) => unknown>(
     const result = fn(...args);
     const ctx = args[0]?.ctx ?? args[0];
     if (Effect.isEffect(result)) return inCall(ctx, result) as never;
+    if (!isGenerator(result)) {
+      // Nothing waits for the Promise, and one that rejects unseen ends the process.
+      // Only a plain one: a lazy query, such as Bun's (a subclass), runs when it is called.
+      if ((result as any)?.constructor === Promise)
+        (result as Promise<unknown>).catch(() => {});
+      return inCall(ctx, Effect.die(notHandled(name, result))) as never;
+    }
     // `Effect.fn` runs any iterator its body returns, as it does a generator's.
     // The place of the call is this line every time, so it is not captured.
     traced ??= Effect.fn(name, { captureStackTrace: false })(

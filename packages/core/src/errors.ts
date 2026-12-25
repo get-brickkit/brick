@@ -424,6 +424,17 @@ export function prefixedFailure<F extends Failure>(
   return prefixed;
 }
 
+/** What a failed check found, for the log: at most five issues, each with the path of its field. The response leaves them out. */
+function issuesText(failure: Failure): string {
+  if (!(failure instanceof ValidationError) || !failure.errors.length)
+    return "";
+  const shown = failure.errors
+    .slice(0, 5)
+    .map(({ path, message }) => (path ? `${path}: ${message}` : message));
+  const more = failure.errors.length - shown.length;
+  return `. ${shown.join("; ")}${more ? `; and ${more} more` : ""}`;
+}
+
 /** Logs a recognised failure with status 500 or more, once. */
 function logServerFailure(
   failure: Failure,
@@ -448,7 +459,7 @@ function logServerFailure(
   logger.error(
     "Server action error",
     { requestId },
-    `${codeOf(failure)} (${statusOf(failure)}): ${failure.message}`,
+    `${codeOf(failure)} (${statusOf(failure)}): ${failure.message}${issuesText(failure)}`,
     ...(trail === undefined ? [] : [trail]),
   );
 }
