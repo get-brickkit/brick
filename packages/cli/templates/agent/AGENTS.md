@@ -1,6 +1,6 @@
 # {{name}}
 
-A Brick app: TypeScript on Bun and Effect. Read the Brick skill at `.agents/skills/brick/SKILL.md` before you write code. `bun install` links it from `node_modules/@brickkit/core`, so it matches the installed version.
+A Brick app: TypeScript on Bun and Effect. Read the Brick skill at `.agents/skills/brick/SKILL.md` before you write code, and the file in its `references/` folder for the kind of code you write. `bun install` links it from `node_modules/@brickkit/core`, so it matches the installed version.
 
 - Docs: fetch https://www.brickkit.dev/llms.txt and then the pages a task needs. Each page has a `.md` version.
 - Check the installed `@brickkit/core` types before you use an API. Never write Effect code from memory.

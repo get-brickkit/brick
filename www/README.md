@@ -122,8 +122,8 @@ With the site running, verify every exported URL:
 bun run docs:http-check http://localhost:3000
 ```
 
-The installable Brick agent skill lives in `../skills/brick/SKILL.md`. The
-`for-ai-agents` docs page includes project instructions and MCP setup.
+The installable Brick agent skill lives in `../skills/brick`. `docs:check`
+typechecks its code blocks too. The `for-ai-agents` docs page includes project instructions and MCP setup.
 
 ## Interactive tutorial
 

@@ -28,7 +28,7 @@ curl https://www.brickkit.dev/docs/quickstart.md
 
 ## The Brick skill matches your installed version
 
-The Brick skill is one file of rules for writing Brick code: how actions, errors, auth middleware, layers, events, and tests look. `@brickkit/core` ships it at `node_modules/@brickkit/core/dist/skills/brick/SKILL.md`, so the skill always matches the version you installed.
+The Brick skill is a folder of rules for writing Brick code. `SKILL.md` is short: the most costly mistakes, one example, and a table that says which file in `references/` to read for each kind of code. `@brickkit/core` ships the folder at `node_modules/@brickkit/core/dist/skills/brick`, so the skill always matches the version you installed.
 
 The [`skills` CLI](https://github.com/vercel-labs/skills) links it into your project. Add the CLI and run it from `prepare`, so each install keeps the link current:
 
@@ -53,6 +53,27 @@ bunx skills add get-brickkit/brick --skill brick
 ```
 
 That copy can describe an API newer than the one you installed.
+
+### Replace an old copy in an existing app
+
+An app that copied the skill into its repository keeps the rules of that day. An agent then follows an API that your version no longer has. Look at what is there:
+
+```sh
+ls -ld .agents/skills/brick .claude/skills/brick
+```
+
+A line that starts with `l` is a link to the installed version, and needs nothing. A line that starts with `d` is a copy. `skills sync` never replaces a copy: it prints `Skipped brick` and `already exists and was not installed by sync`.
+
+Move rules of your own that someone added to the copy into `AGENTS.md`. Then delete each copy and link the installed skill:
+
+```sh
+rm -r .agents/skills/brick        # and .claude/skills/brick, if it is a copy too
+bun add -d skills
+bunx skills sync -y
+ls -l .agents/skills/brick        # -> ../../node_modules/@brickkit/core/dist/skills/brick
+```
+
+Add the `prepare` script above, so the next upgrade of Brick updates the skill too. `@brickkit/core` ships the skill since version 0.17.0.
 
 ## Project instructions keep the agent on the Effect API
 
