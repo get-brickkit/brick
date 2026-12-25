@@ -69,6 +69,7 @@ guestbook.action({
   name: "list",
   method: "GET",
   public: true,
+  input: Schema.Struct({}),
   output: Schema.Array(Entry),
   execute: ({ ctx }) =>
     ctx.db.select().from(entries).orderBy(desc(entries.signedAt)).limit(20),

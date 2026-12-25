@@ -101,7 +101,7 @@ DATABASE_FILE=:memory:
 
 `TestApp.layer` runs the app and the test on one `TestClock` from `effect/testing`. The clock starts at the real time and moves only when the test calls `TestClock.adjust`. The app's schedules, outbox retries, and sleeps all read it.
 
-The app does not deliver events or run schedules by itself in a test. Call `app.events.drain()` to deliver the events that are due, and `app.events.schedules.drain()` to run the schedules that are due. Set `dispatch: { timer: false }` so that nothing else delivers.
+The app does not deliver events or run schedules by itself in a test. Call `events.drain()` of `TestApp` to deliver the events that are due, and `events.schedules.drain()` to run the schedules that are due. Set `dispatch: { timer: false }` so that nothing else delivers.
 
 ```ts title="test/clock.test.ts"
 import { expect, test } from "bun:test";
@@ -141,7 +141,7 @@ const hour = 60 * 60 * 1000;
 
 test("the nightly cleanup deletes expired sessions", async () => {
   const test = Effect.gen(function* () {
-    const { app } = yield* TestApp;
+    const { events } = yield* TestApp;
     const db = yield* database.Database;
     const now = yield* Clock.currentTimeMillis;
     yield* db.insert(sessions).values([
@@ -153,9 +153,7 @@ test("the nightly cleanup deletes expired sessions", async () => {
       },
     ]);
 
-    const schedules = app.events?.schedules;
-    if (!schedules) throw new Error("The app has no schedules");
-    const runDue = Effect.promise(() => schedules.drain());
+    const runDue = Effect.promise(() => events.schedules.drain());
 
     // Nothing is due yet. This first call stores the next 03:00.
     expect(yield* runDue).toBe(0);
@@ -171,9 +169,7 @@ test("the nightly cleanup deletes expired sessions", async () => {
 
 test("a failed welcome email is sent again after its backoff", async () => {
   const test = Effect.gen(function* () {
-    const { app } = yield* TestApp;
-    const events = app.events;
-    if (!events) throw new Error("The app has no events");
+    const { events } = yield* TestApp;
     const deliver = Effect.promise(() => events.drain());
     yield* signUp.run({ email: "ada@example.com" });
 
@@ -194,7 +190,7 @@ The first test reads the clock with `Clock.currentTimeMillis` to date the two se
 
 The second test fails the first send. The outbox retries a failed delivery after 1 second, and doubles the wait on each retry, up to 5 minutes. Until the clock moves, `drain()` finds nothing due.
 
-On PostgreSQL, the database's `now()` decides when a schedule is due, and `TestClock` does not move it. Trigger the schedule with `app.events.schedules.trigger("delete-expired-sessions")`, then call `drain()`.
+On PostgreSQL, the database's `now()` decides when a schedule is due, and `TestClock` does not move it. Trigger the schedule with `events.schedules.trigger("delete-expired-sessions")`, then call `drain()`.
 
 ## Run the tests
 

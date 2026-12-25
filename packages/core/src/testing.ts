@@ -4,8 +4,34 @@ import type { AnyAction } from "./action";
 import type { LayerCheck, LayerOut } from "./app-requirements";
 import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
+import type { AppEvents, ScheduleControl } from "./events/hub";
 import type { ProcessRole } from "./role";
 import { createApp, type App, type AppOptions } from "./server";
+
+/** `app.events` of an app that has them, with its schedules. */
+export interface TestEvents extends Omit<AppEvents, "schedules"> {
+  /** The app's schedules. Reading it throws when the app has none. */
+  readonly schedules: ScheduleControl;
+}
+
+/** The events of `app`, or an error that says what the app lacks. */
+const eventsOf = (app: App): TestEvents => {
+  const { events } = app;
+  if (!events)
+    throw new Error(
+      "The app under test has no events: give a service in `services` a listener or a schedule, or set the `events` option",
+    );
+  return {
+    ...events,
+    get schedules() {
+      if (!events.schedules)
+        throw new Error(
+          "The app under test has no schedules: give a service in `services` one with `service.schedule`",
+        );
+      return events.schedules;
+    },
+  };
+};
 
 /**
  * An app under test, as a service: `yield* TestApp` gives the app and a `fetch`
@@ -20,6 +46,12 @@ export class TestApp extends Context.Service<
       path: string | URL | Request,
       init?: RequestInit,
     ) => Promise<Response>;
+    /**
+     * `app.events`, without the check for an app that has none: `await events.drain()`,
+     * `await events.schedules.trigger("nightly")`. Reading it throws when the app
+     * has no listeners, no schedules and no `events` option.
+     */
+    readonly events: TestEvents;
   }
 >()("@brickkit/core/TestApp") {
   /**
@@ -40,16 +72,16 @@ export class TestApp extends Context.Service<
    * a handler's `Effect.sleep("50 millis")`, which waits until the test calls
    * `TestClock.adjust`. It starts at the real time. Events are not started
    * (unless `BRICK_ROLE` is `worker`, whose `start()` starts them): deliver them
-   * with `app.events.drain()`, and run what is due with
-   * `app.events.schedules.drain()`, after `TestClock.adjust` or
-   * `app.events.schedules.trigger(name)`. On Postgres a schedule's claim is
+   * with `events.drain()` of `TestApp`, and run what is due with
+   * `events.schedules.drain()`, after `TestClock.adjust` or
+   * `events.schedules.trigger(name)`. On Postgres a schedule's claim is
    * timed by the database's `now()`, which `TestClock` does not move.
    *
    * It takes the options of `Brick.App`, `actions` included. It provides the
    * services Brick always provides (the databases, `ProcessRole`,
    * `BackgroundScope`); `Events`, `AppStorage` and `Telemetry` are in the
    * context when their option is set, but not in the type: read the events as
-   * `app.events`.
+   * `events` of `TestApp`.
    *
    * @example
    * const test = Effect.gen(function* () {
@@ -100,7 +132,7 @@ export class TestApp extends Context.Service<
           try: () => app.runPromise(Effect.context<never>()),
           catch: (e) => e,
         });
-        return Context.add(context, TestApp, {
+        const test: Omit<TestApp["Service"], "events"> = {
           app,
           fetch: (path, init) =>
             app.handle(
@@ -108,7 +140,15 @@ export class TestApp extends Context.Service<
                 ? new Request(path, init)
                 : new Request(new URL(path, "http://localhost"), init),
             ),
-        });
+        };
+        // Not enumerable, so spreading the service of an app without events does not throw.
+        return Context.add(
+          context,
+          TestApp,
+          Object.defineProperty(test, "events", {
+            get: () => eventsOf(app),
+          }) as TestApp["Service"],
+        );
       }),
     ) as never;
   }

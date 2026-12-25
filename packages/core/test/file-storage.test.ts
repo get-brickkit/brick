@@ -558,6 +558,49 @@ describe("the local files route", () => {
     }
   });
 
+  it("keeps a directory it makes out of git, from the first file on", async () => {
+    const { files, dir } = app();
+    const acme = files.in("acme");
+    // Two at once: one of them makes the directory.
+    await run(
+      Effect.all(
+        [1, 2].map(() => acme.put(new Blob(["x"]))),
+        { concurrency: 2 },
+      ),
+    );
+    expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("*\n");
+    writeFileSync(join(dir, ".gitignore"), "mine\n");
+    const { id } = await run(acme.put(new Blob(["x"])));
+    await run(acme.url(id));
+    expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("mine\n");
+  });
+
+  it("ignores the whole directory it makes when a link is signed at the same time", async () => {
+    // Which one makes the directory is a race: without the fix, about half of the rounds ignored only the key.
+    for (let round = 0; round < 30; round++) {
+      const { files, dir } = app();
+      const acme = files.in("acme", { ids: "key" });
+      await run(
+        Effect.all([acme.put(new Blob(["x"]), { id: "a" }), acme.url("b")], {
+          concurrency: 2,
+        }),
+      );
+      expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("*\n");
+    }
+  });
+
+  it("ignores only its key in a directory that was there, which may hold files the app commits", async () => {
+    const { files, dir } = app();
+    mkdirSync(dir, { recursive: true });
+    const acme = files.in("acme");
+    const { id } = await run(acme.put(new Blob(["x"])));
+    expect(existsSync(join(dir, ".gitignore"))).toBe(false);
+    await run(acme.url(id));
+    expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe(
+      ".brick-link-key*\n",
+    );
+  });
+
   it("writes no key when it checks a link before any link was made", async () => {
     const { dir, app: served } = app();
     mkdirSync(dir, { recursive: true });

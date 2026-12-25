@@ -252,6 +252,7 @@ const account = Brick.Service("account", {
 account.action({
   name: "me",
   method: "GET",
+  input: Schema.Struct({}),
   output: Schema.Struct({ id: Schema.String, email: Schema.String }),
   execute: function* () {
     return yield* Actor;

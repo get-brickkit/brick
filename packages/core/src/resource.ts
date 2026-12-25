@@ -73,7 +73,7 @@ export type ResourceTypeOptions = Pick<
   "name" | "id" | "children"
 >;
 
-type PrimaryColumn<T> = T extends { _: { columns: infer C } }
+export type PrimaryColumn<T> = T extends { _: { columns: infer C } }
   ? {
       [K in keyof C]: C[K] extends { _: { isPrimaryKey: true } } ? C[K] : never;
     }[keyof C]
@@ -96,6 +96,8 @@ export type ResourceActionAccess<TCtx = any> =
   | "public"
   | {
       scope: (args: { ctx: TCtx }) => AnyHandled<SQL | undefined>;
+      /** Never set: the compiler prints this sentence when a `guard` is here, as `crud` takes it. */
+      guard?: "`guard` goes beside `access`, not inside it";
     };
 
 /** A record action's input: its own fields and the `id` from the path. */
