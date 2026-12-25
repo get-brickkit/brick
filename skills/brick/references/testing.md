@@ -76,7 +76,7 @@ it("greets, and answers 404 for nobody", () =>
 
 ## The clock and the events
 
-- The app and the test share one `TestClock`, which starts at the real time. `TestClock.adjust` from `effect/testing` moves `background` loops, schedules, outbox retries and every sleep, also a handler's own `Effect.sleep`.
+- The app and the test share one `TestClock`, which starts at the real time. `TestClock.adjust` from `effect/testing` moves `background` loops, schedules, outbox retries and every sleep, also a handler's own `Effect.sleep` and a run's `DurableClock`. The workflow engine renews leases and looks for lost runs in real time.
 - Events are not started in a test, unless `BRICK_ROLE` is `worker`. Set `events: { dispatch: { timer: false } }`, so that only your `drain()` delivers.
 - `events.drain()` delivers the events that are due.
 - `events.schedules.drain()` runs the schedules that are due, and `events.schedules.trigger(name)` makes one due.

@@ -677,7 +677,7 @@ export function workflowEngineSuite(env: Env) {
       // The child is suspended in A: the parent in B must suspend too, not poll for it.
       await b.runPromise(parent.execute({ id: "c1" }, { discard: true }));
       const parentId = await idOf(parent, "c1");
-      await waitFor(async () => !!(await poll(b, parent, parentId)), 1500);
+      await waitFor(async () => !!(await poll(b, parent, parentId)));
       expect(await poll(b, parent, parentId)).toMatchObject({
         _tag: "Suspended",
       });

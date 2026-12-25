@@ -223,6 +223,13 @@ export interface AppEvents {
 export const API_WITHOUT_LISTENERS =
   "this process has the role 'api', which leaves delivery to another process, and it loaded no listener, so the event would be lost. Load the listeners in every process that emits, or do not use the role 'api' for an app without listeners";
 
+/** What the log says of an event that is lost when another process has a listener for it. */
+const dropped = (name: string, role: Role) =>
+  `[Brick] The event '${name}' was dropped. This process leaves delivery to another one (${role === "api" ? "its role is 'api'" : "events.dispatch is false"}), and it loaded no listener for the event. Brick records an event only for the listeners that the emitting process loaded, so a listener in the other process never gets it. Import the listener files in the entry that all processes share. If nothing listens to this event, nothing is lost. This is logged once for each event name.`;
+
+/** How many event names `dropped` is logged for, so names made from ids fill neither the log nor the memory. */
+const DROPPED_NAMES = 100;
+
 const NO_OUTBOX =
   "ctx.db is not the database of a service with an outbox table (ctx.db must be the service's own database)";
 
@@ -240,6 +247,8 @@ export function createEvents(
     /** The listeners and schedules of the services. */
     readonly listeners?: readonly EventListener[];
     readonly schedules?: readonly Schedule[];
+    /** The app has nothing to deliver, in this process or another: an event is only checked. */
+    readonly checksOnly?: boolean;
   },
   services: readonly AnyService[],
   telemetry = false,
@@ -267,6 +276,21 @@ export function createEvents(
       : options.dispatch === true || options.dispatch === undefined
         ? {}
         : options.dispatch;
+
+  // A listener in the process that delivers may want what this one drops. A platform that delivers
+  // from its own queue (`timer: false`) runs the same app everywhere, so nothing is lost there.
+  const mayLose =
+    dispatch === false &&
+    !options.checksOnly &&
+    !(typeof options.dispatch === "object" && options.dispatch.timer === false);
+  const named = new Set<string>();
+  const noteDropped = (name: string) =>
+    Effect.suspend(() => {
+      if (!mayLose || named.has(name) || named.size >= DROPPED_NAMES)
+        return Effect.void;
+      named.add(name);
+      return Effect.logWarning(dropped(name, role));
+    });
 
   const tablesOf = <T>(handle: AnyDatabaseHandle, is: (v: unknown) => v is T) =>
     Object.values(handle.tables).find(is);
@@ -567,7 +591,7 @@ export function createEvents(
         payload: unknown,
       ): Effect.Effect<boolean> => {
         const listeners = matching(name);
-        if (!listeners.length) return Effect.succeed(false);
+        if (!listeners.length) return Effect.as(noteDropped(name), false);
         return Effect.flatMap(nowDate, (occurredAt) =>
           Effect.as(
             tx.insert(recorder.table as any).values(

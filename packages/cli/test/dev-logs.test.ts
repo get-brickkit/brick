@@ -26,6 +26,11 @@ async function dev() {
   const dashboardPort = freePort();
   const child = Bun.spawn(
     [
+      // One pipe for both streams, as in a terminal: read from two, their lines arrive in any order.
+      "sh",
+      "-c",
+      'exec "$@" 2>&1',
+      "sh",
       process.execPath,
       CLI,
       "dev",
@@ -39,7 +44,7 @@ async function dev() {
   );
   children.push(child);
   const { read } = capture(child);
-  await waitForOutput(read, "API Gateway running", 20_000);
+  await waitForOutput(read, "API Gateway running");
   const post = (path: string, body: object) =>
     fetch(`http://localhost:${port}${path}`, {
       method: "POST",

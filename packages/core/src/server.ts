@@ -554,6 +554,10 @@ const canAnswer = (status: number) => {
   }
 };
 
+/** The defect of a reply that `canAnswer` refuses. */
+const unanswerable = (status: number) =>
+  Cause.die(new Error(`Brick: no response can have the status ${status}`));
+
 /** A `Response` the action returns is answered as it is, whatever `status` says. */
 const success = (result: unknown, status = 200): Answer =>
   result instanceof Response
@@ -637,6 +641,18 @@ const answer = (
           },
         },
       );
+
+/** `error`, or for a port that something else listens on, one that says what to do. */
+const portTaken = (error: unknown, port: number | string): unknown =>
+  (error as { code?: unknown } | undefined)?.code === "EADDRINUSE"
+    ? Object.assign(
+        new Error(
+          `Brick: port ${port} is already in use. Stop what listens on it, or use another one: set PORT, or pass --port to the brick command.`,
+          { cause: error },
+        ),
+        { code: "EADDRINUSE" },
+      )
+    : error;
 
 /** The path parameters of a matched route, without the optional ones it did not have. */
 const definedParams = (params: Readonly<Record<string, string | undefined>>) =>
@@ -1350,7 +1366,7 @@ export function createApp(
     services.some((service) =>
       Object.values(service.database?.tables ?? {}).some(isOutboxTable),
     )
-      ? createEvents({ dispatch: false }, services).layer
+      ? createEvents({ dispatch: false, checksOnly: true }, services).layer
       : undefined);
   const definition = Object.freeze({
     services: Object.freeze([...services]),
@@ -1437,14 +1453,7 @@ export function createApp(
       failure?: ReturnType<typeof toErrorResponse>,
     ): Answer => {
       // Effect's router never answers a request whose response it cannot make.
-      if (!canAnswer(answer.status))
-        return failed(
-          Cause.die(
-            new Error(
-              `Brick: no response can have the status ${answer.status}`,
-            ),
-          ),
-        );
+      if (!canAnswer(answer.status)) return failed(unanswerable(answer.status));
       const echoed = {
         "x-trace-id": ids.traceId,
         "x-request-id": ids.requestId,
@@ -2079,24 +2088,29 @@ export function createApp(
   const answerRoute = (request: Request) =>
     direct(request) ?? router().handler(request);
   /** What a plugin's middleware answers with, or `undefined` to let the request through. `carried` collects the headers each one set, for the response either way. */
-  const intercept = (request: Request, carried: Record<string, string>) =>
-    Effect.gen(function* () {
+  const intercept = (request: Request, carried: Record<string, string>) => {
+    const failed = (cause: Cause.Cause<unknown>): Response => {
+      const envelope = toErrorResponse(cause, { logger });
+      if (!canAnswer(envelope.status))
+        return failed(unanswerable(envelope.status));
+      noteFailure(request, cause, envelope);
+      return Response.json(envelope, { status: envelope.status });
+    };
+    return Effect.gen(function* () {
       for (const handler of plugins.middleware) {
         const set: {
           status?: number | string;
           headers: Record<string, string>;
         } = { headers: {} };
         const answered = yield* handler({ request, set }).pipe(
-          Effect.map((result) =>
-            result === undefined ? undefined : answer(result, set),
-          ),
-          Effect.catchCause((cause) =>
-            Effect.sync(() => {
-              const envelope = toErrorResponse(cause, { logger });
-              noteFailure(request, cause, envelope);
-              return Response.json(envelope, { status: envelope.status });
-            }),
-          ),
+          Effect.map((result) => {
+            if (result === undefined) return undefined;
+            const response = answer(result, set);
+            return canAnswer(response.status)
+              ? response
+              : failed(unanswerable(response.status));
+          }),
+          Effect.catchCause((cause) => Effect.sync(() => failed(cause))),
           inApp,
         );
         Object.assign(carried, set.headers);
@@ -2104,6 +2118,7 @@ export function createApp(
       }
       return undefined;
     });
+  };
   /** Run an app hook: its result, or `undefined` after logging a failure of it, which is never the request's. */
   const runHook = <A>(
     name: string,
@@ -2127,12 +2142,17 @@ export function createApp(
     Effect.gen(function* () {
       if (!onError || response.status < 500 || !failures.has(request))
         return response;
+      // Made inside the hook's run, so a replacement that cannot be sent is a failure of the hook.
       const replacement = yield* runHook("onError", () =>
-        onError({ error: failures.get(request), request, response }),
+        Effect.map(
+          onError({ error: failures.get(request), request, response }),
+          (value) =>
+            value instanceof Response
+              ? keepTraceIds(value, response)
+              : undefined,
+        ),
       );
-      return replacement?.value instanceof Response
-        ? keepTraceIds(replacement.value, response)
-        : response;
+      return replacement?.value ?? response;
     });
   const hooked = (request: Request, response: Response) =>
     Effect.gen(function* () {
@@ -2364,17 +2384,21 @@ export function createApp(
           ? sockets.upgrade(request, bun)
           : respondTo(request);
       void server?.stop(true);
-      server = Bun.serve({
-        port,
-        fetch: (request, bun) =>
-          isReady
-            ? handle(request, bun)
-            : ready.then(() => {
-                isReady = true;
-                return handle(request, bun);
-              }),
-        websocket: sockets?.websocket ?? { message() {} },
-      });
+      try {
+        server = Bun.serve({
+          port,
+          fetch: (request, bun) =>
+            isReady
+              ? handle(request, bun)
+              : ready.then(() => {
+                  isReady = true;
+                  return handle(request, bun);
+                }),
+          websocket: sockets?.websocket ?? { message() {} },
+        });
+      } catch (error) {
+        throw portTaken(error, port);
+      }
       ready.then(startEvents).catch((error) => {
         console.error(
           `[Brick] The app failed to start: ${Cause.pretty(Cause.fail(error))}`,

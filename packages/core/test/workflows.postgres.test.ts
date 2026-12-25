@@ -19,7 +19,11 @@ useDatabase();
 
 /** Runs a query on the database at `target` and returns its rows. */
 const rowsOn = (target: string) => (query: string) => {
-  const handle = Brick.Database("handle", { tables: {}, postgres: target });
+  const handle = Brick.Database("handle", {
+    tables: {},
+    postgres: target,
+    max: 1,
+  });
   return Effect.runPromise(
     Effect.gen(function* () {
       const db: any = yield* handle.Database;

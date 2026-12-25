@@ -30,7 +30,7 @@ async function setup(listeners: ListenerConfig[], dispatch: object = {}) {
   const database = Brick.Database("main", {
     postgres: url!,
     tables: { items, outbox },
-    max: 10,
+    max: 5,
   });
   const service = Brick.Service(`events_pg_${suffix}`, { database });
   const options: Parameters<typeof createEvents>[0] = {

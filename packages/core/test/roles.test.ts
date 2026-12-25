@@ -240,6 +240,105 @@ describe("what runs in each role", () => {
   });
 });
 
+describe("an emit that no loaded listener wants", () => {
+  /** What the console was told when an app with these options emits two events, one of them twice. */
+  const warnings = async (
+    options: Pick<Brick.AppOptions, "role" | "events">,
+    listens?: (service: Brick.Service<string, any, any>) => void,
+  ) => {
+    const name = `roles${++serial}`;
+    const database = Brick.Database(name, {
+      tables: { items, outbox, schedules: Brick.scheduleTable("sqlite") },
+      sqlite: ":memory:",
+    });
+    const service = Brick.Service(name, { database });
+    listens?.(service as never);
+    const app = track(
+      Brick.App({
+        services: [service],
+        docs: false,
+        requestLogging: false,
+        ...options,
+      }),
+    );
+    const db = await app.runPromise(database.Database);
+    await app.runPromise(db.run(OUTBOX_DDL));
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const event of ["mail.queued", "mail.queued", "mail.sent"])
+        await app.runPromise(Brick.emitEvent(event, {}));
+      return warn.mock.calls
+        .map((call) => call.join(" "))
+        .filter((line) => line.includes("was dropped"));
+    } finally {
+      warn.mockRestore();
+    }
+  };
+  const run = (): Effect.Effect<void> => Effect.void;
+  const other = (service: Brick.Service<string, any, any>): void =>
+    void service.listener({ name: "other", on: "order.*", run });
+  const nightly = (service: Brick.Service<string, any, any>): void =>
+    void service.schedule({ name: "nightly", every: "1d", run });
+
+  it.each([
+    [
+      "dispatch: false and no listener",
+      { events: { dispatch: false } },
+      undefined,
+      "events.dispatch is false",
+    ],
+    [
+      "dispatch: false and a listener for other events",
+      { events: { dispatch: false } },
+      other,
+      "events.dispatch is false",
+    ],
+    [
+      "the role api and only a schedule",
+      { role: "api" },
+      nightly,
+      "its role is 'api'",
+    ],
+    [
+      "the role api and a listener for other events",
+      { role: "api" },
+      other,
+      "its role is 'api'",
+    ],
+  ] as const)(
+    "is named once in the log with %s",
+    async (_, options, listens, why) => {
+      const lines = await warnings(options, listens);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toContain("'mail.queued' was dropped");
+      expect(lines[0]).toContain(why);
+      expect(lines[0]).toContain(
+        "Import the listener files in the entry that all processes share",
+      );
+      expect(lines[1]).toContain("'mail.sent' was dropped");
+    },
+  );
+
+  it.each([
+    ["an app without any listener", {}, undefined],
+    ["an app that delivers its own events", {}, other],
+    ["a worker", { role: "worker" }, other],
+    [
+      "an api process whose listeners want it",
+      { role: "api" },
+      (service: Brick.Service<string, any, any>): void =>
+        void service.listener({ name: "mail", on: "mail.*", run }),
+    ],
+    [
+      "a host that drives delivery",
+      { role: "api", events: { dispatch: { timer: false } } },
+      other,
+    ],
+  ] as const)("is not mentioned for %s", async (_, options, listens) => {
+    expect(await warnings(options, listens)).toEqual([]);
+  });
+});
+
 describe("the workflow engine in an api process", () => {
   const engineProcess = (
     role: Brick.Role,

@@ -390,7 +390,7 @@ export function planAdd(
     );
   if (options.on !== undefined && !EVENT_NAME.test(options.on))
     throw new ConfigError(
-      `Brick: --on "${options.on}" is not an event name; use <service>.<event>, such as orders.shipped, or orders.* for all of a service's.`,
+      `Brick: --on "${options.on}" is not an event name; use <service>.<event>, such as orders.shipped, <resource>.create, .update or .delete for a CRUD, or orders.* for all of a service's.`,
     );
   const stem = kebabCase(camel);
   // A service, resource, listener, schedule and workflow are named in kebab case; the rest in camel case.
