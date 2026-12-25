@@ -10,7 +10,7 @@ You need the Bun version that `.bun-version` names, or a later one. A local Post
 bun install
 ```
 
-`bun install` also installs the Lefthook Git hooks. It manages the whole workspace through the root `bun.lock`.
+`bun install` also installs the Lefthook Git hooks, once: worktrees share them, so a later install leaves them alone. After a change to the hooks in `lefthook.yml`, the next commit updates them. It manages the whole workspace through the root `bun.lock`.
 
 A version that more than one package uses is in `catalog` in the root `package.json`. Change it there, and write `"catalog:"` in the packages. The `dependencies` and `peerDependencies` of a published package keep a real version, because `npm pack` ships them as written.
 
@@ -53,6 +53,8 @@ The Postgres suites (`*.postgres.test.ts`) skip unless `TEST_DATABASE_URL` point
 ```sh
 TEST_DATABASE_URL=postgres://localhost:5432/brick_test bun test packages/core
 ```
+
+The suites open about 25 connections at once, so a Postgres with the default `max_connections = 100` has room for them and for other programs. Give the pool of a new fixture a small `max`.
 
 `REDIS_URL` does the same for the Redis socket broker tests. CI sets both and fails a suite that would skip.
 

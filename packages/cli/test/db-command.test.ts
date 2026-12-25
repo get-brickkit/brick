@@ -858,7 +858,7 @@ const url = process.env.TEST_DATABASE_URL;
   ? describe
   : describe.skip)("brick db on Postgres", () => {
   const name = `brick_db_${randomUUID().slice(0, 8)}`;
-  const admin = new SQL(url ?? "postgres://localhost/unused");
+  const admin = new SQL(url ?? "postgres://localhost/unused", { max: 1 });
   const target = new URL(url ?? "postgres://localhost/unused");
   target.pathname = `/${name}`;
   const env = { BRICK_DB_URL: target.href };
@@ -878,7 +878,7 @@ const url = process.env.TEST_DATABASE_URL;
     const migrated = await runDb("migrate", env, { out });
     expect(migrated.out).toContain("applied");
 
-    const db = new SQL(target.href);
+    const db = new SQL(target.href, { max: 1 });
     try {
       await db.unsafe(`CREATE TABLE other (id int PRIMARY KEY)`);
       const v2 = { ...env, BRICK_DB_V2: "1" };
@@ -906,7 +906,7 @@ const url = process.env.TEST_DATABASE_URL;
     const env = { BRICK_DB_URL: at.href };
     const out = await copy("postgres");
     const notes = join(out, "notes");
-    const db = new SQL(at.href);
+    const db = new SQL(at.href, { max: 1 });
     try {
       await db.unsafe(`CREATE SCHEMA drizzle`);
       await migrateAs016(

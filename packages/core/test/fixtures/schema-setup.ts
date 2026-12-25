@@ -19,7 +19,7 @@ export function schemaSetup(
   // One engine or the other, chosen at run time: the type of either.
   const database = (
     postgres
-      ? Brick.Database("main", { postgres: target, tables: { table } })
+      ? Brick.Database("main", { postgres: target, tables: { table }, max: 2 })
       : Brick.Database("main", { sqlite: target, tables: { table } })
   ) as Brick.DatabaseHandle<any, any>;
   const setup = {

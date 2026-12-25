@@ -27,7 +27,11 @@ export function cleanupAfterAll(...statements: string[]): void {
 async function dropEverything() {
   const url = process.env.TEST_DATABASE_URL;
   if (!url || drops.length === 0) return;
-  const admin = Brick.Database("admin", { postgres: url, tables: {} });
+  const admin = Brick.Database("admin", {
+    postgres: url,
+    tables: {},
+    max: 1,
+  });
   const runtime = ManagedRuntime.make(admin.layer);
   try {
     const db: any = await runtime.runPromise(admin.Database);
@@ -75,7 +79,8 @@ export function postgresFixture<const TTables extends Record<string, unknown>>(
   const database = Brick.Database("main", {
     postgres: url,
     tables,
-    max: options.max,
+    // Small: the suites run in parallel, and share the 100 connections of a default Postgres with whatever else uses it.
+    max: options.max ?? 3,
   });
   const service = Brick.Service(`pg_${unique()}`, {
     database,
