@@ -155,7 +155,7 @@ const key = Redacted.value(ctx.config.stripeKey);
 | `.require()` in a handler                          | `ctx.config`                                                                                               |
 | `.require()` in a layer                            | `yield*` the `Config`                                                                                      |
 | `.require()` in an option of Brick                 | the `Config` itself, as in `postgres: databaseUrl`                                                         |
-| `brick({ secrets: { source } })`                   | a `ConfigProvider` in the app's `layer`                                                                    |
+| `brick({ secrets: { source } })`                   | a `ConfigProvider` around the whole `layer`: `Layer.provideMerge(layer, ConfigProvider.layer(...))`        |
 | `overrideSecret("KEY", "value")` in a test         | `ConfigProvider.layer(ConfigProvider.fromEnvRecord({ KEY: "value" }))` in the test's layer, or `.env.test` |
 | `definePlugin({ secrets })`, `plugin.info.secrets` | `Brick.Plugin({ config })`, `plugin.info.config`                                                           |
 

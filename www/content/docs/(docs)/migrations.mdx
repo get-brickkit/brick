@@ -35,7 +35,7 @@ Processes that migrate one database at the same time take turns, whether they ru
 You can apply migrations in one of two places:
 
 - **A deploy step.** Run `brick db migrate` before the new version starts. It opens its own connection from what `Brick.Database` was given, so set the same environment variables for it. Choose this by default. One process migrates, and the app starts only on a schema that is ready.
-- **The app's layer.** `migrateDatabase(database, folder)` applies the folder when the app builds its layer, before it serves a request.
+- **The app's layer.** `migrateDatabase(database, folder)` applies the folder when the app builds its layer, before it serves a request. When the app starts, a [missing or wrong config value](/docs/configuration-and-secrets#the-app-checks-its-config-at-startup) stops it before a pending migration runs.
 
 ```ts
 import * as Brick from "@brickkit/core";
@@ -57,6 +57,8 @@ export default Brick.App({ services: [], layer: Migrated });
 ```
 
 Both read the folder that `brick db generate` writes, in the layout of Drizzle Kit 1.0: one `<timestamp>_<name>/migration.sql` per migration. `brick db migrate` runs `migrateDatabase`, so both keep the same record. A migration that one of them applied does not run again in the other.
+
+The folder is relative to the working folder of the process, and `brick build` does not include it. Ship it beside the build. When it is missing, `migrateDatabase` fails with the folder and the working folder it looked in.
 
 `migrateDatabase` also accepts a hand-written file that holds several statements without `--> statement-breakpoint` lines between them.
 

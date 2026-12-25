@@ -116,11 +116,15 @@ import { staticFiles, type StaticOptions } from "./static";
 import { loggerOf, type RequestLoggingOptions } from "./request-logger";
 import {
   AppConfig,
+  BeforeSchemaChange,
   EarlyReads,
+  PROVIDE_AROUND,
   checkConfigs,
   checkRecord,
   configNames,
   configsOf,
+  schemaChangeCheck,
+  type ConfigReaders,
   withOtherProblems,
   type AnyConfig,
   type ConfigRecord,
@@ -892,9 +896,8 @@ const ownLayer = (
   layer: Layer.Layer<never, any, never>,
   infrastructure: Layer.Layer<never, any, never>,
   configs: () => readonly AnyConfig[],
+  beforeSchemaChange: Layer.Layer<never>,
 ): Layer.Layer<never, any, never> => {
-  const how =
-    "around the whole of it, as Layer.provideMerge(layer, ConfigProvider.layer(...)): a layer beside it is built without it.";
   const reads: NonNullable<Context.Service.Shape<typeof EarlyReads>> = [];
   return Layer.effectDiscard(
     Effect.gen(function* () {
@@ -903,7 +906,7 @@ const ownLayer = (
       if (other.length)
         yield* Effect.fail(
           new Error(
-            `Brick: ${[...new Set(other.flatMap(({ config }) => configNames(config)))].join(", ")} was read before the app's ConfigProvider was in place. A ConfigProvider in the app's \`layer\` has to be provided ${how}`,
+            `Brick: ${[...new Set(other.flatMap(({ config }) => configNames(config)))].join(", ")} was read before the app's ConfigProvider was in place. A ConfigProvider in the app's \`layer\` has to be provided ${PROVIDE_AROUND}`,
           ),
         );
     }),
@@ -916,7 +919,7 @@ const ownLayer = (
           withOtherProblems(
             Cause.squash(cause),
             configs(),
-            `. If a ConfigProvider in the app's \`layer\` has the value, provide it ${how}`,
+            `. If a ConfigProvider in the app's \`layer\` has the value, provide it ${PROVIDE_AROUND}`,
           ),
           (problem) =>
             problem ? Effect.fail(problem) : Effect.failCause(cause),
@@ -924,7 +927,11 @@ const ownLayer = (
       ),
     ),
     Layer.provide(
-      Layer.merge(infrastructure, Layer.succeed(EarlyReads)(reads)),
+      Layer.mergeAll(
+        infrastructure,
+        Layer.succeed(EarlyReads)(reads),
+        beforeSchemaChange,
+      ),
     ),
   );
 };
@@ -1208,14 +1215,32 @@ export function createApp(
   // A host's logs go where the host sends them.
   const logs = host ? Layer.empty : loggerLayer;
   const infrastructureLayer = Layer.mergeAll(logs, ...infrastructure);
+  let checking = false;
+  const readers: ConfigReaders = new WeakMap();
+  const appConfig = AppConfig.layer(readers);
+  const checkAtStart = Effect.suspend(() =>
+    checking ? checkConfigs(configs()) : Effect.void,
+  );
   // The app's layer is built with the logger, tracer, role and databases in reach, so a `background` layer in it logs and traces like a request does. Merged between the logger and the rest: it may replace the logger, and never the services Brick provides.
   const provided: Layer.Layer<never, any, never> = options.layer
     ? Layer.mergeAll(
         logs,
-        ownLayer(options.layer, infrastructureLayer, configs),
+        ownLayer(
+          options.layer,
+          infrastructureLayer,
+          configs,
+          Layer.effect(BeforeSchemaChange)(
+            schemaChangeCheck(() => (checking ? configs() : []), readers),
+          ),
+        ),
         ...infrastructure,
       )
-    : infrastructureLayer;
+    : // No layer can bring a `ConfigProvider`, so the check comes before a database opens.
+      infrastructureLayer.pipe(
+        Layer.provideMerge(
+          Layer.effectDiscard(checkAtStart).pipe(Layer.provideMerge(appConfig)),
+        ),
+      );
   /** What the services say they need, and `context` does not have. */
   const missingFrom = (context: Context.Context<never>): string[] => {
     const has = (key: Context.Key<any, any>) =>
@@ -1250,7 +1275,6 @@ export function createApp(
   // Without a layer or a host, what is missing now stays missing: say so before the first request, not with a 500 on it.
   const missing =
     host || options.layer || test ? [] : missingFrom(Context.empty());
-  let checking = false;
   const checked = Layer.effectDiscard(
     Effect.gen(function* () {
       const context = yield* Effect.context<never>();
@@ -1259,7 +1283,7 @@ export function createApp(
           try: () => refuseMissing(missingFrom(context)),
           catch: (error) => error,
         });
-      if (checking) yield* checkConfigs(configs());
+      yield* checkAtStart;
       yield* Effect.catch(settleBroker(broker), (problem) =>
         Effect.sync(() =>
           console.warn(
@@ -1268,7 +1292,7 @@ export function createApp(
         ),
       );
     }),
-  ).pipe(Layer.provideMerge(AppConfig.layer), Layer.provideMerge(provided));
+  ).pipe(Layer.provideMerge(appConfig), Layer.provideMerge(provided));
   const base: Layer.Layer<never, any, never> = Layer.mergeAll(
     Layer.empty,
     ...waiting.map((database) => database.layer),

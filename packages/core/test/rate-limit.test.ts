@@ -711,6 +711,47 @@ describe("rate limits while the storage is down", () => {
   });
 });
 
+describe("a per ip limit without a client address", () => {
+  const warnings = async (
+    use: (app: Brick.App) => Promise<void>,
+    name: string,
+  ) => {
+    const service = Brick.Service(name);
+    const ping = service.action({
+      name: "ping",
+      method: "GET",
+      public: true,
+      rateLimit: { per: "ip", max: 1, windowMs: 60_000 },
+      execute: () => Effect.succeed("pong"),
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const app = serve(service);
+      await app.runPromise(Effect.asVoid(ping.run()) as Effect.Effect<void>);
+      await use(app);
+      return warn.mock.calls
+        .map(([line]) => String(line))
+        .filter((line) => line.includes("no client address"));
+    } finally {
+      warn.mockRestore();
+    }
+  };
+
+  it("warns once for the requests to an action, and does not limit them", async () => {
+    const lines = await warnings(async (app) => {
+      for (let i = 0; i < 3; i++)
+        expect((await get(app, "/api/noaddr/ping")).status).toBe(200);
+    }, "noaddr");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(`action 'ping' of service "noaddr"`);
+    expect(lines[0]).toContain("clientIp");
+  });
+
+  it("says nothing for action.run", async () => {
+    expect(await warnings(async () => {}, "inprocess")).toEqual([]);
+  });
+});
+
 describe("rate limits elsewhere", () => {
   it("is described in OpenAPI, without its key", () => {
     const { service } = limited({ per: "ip", max: 1, windowMs: 1000 });
