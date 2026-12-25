@@ -14,8 +14,6 @@ import {
   apiHref,
   filterGroups,
   selectOperation,
-  type ApiEntry,
-  type ApiSelection,
 } from "../api-operations";
 import { OpenApiDocuments } from "../queries/OpenApiDocuments";
 import { Empty, Input, ScrollArea, icon } from "../ui";
@@ -34,7 +32,7 @@ import { ApiPlayground } from "./api-playground";
  * other views are shorter and the browser would move the page back to the
  * top. Another operation starts at the top too.
  */
-export const KeepScroll = Mount.make(
+const KeepScroll = Mount.make(
   "KeepScroll",
   { args: { hidden: Schema.Boolean, operation: Schema.String } },
   (_node: HTMLElement, _args, changes) =>
@@ -109,12 +107,8 @@ export const ApiReferenceNoDeps = ApiReferenceDef.make({
     const documents = AsyncResult.isSuccess(h.queries.documents)
       ? h.queries.documents.value
       : undefined;
-    const entries: ApiEntry[] = documents
-      ? apiEntries(documents, h.props.appUrl)
-      : [];
-    const selected: ApiSelection | undefined = selectOperation(entries, [
-      ...h.props.path,
-    ]);
+    const entries = documents ? apiEntries(documents, h.props.appUrl) : [];
+    const selected = selectOperation(entries, [...h.props.path]);
     const key = selected
       ? `${selected.entry.slug} ${selected.operation.method} ${selected.operation.path}`
       : "";

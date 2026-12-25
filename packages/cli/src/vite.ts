@@ -120,10 +120,6 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
     },
     async configureServer(server) {
       const environment = server.environments.ssr;
-      if (!environment)
-        throw new Error(
-          "Brick: client generation requires a Vite SSR environment.",
-        );
       // An environment that pre-bundles dependencies, as Cloudflare's plugin sets up, does so
       // once the server listens, and the server listens after this hook: the app would never load.
       if (environment.depsOptimizer) {
@@ -237,7 +233,7 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
         const loader = await createLoader(config);
         try {
           const environment = loader.environments.ssr;
-          if (!environment || !isRunnableDevEnvironment(environment))
+          if (!isRunnableDevEnvironment(environment))
             throw new Error("Brick: missing build-time SSR loader.");
           await writeAppContract(
             exportedApp(await environment.runner.import(entry)),

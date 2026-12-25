@@ -194,19 +194,19 @@ export class DevTelemetryStore {
     this.#apiDocuments = documents;
     this.#api = {
       revision: (this.#api?.revision ?? 0) + 1,
-      ...(appUrl ? { appUrl } : {}),
+      appUrl,
       titles: documents.map((item) => item.title),
     };
     this.#emit({ type: "api", api: this.#api });
   }
 
-  /** Set what the Docs tab shows; null when the app has no documentation. */
   /** How the copy of each peer's history goes (`dashboard.peers`). */
   setPeers(peers: PeerSyncStatus[]): void {
     this.#peers = peers;
     this.#emit({ type: "peers", peers });
   }
 
+  /** Set what the Docs tab shows; null when the app has no documentation. */
   setDocs(docs: DocsSnapshot | null): void {
     this.#docs = docs;
     this.#emit({ type: "docs", docs });
@@ -262,7 +262,7 @@ export class DevTelemetryStore {
       api: this.#api,
       docs: this.#docs,
       inspector: Boolean(this.#inspector?.workflows),
-      ...(this.#peers ? { peers: this.#peers } : {}),
+      peers: this.#peers,
     };
   }
 

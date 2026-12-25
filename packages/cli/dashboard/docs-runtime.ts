@@ -78,7 +78,6 @@ export type DocsComponent<P extends object = Record<string, unknown>> = <M>(
 ) => View.Input<M, any>;
 
 // A registry holds components of different props.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AnyDocsComponent = DocsComponent<any>;
 
 /** Components by the name a page uses: `Callout`, or an HTML tag to replace (`h2`). */
@@ -280,9 +279,7 @@ export function tabsOf(
     (element) => valueOf(element) !== undefined,
   );
   const items = Array.isArray(props.items)
-    ? props.items.map((item) =>
-        typeof item === "string" ? item : String(item),
-      )
+    ? props.items.map(String)
     : undefined;
 
   if (items) {
@@ -361,20 +358,15 @@ type Drawn = Leaf | ReadonlyArray<Leaf>;
 
 /** Children are one flat list: a fragment or a component may return several. */
 const spread = (value: Drawn | ReadonlyArray<Drawn>, out: Leaf[]): Leaf[] => {
-  if (Array.isArray(value))
-    for (const item of value) spread(item as Drawn, out);
+  if (Array.isArray(value)) for (const item of value) spread(item, out);
   else out.push(value as Leaf);
   return out;
 };
 
 /** A root builder for a tag: `h.div`, or `h.el(tag)` for one `h` has no builder for. */
 const builderFor = (h: AnyH, tag: string): any => {
-  const root = (h as unknown as Record<string, unknown>)[tag];
-  const known =
-    typeof root === "object" || typeof root === "function"
-      ? (root as { attrs?: unknown } | null)
-      : null;
-  return known && typeof known.attrs === "function" ? known : h.el(tag);
+  const root = (h as any)[tag];
+  return typeof root?.attrs === "function" ? root : h.el(tag);
 };
 
 const problem = (h: AnyH, title: string, hint: string, path: string): Drawn =>
@@ -412,7 +404,7 @@ function drawChildren(
 }
 
 /** Draw one node; `path` is its position in the page, which keys the element. */
-export function draw(
+function draw(
   h: AnyH,
   node: DocsNodeValue,
   path: string,
@@ -443,7 +435,7 @@ export function draw(
       ),
   };
   try {
-    return type(h, node.props, children as never, docs);
+    return type(h, node.props, children, docs);
   } catch (error) {
     // One component's failure should not blank the page.
     return problem(

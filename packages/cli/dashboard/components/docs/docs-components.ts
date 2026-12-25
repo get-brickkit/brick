@@ -472,13 +472,11 @@ const TypeTable: DocsComponent<{ type?: Record<string, TypeRow> }> = (
   const rows = Object.entries(props.type ?? {});
   /** A value MDX gave as text, or as an element of its own. */
   const content = (value: unknown) =>
-    typeof value === "string"
-      ? value
-      : isElement(value)
-        ? docs.render(value)
-        : value === undefined
-          ? ""
-          : String(value);
+    isElement(value)
+      ? docs.render(value)
+      : value === undefined
+        ? ""
+        : String(value);
   const head = "border-b bg-muted/40 px-3 py-2 text-left font-medium";
   return h.div.class("my-4 w-full overflow-x-auto rounded-lg border").children(
     h.table.class("w-full text-sm").children(
@@ -559,11 +557,7 @@ const InlineTOC: DocsComponent<{
                   docsHref(docs.slugs, (item.url ?? "").replace(/^#/, "")),
                 )
                 .class("text-muted-foreground hover:text-foreground")
-                .children(
-                  typeof item.title === "string"
-                    ? item.title
-                    : String(item.title ?? ""),
-                ),
+                .children(String(item.title ?? "")),
             ),
         ),
       ),

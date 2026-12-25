@@ -18,6 +18,7 @@ import type { DashboardExtensionOptions } from "./dashboard-extension";
 import type { WorkerMessage, WorkerOptions } from "./dev-protocol";
 import {
   attempt,
+  attemptSync,
   interruptOnSignal,
   launch,
   onProcess,
@@ -51,8 +52,8 @@ export interface DevServerOptions {
 
 /**
  * What `brick start` runs: serve the app its entry exports as it built
- * it (else one with the registered services), with the monitoring dashboard
- * it asks for, until SIGINT or SIGTERM or until the scope closes.
+ * it, with the monitoring dashboard it asks for, until SIGINT or SIGTERM or
+ * until the scope closes.
  */
 export const prodServer = (options: {
   entry?: string;
@@ -62,34 +63,25 @@ export const prodServer = (options: {
 }) =>
   Effect.gen(function* () {
     yield* interruptOnSignal();
-    let exported: unknown;
+    let app: unknown;
     if (options.entry) {
       console.log(
         `[Brick-TS] Loading application entry: ${resolve(options.entry)}`,
       );
-      exported = yield* attempt(() => importEntry(options.entry!));
+      app = yield* attempt(() => importEntry(options.entry!));
     }
-    const port = yield* Effect.try({
-      try: () => resolvePort(options.port),
-      catch: (error) => error,
-    });
-    if (!isBrickApp(exported))
+    const port = yield* attemptSync(() => resolvePort(options.port));
+    if (!isBrickApp(app))
       return yield* Effect.fail(
         new ConfigError(
           "Brick: brick start needs an entry that exports an app made with Brick.App(), as its default export or as `app`.",
         ),
       );
-    const app = exported;
     const dashboard = yield* serve(app, { port, dashboard: options.dashboard });
     yield* shutdownOnRelease(app);
     printBanner(app, { label: "Production", port, dashboard });
     return app;
   });
-
-/** `prodServer`, run until a signal stops it. Resolves with the app once it serves. */
-export function startProdServer(options: Parameters<typeof prodServer>[0]) {
-  return launch(prodServer(options)).ready;
-}
 
 /**
  * What `brick worker` runs: load the app, deliver its events and run its
@@ -186,10 +178,7 @@ export const devServer = (options: DevServerOptions = {}) =>
       return yield* Effect.fail(
         new ConfigError("Brick: --frontend requires --client <file>."),
       );
-    const port = yield* Effect.try({
-      try: () => resolvePort(options.port),
-      catch: (error) => error,
-    });
+    const port = yield* attemptSync(() => resolvePort(options.port));
     const resolvedEntry = resolve(entry);
     if (!existsSync(resolvedEntry))
       return yield* Effect.fail(
@@ -333,11 +322,6 @@ export const devServer = (options: DevServerOptions = {}) =>
         }),
       ),
       (child) => Effect.sync(() => killFrontend(child)),
-    );
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        if (frontend) killFrontend(frontend);
-      }),
     );
 
     const receive = (message: WorkerMessage, generation: number) => {

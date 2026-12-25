@@ -25,7 +25,7 @@ export interface DashboardHost extends DevDashboard {
 
 export type DashboardHostOptions = Omit<
   DevDashboardOptions,
-  "store" | "history" | "docs" | "port" | "peers"
+  "store" | "history" | "docs" | "port"
 > & {
   /** How this instance's rows are tagged once it copies peers. Default `"local"`. */
   instance?: string;
@@ -72,7 +72,7 @@ export const dashboardHost = (options: DashboardHostOptions) =>
           directory,
           days: historyDays,
           warn,
-          ...(instance !== undefined ? { instance } : {}),
+          instance,
           copiesPeers: peers.length > 0,
         }),
       ),
@@ -137,5 +137,5 @@ export const dashboardHost = (options: DashboardHostOptions) =>
 export async function openDashboard(
   options: DashboardHostOptions,
 ): Promise<DashboardHost | undefined> {
-  return (await detach(dashboardHost(options))).value;
+  return detach(dashboardHost(options));
 }

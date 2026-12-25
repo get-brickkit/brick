@@ -16,11 +16,11 @@ import { builtinComponents } from "./docs-components";
  * scrolls to the top once a navigation settles, and images above the heading
  * move it as they load.
  */
-export const REVEAL_AFTER_MS = [30, 200, 600] as const;
+const REVEAL_AFTER_MS = [30, 200, 600] as const;
 
 const RevealHeading = Mount.make(
   "RevealHeading",
-  { args: { page: Schema.String, anchor: Schema.NullOr(Schema.String) } },
+  { args: { anchor: Schema.NullOr(Schema.String) } },
   (_node: HTMLElement, _args, changes) =>
     Stream.runForEach(changes, ({ anchor }) =>
       anchor === null
@@ -45,8 +45,6 @@ const RevealHeading = Mount.make(
 export const DocsContent = Html.component({
   name: "DocsContent",
   props: Schema.Struct({
-    /** The page's file, which tells one page from the next. */
-    path: Schema.String,
     slugs: Schema.Array(Schema.String),
     code: Schema.String,
     headings: Schema.Array(DocsHeading),
@@ -57,15 +55,14 @@ export const DocsContent = Html.component({
   }),
   model: Schema.Struct({}),
   message: Schema.Never,
-  restore: false,
 }).make({
   init: () => ({}),
   update: ($) => $.model,
   view: (h) => {
-    const { path, slugs, code, headings, components, anchor } = h.props;
+    const { slugs, code, headings, components, anchor } = h.props;
     return h.div
       .class("docs-prose")
-      .onMount(RevealHeading({ page: path, anchor }))
+      .onMount(RevealHeading({ anchor }))
       .children(
         // The page is drawn with this `h`, so its messages are none; the
         // tree is built from data, which the types of `View` cannot follow.

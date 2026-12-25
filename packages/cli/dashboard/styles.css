@@ -8,7 +8,6 @@
 @layer ui-sdk;
 
 @import "tailwindcss";
-@import "tw-animate-css";
 /* Colors, type and radii. */
 @import "./theme.css";
 /* The Docs tab's prose and highlighted code. */

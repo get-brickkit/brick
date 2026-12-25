@@ -12,10 +12,10 @@ import { VolumeBucketCodec } from "../schema";
 const TICKS = [0, 1, 2, 3, 4];
 
 const LEGEND = [
-  { label: "Succeeded", className: "bg-foreground/80" },
-  { label: "Client error", className: "bg-foreground/35" },
-  { label: "Server error", className: "bg-destructive" },
-];
+  { key: "ok", label: "Succeeded", className: "bg-foreground/80" },
+  { key: "client", label: "Client error", className: "bg-foreground/35" },
+  { key: "server", label: "Server error", className: "bg-destructive" },
+] as const;
 
 /** A drag shorter than this share of the strip is a click, not a zoom. */
 const MIN_BRUSH = 0.02;
@@ -205,21 +205,16 @@ export const TimelineStrip = Html.component({
         )
         .children(
           h.div.class("absolute inset-0 flex items-end gap-[2px]").children(
-            buckets.map((bucket, index) =>
+            buckets.map((bucket) =>
               h.div
                 .key(String(bucket.start))
                 .class("flex h-full min-w-0 flex-1 flex-col-reverse")
-                .attr("data-hover", String(index === model.hover))
                 .children(
-                  h.div
-                    .class("block-bars w-full bg-foreground/80")
-                    .style({ height: `${(bucket.ok / max) * 100}%` }),
-                  h.div
-                    .class("block-bars w-full bg-foreground/35")
-                    .style({ height: `${(bucket.client / max) * 100}%` }),
-                  h.div
-                    .class("block-bars w-full bg-destructive")
-                    .style({ height: `${(bucket.server / max) * 100}%` }),
+                  LEGEND.map((item) =>
+                    h.div
+                      .class("block-bars w-full", item.className)
+                      .style({ height: `${(bucket[item.key] / max) * 100}%` }),
+                  ),
                 ),
             ),
             buckets.length === 0

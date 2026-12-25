@@ -19,7 +19,7 @@ import {
   GlobalFlag,
 } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
-import { attempt } from "./lifecycle";
+import { attempt, attemptSync } from "./lifecycle";
 import { devServer, prodServer, worker as workerProgram } from "./runner";
 import { buildApplication } from "./build";
 import { writeClientContract } from "./client-contract-file";
@@ -141,20 +141,23 @@ const file = (
 const optionalValue = (name: string, metavar: string, description: string) =>
   value(name, metavar, description).pipe(Flag.optional);
 
-const ROLES = ["api", "worker", "all"];
-const ROLE_HELP =
-  "What this process does: api (HTTP, records events), worker (background work, no HTTP) or all (default). Sets BRICK_ROLE";
-const role = Flag.String("role").pipe(
-  Flag.withMetavar("api|worker|all"),
-  Flag.withDescription(ROLE_HELP),
-  Flag.mapTryCatch((text) => {
-    if (!ROLES.includes(text))
-      throw new Error(
-        `--role must be one of ${ROLES.join(", ")} (got '${text}')`,
-      );
-    return text;
-  }, message),
-  Flag.optional,
+const choice = <A extends string>(name: string, values: readonly A[]) =>
+  Flag.String(name).pipe(
+    Flag.withMetavar(values.join("|")),
+    Flag.mapTryCatch((text) => {
+      if (!values.includes(text as A))
+        throw new Error(
+          `--${name} must be one of ${values.join(", ")} (got '${text}')`,
+        );
+      return text as A;
+    }, message),
+    Flag.optional,
+  );
+
+const role = choice("role", ["api", "worker", "all"]).pipe(
+  Flag.withDescription(
+    "What this process does: api (HTTP, records events), worker (background work, no HTTP) or all (default). Sets BRICK_ROLE",
+  ),
 );
 
 /** Options that take the next word as their value, even one that starts with a dash. */
@@ -244,14 +247,17 @@ const projectOf = Effect.gen(function* () {
 const entryOf = (entry: string | undefined, project: LoadedConfig) =>
   entry ?? (project.file ? project.entry : undefined);
 
-const requireEntry = (
+/** The entry a command needs, from its argument or the config, and the project. */
+const entryAndProject = Effect.fn(function* (
   path: string[],
-  entry: string | undefined,
-  project: LoadedConfig,
-) => {
-  const resolved = entryOf(entry, project);
-  return resolved ? Effect.succeed(resolved) : Effect.fail(missingEntry(path));
-};
+  values: ReadonlyArray<string>,
+) {
+  const entryArg = yield* positional(path, values);
+  const project = yield* projectOf;
+  const entry = entryOf(entryArg, project);
+  if (!entry) return yield* Effect.fail(missingEntry(path));
+  return { entry, project };
+});
 
 /** Load the app after refreshing the services manifest it imports. */
 async function loadProjectApp(entry: string, project: LoadedConfig) {
@@ -320,20 +326,17 @@ const dev = Command.make(
     const { config } = project;
     const entry = entryOf(entryArg, project);
     const flags = {
-      dashboard: opts.noDashboard ? false : true,
+      dashboard: !opts.noDashboard,
       dashboardPort: Option.getOrUndefined(opts.dashboardPort),
       historyDays: Option.getOrUndefined(opts.historyDays),
       dashboardExtension: Option.getOrUndefined(opts.dashboardExtension),
     };
-    const dashboard = yield* Effect.try({
-      try: () => resolveDevDashboard(config.dev?.dashboard, flags),
-      catch: (error) => error,
-    });
-    const port = yield* Effect.try({
-      try: () =>
-        resolvePort(Option.getOrUndefined(opts.port), config.dev?.port),
-      catch: (error) => error,
-    });
+    const dashboard = yield* attemptSync(() =>
+      resolveDevDashboard(config.dev?.dashboard, flags),
+    );
+    const port = yield* attemptSync(() =>
+      resolvePort(Option.getOrUndefined(opts.port), config.dev?.port),
+    );
     yield* devServer({
       entry,
       port,
@@ -375,10 +378,9 @@ const start = Command.make(
     // Before the entry loads: `Brick.App()` reads it.
     if (Option.isSome(opts.role)) process.env.BRICK_ROLE = opts.role.value;
     const project = yield* projectOf;
-    const port = yield* Effect.try({
-      try: () => resolvePort(Option.getOrUndefined(opts.port)),
-      catch: (error) => error,
-    });
+    const port = yield* attemptSync(() =>
+      resolvePort(Option.getOrUndefined(opts.port)),
+    );
     yield* prodServer({
       entry: entryOf(entry, project),
       port,
@@ -398,12 +400,9 @@ const worker = Command.make(
   "worker",
   { entry: entryArgument("entry", APP_ENTRY_HELP) },
   Effect.fn(function* (opts) {
-    const path = ["brick", "worker"];
-    const entryArg = yield* positional(path, opts.entry);
     // Before the entry loads, as `brick start --role worker` does: `Brick.App()` reads it.
     process.env.BRICK_ROLE = "worker";
-    const project = yield* projectOf;
-    const entry = yield* requireEntry(path, entryArg, project);
+    const { entry } = yield* entryAndProject(["brick", "worker"], opts.entry);
     yield* workerProgram({ entry });
     yield* Effect.never;
   }),
@@ -421,10 +420,10 @@ const schedules = Command.make(
     entry: entryArgument("entry", APP_ENTRY_HELP),
   },
   Effect.fn(function* (opts) {
-    const path = ["brick", "schedules"];
-    const entryArg = yield* positional(path, opts.entry);
-    const project = yield* projectOf;
-    const entry = yield* requireEntry(path, entryArg, project);
+    const { entry } = yield* entryAndProject(
+      ["brick", "schedules"],
+      opts.entry,
+    );
     const output = yield* attempt(() =>
       runSchedulesCommand(entry, { run: Option.getOrUndefined(opts.run) }),
     );
@@ -448,10 +447,7 @@ const events = Command.make(
     entry: entryArgument("entry", APP_ENTRY_HELP),
   },
   Effect.fn(function* (opts) {
-    const path = ["brick", "events"];
-    const entryArg = yield* positional(path, opts.entry);
-    const project = yield* projectOf;
-    const entry = yield* requireEntry(path, entryArg, project);
+    const { entry } = yield* entryAndProject(["brick", "events"], opts.entry);
     const output = yield* attempt(() =>
       runEventsCommand(entry, { retry: Option.getOrUndefined(opts.retry) }),
     );
@@ -488,9 +484,10 @@ const build = Command.make(
     entry: entryArgument("entry", APP_ENTRY_HELP),
   },
   Effect.fn(function* (opts) {
-    const path = ["brick", "build"];
-    const entryArg = yield* positional(path, opts.entry);
-    const project = yield* projectOf;
+    const { entry, project } = yield* entryAndProject(
+      ["brick", "build"],
+      opts.entry,
+    );
     const build = project.config.build;
     // shortcut: Brick.App() sets up request logging when the app is created, so
     // a build cannot switch it off; only the default (true) is accepted.
@@ -500,7 +497,6 @@ const build = Command.make(
           "Brick: configure requestLogging in Brick.App() instead of build.requestLogging.",
         ),
       );
-    const entry = yield* requireEntry(path, entryArg, project);
     if (project.file) yield* attempt(() => writeServiceManifest(project));
     const result = yield* attempt(() =>
       buildApplication({
@@ -544,13 +540,13 @@ const genOpenapi = Command.make(
     entry: entryArgument("entry", ENTRY_HELP),
   },
   Effect.fn(function* (opts) {
-    const path = ["brick", "gen", "openapi"];
-    const entryArg = yield* positional(path, opts.entry);
-    const project = yield* projectOf;
+    const { entry, project } = yield* entryAndProject(
+      ["brick", "gen", "openapi"],
+      opts.entry,
+    );
     const output =
       Option.getOrUndefined(opts.output) ??
       fromRoot(project, project.config.openapi?.output);
-    const entry = yield* requireEntry(path, entryArg, project);
     const json = yield* attempt(() => writeOpenApi(entry, output, project));
     if (output)
       console.log(`✅ OpenAPI 3.1 specification written to ${output}`);
@@ -573,14 +569,14 @@ const genClient = Command.make(
     entry: entryArgument("entry", ENTRY_HELP),
   },
   Effect.fn(function* (opts) {
-    const path = ["brick", "gen", "client"];
-    const entryArg = yield* positional(path, opts.entry);
-    const project = yield* projectOf;
-    const target = yield* requireEntry(path, entryArg, project);
+    const { entry, project } = yield* entryAndProject(
+      ["brick", "gen", "client"],
+      opts.entry,
+    );
     if (project.file) yield* attempt(() => writeServiceManifest(project));
     const output = yield* attempt(() =>
       writeClientContract(
-        target,
+        entry,
         Option.getOrUndefined(opts.output) ?? project.contract,
       ),
     );
@@ -654,10 +650,10 @@ const runDb = Effect.fn(function* (
   values: ReadonlyArray<string>,
   flags: DbFlags,
 ) {
-  const path = ["brick", "db", name];
-  const entryArg = yield* positional(path, values);
-  const project = yield* projectOf;
-  const entry = yield* requireEntry(path, entryArg, project);
+  const { entry, project } = yield* entryAndProject(
+    ["brick", "db", name],
+    values,
+  );
   const app = yield* attempt(() => loadProjectApp(entry, project));
   yield* attempt(() =>
     runDbCommand(name, app, {
@@ -707,19 +703,6 @@ const dbPush = Command.make(
   ),
   layout({ args: "[entry]", options: true }),
 );
-
-const choice = <A extends string>(name: string, values: readonly A[]) =>
-  Flag.String(name).pipe(
-    Flag.withMetavar(values.join("|")),
-    Flag.mapTryCatch((text) => {
-      if (!values.includes(text as A))
-        throw new Error(
-          `--${name} must be one of ${values.join(", ")} (got '${text}')`,
-        );
-      return text as A;
-    }, message),
-    Flag.optional,
-  );
 
 const newApp = Command.make(
   "new",
@@ -809,10 +792,10 @@ const info = Command.make(
   "info",
   { entry: entryArgument("entry", ENTRY_HELP) },
   Effect.fn(function* (opts) {
-    const path = ["brick", "info"];
-    const entryArg = yield* positional(path, opts.entry);
-    const project = yield* projectOf;
-    const entry = yield* requireEntry(path, entryArg, project);
+    const { entry, project } = yield* entryAndProject(
+      ["brick", "info"],
+      opts.entry,
+    );
     const app = yield* attempt(() => loadProjectApp(entry, project));
     console.log(JSON.stringify(app.architecture(), null, 2));
   }),
@@ -887,7 +870,7 @@ export class Printed {
 /** `help [command]`: the help of a command, or the parent's when there is none. */
 const helpCommand = (
   parent: ReadonlyArray<string>,
-  known: ReadonlySet<string>,
+  commands: ReadonlyArray<Command.Command.Any>,
 ) =>
   Command.make(
     "help",
@@ -901,58 +884,39 @@ const helpCommand = (
       execute(
         name === undefined
           ? [...parent, "--help"]
-          : known.has(name)
+          : commands.some((c) => c.name === name || c.alias === name)
             ? [...parent, name, "--help"]
             : [...parent],
       ).pipe(Effect.mapError(() => new Printed())),
   ).pipe(Command.unlisted);
+
+const dbCommands = [dbGenerate, dbMigrate, dbPush] as const;
 
 const db = Command.make("db").pipe(
   Command.withDescription(
     "Manage the app's database schema with drizzle-kit: generate, migrate, push",
   ),
   layout({ args: "", options: false, helpCommand: true }),
-  Command.withSubcommands([
-    dbGenerate,
-    dbMigrate,
-    dbPush,
-    helpCommand(["db"], new Set(["generate", "migrate", "push"])),
-  ]),
+  Command.withSubcommands([...dbCommands, helpCommand(["db"], dbCommands)]),
 );
 
+const commands = [
+  newApp,
+  dev,
+  start,
+  worker,
+  schedules,
+  events,
+  build,
+  gen.pipe(Command.withSubcommands([genOpenapi, genClient, genManifest])),
+  db,
+  lint,
+  info,
+  add,
+] as const;
+
 const program = brickCommand.pipe(
-  Command.withSubcommands([
-    newApp,
-    dev,
-    start,
-    worker,
-    schedules,
-    events,
-    build,
-    gen.pipe(Command.withSubcommands([genOpenapi, genClient, genManifest])),
-    db,
-    lint,
-    info,
-    add,
-    helpCommand(
-      [],
-      new Set([
-        "new",
-        "dev",
-        "start",
-        "worker",
-        "schedules",
-        "events",
-        "build",
-        "gen",
-        "db",
-        "lint",
-        "info",
-        "services",
-        "add",
-      ]),
-    ),
-  ]),
+  Command.withSubcommands([...commands, helpCommand([], commands)]),
 );
 
 const versionFlag = GlobalFlag.Action({

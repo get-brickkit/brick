@@ -6,10 +6,11 @@
  * the document (`#/…`), never fetched.
  */
 import { Schema } from "effect";
+import { decode } from "../../src/dashboard-protocol";
 import type { ApiMethod, ApiOperation } from "../api-operations";
 
 /** `/api/openapi`: the app's documents, each with a name and the document as plain JSON. */
-export const ApiDocumentCodec = Schema.Struct({
+const ApiDocumentCodec = Schema.Struct({
   title: Schema.String,
   document: Schema.Record(Schema.String, Schema.Unknown),
 });
@@ -35,13 +36,7 @@ export function resolvePointer(document: Obj, ref: string): unknown {
   if (!ref.startsWith("#")) return undefined;
   let current: unknown = document;
   for (const raw of ref.slice(1).split("/").slice(1)) {
-    let segment = raw;
-    try {
-      segment = decodeURIComponent(raw);
-    } catch {
-      // Kept as written.
-    }
-    segment = segment.replace(/~1/g, "/").replace(/~0/g, "~");
+    const segment = decode(raw).replace(/~1/g, "/").replace(/~0/g, "~");
     if (!isObj(current) && !Array.isArray(current)) return undefined;
     current = (current as Record<string, unknown>)[segment];
   }
@@ -49,14 +44,7 @@ export function resolvePointer(document: Obj, ref: string): unknown {
 }
 
 /** The name a `$ref` ends in: `#/components/schemas/User` is `User`. */
-export const refName = (ref: string): string => {
-  const last = ref.split("/").at(-1) ?? ref;
-  try {
-    return decodeURIComponent(last);
-  } catch {
-    return last;
-  }
-};
+const refName = (ref: string): string => decode(ref.split("/").at(-1) ?? ref);
 
 /**
  * Follows `$ref`s until a value that is not one. `ref` is the last one
@@ -111,7 +99,6 @@ const node = (
   name: string | undefined,
   required: boolean,
   ref: string | undefined,
-  rest: Partial<SchemaNode> = {},
 ): SchemaNode => ({
   name,
   type: "any",
@@ -128,7 +115,6 @@ const node = (
   circular: false,
   alternatives: undefined,
   children: [],
-  ...rest,
 });
 
 /** The members of an `allOf` folded into one schema: properties and required names add up, the schema's own keys win. */
@@ -429,20 +415,16 @@ export interface ResponseInfo {
   content: MediaInfo[];
 }
 
-export interface ServerInfo {
+interface ServerInfo {
   url: string;
-  description: string | undefined;
 }
 
 export interface OperationDetail {
   method: ApiMethod;
   path: string;
   title: string;
-  summary: string | undefined;
   description: string | undefined;
-  operationId: string | undefined;
   deprecated: boolean;
-  tags: string[];
   parameters: ParamInfo[];
   requestBody:
     | {
@@ -507,7 +489,7 @@ function serversOf(...sources: unknown[]): ServerInfo[] {
         ? variable.default
         : whole;
     });
-    return [{ url, description: text(server.description) }];
+    return [{ url }];
   });
 }
 
@@ -582,13 +564,8 @@ function buildDetail(
     method: operation.method,
     path: operation.path,
     title: operation.title,
-    summary: text(found.summary) ?? text(item.summary),
     description: text(found.description) ?? text(item.description),
-    operationId: text(found.operationId),
     deprecated: found.deprecated === true,
-    tags: list(found.tags).filter(
-      (tag): tag is string => typeof tag === "string",
-    ),
     parameters: [...parameters.values()],
     requestBody: isObj(body)
       ? {

@@ -69,15 +69,27 @@ export function window(args: Args, defaultSpanMs: number) {
   return { from, to };
 }
 
-export function integer(
+/** The input schema of the arguments `window` reads. */
+export const windowSchema = (span: "an hour" | "a day") => ({
+  from: {
+    type: "string",
+    description: `Window start. ${TIME_HELP} Default: ${span} before \`to\`.`,
+  },
+  to: {
+    type: "string",
+    description: `Window end. ${TIME_HELP} Default: now.`,
+  },
+});
+
+export function integer<F extends number | undefined = undefined>(
   args: Args,
   name: string,
   min: number,
   max: number,
-  fallback?: number,
-): number | undefined {
+  fallback?: F,
+): number | F {
   const value = args[name];
-  if (value === undefined) return fallback;
+  if (value === undefined) return fallback as F;
   if (typeof value !== "number" || !Number.isInteger(value))
     throw new Error(`${name} must be a whole number.`);
   return Math.min(Math.max(value, min), max);
@@ -97,4 +109,3 @@ export const cut = (value: string | undefined, limit: number) =>
   value !== undefined && value.length > limit
     ? `${value.slice(0, limit)}… [${value.length - limit} more characters]`
     : value;
-export const compactJson = (value: unknown) => JSON.stringify(value);

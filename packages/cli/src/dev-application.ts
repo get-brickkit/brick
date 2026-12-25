@@ -3,7 +3,7 @@ import { importEntry } from "./app-entry";
 import { isBrickApp } from "./app-guard";
 import { writeAppContract } from "./client-contract-file";
 import { sendToSupervisor, type WorkerOptions } from "./dev-protocol";
-import { attempt, detach } from "./lifecycle";
+import { attempt } from "./lifecycle";
 import { printBanner, serve } from "./serve";
 
 type DevApplicationOptions = Omit<WorkerOptions, "telemetry">;
@@ -31,8 +31,3 @@ export const devApplication = (options: DevApplicationOptions) =>
     printBanner(exported, { label: "Development", port: options.port });
     return exported;
   });
-
-/** `devApplication` for a caller that shuts the app down itself. */
-export async function startDevApplication(options: DevApplicationOptions) {
-  return (await detach(devApplication(options))).value;
-}

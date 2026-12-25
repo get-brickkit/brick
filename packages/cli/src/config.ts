@@ -52,7 +52,7 @@ const value = (message: string, is: (value: unknown) => boolean): Spec => ({
   is,
 });
 const path = (message: string) =>
-  value(message, (v) => isString(v) && (v as string).length > 0);
+  value(message, (v) => isString(v) && v.length > 0);
 const whole = (min: number, max: number) => (v: unknown) =>
   Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 const port = value("must be a port number", whole(1, 65535));
@@ -70,7 +70,7 @@ const tokens: Spec = {
 const names: Spec = {
   kind: "list",
   message: "must be a list of names",
-  item: (v) => isString(v) && (v as string).length > 0,
+  item: (v) => isString(v) && v.length > 0,
 };
 
 /**
@@ -135,7 +135,7 @@ const BrickConfigSpec: Spec = {
       ignore: {
         kind: "list",
         message: "must be a list of glob patterns",
-        item: (v) => isString(v) && (v as string).length > 0,
+        item: (v) => isString(v) && v.length > 0,
       },
       verbs: {
         kind: "list",
@@ -179,15 +179,7 @@ export interface BrickConfig {
     compile?: boolean;
     trim?: CompileTrim;
   };
-  dashboard?: {
-    extension?: string;
-    theme?: {
-      light?: Record<string, string>;
-      dark?: Record<string, string>;
-      radius?: string;
-      fonts?: { sans?: string; mono?: string };
-    };
-  };
+  dashboard?: DashboardExtensionOptions;
   lint?: {
     presets?: LintPreset[];
     rules?: Record<string, LintSeverity>;

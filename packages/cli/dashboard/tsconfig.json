@@ -9,10 +9,7 @@
     "declaration": false,
     "declarationMap": false,
     "sourceMap": false,
-    "paths": {
-      "@/*": ["./*"]
-    }
+    "paths": {}
   },
-  "include": ["./**/*.ts"],
-  "exclude": ["./legacy/**"]
+  "include": ["./**/*.ts"]
 }

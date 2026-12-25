@@ -1,16 +1,12 @@
 import { watch } from "node:fs";
-import { Cause, Deferred, Effect, Exit, Fiber, Scope } from "effect";
+import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
 
 /** A promise as a failure that keeps whatever it was rejected with. */
 export const attempt = <A>(run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (error) => error });
 
-/** What an effect failed with, as it was thrown. */
-export async function settle<A, E>(effect: Effect.Effect<A, E>): Promise<A> {
-  const exit = await Effect.runPromiseExit(effect);
-  if (Exit.isSuccess(exit)) return exit.value;
-  throw Cause.squash(exit.cause);
-}
+export const attemptSync = <A>(run: () => A) =>
+  Effect.try({ try: run, catch: (error) => error });
 
 /** Listen on the process while the scope is open. */
 export const onProcess = (
@@ -93,7 +89,7 @@ export function launch<A, E>(program: Effect.Effect<A, E, Scope.Scope>) {
     ),
   );
   return {
-    ready: settle(Deferred.await(ready)),
+    ready: Effect.runPromise(Deferred.await(ready)),
     stop: () => Effect.runPromise(Fiber.interrupt(fiber)),
   };
 }
@@ -102,16 +98,14 @@ export function launch<A, E>(program: Effect.Effect<A, E, Scope.Scope>) {
  * Run `program` in a scope that outlives it, for a Promise API whose caller
  * closes what it started. A failure closes the scope again.
  */
-export async function detach<A, E>(
+export function detach<A, E>(
   program: Effect.Effect<A, E, Scope.Scope>,
-): Promise<{ value: A; close: () => void }> {
+): Promise<A> {
   const scope = Scope.makeUnsafe();
-  const close = () => void Effect.runFork(Scope.close(scope, Exit.void));
-  const value = await settle(
+  return Effect.runPromise(
     program.pipe(
       Scope.provide(scope),
       Effect.onError(() => Scope.close(scope, Exit.void)),
     ),
   );
-  return { value, close };
 }

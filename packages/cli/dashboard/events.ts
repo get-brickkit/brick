@@ -80,17 +80,16 @@ interface Source {
 }
 
 /**
- * The event stream of `url`, from an EventSource (`open` is a seam for tests).
+ * The dashboard's event stream, from an EventSource (`open` is a seam for tests).
  * It closes the source when its consumer stops.
  */
 export const eventStream = (
-  url: string = ROUTES.events.path,
   open: (url: string) => Source = (target) => new EventSource(target),
 ): Stream.Stream<DashboardEvent> =>
   Stream.callback<DashboardEvent>((queue) =>
     Effect.acquireRelease(
       Effect.sync(() => {
-        const source = open(url);
+        const source = open(ROUTES.events.path);
         const send = (event: DashboardEvent) => {
           Queue.offerUnsafe(queue, event);
         };

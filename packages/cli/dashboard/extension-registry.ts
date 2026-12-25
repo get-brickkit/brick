@@ -240,7 +240,7 @@ export function mergeExtensions(
       pages.splice(at, 1);
     }
   }
-  return { pages, sidebar, slots: slots as DashboardSlots };
+  return { pages, sidebar, slots };
 }
 
 /** One entry of the sidebar. */
@@ -252,7 +252,6 @@ export interface NavItem {
   href: string;
   /** A built-in page. */
   view?: View;
-  /** An extension page. */
   page?: ExtensionPage;
   /** Opens in a new tab. */
   external?: boolean;
@@ -357,8 +356,8 @@ export function mergeNav(
 
 function placement(item: Placement): Placement {
   return {
-    ...(item.after === undefined ? {} : { after: item.after }),
-    ...(item.section === undefined ? {} : { section: item.section }),
+    after: item.after,
+    section: item.section,
     production: item.production === true,
   };
 }

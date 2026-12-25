@@ -8,7 +8,7 @@ import { Html } from "@effect/ui/html";
 import { Effect, Schema } from "effect";
 import { ArrowUpRight, Check, Copy, Crosshair } from "lucide";
 import { formatTimestamp } from "../format";
-import { highlight, type LogEntry } from "../logs";
+import { highlight, LogEntrySchema } from "../logs";
 import { AppRoute } from "../routes";
 import { icon, type IconNode } from "../ui";
 import { LogLevelLabel } from "./log-level";
@@ -18,32 +18,6 @@ const FOLD_LENGTH = 240;
 
 /** How long "Copied" stays on the copy button. */
 const COPIED_FOR = "1200 millis";
-
-/** `LogEntry` as a Schema, for the props of a row and the lines a pause keeps. */
-export const LogEntrySchema = Schema.Struct({
-  id: Schema.String,
-  timeMs: Schema.Number,
-  level: Schema.Literals(["debug", "info", "warn", "error"]),
-  message: Schema.String,
-  traceId: Schema.String,
-  span: Schema.String,
-  route: Schema.String,
-  method: Schema.optional(Schema.String),
-});
-// Exactly the same fields, optional ones too (assignability both ways would let
-// an optional field exist on one side only).
-type Same<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
-    ? true
-    : false;
-export const logEntryMatches: Same<
-  LogEntry,
-  {
-    -readonly [
-      K in keyof typeof LogEntrySchema.Type
-    ]: (typeof LogEntrySchema.Type)[K];
-  }
-> = true;
 
 export const LogRowMessage = UiSchema.TaggedEnum({
   ClickedFold: {},
@@ -148,7 +122,7 @@ export const LogRow = LogRowDef.make({
               long && !model.open && "line-clamp-3",
             )
             .children(
-              highlight(entry.message, [...terms]).map((part, index) =>
+              highlight(entry.message, terms).map((part, index) =>
                 part.hit
                   ? h.mark
                       .key(String(index))

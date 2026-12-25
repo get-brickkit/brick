@@ -2,9 +2,6 @@ import { checkRules } from "./rules/checks";
 import { layoutRules } from "./rules/layout";
 import type { LintPreset, LintSeverity } from "../config";
 
-export type Severity = LintSeverity;
-export type PresetName = LintPreset;
-
 /** Rules that check one file at a time, in ESLint, oxlint or brick lint. */
 export const rules = { ...layoutRules, ...checkRules };
 
@@ -21,7 +18,7 @@ export const APP_RULES = [
 /** Always an error: no preset or rule setting turns it down. */
 export const ALWAYS_ERROR = "no-cross-service-tables";
 
-const RECOMMENDED: Record<string, Severity> = {
+const RECOMMENDED: Record<string, LintSeverity> = {
   "no-cross-service-tables": "error",
   "unique-names": "error",
   "no-server-in-client": "error",
@@ -40,7 +37,7 @@ const RECOMMENDED: Record<string, Severity> = {
 };
 
 /** Every preset, with app rules, by bare rule name. */
-export const PRESETS: Record<PresetName, Record<string, Severity>> = {
+export const PRESETS: Record<LintPreset, Record<string, LintSeverity>> = {
   recommended: RECOMMENDED,
   layout: {
     "one-action-per-file": "error",
@@ -71,14 +68,14 @@ export const PRESETS: Record<PresetName, Record<string, Severity>> = {
 const KNOWN = new Set<string>([...Object.keys(rules), ...APP_RULES]);
 
 /**
- * Severity of every rule, keyed `brick/<rule>`, from presets then per-rule
+ * LintSeverity of every rule, keyed `brick/<rule>`, from presets then per-rule
  * settings. Throws on an unknown rule, or on turning down no-cross-service-tables.
  */
 export function resolveRules(
-  presets: PresetName[] = ["recommended"],
-  overrides: Record<string, Severity> = {},
-): Record<string, Severity> {
-  const resolved: Record<string, Severity> = {};
+  presets: LintPreset[] = ["recommended"],
+  overrides: Record<string, LintSeverity> = {},
+): Record<string, LintSeverity> {
+  const resolved: Record<string, LintSeverity> = {};
   for (const preset of presets) {
     if (!PRESETS[preset]) throw new Error(`Brick: unknown preset "${preset}"`);
     for (const [name, severity] of Object.entries(PRESETS[preset]))
@@ -99,8 +96,8 @@ export function resolveRules(
 
 /** The file rules of a resolved rule set, as ESLint and oxlint take them. */
 export function fileRules(
-  resolved: Record<string, Severity>,
-): Record<string, Severity> {
+  resolved: Record<string, LintSeverity>,
+): Record<string, LintSeverity> {
   return Object.fromEntries(
     Object.entries(resolved).filter(
       ([key]) => key.replace(/^brick\//, "") in rules,

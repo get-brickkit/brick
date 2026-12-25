@@ -14,7 +14,6 @@ import cliPkg from "../package.json";
 import {
   ATTR,
   SPAN,
-  type HistoryFacets,
   type HistorySummary,
   type HistoryTrace,
   type Outcome,
@@ -23,9 +22,9 @@ import {
 } from "./dashboard-protocol";
 import {
   applyFilters,
-  computeFacets,
   slowestEndpoints,
   type EndpointStats,
+  endpointOf,
   findException,
   OUTCOMES,
   outcomeOf,
@@ -39,7 +38,6 @@ import { DOCS_TOOL_NAMES, docsTools } from "./dashboard-mcp-docs";
 import { LOG_TOOL_NAMES, logTools } from "./dashboard-mcp-logs";
 import { WORKFLOW_TOOL_NAMES, workflowTools } from "./dashboard-mcp-workflows";
 import {
-  compactJson,
   cut,
   DAY,
   DEFAULT_LIST_LIMIT,
@@ -53,6 +51,7 @@ import {
   time,
   TIME_HELP,
   window,
+  windowSchema,
   type Args,
   type BuiltInTool,
   type McpSources,
@@ -80,7 +79,6 @@ interface Source {
   summary(query: HistoryQuery): HistorySummary;
   slowestEndpoints(query: HistoryQuery, limit: number): EndpointStats[];
   traces(query: HistoryQuery): { total: number; traces: HistoryTrace[] };
-  facets(query: HistoryQuery): HistoryFacets;
   trace(traceId: string): TraceSummary | undefined;
 }
 
@@ -102,7 +100,6 @@ function memorySource(store: DevTelemetryStore): Source {
         traces: found.slice(offset, offset + (query.limit ?? found.length)),
       };
     },
-    facets: (query) => computeFacets(rows(query), query),
     trace: (traceId) => {
       const { traces, jobs } = store.snapshot();
       return [...traces, ...jobs].find((trace) => trace.traceId === traceId);
@@ -118,7 +115,6 @@ function sourceOf(store: DevTelemetryStore, history?: DevHistory): Source {
     summary: (query) => history.summary(query),
     slowestEndpoints: (query, limit) => history.slowestEndpoints(query, limit),
     traces: (query) => history.traces(query),
-    facets: (query) => history.facets(query),
     trace: (traceId) => history.trace(traceId) ?? unfinished(traceId),
   };
 }
@@ -139,18 +135,11 @@ function row(trace: HistoryTrace) {
   };
 }
 
-interface Cuts {
-  text: number;
-  attributes: number;
-  events: number;
-  spans: number;
-}
-
 function traceTree(
   trace: TraceSummary,
   limits: (typeof TRACE_LEVELS_MILDEST_FIRST)[number],
 ) {
-  const cuts: Cuts = { text: 0, attributes: 0, events: 0, spans: 0 };
+  const cuts = { text: 0, attributes: 0, events: 0, spans: 0 };
   const shorten = (value: string | undefined) => {
     const short = cut(value, limits.text);
     if (short !== value) cuts.text += 1;
@@ -174,10 +163,7 @@ function traceTree(
   };
   const spans = [...trace.spans].sort((a, b) => a.startMs - b.startMs);
   cuts.spans += Math.max(spans.length - limits.spans, 0);
-  const nodes = new Map<
-    string,
-    Record<string, unknown> & { children: any[] }
-  >();
+  const nodes = new Map<string, { children: unknown[] }>();
   const roots: unknown[] = [];
   for (const span of spans.slice(0, limits.spans)) {
     const exception = findException(span.events);
@@ -215,7 +201,7 @@ function traceTree(
               attributes: attributes(event.attributes),
             },
       ),
-      children: [] as unknown[],
+      children: [],
     };
     nodes.set(span.spanId, node);
     const parent = span.parentSpanId && nodes.get(span.parentSpanId);
@@ -224,52 +210,46 @@ function traceTree(
   return { roots, cuts };
 }
 
-function withoutSpans(answer: string, trace: TraceSummary): string {
-  const {
-    spans: _spans,
-    truncated: _truncated,
-    ...request
-  } = JSON.parse(answer) as Record<string, unknown>;
-  return compactJson({
+function traceAnswer(trace: TraceSummary): string {
+  const request = {
+    traceId: trace.traceId,
+    endpoint: endpointOf(trace),
+    path: trace.path,
+    status: trace.httpStatus,
+    outcome: outcomeOf(trace),
+    state: trace.status,
+    time: iso(trace.startMs),
+    durationMs: round(trace.durationMs),
+    service: trace.service,
+    action: trace.action,
+  };
+  let size = 0;
+  for (const limits of TRACE_LEVELS_MILDEST_FIRST) {
+    const { roots, cuts } = traceTree(trace, limits);
+    const cutAny = Object.values(cuts).some((count) => count > 0);
+    const answer = JSON.stringify({
+      ...request,
+      message: cut(trace.message, limits.text),
+      spans: roots,
+      truncated:
+        trace.truncated || cutAny
+          ? {
+              note: `Cut to fit about ${MAX_TRACE_CHARS / 1000} KB. Left out: ${cuts.spans} spans, ${cuts.events} events, ${cuts.attributes} attributes; shortened ${cuts.text} long strings.${trace.truncated ? " The app itself also stopped recording spans of this request, which was very large." : ""}`,
+              ...cuts,
+            }
+          : undefined,
+    });
+    if (answer.length <= MAX_TRACE_CHARS) return answer;
+    size = answer.length;
+  }
+  return JSON.stringify({
     ...request,
     message: cut(trace.message, 500),
     spans: [],
     truncated: {
-      note: `This trace is too large to send even cut down, so its spans are left out. It is about ${Math.round(answer.length / 1000)} KB; open it in the dashboard instead.`,
+      note: `This trace is too large to send even cut down, so its spans are left out. It is about ${Math.round(size / 1000)} KB; open it in the dashboard instead.`,
     },
   });
-}
-
-function traceAnswer(trace: TraceSummary): string {
-  let answer = "";
-  for (const limits of TRACE_LEVELS_MILDEST_FIRST) {
-    const { roots, cuts } = traceTree(trace, limits);
-    const row = toRow(trace);
-    const cutAny = () => Object.values(cuts).some((count) => count > 0);
-    const body = {
-      traceId: trace.traceId,
-      endpoint: row.endpoint,
-      path: trace.path,
-      status: trace.httpStatus,
-      outcome: outcomeOf(trace),
-      state: trace.status,
-      time: iso(trace.startMs),
-      durationMs: round(trace.durationMs),
-      service: trace.service,
-      action: trace.action,
-      message: cut(trace.message, limits.text),
-      spans: roots,
-      truncated: undefined as unknown,
-    };
-    if (trace.truncated || cutAny())
-      body.truncated = {
-        note: `Cut to fit about ${MAX_TRACE_CHARS / 1000} KB. Left out: ${cuts.spans} spans, ${cuts.events} events, ${cuts.attributes} attributes; shortened ${cuts.text} long strings.${trace.truncated ? " The app itself also stopped recording spans of this request, which was very large." : ""}`,
-        ...cuts,
-      };
-    answer = compactJson(body);
-    if (answer.length <= MAX_TRACE_CHARS) return answer;
-  }
-  return withoutSpans(answer, trace);
 }
 
 const TOOLS: Brick.McpToolDefinition[] = [
@@ -279,16 +259,7 @@ const TOOLS: Brick.McpToolDefinition[] = [
       "How the app is doing over a time window: request count, how many failed (client errors 4xx, server errors 5xx or thrown), the share that failed on the server, median and p95 duration, and the five endpoints with the highest average duration (with their request counts, server errors and slowest request). Start here to see whether something is wrong. Default window: the last hour.",
     inputSchema: {
       type: "object",
-      properties: {
-        from: {
-          type: "string",
-          description: `Window start. ${TIME_HELP} Default: an hour before \`to\`.`,
-        },
-        to: {
-          type: "string",
-          description: `Window end. ${TIME_HELP} Default: now.`,
-        },
-      },
+      properties: windowSchema("an hour"),
       additionalProperties: false,
     },
     annotations: READ_ONLY,
@@ -331,14 +302,7 @@ const TOOLS: Brick.McpToolDefinition[] = [
           enum: ["recent", "slowest"],
           description: "Default: recent.",
         },
-        from: {
-          type: "string",
-          description: `Window start. ${TIME_HELP} Default: a day before \`to\`.`,
-        },
-        to: {
-          type: "string",
-          description: `Window end. ${TIME_HELP} Default: now.`,
-        },
+        ...windowSchema("a day"),
         limit: {
           type: "integer",
           minimum: 1,
@@ -407,20 +371,15 @@ const TOOLS: Brick.McpToolDefinition[] = [
   },
 ];
 
-/** The tools of the dashboard's other views, by name, whether or not their data exists now. */
-const VIEW_TOOL_NAMES: readonly string[] = [
+/** Every tool the dashboard has of its own, listed or not. */
+export const DASHBOARD_TOOL_NAMES: readonly string[] = [
+  ...TOOLS.map((tool) => tool.name),
   ...LOG_TOOL_NAMES,
   ...WORKFLOW_TOOL_NAMES,
   ...DOCS_TOOL_NAMES,
 ];
 
-/** Every tool the dashboard has of its own, listed or not. */
-export const DASHBOARD_TOOL_NAMES: readonly string[] = [
-  ...TOOLS.map((tool) => tool.name),
-  ...VIEW_TOOL_NAMES,
-];
-
-export function createDashboardMcpRegistry(options: McpSources): McpRegistry {
+function createDashboardMcpRegistry(options: McpSources): McpRegistry {
   const { store, history } = options;
   const viewTools: BuiltInTool[] = [
     ...logTools(options),
@@ -434,7 +393,7 @@ export function createDashboardMcpRegistry(options: McpSources): McpRegistry {
       const query: HistoryQuery = { from, to };
       const total = source.summary(query);
       const slowest = source.slowestEndpoints(query, SLOWEST_ENDPOINTS);
-      return compactJson({
+      return JSON.stringify({
         window: { from: iso(from), to: iso(to) },
         source: source.name,
         requests: total.total,
@@ -470,8 +429,8 @@ export function createDashboardMcpRegistry(options: McpSources): McpRegistry {
         1,
         MAX_LIST_LIMIT,
         DEFAULT_LIST_LIMIT,
-      )!;
-      const offset = integer(args, "offset", 0, Number.MAX_SAFE_INTEGER, 0)!;
+      );
+      const offset = integer(args, "offset", 0, Number.MAX_SAFE_INTEGER, 0);
       const source = sourceOf(store, history);
       const found = source.traces({
         from,
@@ -486,7 +445,7 @@ export function createDashboardMcpRegistry(options: McpSources): McpRegistry {
         limit,
         offset,
       });
-      return compactJson({
+      return JSON.stringify({
         window: { from: iso(from), to: iso(to) },
         source: source.name,
         total: found.total,
@@ -515,7 +474,7 @@ export function createDashboardMcpRegistry(options: McpSources): McpRegistry {
         1,
         MAX_LIST_LIMIT,
         DEFAULT_LIST_LIMIT,
-      )!;
+      );
       const failures = store
         .snapshot()
         .failures.filter(
@@ -523,7 +482,7 @@ export function createDashboardMcpRegistry(options: McpSources): McpRegistry {
             (since === undefined || failure.at >= since) &&
             (failure.status ?? SERVER_ERROR) >= SERVER_ERROR,
         );
-      return compactJson({
+      return JSON.stringify({
         total: failures.length,
         errors: failures.slice(0, limit).map((failure) => ({
           time: iso(failure.at),
@@ -542,7 +501,7 @@ export function createDashboardMcpRegistry(options: McpSources): McpRegistry {
     app_overview() {
       const { architecture } = store.snapshot();
       if (!architecture)
-        return compactJson({
+        return JSON.stringify({
           note: "The app has not reported its architecture yet. It may still be starting.",
         });
       const { schema } = architecture;
@@ -551,7 +510,7 @@ export function createDashboardMcpRegistry(options: McpSources): McpRegistry {
         ...(events?.listeners ?? []).filter((item) => item.kind === "workflow"),
         ...(events?.schedules ?? []).filter((item) => item.kind === "workflow"),
       ].map((item) => item.name);
-      return compactJson({
+      return JSON.stringify({
         mode: options.mode,
         historyDays: history?.days ?? 0,
         version: schema.version,
@@ -694,7 +653,7 @@ function withAppTools(
 }
 
 export function createDashboardMcp(
-  options: Parameters<typeof createDashboardMcpRegistry>[0] & {
+  options: McpSources & {
     appUrl: () => string | undefined;
     mayChange: (identity: Brick.DashboardIdentity) => boolean;
   },

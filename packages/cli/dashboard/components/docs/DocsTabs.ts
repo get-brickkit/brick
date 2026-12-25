@@ -33,20 +33,12 @@ export const DocsTabs = Html.component({
   restore: false,
 }).make({
   init: ($) => ({
-    value: String(
-      Math.max(
-        Math.min(
-          Math.floor($.props.initial),
-          Math.min($.props.labels.length, MAX_TABS) - 1,
-        ),
-        0,
-      ),
-    ),
+    value: String(Math.min($.props.initial, MAX_TABS - 1)),
   }),
   update: ($, { value }) => $.evolve({ value }),
   view: (h, model) => {
     const labels = h.props.labels.slice(0, MAX_TABS);
-    const slots = h.slots as unknown as Record<string, never>;
+    const slots = h.slots;
     return Tabs(h)
       .class("my-4 block overflow-hidden rounded-lg border bg-card")
       .prop("value", model.value)

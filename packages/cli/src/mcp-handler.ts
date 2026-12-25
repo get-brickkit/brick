@@ -23,8 +23,6 @@ export const WRAP_RESULT = "x-brick-wrap-result";
 export interface McpHandlerOptions {
   registry: McpRegistry;
   serverInfo: { name: string; version: string; title?: string };
-  /** Versions supported by this transport, newest first. */
-  protocolVersions?: readonly string[];
 }
 
 const result = (id: unknown, value: unknown) =>
@@ -36,9 +34,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /** Stateless MCP JSON-RPC POST handler. */
 export function createMcpHandler(options: McpHandlerOptions) {
-  const versions = options.protocolVersions ?? ["2025-06-18"];
-  if (!versions.length)
-    throw new Error("At least one MCP protocol version is required");
   return async (request: Request): Promise<Response> => {
     if (request.method !== "POST")
       return new Response(null, { status: 405, headers: { Allow: "POST" } });
@@ -62,19 +57,14 @@ export function createMcpHandler(options: McpHandlerOptions) {
     }
     if (body.id === undefined) return new Response(null, { status: 202 });
     const { id, method } = body;
-    const params = body.params as Record<string, unknown> | undefined;
+    const params = body.params;
     switch (method) {
-      case "initialize": {
-        const requested = params?.protocolVersion;
+      case "initialize":
         return result(id, {
           capabilities: { tools: {} },
-          protocolVersion:
-            typeof requested === "string" && versions.includes(requested)
-              ? requested
-              : versions[0],
+          protocolVersion: "2025-06-18",
           serverInfo: options.serverInfo,
         });
-      }
       case "ping":
         return result(id, {});
       case "tools/list":
@@ -93,13 +83,11 @@ export function createMcpHandler(options: McpHandlerOptions) {
         try {
           const value = await options.registry.callTool(
             params.name,
-            params.arguments as Record<string, unknown> | undefined,
+            params.arguments,
           );
           const schema = options.registry
             .listTools()
-            .find((tool) => tool.name === params.name)?.outputSchema as
-            | Record<string, unknown>
-            | undefined;
+            .find((tool) => tool.name === params.name)?.outputSchema;
           return result(id, {
             content: [
               {

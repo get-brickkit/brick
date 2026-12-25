@@ -1,16 +1,15 @@
 /*
- * What the Workflows view works with: the runs of an `@brickkit/core` app's
+ * What the Workflows view works with: the runs of the app's
  * workflow engine as Schemas, decoded where they arrive (`DashboardApi`), and
  * the pure text the view shows. Fetching is `queries/Workflows.ts`. The shapes
  * are the engine reader's (`workflowRuns` in `@brickkit/core`), times in
  * epoch milliseconds.
  */
-import { Query } from "@effect/ui";
 import { Schema } from "effect";
 import { WORKFLOW_STATUSES } from "../src/dashboard-protocol";
 import type { BadgeVariant } from "./ui";
 
-export const RunStatus = Schema.Literals(WORKFLOW_STATUSES);
+const RunStatus = Schema.Literals(WORKFLOW_STATUSES);
 
 const RunFailure = Schema.Struct({
   name: Schema.String,
@@ -37,7 +36,6 @@ export const RunPage = Schema.Struct({
   workflows: Schema.Array(Schema.String),
   cursor: Schema.NullOr(Schema.String),
 });
-export type RunPage = typeof RunPage.Type;
 
 export const RunAttempt = Schema.Struct({
   name: Schema.String,
@@ -50,25 +48,21 @@ export const RunAttempt = Schema.Struct({
 });
 export type RunAttempt = typeof RunAttempt.Type;
 
-export const RunDeferred = Schema.Struct({
+const RunDeferred = Schema.Struct({
   name: Schema.String,
   status: Schema.Literals(["completed", "failed"]),
   result: Schema.optionalKey(Schema.Unknown),
   error: Schema.optionalKey(RunFailure),
 });
 
-export const RunClock = Schema.Struct({
+const RunClock = Schema.Struct({
   name: Schema.String,
   wakeAt: Schema.Number,
 });
 
 /** One run with what happened in it. */
 export const RunDetail = Schema.Struct({
-  id: Schema.String,
-  workflow: Schema.String,
-  status: RunStatus,
-  startedAt: Schema.Number,
-  completedAt: Schema.optionalKey(Schema.Number),
+  ...RunSummary.fields,
   payload: Schema.optionalKey(Schema.Unknown),
   result: Schema.optionalKey(Schema.Unknown),
   error: Schema.optionalKey(RunFailure),
@@ -77,9 +71,6 @@ export const RunDetail = Schema.Struct({
   clocks: Schema.Array(RunClock),
 });
 export type RunDetail = typeof RunDetail.Type;
-
-/** The tag every workflow query carries. */
-export const WorkflowsTag = Query.Tag("workflows");
 
 export const runVariant = (status: RunSummary["status"]): BadgeVariant =>
   status === "failed"

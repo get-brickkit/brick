@@ -3,6 +3,22 @@ import { loadBrickApp } from "./app-entry";
 import { ConfigError } from "./config";
 import { describeSchedule } from "./dashboard-protocol";
 
+/** Rows as plain text, each column as wide as its widest cell. */
+export function formatTable(rows: string[][]): string {
+  const widths = rows[0]!.map((_, column) =>
+    Math.max(...rows.map((row) => row[column]!.length)),
+  );
+  return rows
+    .map((row) =>
+      row
+        .map((cell, column) =>
+          column === row.length - 1 ? cell : cell.padEnd(widths[column]!),
+        )
+        .join("  "),
+    )
+    .join("\n");
+}
+
 /** The schedules as a plain table: name, when, next run, last outcome. */
 export function formatSchedules(schedules: Brick.ScheduleState[]): string {
   const rows = [
@@ -23,18 +39,7 @@ export function formatSchedules(schedules: Brick.ScheduleState[]): string {
       ];
     }),
   ];
-  const widths = rows[0]!.map((_, column) =>
-    Math.max(...rows.map((row) => row[column]!.length)),
-  );
-  return rows
-    .map((row) =>
-      row
-        .map((cell, column) =>
-          column === row.length - 1 ? cell : cell.padEnd(widths[column]!),
-        )
-        .join("  "),
-    )
-    .join("\n");
+  return formatTable(rows);
 }
 
 /**

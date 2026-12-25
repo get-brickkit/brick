@@ -8,10 +8,14 @@
 import { UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Schema } from "effect";
-import { formatDuration, spanKind } from "../format";
+import {
+  formatDuration,
+  spanDuration,
+  spanKind,
+  type SpanKind,
+} from "../format";
 import { TraceSummaryCodec } from "../schema";
 import { ATTR, SPAN, type TraceSpan } from "../../src/dashboard-protocol";
-import { SPAN_BG, SPAN_LABEL } from "./span-style";
 import {
   Badge,
   Button,
@@ -22,6 +26,25 @@ import {
   UiWaterfallRowHeader,
   type WaterfallItem,
 } from "../ui";
+
+/** Fill class for each span type. */
+const SPAN_BG: Record<SpanKind, string> = {
+  http: "bg-span-request",
+  action: "bg-span-action",
+  rpc: "bg-span-rpc",
+  sql: "bg-span-sql",
+  fetch: "bg-span-fetch",
+  other: "bg-span-other",
+};
+
+const SPAN_LABEL: Record<SpanKind, string> = {
+  http: "Request",
+  action: "Action",
+  rpc: "Service call",
+  sql: "SQL",
+  fetch: "Outbound HTTP",
+  other: "Other",
+};
 
 const RUNNING =
   "bg-[image:repeating-linear-gradient(135deg,transparent_0_4px,color-mix(in_oklab,var(--background)_45%,transparent)_4px_8px)]";
@@ -148,7 +171,7 @@ export const Waterfall = WaterfallDef.make({
     );
     const total = Math.max(finish - trace.startMs, 0.001);
     const kinds = [...new Set(spans.map(spanKind))];
-    // Every span shows its children: the waterfall is read whole, as it always was.
+    // Every span shows its children: the waterfall is read whole.
     const expanded = flattenItems(items)
       .filter((item) => (item.children?.length ?? 0) > 0)
       .map((item) => item.value);
@@ -228,13 +251,7 @@ export const Waterfall = WaterfallDef.make({
                     .class(
                       "text-right text-xs text-muted-foreground tabular-nums",
                     )
-                    .children(
-                      formatDuration(
-                        span.endMs === undefined
-                          ? undefined
-                          : span.endMs - span.startMs,
-                      ),
-                    ),
+                    .children(formatDuration(spanDuration(span))),
                 ),
               open
                 ? h.div

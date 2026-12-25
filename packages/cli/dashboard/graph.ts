@@ -67,10 +67,9 @@ const idle = (): Activity => ({
 
 function record(
   activity: Activity,
-  startMs: number,
-  endMs: number | undefined,
-  failed: boolean,
+  { startMs, endMs, status }: TraceSummary | TraceSpan,
 ): void {
+  const failed = status === "error";
   activity.calls += 1;
   if (failed) activity.failures += 1;
   if (endMs !== undefined) {
@@ -88,6 +87,18 @@ const average = (activity: Activity): number | undefined =>
 
 const healthOf = (activity: Activity): Health =>
   activity.calls === 0 ? "idle" : activity.lastFailed ? "failing" : "ok";
+
+/** The fields of a node that say what it has seen. */
+function seen(activity: Activity) {
+  const avgMs = average(activity);
+  return {
+    metric: avgMs === undefined ? "" : formatDuration(avgMs),
+    health: healthOf(activity),
+    calls: activity.calls,
+    failures: activity.failures,
+    avgMs,
+  };
+}
 
 /** The service whose action or service call encloses this span, if any. */
 function owner(
@@ -201,51 +212,25 @@ export function buildServiceGraph(
   }
 
   for (const trace of traces) {
-    record(
-      clientActivity,
-      trace.startMs,
-      trace.endMs,
-      trace.status === "error",
-    );
+    record(clientActivity, trace);
     const byId = new Map(trace.spans.map((span) => [span.spanId, span]));
     for (const span of trace.spans) {
       const kind = spanKind(span);
-      const failed = span.status === "error";
       if (kind === "action") {
         const service = stringAttribute(span.attributes, ATTR.service);
         if (!service) continue;
         if (!serviceNames.includes(service)) serviceNames.push(service);
-        record(
-          touch(serviceActivity, service),
-          span.startMs,
-          span.endMs,
-          failed,
-        );
-        record(
-          edge("request", "client", `service:${service}`),
-          span.startMs,
-          span.endMs,
-          failed,
-        );
+        record(touch(serviceActivity, service), span);
+        record(edge("request", "client", `service:${service}`), span);
       } else if (kind === "rpc") {
         const callee = stringAttribute(span.attributes, ATTR.service);
         if (!callee) continue;
         if (!serviceNames.includes(callee)) serviceNames.push(callee);
-        record(
-          touch(serviceActivity, callee),
-          span.startMs,
-          span.endMs,
-          failed,
-        );
+        record(touch(serviceActivity, callee), span);
         const caller = owner(span, byId);
         if (caller && caller !== callee) {
           if (!serviceNames.includes(caller)) serviceNames.push(caller);
-          record(
-            edge("rpc", `service:${caller}`, `service:${callee}`),
-            span.startMs,
-            span.endMs,
-            failed,
-          );
+          record(edge("rpc", `service:${caller}`, `service:${callee}`), span);
         }
       } else if (kind === "sql") {
         const service = owner(span, byId);
@@ -261,18 +246,8 @@ export function buildServiceGraph(
             tables: 0,
           });
         }
-        record(
-          touch(databaseActivity, database),
-          span.startMs,
-          span.endMs,
-          failed,
-        );
-        record(
-          edge("sql", `service:${service}`, database),
-          span.startMs,
-          span.endMs,
-          failed,
-        );
+        record(touch(databaseActivity, database), span);
+        record(edge("sql", `service:${service}`, database), span);
       }
     }
   }
@@ -288,12 +263,8 @@ export function buildServiceGraph(
       caption: clientActivity.calls
         ? plural(clientActivity.calls, "request")
         : "no traffic",
-      metric: formatMetric(average(clientActivity)),
       detail: sockets.length ? "HTTP and WebSocket clients" : "HTTP clients",
-      health: healthOf(clientActivity),
-      calls: clientActivity.calls,
-      failures: clientActivity.failures,
-      avgMs: average(clientActivity),
+      ...seen(clientActivity),
     });
   }
   for (const socket of sockets) {
@@ -303,11 +274,7 @@ export function buildServiceGraph(
       label: `${socket.service}.${socket.name}`,
       detail: socket.path ?? "WebSocket route",
       caption: `in: ${socket.input.join(", ") || "none"} · out: ${socket.output.join(", ") || "none"}`,
-      metric: "",
-      health: "idle",
-      calls: 0,
-      failures: 0,
-      avgMs: undefined,
+      ...seen(idle()),
     });
   }
   for (const name of serviceNames) {
@@ -318,7 +285,6 @@ export function buildServiceGraph(
       kind: "service",
       label: name,
       caption: activity.calls ? plural(activity.calls, "call") : "no traffic",
-      metric: formatMetric(average(activity)),
       detail: schema
         ? [
             plural(schema.actions.length, "action"),
@@ -327,10 +293,7 @@ export function buildServiceGraph(
               : []),
           ].join(" · ")
         : "Seen in requests",
-      health: healthOf(activity),
-      calls: activity.calls,
-      failures: activity.failures,
-      avgMs: average(activity),
+      ...seen(activity),
     });
   }
   for (const database of databases.values()) {
@@ -342,15 +305,11 @@ export function buildServiceGraph(
       caption: activity.calls
         ? `${formatCount(activity.calls)} ${activity.calls === 1 ? "query" : "queries"}`
         : "no queries",
-      metric: formatMetric(average(activity)),
       detail:
         database.tables > 0
           ? `${database.engine} · ${plural(database.tables, "table")}`
           : database.engine,
-      health: healthOf(activity),
-      calls: activity.calls,
-      failures: activity.failures,
-      avgMs: average(activity),
+      ...seen(activity),
     });
   }
 
@@ -360,12 +319,8 @@ export function buildServiceGraph(
       kind: "events",
       label: "Events",
       caption: plural(events.listeners.length, "listener"),
-      metric: "",
       detail: events.dispatch ? "outbox · delivering" : "outbox · record only",
-      health: "idle",
-      calls: 0,
-      failures: 0,
-      avgMs: undefined,
+      ...seen(idle()),
     });
     for (const listener of events.listeners)
       nodes.push({
@@ -373,12 +328,8 @@ export function buildServiceGraph(
         kind: "listener",
         label: listener.name,
         caption: listener.kind,
-        metric: "",
         detail: `on ${listener.on.join(", ")}`,
-        health: "idle",
-        calls: 0,
-        failures: 0,
-        avgMs: undefined,
+        ...seen(idle()),
       });
   }
 
@@ -393,10 +344,6 @@ export function buildServiceGraph(
         avgMs: average(activity),
       })),
   };
-}
-
-function formatMetric(ms: number | undefined): string {
-  return ms === undefined ? "" : formatDuration(ms);
 }
 
 export const NODE_WIDTH = 208;
@@ -499,12 +446,11 @@ export function connectedNodes(
   focus: string | null,
 ): ReadonlySet<string> {
   const connected = new Set<string>(focus === null ? [] : [focus]);
-  if (focus !== null)
-    for (const edge of layout.edges)
-      if (edge.from === focus || edge.to === focus) {
-        connected.add(edge.from);
-        connected.add(edge.to);
-      }
+  for (const edge of layout.edges)
+    if (edge.from === focus || edge.to === focus) {
+      connected.add(edge.from);
+      connected.add(edge.to);
+    }
   return connected;
 }
 
