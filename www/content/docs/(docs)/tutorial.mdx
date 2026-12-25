@@ -173,6 +173,7 @@ Add two actions to the end of `src/notes.ts`. `list` returns every note. `get` r
 export const list = notesService.action({
   name: "list",
   method: "GET",
+  input: Schema.Struct({}),
   output: Schema.Array(Note),
   execute: function* ({ ctx }) {
     return yield* ctx.db.select().from(notes).orderBy(desc(notes.createdAt));
@@ -319,6 +320,7 @@ export const create = notesService.action({
 export const list = notesService.action({
   name: "list",
   method: "GET",
+  input: Schema.Struct({}),
   output: Schema.Array(Note),
   execute: function* ({ ctx }) {
     const actor = yield* Actor;
@@ -467,6 +469,7 @@ export const create = notesService.action({
 export const list = notesService.action({
   name: "list",
   method: "GET",
+  input: Schema.Struct({}),
   output: Schema.Array(Note),
   execute: function* ({ ctx }) {
     const actor = yield* Actor;
@@ -674,8 +677,8 @@ test("a note is visible to its owner only", async () => {
       const note = yield* create
         .run({ title: "Groceries", body: "Milk" })
         .pipe(Effect.provide(as("alice")));
-      const alices = yield* list.run().pipe(Effect.provide(as("alice")));
-      const bobs = yield* list.run().pipe(Effect.provide(as("bob")));
+      const alices = yield* list.run({}).pipe(Effect.provide(as("alice")));
+      const bobs = yield* list.run({}).pipe(Effect.provide(as("bob")));
       expect(alices.map((n) => n.id)).toEqual([note.id]);
       expect(bobs).toEqual([]);
     }).pipe(Effect.provide(app)),

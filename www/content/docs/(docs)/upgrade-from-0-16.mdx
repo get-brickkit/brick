@@ -315,6 +315,7 @@ const catalog = defineService("catalog", { middleware: [OptionalActor] });
 
 export const whoami = catalog.action({
   name: "whoami",
+  input: Schema.Struct({}),
   output: Schema.String,
   execute: function* () {
     const actor = yield* Actor;
@@ -1064,9 +1065,9 @@ test("ships an order", async () => {
 });
 ```
 
-For an action behind a middleware, merge a double of what it provides, such as `Layer.succeed(Actor)({ userId: "u1" })`. `yield* TestApp` gives `{ app, fetch }`, and `createBrickClient` takes that `fetch` for a test over the wire. Call `resetGlobalRegistry()` in `beforeEach` when tests define the same service names again.
+For an action behind a middleware, merge a double of what it provides, such as `Layer.succeed(Actor)({ userId: "u1" })`. `yield* TestApp` gives `{ app, fetch, events }`, and `createBrickClient` takes that `fetch` for a test over the wire. Call `resetGlobalRegistry()` in `beforeEach` when tests define the same service names again.
 
-The app and the test share one `TestClock`. `TestClock.adjust` from `effect/testing` moves `background` loops, schedules, outbox retries, and every sleep. `TestApp.layer` does not start the events, so run what is due with `app.events.schedules.drain()` and `app.events.drain()`.
+The app and the test share one `TestClock`. `TestClock.adjust` from `effect/testing` moves `background` loops, schedules, outbox retries, and every sleep. `TestApp.layer` does not start the events, so run what is due with `events.schedules.drain()` and `events.drain()`.
 
 `action.run` fails with the error itself, not with the JSON an HTTP caller gets. The standard classes such as `NotFound` keep their status in a class annotation, so the instance has no `status` property. Pass the error to `toWireError` from `@brickkit/core` to read `status`, `code` and `details` as the wire sends them:
 

@@ -198,8 +198,10 @@ Brick.crud(app, {
 });
 ```
 
-- `beforeCreate` and `beforeUpdate` receive `data` and may change it before the write.
-- `afterCreate`, `afterUpdate` and `afterDelete` receive the written row or id, and a `tx` to write other tables in the same transaction.
+- `beforeCreate` and `beforeUpdate` receive `data` and may change it before the write. `data` has the type of the table: the fields that the caller may send, plus every other column for the hook to set.
+- `afterCreate`, `afterUpdate` and `afterDelete` receive the written row or id.
+- Every hook except `afterCommit` receives `tx`, the open transaction. It has the type of the service's database, so `yield* tx.select().from(pages)` reads in the same transaction, and `tx` writes other tables in it.
+- An error class of your own that a hook fails with is in the error type of the action's `run`.
 - `afterCommit` runs after the commit, for side effects that must not happen when the write is undone. Its failure is logged, not returned.
 
 When the database has an `outboxTable`, a create, update, or delete also records a `page.create`, `page.update` or `page.delete` event in the same transaction for any listener that wants it. `events: false` turns that off. See [Events and listeners](/docs/events-and-listeners).
@@ -228,6 +230,7 @@ export const archive = page.action({
   name: "archive",
   record: true,
   access: "public",
+  input: Schema.Struct({}),
   output: Schema.Struct({ id: Schema.String, status: Schema.String }),
   execute: function* ({ row, ctx }) {
     yield* ctx.db
@@ -239,7 +242,7 @@ export const archive = page.action({
 });
 ```
 
-With `record: true` the action mounts at `POST /api/cms/page/:id/archive`. Brick loads the row through `access` before `execute` runs, and answers 404 for a row that is missing or that the caller's `scope` hides. Without `record`, the action mounts at `/api/cms/page/<name>` and works on no row. A record action needs its own `access`, `"public"` or `{ scope }`, and takes `guard` and `public` as any action does.
+With `record: true` the action mounts at `POST /api/cms/page/:id/archive`. Brick loads the row through `access` before `execute` runs, and answers 404 for a row that is missing or that the caller's `scope` hides. Without `record`, the action mounts at `/api/cms/page/<name>` and works on no row. A record action needs its own `access`, `"public"` or `{ scope }`, and takes `guard` and `public` beside it, as any action does.
 
 An action name that matches a CRUD route segment, such as `query` or `count`, fails at startup.
 
