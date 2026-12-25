@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Brick from "@brickkit/core";
 import { withOptions } from "@brickkit/core/host";
@@ -95,13 +95,17 @@ describe("the app in the object of its sockets", () => {
   it("starts and emits as in the Worker when nothing listens, and delivers nothing", async () => {
     const { start, emit } = quiet();
     const app = start();
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       await app.start();
       await app.events!.start();
       await app.runPromise(emit);
       expect(app.role).toBe("api");
       expect(app.events!.describe().dispatch).toBe(false);
+      // The Worker runs the same app, so the dropped event is no loss.
+      expect(warn).not.toHaveBeenCalled();
     } finally {
+      warn.mockRestore();
       await app.stop();
     }
   });

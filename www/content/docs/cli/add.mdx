@@ -166,7 +166,7 @@ A listener, schedule, workflow, socket, tool, and webhook have no test file. See
 | `webhook`  | Set `<NAME>_WEBHOOK_SECRET`, and give the app a `storage` for repeated deliveries.       |
 | `tool`     | Mount an MCP endpoint, which serves the tools: see [Tools and MCP](/docs/tools-and-mcp). |
 
-The notes appear only when the project does not mention the prerequisite yet.
+The notes appear only when the project does not mention the prerequisite yet. For the tables and the MCP endpoint, `brick add` reads the app entry, the files under the services folder, and the project files that they import. A database in `src/database.ts` counts when a service imports it. An import counts when it is a relative path, a `#` import, or a `@/` or `~/` path from your `tsconfig.json`. `brick add` does not read packages or the `generated` folder.
 
 A `schedule` is the exception: `Brick.App()` throws when a schedule has no `scheduleTable()`, so `brick add schedule` refuses, and writes nothing, until a database has one. Add `schedules: Brick.scheduleTable("sqlite")` to its `tables`, run the migration, and add the schedule again.
 
@@ -189,16 +189,16 @@ A tool takes no `rateLimit`, so a tool in a service with no middleware gets the 
 
 ## Flags
 
-| Flag                | Default                   | Description                                                                                                     |
-| :------------------ | :------------------------ | :-------------------------------------------------------------------------------------------------------------- |
-| `<kind>`            | required                  | `service`, `action`, `resource`, `listener`, `schedule`, `workflow`, `socket`, `tool`, `webhook`, or `command`. |
-| `<name>`            | required                  | The name of the new definition.                                                                                 |
-| `--service <name>`  | the only service          | The service that owns it. Not for `service`.                                                                    |
-| `--resource <name>` | none                      | The resource that owns an action or command. A command needs one.                                               |
-| `--on <event>`      | `<service>.changed`       | The event a listener hears, as `<service>.<event>`, `<service>.*`, or `*`. Only for `listener`.                 |
-| `--db sqlite`       | none                      | Gives a new service a SQLite database. Only for `service`.                                                      |
-| `--dry-run`         | off                       | Prints what would be written and changes nothing.                                                               |
-| `--config <path>`   | nearest `brick.config.ts` | The config file to read.                                                                                        |
+| Flag                | Default                   | Description                                                                                                                                                                |
+| :------------------ | :------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<kind>`            | required                  | `service`, `action`, `resource`, `listener`, `schedule`, `workflow`, `socket`, `tool`, `webhook`, or `command`.                                                            |
+| `<name>`            | required                  | The name of the new definition.                                                                                                                                            |
+| `--service <name>`  | the only service          | The service that owns it. Not for `service`.                                                                                                                               |
+| `--resource <name>` | none                      | The resource that owns an action or command. A command needs one.                                                                                                          |
+| `--on <event>`      | `<service>.changed`       | The event a listener hears, as `<service>.<event>`, `<service>.*`, or `*`. A CRUD resource's events are `<resource>.create`, `.update` and `.delete`. Only for `listener`. |
+| `--db sqlite`       | none                      | Gives a new service a SQLite database. Only for `service`.                                                                                                                 |
+| `--dry-run`         | off                       | Prints what would be written and changes nothing.                                                                                                                          |
+| `--config <path>`   | nearest `brick.config.ts` | The config file to read.                                                                                                                                                   |
 
 ## Config keys
 

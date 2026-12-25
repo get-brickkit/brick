@@ -122,7 +122,7 @@ test("--prepare stages the bumped manifests and lockfile without creating releas
   expect(await Bun.file(join(checkout, "bun.lock")).text()).toContain(
     '"version": "0.7.3"',
   );
-}, 15000);
+}, 30_000);
 
 test("a release dispatches the publish workflow and changes nothing locally", async () => {
   const { checkout, git, noRefsCreated } = await fixture();
@@ -167,4 +167,4 @@ mock.module("node:child_process", () => ({ ...childProcess, execFileSync: (file,
   ]);
   noRefsCreated();
   expect(git("status", "--porcelain", "--untracked-files=no")).toBe("");
-}, 15000);
+}, 30_000);

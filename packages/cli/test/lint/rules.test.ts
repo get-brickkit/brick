@@ -673,6 +673,131 @@ const CASES: Record<string, Case[]> = {
 };
 
 describe("lint file rules", () => {
+  it("lets browser code import the text or the address of an asset, and of nothing else", () => {
+    const service = `${S}/orders/orders.service.ts`;
+    const allowed = [
+      "CHANGELOG.md",
+      "docs/guide.mdx",
+      "NOTES.txt",
+      "brand/logo.SVG",
+      "brand/font.woff2",
+    ];
+    const refused = [
+      service,
+      ".env",
+      ".git/config",
+      ".aws/notes.txt",
+      "docs/.private/notes.md",
+      "prod.env",
+      "ops/env.production",
+      "config/service-account.json",
+      "server.pem",
+      "server.pem.bak",
+      "id_ed25519",
+      "secrets.ts.bak",
+      "app.js.map",
+      "page.astro",
+      "App.vue",
+      "dump.sql",
+      "users.csv",
+      "mail.html",
+      // Vite finds this one for "hidden.md".
+      "hidden.md.ts",
+    ];
+    const links = {
+      "linked.md": "CHANGELOG.md",
+      "env.txt": ".env",
+      "code.txt": service,
+      "loop.txt": "loop.txt",
+      "nowhere.txt": "missing.txt",
+    };
+    const imports: Record<string, number> = {
+      "../CHANGELOG.md?url&no-inline": 0,
+      "../linked.md?raw": 0,
+      "../CHANGELOG.md": 1,
+      "../CHANGELOG.md?rawish": 1,
+      "../config/service-account.json?raw&/../../CHANGELOG.md?": 1,
+      "../CHANGELOG.md?/../.env?raw": 1,
+      "../hidden.md?raw": 1,
+      "../docs?raw": 1,
+      "../env.txt?raw": 1,
+      "../code.txt?raw": 1,
+      "../loop.txt?raw": 1,
+      "../nowhere.txt?raw": 1,
+    };
+    for (const query of ["raw", "url"]) {
+      for (const file of allowed) imports[`../${file}?${query}`] = 0;
+      for (const file of refused) imports[`../${file}?${query}`] = 1;
+    }
+    const cases = Object.keys(imports).map((source, index) => ({
+      file: `web/import-${index}.ts`,
+      code: `import text from "${source}";\n`,
+    }));
+    const result = lintCases(
+      "no-server-in-client",
+      [
+        ...cases,
+        ...[...allowed, ...refused].map((file) => ({ file, code: "" })),
+      ],
+      { links },
+    );
+    expect(
+      Object.fromEntries(
+        Object.keys(imports).map((source, index) => [
+          source,
+          result.count(cases[index]!.file),
+        ]),
+      ),
+    ).toEqual(imports);
+    const at = Object.keys(imports).indexOf("../prod.env?raw");
+    expect(
+      result.messages.find((m) => m.file === cases[at]!.file)?.message,
+    ).toContain("With ?raw or ?url it also imports Markdown, .txt, CSS");
+  });
+
+  it("checks a service whose folder is named like a test folder, not a folder of test helpers", () => {
+    const code = `export const x = process.env.X;\n`;
+    const files = {
+      // The service.
+      [`${S}/tests/lib/report.ts`]: 1,
+      [`${S}/tests/actions/run.action.ts`]: 1,
+      // Its own tests.
+      [`${S}/tests/lib/report.test.ts`]: 0,
+      [`${S}/tests/__tests__/seed.ts`]: 0,
+      // Helpers, beside a service that only tests use.
+      [`${S}/__tests__/seed.ts`]: 0,
+      [`${S}/test/seed.ts`]: 0,
+      [`${S}/orders/tests/seed.ts`]: 0,
+    };
+    const result = lintCases(
+      "no-env-outside-secrets",
+      [
+        ...Object.keys(files).map((file) => ({ file, code })),
+        {
+          file: `${S}/tests/tests.service.ts`,
+          code: `${IMPORT}export const tests = Brick.Service("tests");\n`,
+        },
+        {
+          file: `${S}/__tests__/fake.service.ts`,
+          code: `${IMPORT}export const fake = Brick.Service("fake");\n`,
+        },
+        {
+          file: `${S}/test/test.service.ts`,
+          code: `${IMPORT}// Brick.Service("test")\nexport const app = Brick.App({});\n`,
+        },
+      ],
+      {
+        // What Emacs makes for a file with unsaved changes.
+        links: { [`${S}/tests/.#tests.service.ts`]: "user@host.1234" },
+      },
+    );
+    expect(
+      Object.fromEntries(
+        Object.keys(files).map((file) => [file, result.count(file)]),
+      ),
+    ).toEqual(files);
+  });
+
   it("has valid and invalid cases for every rule", () => {
     expect(Object.keys(CASES).sort()).toEqual(Object.keys(rules).sort());
   });
@@ -718,6 +843,112 @@ describe("lint file rules", () => {
     ]);
     const extended = lintCases("naming", cases, { verbs: ["frobnicate"] });
     expect(extended.messages).toEqual([]);
+  });
+
+  it("asks no output of an action whose every result is a Response", () => {
+    const results = {
+      // An Effect of one.
+      "() => Effect.succeed(new Response(stream))": 0,
+      "() => Effect.succeed(Response.json({}))": 0,
+      "() => Effect.sync(() => new Response())": 0,
+      "() => Effect.map(load, (body) => new Response(body))": 0,
+      "() => load.pipe(Effect.map((body) => new Response(body)))": 0,
+      "() => load.pipe(Effect.flatMap((x) => Effect.succeed(new Response(x))))": 0,
+      "() => Effect.gen(function* () { yield* load; return new Response(); })": 0,
+      "() => { const body = make(); return Effect.succeed(new Response(body)); }": 0,
+      "() => Effect.succeed(ok ? new Response() : Response.error())": 0,
+      "() => { if (x) return Effect.fail(e); return Effect.succeed(new Response()); }": 0,
+      // A generator, which may refuse the call.
+      "function* () { return new Response(new ReadableStream({ start() { return 1; } })); }": 0,
+      "function* () { if (!x) return yield* new Brick.NotFound({}); return new Response(); }": 0,
+      "function* () { if (!x) return yield* Effect.fail(e); return new Response(); }": 0,
+      "function* () { const r = new Response(); r.headers.set('a', 'b'); return r; }": 0,
+      // What the source types, the compiler checks.
+      "function* () { const r: Response = yield* proxy(); return r; }": 0,
+      "(): Effect.Effect<Response, Error> => proxy()": 0,
+      "() => Effect.promise(async () => new Response())": 0,
+      // The way out that the hint names, for what the rule does not read.
+      "function* () { const r: Response = yield* load.pipe(Effect.map(() => new Response()), Effect.withSpan('a')); return r; }": 0,
+      "function* () { const r: Response = yield* Effect.gen(function* () { if (x) { return new Response('a'); } else { return new Response('b'); } }); return r; }": 0,
+      "function* () { const r: Response = yield* Effect.promise(() => fetch(url)); return r; }": 0,
+      "() => load.pipe(Effect.map(() => new Response()), Effect.withSpan('a'))": 1,
+      "function* () { if (x) { return new Response('a'); } else { return new Response('b'); } }": 1,
+      "() => Effect.promise(() => fetch(url))": 1,
+      "() => Effect.tryPromise(async () => new Response())": 1,
+      // A promise of one, which only Effect.promise waits for.
+      "() => Effect.sync(async () => new Response())": 1,
+      "() => Effect.map(load, async () => new Response())": 1,
+      "() => load.pipe(Effect.andThen(async () => Effect.succeed(new Response())))": 1,
+      "async () => Effect.succeed(new Response())": 1,
+      // A result that is not one, or may not be.
+      "() => Effect.succeed({ response: new Response() })": 1,
+      "() => proxy()": 1,
+      "() => new Response()": 1,
+      "(): Effect.Effect<{ a: Response }> => proxy()": 1,
+      "() => Effect.succeed(ok ? new Response() : { ok })": 1,
+      "function* () { if (x) return { x }; return new Response(); }": 1,
+      "function* () { if (x) return; return new Response(); }": 1,
+      "function* () { if (x) return Effect.fail(e); return new Response(); }": 1,
+      "function* () { if (x) return new Response(); }": 1,
+      "function* () { return yield* new Brick.NotFound({}); }": 1,
+      "function* () { const r = yield* proxy(); return r; }": 1,
+      "function* () { let r: Response; r = yield* proxy(); return r; }": 0,
+      "function* () { let r = new Response(); r = {}; return r; }": 1,
+      "function* () { const { r } = { r: new Response() }; return r; }": 1,
+      "function* () { const r = new Response(); return yield* Effect.map(a, (r) => r); }": 1,
+      "function* () { const f = () => { return new Response(); }; return f; }": 1,
+      "function* () { { const r = new Response(); } return r; }": 1,
+      "function* () { const f = () => { const r = new Response(); }; return r; }": 1,
+      "function* () { const r = new Response(); try { a(); } catch (r) { return r; } return r; }": 1,
+      "() => make().pipe(Effect.map(() => new Response()), Effect.orElseSucceed(() => 1))": 1,
+      handler: 1,
+    };
+    const config = (execute: string, name = "a") =>
+      `{ name: "${name}", input: x, execute: ${execute} }`;
+    const cases = Object.keys(results).map((execute, index) => ({
+      file: `src/a${index}.ts`,
+      code: `s.action(${config(execute)});\n`,
+    }));
+    const made = config("() => Effect.succeed(new Response())");
+    const result = lintCases("action-schemas", [
+      ...cases,
+      { file: "src/tool.ts", code: `s.tool(${made});\n` },
+      {
+        file: "src/no-input.ts",
+        code: `s.action(${made.replace("input: x, ", "")});\n`,
+      },
+      {
+        file: "src/imported.ts",
+        code: `import { Response } from "./model";\ns.action(${made});\n`,
+      },
+      {
+        file: "src/declared.ts",
+        code: `export class Response {}\ns.action(${made});\n`,
+      },
+    ]);
+    expect(
+      Object.fromEntries(
+        Object.keys(results).map((execute, index) => [
+          execute,
+          result.count(cases[index]!.file),
+        ]),
+      ),
+    ).toEqual(results);
+    for (const file of ["tool", "imported", "declared", "no-input"])
+      expect([file, result.count(`src/${file}.ts`)]).toEqual([file, 1]);
+    const said = (file: string) =>
+      result.messages.find((m) => m.file === file)?.message;
+    expect(said("src/no-input.ts")).toBe('action "a" declares no input.');
+    // The hint is for an action that has a Response somewhere, and no other.
+    const at = (execute: string) =>
+      said(cases[Object.keys(results).indexOf(execute)]!.file);
+    expect(at("function* () { if (x) return new Response(); }")).toContain(
+      'ends with "const r: Response = yield* ...; return r;"',
+    );
+    expect(at("() => Effect.promise(() => fetch(url))")).toContain(
+      "const r: Response",
+    );
+    expect(at("() => proxy()")).toBe('action "a" declares no output.');
   });
 
   it("points no-global-context at Layers", () => {

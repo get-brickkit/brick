@@ -186,9 +186,16 @@ describe("getSubscription", () => {
   it("answers 401 for a token it does not know", () =>
     billingApp().run((app) =>
       Effect.gen(function* () {
-        expect(yield* app.subscription("stolen-token")).toMatchObject({
-          status: 401,
-        });
+        // The last one is Ada's, without the scheme.
+        for (const authorization of [
+          "Bearer stolen-token",
+          "Bearer constructor",
+          "Bearer __proto__",
+          "ada-token",
+        ])
+          expect(yield* app.subscription(authorization)).toMatchObject({
+            status: 401,
+          });
       }),
     ));
 
@@ -198,7 +205,7 @@ describe("getSubscription", () => {
         yield* app.deliver(
           subscriptionEvent("evt_1", "customer.subscription.created"),
         );
-        expect(yield* app.subscription("grace-token")).toMatchObject({
+        expect(yield* app.subscription("Bearer grace-token")).toMatchObject({
           status: 404,
         });
       }),

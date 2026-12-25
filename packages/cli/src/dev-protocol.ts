@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import type * as Brick from "@brickkit/core";
 import type {
   ArchitectureSchema,
@@ -44,10 +45,14 @@ export type WorkerMessage =
       /** The app's `documentation` option; absent when it has none. */
       documentation?: Brick.DocumentationOptions;
     }
-  /** The local files the entry imports, for the supervisor to watch. */
-  | { type: "brick:dependencies"; files: string[] }
+  /** The local files the entry imports, for the supervisor to watch, each with its change time (`mtimeMs`) when the worker read it. */
+  | { type: "brick:dependencies"; files: Record<string, number> }
   /** The browser contract is written; the frontend may start. */
   | { type: "brick:contract-ready" };
+
+/** When a file last changed, or 0 when it is not there. */
+export const changedAt = (file: string) =>
+  statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 
 /** Resolves once the message is written, or after a short timeout if the channel is gone. */
 export function sendToSupervisor(message: WorkerMessage): Promise<void> {

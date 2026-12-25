@@ -15,7 +15,7 @@
     ·
     <a href="./CONTRIBUTING.md">Contributing</a>
     ·
-    <a href="https://github.com/get-brickkit/brick/releases">Releases</a>
+    <a href="./CHANGELOG.md">Changelog</a>
   </p>
 </div>
 
@@ -40,7 +40,7 @@ bunx @brickkit/cli new my-app
 
 ## Build a minimal API
 
-Define a service, mount it, and export the app from `src/app.ts`:
+Define a service and export the app that mounts it, in `src/app.ts`:
 
 ```ts
 import * as Brick from "@brickkit/core";
@@ -63,13 +63,13 @@ pages.action({
 export default Brick.App({ services: [pages] });
 ```
 
-Start the server:
+Start it, and it restarts when you save a file:
 
 ```sh
 bunx brick dev src/app.ts
 ```
 
-It serves `GET /api/pages/get?id=home` on port 4000, and a dashboard at `http://127.0.0.1:9400`.
+This serves `http://localhost:4000/api/pages/get?id=home`, and a dashboard at `http://127.0.0.1:9400`.
 
 Inspect the same app without starting it:
 
@@ -78,7 +78,7 @@ bunx brick gen openapi src/app.ts --output openapi.json
 bunx brick info src/app.ts
 ```
 
-Every `brick` command needs a module that exports the app, as its default export or as `app`, and does not call `.listen()`. To start the server yourself, call `.listen()` in a separate file. The [CLI reference](https://www.brickkit.dev/docs/cli) covers every command.
+Every command that takes an entry needs a module that exports the app, as its default export or as `app`, and does not call `.listen()`: `brick dev` and `brick start` do that. To start the server yourself, call `.listen()` in a separate file. The [CLI reference](https://www.brickkit.dev/docs/cli) covers every command.
 
 ## Packages
 

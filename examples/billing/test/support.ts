@@ -109,8 +109,8 @@ export interface BillingApp {
     event: unknown,
     delivery?: Delivery,
   ) => Effect.Effect<Answer>;
-  /** Reads the subscription as the holder of `token`. Default: Ada's token. */
-  readonly subscription: (token?: string) => Effect.Effect<Answer>;
+  /** Reads the subscription with this `authorization` header. Default: Ada's. */
+  readonly subscription: (authorization?: string) => Effect.Effect<Answer>;
   /** Delivers the events that are due to their listeners. */
   readonly drain: Effect.Effect<number>;
 }
@@ -149,10 +149,10 @@ export function billingApp(emailFailures = 0) {
         yield* test({
           send,
           deliver: (event, delivery) => send(signedRequest(event, delivery)),
-          subscription: (token = "ada-token") =>
+          subscription: (authorization = "Bearer ada-token") =>
             send(
               new Request("http://localhost/api/billing/get-subscription", {
-                headers: { authorization: `Bearer ${token}` },
+                headers: { authorization },
               }),
             ),
           drain: Effect.promise(() => events.drain()),

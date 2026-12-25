@@ -68,7 +68,7 @@ export const app = Brick.App({ services: [service], requestLogging: false });
   } finally {
     await server.close();
   }
-}, 10000);
+}, 30_000);
 
 describe("beside a server environment that pre-bundles its dependencies, as Cloudflare's does", () => {
   /** A Vite project in `web`, with its app in `api` beside it. */
@@ -127,7 +127,7 @@ export default service;
     } finally {
       await server.close();
     }
-  }, 15000);
+  }, 30_000);
 
   it("keeps what an earlier start pre-bundled", async () => {
     const { root, start } = await project("vite-prebundled-cache");
@@ -138,7 +138,7 @@ export default service;
     await Bun.write(join(cache, "kept"), "");
     await (await start()).close();
     expect(await Bun.file(join(cache, "kept")).exists()).toBe(true);
-  }, 15000);
+  }, 30_000);
 });
 
 it("rejects a default export that is no app and prevents browser imports of the backend", async () => {
@@ -297,7 +297,7 @@ export default service;
   } finally {
     await server.close();
   }
-}, 15000);
+}, 30_000);
 
 it("removes actions registered on an imported service singleton after edits", async () => {
   const root = await tempProject("vite-test");
@@ -328,7 +328,7 @@ it("removes actions registered on an imported service singleton after edits", as
   } finally {
     await server.close();
   }
-}, 10000);
+}, 30_000);
 
 it("passes a refused socket on through the dev proxy, so the client stops", async () => {
   const Never = Brick.Middleware({

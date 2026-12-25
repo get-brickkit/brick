@@ -198,7 +198,7 @@ export const app = Brick.App({ services: [], dashboard: { port: ${dashboardPort}
     server?.kill();
     await server?.exited;
   }
-}, 60000);
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.
 
 it("--compile and --no-compile win over build.compile in the config", async () => {
   const dir = await tempProject("compile-flag");
@@ -229,7 +229,7 @@ export default Brick.App({ services: [] });
     "server.js.map",
   ]);
   expect(await built(false, "--compile")).toEqual(["server"]);
-}, 60000);
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.
 
 it("a compiled app throws for a database driver that is not installed, and only when it asks for it", async () => {
   const dir = tempDir("brick-no-driver");

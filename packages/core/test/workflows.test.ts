@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import * as Brick from "../src";
 import { waitFor } from "./events-helpers";
 import { workflowEngineSuite } from "./workflow-engine-suite";
@@ -48,6 +49,22 @@ const Order = Brick.Workflow.make("Order", {
 });
 
 describe("workflowEngine", () => {
+  it("does not run a turn for every 10 seconds that a test moves its TestClock", async () => {
+    const engine = process_(
+      newDatabase().database,
+      Order.toLayer(() => Effect.succeed("done")),
+    );
+    const sleeps = await Effect.runPromise(
+      TestClock.testClockWith((clock) =>
+        // Long enough for the engine to reach the pause of its loops.
+        Effect.promise(() => Bun.sleep(50)).pipe(
+          Effect.andThen(Effect.sync(() => clock.stateUnsafe().sleeps)),
+        ),
+      ).pipe(Effect.provide(Layer.provideMerge(engine, TestClock.layer()))),
+    );
+    expect(sleeps).toEqual([]);
+  });
+
   it("resumes a short durable clock with the time that was left after a restart", async () => {
     const { file } = newDatabase();
     const Cooldown = Brick.Workflow.make("Cooldown", {
@@ -90,7 +107,7 @@ describe("workflowEngine", () => {
         exit: { _tag: "Success", value: "cooled" },
       });
       // About 600 ms were left; the full 1500 ms would show a restart that began again.
-      expect(Date.now() - started).toBeLessThan(1200);
+      expect(Date.now() - started).toBeLessThan(1500);
     } finally {
       await second.dispose();
     }

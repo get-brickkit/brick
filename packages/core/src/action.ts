@@ -10,6 +10,7 @@ import {
   ValidationError,
   checkErrorClasses,
   normalizeFailures,
+  withLogNote,
   type BrickError,
   type ErrorCheck,
   type ErrorClasses,
@@ -39,7 +40,7 @@ import { CurrentIdentity } from "./actor";
 import { omittingUndefined } from "./omit-undefined";
 import { sensitiveStage, type Reveal } from "./sensitive";
 import { traceAction } from "./telemetry";
-import { issuesOf } from "./validation-issues";
+import { issuesForLog, issuesOf } from "./validation-issues";
 
 import { HTTP_METHODS, type HttpMethod } from "./client/http";
 export { HTTP_METHODS, type HttpMethod };
@@ -474,7 +475,12 @@ export function stagesOf(
                 Effect.mapErrorEager(
                   encode(result),
                   (error: Schema.SchemaError) =>
-                    invalid(name, "output", issuesOf(error, result)),
+                    withLogNote(
+                      invalid(name, "output", issuesOf(error, result)),
+                      Effect.isEffect(result)
+                        ? "The handler returned an Effect as its result. Write `return yield* ...`"
+                        : issuesForLog(error),
+                    ),
                 ),
               );
             },

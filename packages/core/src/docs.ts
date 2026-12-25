@@ -42,12 +42,18 @@ export interface ReferenceOptions {
   documents?: ReferenceDocument[];
 }
 
+const escapeHtml = (text: string) =>
+  text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll('"', "&quot;");
+
 /** Renders the Scalar API reference page for the given OpenAPI URL. */
 export function scalarDocsHTML(specUrl: string, title: string): string {
   return `<!doctype html>
 <html>
   <head>
-    <title>${title} — API Reference</title>
+    <title>${escapeHtml(title)} — API Reference</title>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/svg+xml" href="https://scalar.com/favicon.svg" />
@@ -58,7 +64,7 @@ export function scalarDocsHTML(specUrl: string, title: string): string {
   <body>
     <script
       id="api-reference"
-      data-url="${specUrl}"
+      data-url="${escapeHtml(specUrl)}"
       data-configuration='{"theme": "purple", "layout": "modern"}'
       src="https://cdn.jsdelivr.net/npm/@scalar/api-reference">
     </script>
@@ -72,7 +78,7 @@ export function swaggerDocsHTML(specUrl: string, title: string): string {
 <html lang="en">
   <head>
     <meta charset="UTF-8">
-    <title>${title} — Swagger UI</title>
+    <title>${escapeHtml(title)} — Swagger UI</title>
     <link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css" />
     <style>
       html { box-sizing: border-box; overflow: -moz-scrollbars-vertical; overflow-y: scroll; }
@@ -87,7 +93,7 @@ export function swaggerDocsHTML(specUrl: string, title: string): string {
     <script>
     window.onload = function() {
       SwaggerUIBundle({
-        url: "${specUrl}",
+        url: ${JSON.stringify(specUrl).replaceAll("<", "\\u003c")},
         dom_id: '#swagger-ui',
         deepLinking: true,
         presets: [

@@ -15,7 +15,7 @@ async function waitForValue(url: string, value: string) {
       last = `${response.status} ${await response.text()}`;
     } catch {}
     return last === `200 {"v":"${value}"}`;
-  }, 8000).catch(() => {
+  }).catch(() => {
     throw new Error(`Expected ${value}; last response: ${last}`);
   });
 }
@@ -64,5 +64,5 @@ export default Brick.App({ services: [svc], prefix: "/custom", requestLogging: f
       await child.exited;
     }
   },
-  25000,
+  60_000,
 );

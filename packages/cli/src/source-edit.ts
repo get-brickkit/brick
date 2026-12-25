@@ -393,6 +393,17 @@ export function coreCall(source: string, name: string): string {
     : "(?!)";
 }
 
+/** The names given as a plain string to the calls of `name` of `@brickkit/core`: `orders` in `Brick.Service("orders")`. */
+export function callNames(source: string, name: string): string[] {
+  const calls = new RegExp(
+    `${coreCall(source, name)}\\s*\\(\\s*(["'\`])([^"'\`]*)\\1`,
+    "dg",
+  );
+  return [...code(source).matchAll(calls)].map((match) =>
+    source.slice(...match.indices![2]!),
+  );
+}
+
 /** The code between the parentheses of each call to `call` in `source`. */
 export function callArguments(source: string, call: string): string[] {
   const masked = code(source);

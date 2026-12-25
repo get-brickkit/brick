@@ -17,11 +17,11 @@ export const attachments = Brick.Files("attachments", {
 class Actor extends Context.Service<Actor, { tenant: string }>()("app/Actor") {}
 
 // Demo tokens. A real app checks a session.
-const tenants: Record<string, string> = { "acme-token": "acme" };
+const tenants = new Map([["acme-token", "acme"]]);
 const Authenticated = Brick.Middleware({
   provides: Actor,
   resolve: ({ request }) => {
-    const tenant = tenants[request.headers.get("authorization") ?? ""];
+    const tenant = tenants.get(request.headers.get("authorization") ?? "");
     return tenant
       ? Effect.succeed({ tenant })
       : Effect.fail(new Brick.Unauthorized({ message: "Sign in first" }));

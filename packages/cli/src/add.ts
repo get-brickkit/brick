@@ -5,7 +5,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { kebabCase } from "@brickkit/core/client";
 import { ConfigError, type LoadedConfig } from "./config";
 import {
@@ -17,7 +17,7 @@ import {
   TEST_FILE,
   type DefinitionKind,
 } from "./definitions";
-import { writeServiceManifest } from "./manifest";
+import { scanDefinitionFiles, writeServiceManifest } from "./manifest";
 import {
   actionTest,
   pendingTest,
@@ -309,12 +309,64 @@ function databaseOf(service: Located): {
   return { calls, ...(dialects.size === 1 && { dialect: [...dialects][0] }) };
 }
 
-/** The code of the entry and every file under the services folder (comments and strings blanked): where a definition's prerequisites may sit. */
-function projectText(project: LoadedConfig): string {
-  return [project.entry, ...definitionSources(project.services)]
+/** The code of `files`, with comments and strings blanked. */
+const codeOf = (files: Iterable<string>) =>
+  [...files]
     .filter((file) => existsSync(file))
     .map((file) => code(readFileSync(file, "utf8")))
     .join("\n");
+
+/** The entry and every file under the services folder. */
+const ownFiles = (project: LoadedConfig) => [
+  project.entry,
+  ...definitionSources(project.services),
+];
+
+/**
+ * An import that cannot be a package: a relative path, a `#` import, or a `@/` or `~` path of the tsconfig.
+ * shortcut: another tsconfig alias is not followed, because Bun downloads a package that it cannot find; upgrade if an app needs one.
+ */
+const LOCAL_IMPORT = /^(?:[.#~]|@\/)/;
+
+/**
+ * The project's files that the app loads: the entry, the definition files, and
+ * what they import, directly or not. Not a package's files or generated ones.
+ */
+function importedFiles(project: LoadedConfig): Set<string> {
+  const files = new Set([
+    project.entry,
+    ...scanDefinitionFiles(project.services).map((file) =>
+      join(project.services, file),
+    ),
+  ]);
+  // A Set's loop also visits what is added on the way.
+  for (const file of files) {
+    let imports: Bun.Import[];
+    try {
+      const loader = file.endsWith("x") ? "tsx" : "ts";
+      imports = new Bun.Transpiler({ loader }).scanImports(
+        readFileSync(file, "utf8"),
+      );
+    } catch {
+      continue; // Not there, or it does not parse.
+    }
+    for (const { path } of imports) {
+      if (!LOCAL_IMPORT.test(path)) continue;
+      let target: string;
+      try {
+        target = Bun.resolveSync(path, dirname(file));
+      } catch {
+        continue;
+      }
+      if (
+        DEFINITION_EXTENSIONS.includes(extname(target).slice(1)) &&
+        !target.split(sep).includes("node_modules") &&
+        !target.startsWith(`${resolve(project.generated)}${sep}`)
+      )
+        files.add(target);
+    }
+  }
+  return files;
 }
 
 const rel = (project: LoadedConfig, path: string) =>
@@ -338,7 +390,7 @@ export function planAdd(
     );
   if (options.on !== undefined && !EVENT_NAME.test(options.on))
     throw new ConfigError(
-      `Brick: --on "${options.on}" is not an event name; use <service>.<event>, such as orders.shipped, or orders.* for all of a service's.`,
+      `Brick: --on "${options.on}" is not an event name; use <service>.<event>, such as orders.shipped, <resource>.create, .update or .delete for a CRUD, or orders.* for all of a service's.`,
     );
   const stem = kebabCase(camel);
   // A service, resource, listener, schedule and workflow are named in kebab case; the rest in camel case.
@@ -374,7 +426,12 @@ export function planAdd(
 
   const plan: AddPlan = { writes: [], edits: [], notes: [] };
   const entry = rel(project, project.entry);
-  const text = projectText(project);
+  const text = codeOf(ownFiles(project));
+  /** Whether the app calls `name`, in its own files or in what it imports. */
+  const calls = (name: string) => {
+    const call = new RegExp(`${name}\\(`);
+    return call.test(text) || call.test(codeOf(importedFiles(project)));
+  };
   const write = (path: string, source: string) => {
     if (existsSync(path))
       throw new ConfigError(
@@ -626,7 +683,7 @@ export function planAdd(
         file,
         templates.listener(def, here, options.on ?? `${service.name}.changed`),
       );
-      if (!/outboxTable\(/.test(text))
+      if (!calls("outboxTable"))
         plan.notes.push(
           `Events need an outbox: add outbox: Brick.outboxTable("sqlite") to the tables of a database, and run the migration.`,
         );
@@ -634,7 +691,7 @@ export function planAdd(
     }
     case "schedule": {
       // Brick.App({ ... }) throws on a schedule when no database holds the table, so the app would not load.
-      if (!/scheduleTable\(/.test(text))
+      if (!calls("scheduleTable"))
         throw new ConfigError(
           `Brick: a schedule keeps its state in a scheduleTable(), and no database in this app has one. Add schedules: Brick.scheduleTable("sqlite") to the tables of a database (Brick.scheduleTable("postgres") for Postgres), run the migration, then run \`brick add\` again.`,
         );
@@ -659,7 +716,7 @@ export function planAdd(
         plan.notes.push(
           `${camel} refuses every call until you replace its guard with a check of the caller: a tool takes no rateLimit, and the MCP endpoint does no authentication.`,
         );
-      if (!/createMcpHandler\(/.test(text))
+      if (!calls("createMcpHandler"))
         plan.notes.push(
           `Nothing serves tools yet: mount an MCP endpoint with Brick.createMcpRegistry and Brick.createMcpHandler (see /docs/tools-and-mcp).`,
         );
