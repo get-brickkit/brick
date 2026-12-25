@@ -4,7 +4,7 @@ description: Serve the built files of a front end from the same process as the A
 snippets: checked
 ---
 
-Serve the files that Vite, Astro, or another bundler builds from the same address as your API. The browser then needs no CORS, and you deploy one process.
+Serve the files that Vite, Astro, or another bundler builds from the same address as your API. The browser then needs no CORS, and you deploy one process. `static` needs Bun: in a Node or Cloudflare host, let the host serve the files.
 
 You need a Brick app and a front end that builds to a folder of static files. This guide uses `web/dist`.
 
