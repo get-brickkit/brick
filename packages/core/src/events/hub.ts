@@ -220,7 +220,7 @@ export interface AppEvents {
 }
 
 const NO_OUTBOX =
-  "ctx.db is not the database of a service with an outbox table (the app needs events, and ctx.db must be the service's own database)";
+  "ctx.db is not the database of a service with an outbox table (ctx.db must be the service's own database)";
 
 /**
  * Wire an app's `events` option: check it, and make the layer that builds the

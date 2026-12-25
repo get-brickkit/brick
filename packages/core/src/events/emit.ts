@@ -21,8 +21,8 @@ import { Events } from "./hub";
  * Nothing is recorded when no listener wants the event.
  *
  * It fails as a defect when no database with an outbox table can take the event,
- * when the app has no listener, schedule or `events` option, or when the payload
- * does not match the schema of a declared event.
+ * when it runs outside an app, or when the service that records it declares
+ * events and the name or the payload does not match one of them.
  *
  * @param event - A declared event, such as `orderEvents.shipped`, whose payload
  * is typed and checked against its schema; or an event name such as
@@ -61,7 +61,7 @@ export function emitEvent(
     if (!hub || db === undefined)
       return yield* Effect.die(
         new Error(
-          `Cannot emit '${name}': ${hub ? "no database with an outbox table takes it (the service's database needs outboxTable(), and with several databases the event name must start with the service that owns it)" : "the app has no events"}`,
+          `Cannot emit '${name}': ${hub ? "no database with an outbox table takes it (the service's database needs outboxTable(), and with several databases the event name must start with the service that owns it)" : "the app has no events (a service's database needs outboxTable(), and outside a call the Effect must run in app.runPromise)"}`,
         ),
       );
     const json =

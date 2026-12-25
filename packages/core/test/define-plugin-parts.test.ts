@@ -124,12 +124,14 @@ describe("plugin events", () => {
     expect(Object.keys(service.events)).toEqual([]);
   });
 
-  it("need the app's events, refused by Brick.App()", () => {
+  it("need no listener in the app: it records nothing then", async () => {
     const { service, page } = host();
-    page.use(notes());
-    expect(() => Brick.App({ services: [service], docs: false })).toThrow(
-      '@acme/brick-notes emits events on service "pages", so the app needs events: Brick.App({ events: { ... } })',
-    );
+    const { noteEvents } = page.use(notes());
+    const app = track(Brick.App({ services: [service], docs: false }));
+    await app.runPromise(Brick.emitEvent(noteEvents.added, { id: "n1" }));
+    await expect(
+      app.runPromise(Brick.emitEvent(noteEvents.added, { id: 1 } as never)),
+    ).rejects.toThrow("payload does not match its schema");
   });
 
   it("are shared by the same plugin on two resources of a service", () => {

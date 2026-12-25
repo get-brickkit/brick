@@ -741,7 +741,7 @@ function defineCommand(
           if (emits.length && !record)
             return yield* Effect.die(
               new Error(
-                `${where} emits events, but service '${service.name}' records none: give its database an outbox table and the app \`events\``,
+                `${where} emits events, but service '${service.name}' records none: give its database an outbox table`,
               ),
             );
 

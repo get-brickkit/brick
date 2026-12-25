@@ -71,7 +71,7 @@ export default Brick.App({
 
 `outboxTable("sqlite")` or `outboxTable("postgres")` returns a Drizzle table named `brick_outbox`. A service whose database holds it records events, and a service without it does not. Brick does not create the table. Add it to the database's `tables` and create it with your migrations, or with `syncSchema(database)` in a test.
 
-When an event is recorded, Brick inserts one row per listener that wants it, in the same transaction as your write. If the process dies after the commit, the rows are still there and the next dispatcher delivers them. If the write rolls back, the rows roll back with it, so no listener hears about a change that never happened. When no listener wants an event, Brick records nothing.
+When an event is recorded, Brick inserts one row per listener that wants it, in the same transaction as your write. If the process dies after the commit, the rows are still there and the next dispatcher delivers them. If the write rolls back, the rows roll back with it, so no listener hears about a change that never happened. When no listener wants an event, Brick records nothing, so an action can emit an event before the app has a listener for it.
 
 Each row has a `status`: `pending`, `claimed`, `delivered`, or `dead`. Delivered rows are deleted after one day by default.
 
@@ -111,7 +111,7 @@ const queueEmail = (to: string) =>
   app.runPromise(Brick.emitEvent("email.queued", { to }));
 ```
 
-`emitEvent` fails as a defect when the app has no events, or when no database with an outbox table can take the event.
+`emitEvent` fails as a defect when it runs outside an app, or when no database with an outbox table can take the event.
 
 ## Group writes and events in one transaction
 

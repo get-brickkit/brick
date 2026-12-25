@@ -63,7 +63,7 @@ export default Brick.App({
 
 - Declare each payload in `Brick.Service(name, { events: { shipped: Schema.Struct(...) } })`. Read it as `service.events.shipped`.
 - `yield* Brick.emitEvent(ref, payload)` takes no `ctx`. It reads the running call. Outside a call, it uses the outbox that the event name belongs to.
-- Recording needs an `outboxTable()` in the service's database.
+- Emitting needs an `outboxTable()` in the service's database. When no listener wants the event, Brick records nothing.
 - Group writes and events with `runInTransaction(ctx.db, (tx) => ...)`.
 - Outside a request, use `app.runPromise(emitEvent(...))`.
 
