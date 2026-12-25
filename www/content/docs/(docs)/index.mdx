@@ -73,7 +73,7 @@ Most backend frameworks route requests and leave three questions open: where bus
 - **A service owns its tables.** Other services call its actions or listen to its events. `brick lint` reports a service that imports another service's tables.
 - **An action is the unit of work.** It has an input schema, an output schema and a list of errors. It runs the same way over HTTP, from another service, from a test and from an agent.
 - **Errors are typed.** An action declares the errors it can fail with, and the compiler holds it to that list. The client sees the same list.
-- **Access is denied until you allow it.** CRUD columns, routes and sockets start closed. A middleware resolves the caller, and a guard refuses calls.
+- **You say who may call.** A middleware resolves the caller, and a guard refuses calls. CRUD columns and rows, and socket rooms, start closed. An action or a socket of a service without middleware answers anyone, and [`brick lint`](/docs/cli/lint) reports one that has no guard and does not say `public: true`.
 - **Work outside a request is built in.** Events go through an outbox in the same transaction as the write. Schedules and durable workflows keep their state in the database, so a restart does not lose them.
 
 Every callback is an Effect. Effect gives Brick typed errors, typed dependencies through layers, and one trace per call. If you have not used Effect, the [tutorial](/docs/tutorial) introduces the parts Brick needs.
