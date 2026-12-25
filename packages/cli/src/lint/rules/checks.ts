@@ -23,8 +23,8 @@ import {
   WEB_DIR,
 } from "../ast";
 import { isControlEvent } from "@brickkit/core/client";
-import { readFileSync, statSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
 import { MANIFEST_FILE } from "../../definitions";
 import { closing, code, coreCall } from "../../source-edit";
 import { version } from "../../../package.json";
@@ -206,13 +206,32 @@ const firstWord = (name: string) => name.match(/^[a-z0-9]+/)?.[0] ?? "";
 const ROOM = /^[a-z][a-zA-Z0-9_-]*:./;
 
 /**
- * Whether `file` can go to the browser as text or as a URL: it is on the disk under that very name, since Vite
- * tries `secrets.ts` for `secrets`, and is not a script, a source map, a dotfile such as `.env`, or a key.
+ * The files that browser code may import with `?raw` or `?url` from outside `web/`. A short list on purpose:
+ * `.json`, `.csv`, `.sql` and `.html` can hold credentials, data or server templates.
  */
-const isAsset = (file: string) =>
-  !/^\.|^id_(?:rsa|dsa|ecdsa|ed25519)$|\.(?:[cm]?[jt]sx?(?:\.map)?|pem|key|crt|p12|pfx|jks|keystore)$/i.test(
-    basename(file),
-  ) && statSync(file, { throwIfNoEntry: false })?.isFile() === true;
+const ASSET =
+  /\.(?:mdx?|txt|css|pdf|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|mp[34]|webm|ogg|wav|m4a)$/i;
+
+/** Whether no segment of `path` starts with a dot, as `.env` and `.git/config` do, and its file is an asset. */
+const isAssetPath = (path: string) =>
+  ASSET.test(path) && !/(?:^|\/)\.(?!\.(?:\/|$))/.test(path);
+
+/**
+ * Whether the file at `path`, from `root`, can go to the browser as text or as a URL. It must be on the disk
+ * under that very name, since Vite tries `notes.md.ts` for `notes.md`, and a link counts as the file it leads to.
+ */
+function isAsset(root: string, path: string): boolean {
+  if (!isAssetPath(path)) return false;
+  try {
+    const real = realpathSync(resolve(root, path));
+    return (
+      statSync(real).isFile() &&
+      isAssetPath(relative(realpathSync(root), real).replaceAll("\\", "/"))
+    );
+  } catch {
+    return false; // Not there, or a link that leads nowhere or to itself.
+  }
+}
 
 export const checkRules: Record<string, Rule> = {
   "no-server-in-client": rule(
@@ -223,6 +242,10 @@ export const checkRules: Record<string, Rule> = {
       const { generated } = info.settings;
       const check = (node: Node, source: unknown) => {
         if (typeof source !== "string") return;
+        // A query with a slash is not read: `a.json?raw&/../b.md` resolves to b.md.
+        const asText = /^\.[^?]*\?(?:[^?/]*&)?(?:raw|url)(?:&[^?/]*)?$/.test(
+          source,
+        );
         let allowed: boolean;
         if (source.startsWith(".")) {
           const path = resolveImport(info, context, source)!;
@@ -232,10 +255,8 @@ export const checkRules: Record<string, Rule> = {
               !path.endsWith(MANIFEST_STEM) &&
               !path.endsWith(MANIFEST_FILE)) ||
             // `?raw` and `?url` import the file's text or its address, not its code.
-            (/[?&](?:raw|url)(?:&|$)/.test(source) &&
-              isAsset(
-                resolve(info.settings.root, path.slice(0, path.indexOf("?"))),
-              ));
+            (asText &&
+              isAsset(info.settings.root, path.slice(0, path.indexOf("?"))));
         } else
           allowed =
             !/^(@brickkit\/|bun:|node:)/.test(source) ||
@@ -244,7 +265,7 @@ export const checkRules: Record<string, Rule> = {
         if (!allowed)
           context.report({
             node,
-            message: `Browser code imports only @brickkit/core/client and the generated contract, not "${source}".`,
+            message: `Browser code imports only @brickkit/core/client and the generated contract, not "${source}".${asText ? " With ?raw or ?url it also imports Markdown, .txt, CSS, PDF, image, font, audio and video files that exist and are not in a dot folder." : ""}`,
           });
       };
       return {

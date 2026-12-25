@@ -186,7 +186,14 @@ ordersService.resource({ name: "order", table: orders });
 
 Files under `web/` are browser code. They import only `@brickkit/core/client`, `@brickkit/core/tanstack-query`, other files under `web/`, and the generated contract. Type-only imports are allowed.
 
-A relative import that ends in `?raw` or `?url` can also name a file outside `web/`, such as `../CHANGELOG.md?raw`, because the browser gets text or an address, not code. The file must exist under that exact name. The rule still flags scripts, source maps, dotfiles such as `.env`, and key files such as `server.pem` and `id_rsa`, because their text can hold server code or secrets.
+A relative import that ends in `?raw` or `?url` can also name a file outside `web/`, such as `../CHANGELOG.md?raw`, because the browser gets text or an address, not code. The rule allows only these kinds of file:
+
+- **Text:** `.md`, `.mdx`, `.txt`, `.css`, and `.pdf`.
+- **Images:** `.svg`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, and `.ico`.
+- **Fonts:** `.woff`, `.woff2`, `.ttf`, and `.otf`.
+- **Audio and video:** `.mp3`, `.mp4`, `.webm`, `.ogg`, `.wav`, and `.m4a`.
+
+The file must exist under that exact name, and no folder or file name in its path can start with a dot. A link counts as the file that it leads to. The rule flags every other kind, such as `.json`, `.csv`, `.sql`, and `.html`, because such a file can hold credentials, data, or server templates. To use one, move it into `web/` when it is safe for everyone to read.
 
 ```ts title="web/src/api.ts" nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Browser code imports only @brickkit/core/client and the generated contract, not "@brickkit/core".

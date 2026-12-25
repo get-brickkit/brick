@@ -112,13 +112,18 @@ export interface FileInfo {
 function isServiceFolder(services: string, folder: string): boolean {
   const dir = join(services, folder);
   if (!existsSync(dir)) return false;
-  return readdirSync(dir).some(
-    (file) =>
-      DEFINITION_FILE.exec(file)?.[2] === "service" &&
-      callNames(readFileSync(join(dir, file), "utf8"), "Service").some((name) =>
-        serviceFolders(name).includes(folder),
-      ),
-  );
+  return readdirSync(dir).some((file) => {
+    if (DEFINITION_FILE.exec(file)?.[2] !== "service") return false;
+    let source: string;
+    try {
+      source = readFileSync(join(dir, file), "utf8");
+    } catch {
+      return false; // Such as `.#tests.service.ts`, the link to nothing that Emacs makes for an unsaved file.
+    }
+    return callNames(source, "Service").some((name) =>
+      serviceFolders(name).includes(folder),
+    );
+  });
 }
 
 export function fileInfo(context: RuleContext): FileInfo {

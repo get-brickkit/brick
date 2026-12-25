@@ -36,7 +36,7 @@ export default defineConfig({
 ## Lint
 
 - `brick lint` runs the app rules too. The editor plugin does not, so run the command after each change.
-- Browser code under `web/` can import a text file from outside it with `?raw` or `?url`, such as `../CHANGELOG.md?raw`. A script, a dotfile or a key is still an error.
+- Browser code under `web/` can import a Markdown, `.txt`, CSS, PDF, image, font, audio or video file from outside it with `?raw` or `?url`, such as `../CHANGELOG.md?raw`. Any other kind, `.json` too, and any path with a dot folder is an error.
 - With the `strict` preset, an action name starts with a verb from Brick's own list. Add a verb of your app to `lint.verbs` in `brick.config.ts`.
 
 ## Generate
