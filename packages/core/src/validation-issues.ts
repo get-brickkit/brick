@@ -308,8 +308,7 @@ const pointer = (path: ReadonlyArray<PropertyKey>) =>
  * worded TypeBox's: a missing key is "Expected required property" (one issue,
  * not TypeBox's second one for the absent value's type), an extra key is "Unexpected property", and string,
  * number and array bounds, patterns, literals and unions use TypeBox's text.
- * Paths are JSON pointers, and messages never carry the rejected value.
- * A custom `message` annotation wins; a check or schema 0.16 had no wording for
+ * Paths are JSON pointers. A custom `message` annotation or check message wins, as written; a check or schema 0.16 had no wording for
  * keeps Effect's own text.
  */
 export function issuesOf(
@@ -323,4 +322,72 @@ export function issuesOf(
     path: pointer(path),
     message,
   }));
+}
+
+const MAX_LOGGED = 5;
+
+const isAbsent = (ast: Ast) => ast._tag === "Undefined" || ast._tag === "Null";
+
+/**
+ * What a failed check found, as text for a log: at most five fields, each with
+ * the type it should have. It names only the fields that the schema declares:
+ * a record's key is written `<key>`. A custom check or message is not repeated.
+ */
+export function issuesForLog(error: Schema.SchemaError): string {
+  const found = new Set<string>();
+  const visit = (issue: Issue, path: string, parent?: Ast): void => {
+    const add = (message: string | undefined) =>
+      void found.add(
+        `${path && `${path}: `}${message ?? "Expected another type"}`,
+      );
+    switch (issue._tag) {
+      case "Pointer": {
+        let ast = parent;
+        for (const key of issue.path) {
+          const declared =
+            ast?._tag === "Arrays"
+              ? typeof key === "number"
+              : ast?._tag === "Objects" &&
+                ast.propertySignatures.some(({ name }) => name === key);
+          path += declared ? pointer([key]) : "/<key>";
+          // Only the first key belongs to `parent`; the parser writes one key for each pointer.
+          ast = undefined;
+        }
+        return visit(issue.issue, path);
+      }
+      case "Composite":
+        for (const child of issue.issues) visit(child, path, issue.ast);
+        return;
+      case "AnyOf": {
+        // An optional or nullable field says what is wrong inside its type; any other union is named as one.
+        const inner = issue.issues.filter(
+          (child) => !("ast" in child && isAbsent(child.ast)),
+        );
+        if (
+          inner.length &&
+          issue.ast.types.length === 2 &&
+          issue.ast.types.some(isAbsent)
+        )
+          return inner.forEach((child) => visit(child, path));
+        return add(typeMessage(issue.ast));
+      }
+      case "Encoding":
+        return issue.ast._tag === "Number" || issue.ast._tag === "Boolean"
+          ? add(typeMessage(issue.ast))
+          : visit(issue.issue, path);
+      case "InvalidType":
+        return add(typeMessage(issue.ast));
+      case "MissingKey":
+        return add("Expected required property");
+      case "UnexpectedKey":
+        return add("Unexpected property");
+      default:
+        // A filter's own issue may hold any path and text.
+        return add("Failed a check");
+    }
+  };
+  visit(error.issue, "");
+  const lines = [...found];
+  const more = lines.length - MAX_LOGGED;
+  return `${lines.slice(0, MAX_LOGGED).join("; ")}${more > 0 ? `; and ${more} more` : ""}`;
 }
