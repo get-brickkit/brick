@@ -57,7 +57,7 @@ export function dbApp(env: Record<string, string | undefined>) {
   const name = env.BRICK_DB_NAME ?? "notes";
   const tables = { notes, outbox, ...children };
   const database = url
-    ? Brick.Database(name, { postgres: url, tables })
+    ? Brick.Database(name, { postgres: url, tables, max: 2 })
     : Brick.Database(name, {
         sqlite: env.BRICK_DB_CONFIG
           ? Config.String(env.BRICK_DB_CONFIG)

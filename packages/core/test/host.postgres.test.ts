@@ -10,6 +10,6 @@ describe.skipIf(!url)("a host's queue and cron, on Postgres", () =>
   hostSuite(
     "postgres",
     (tables) =>
-      Brick.Database("host", { postgres: url!, tables, max: 20 }) as never,
+      Brick.Database("host", { postgres: url!, tables, max: 6 }) as never,
   ),
 );

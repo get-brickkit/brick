@@ -25,7 +25,7 @@ suite("commands on Postgres", () => {
       id: text("id").primaryKey(),
       status: text("status").notNull(),
     });
-    const { service, run, db } = postgresFixture(url!, { orders }, { max: 8 });
+    const { service, run, db } = postgresFixture(url!, { orders }, { max: 5 });
     const ship: any = service
       .resource({ name: "order", table: orders })
       .command("ship", {

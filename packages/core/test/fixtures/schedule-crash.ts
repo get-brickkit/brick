@@ -7,7 +7,11 @@ import { makeScheduler } from "../../src/schedules/scheduler";
 
 const [url, name] = process.argv.slice(2) as [string, string];
 const table = Brick.scheduleTable("postgres", { name });
-const database = Brick.Database("main", { postgres: url, tables: { table } });
+const database = Brick.Database("main", {
+  postgres: url,
+  tables: { table },
+  max: 2,
+});
 const schedule = makeSchedule({
   name: "job",
   every: "1h",

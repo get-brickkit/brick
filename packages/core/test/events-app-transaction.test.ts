@@ -69,7 +69,7 @@ async function setup(engine: "sqlite" | "postgres") {
     database = Brick.Database("main", {
       postgres: url!,
       tables: { items, outbox },
-      max: 10,
+      max: 5,
     });
     migrate = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
       Layer.provide(database.layer),
