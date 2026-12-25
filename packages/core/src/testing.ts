@@ -70,7 +70,8 @@ export class TestApp extends Context.Service<
    * Everything runs on a `TestClock`, the app's own fibers and the test's:
    * `background` loops, schedules, the outbox's retries, and any sleep, such as
    * a handler's `Effect.sleep("50 millis")`, which waits until the test calls
-   * `TestClock.adjust`. It starts at the real time. Events are not started
+   * `TestClock.adjust`. It starts at the real time. Only the workflow engine's
+   * own loops, which renew leases and look for lost runs, keep real time. Events are not started
    * (unless `BRICK_ROLE` is `worker`, whose `start()` starts them): deliver them
    * with `events.drain()` of `TestApp`, and run what is due with
    * `events.schedules.drain()`, after `TestClock.adjust` or
