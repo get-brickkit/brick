@@ -36,7 +36,7 @@ Under each service, the banner lists its routes and then its sockets, as `-> WS 
 
 The app runs in a child process, apart from the `brick dev` process that watches files. When a file changes, `brick dev` waits 100 ms for more changes, stops the child, and starts a new one. The new process imports the entry and everything it imports from scratch, so a removed action or a changed layer never lingers from the last run.
 
-`brick dev` watches the entry's folder and the `services` folder from `brick.config.ts`. It also restarts for files outside those folders that the entry imports. Changes under `node_modules` are ignored. When a definition file is added to or removed from `services`, `brick dev` rewrites `<generated>/services.gen.ts` before the restart, so the new file registers itself.
+`brick dev` watches the entry's folder and the `services` folder from `brick.config.ts`. It also restarts for files outside those folders that the entry imports. Changes under `node_modules` are ignored, and so are dot files and folders such as `.git` (but not `.env` files), and SQLite files (`.db`, `.sqlite`, `.sqlite3` and what SQLite keeps beside them), which the app writes itself. When a definition file is added to or removed from `services`, `brick dev` rewrites `<generated>/services.gen.ts` before the restart, so the new file registers itself.
 
 Before it stops a child, `brick dev` lets the child finish the event deliveries it has started, for up to 3 seconds. A second Ctrl-C exits at once. On Windows the child is terminated without that wait.
 

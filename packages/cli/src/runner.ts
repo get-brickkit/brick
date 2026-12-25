@@ -1,10 +1,9 @@
 import { existsSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { Cause, Effect, Exit, FiberSet, Scope } from "effect";
 import { dashboardKey, DASHBOARD_KEY_ENV } from "./protocol";
 import { importEntry } from "./app-entry";
 import { isBrickApp } from "./app-guard";
-import { TEMPORARY_FILE_PREFIX } from "./client-contract-file";
 import {
   ConfigError,
   CONTRACT_FILE,
@@ -147,6 +146,16 @@ export function startWorker(options: { entry: string }) {
 }
 
 type Subprocess = ReturnType<typeof Bun.spawn>;
+
+/** A SQLite file, or one SQLite keeps beside it. The app writes these itself, so a restart for them would never end. */
+const isDatabaseFile = (file: string) =>
+  /\.(?:db|sqlite3?)(?:-(?:wal|shm|journal))?$/i.test(file);
+
+/** Whether a watched path is a dot file or in a dot folder, such as `.git` or `.DS_Store`. A `.env` file is a setting of the app, so it is not. */
+const isHidden = (path: string) =>
+  path
+    .split(/[\\/]/)
+    .some((name) => name.startsWith(".") && !name.startsWith(".env"));
 
 /**
  * What `brick dev` runs: start the application, restart it when its files
@@ -483,7 +492,8 @@ export const devServer = (options: DevServerOptions = {}) =>
         const file = resolve(dir, filename);
         if (
           file === contract ||
-          basename(file).startsWith(TEMPORARY_FILE_PREFIX) ||
+          isDatabaseFile(file) ||
+          (isHidden(filename) && !dependencyFiles.has(file)) ||
           // The dashboard rebuilds its extension itself; the app restarts only
           // for the files it imports.
           (extensionDir !== undefined &&

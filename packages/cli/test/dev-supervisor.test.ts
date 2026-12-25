@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { capture, freePort, settle, tempProject, waitFor } from "./helpers";
 
@@ -284,3 +284,56 @@ test("a worker whose app throws while it starts reports a startup error", async 
     await rm(directory, { recursive: true, force: true });
   }
 }, 15000);
+
+test("does not restart for the app's own database, or for dot files other than .env", async () => {
+  const { directory, port } = await fixture();
+  const entry = join(directory, "main.ts");
+  const source = (version: string) => `import { Database } from "bun:sqlite";
+import * as Brick from "@brickkit/core";
+const db = new Database("app.db", { create: true });
+db.run("pragma journal_mode = wal");
+db.run("create table if not exists starts (version text)");
+db.run("insert into starts values ('${version}')");
+export default Brick.App({ services: [] });`;
+  await writeFile(entry, source("one"));
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      resolve(import.meta.dir, "../src/bin.ts"),
+      "dev",
+      entry,
+      "--no-dashboard",
+      "--port",
+      String(port),
+    ],
+    { cwd: directory, stdout: "pipe", stderr: "pipe" },
+  );
+  const logs = capture(child);
+  const restarts = () => logs.read().match(/Changes detected/g)?.length ?? 0;
+  const healthy = () =>
+    fetch(`http://localhost:${port}/_health`).then(
+      (response) => response.status === 200,
+      () => false,
+    );
+  try {
+    await waitFor(healthy);
+    await mkdir(join(directory, ".cache"));
+    await writeFile(join(directory, ".cache/state.json"), "{}");
+    await settle(1000);
+    expect(restarts()).toBe(0);
+    // A setting file and the source still restart it.
+    await writeFile(join(directory, ".env"), "NAME=two");
+    await waitFor(() => restarts() === 1);
+    await waitFor(healthy);
+    await writeFile(entry, source("two"));
+    await waitFor(() => restarts() === 2);
+    await waitFor(healthy);
+    await settle(1000);
+    expect(restarts()).toBe(2);
+  } finally {
+    child.kill();
+    await child.exited;
+    await logs.finished;
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 20000);
