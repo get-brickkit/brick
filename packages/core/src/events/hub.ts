@@ -219,8 +219,12 @@ export interface AppEvents {
   describe(): EventsDefinition;
 }
 
+/** Another process delivers, and may have listeners this one did not load, so dropping the event would lose it. */
+export const API_WITHOUT_LISTENERS =
+  "this process has the role 'api', which leaves delivery to another process, and it loaded no listener, so the event would be lost. Load the listeners in every process that emits, or do not use the role 'api' for an app without listeners";
+
 const NO_OUTBOX =
-  "ctx.db is not the database of a service with an outbox table (the app needs events, and ctx.db must be the service's own database)";
+  "ctx.db is not the database of a service with an outbox table (ctx.db must be the service's own database)";
 
 /**
  * Wire an app's `events` option: check it, and make the layer that builds the
