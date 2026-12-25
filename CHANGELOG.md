@@ -134,7 +134,7 @@ The `docker-compose.yml` that it wrote mounted the volume where the Postgres 19 
 
 ```txt
 The callback of 'orders.ship' returned a Promise. Write it as function* and yield* each step ...
-Validation failed for action 'orders.get' output. /total: Expected number; /items/1/sku: Expected string
+Validation failed for action 'get' output. /total: Expected number; /items/1/sku: Expected string
 ```
 
 - An output that fails its schema names up to five fields and the types they should have. The log leaves out values, record keys and your custom messages. Your callers still see only the 500.
