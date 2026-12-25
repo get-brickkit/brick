@@ -61,11 +61,8 @@ export async function patchFixture(engine: Engine, url?: string) {
 type Fixture = Awaited<ReturnType<typeof patchFixture>>;
 
 /** The behaviour of `runPatches`, which both engines share. */
-export function patchSuite(
-  label: string,
-  open: () => Promise<Fixture>,
-  fixtures: Fixture[],
-) {
+export function patchSuite(label: string, open: () => Promise<Fixture>) {
+  const fixtures: Fixture[] = [];
   const start = async () => {
     const fixture = await open();
     fixtures.push(fixture);
@@ -276,7 +273,7 @@ export function patchSuite(
       const stray = await f.run(
         Effect.flip(Brick.runPatches(f.database, [list[1]!], { dryRun: true })),
       );
-      expect(stray.message).toContain("a");
+      expect(stray.message).toContain("not in the list: a.");
     });
 
     it("refuses a list that names a patch twice, before it runs anything", async () => {

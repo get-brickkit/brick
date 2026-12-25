@@ -90,7 +90,8 @@ it("generates a complete OpenAPI 3.1 document from the services", () => {
     type: "string",
     description: "Page title",
   });
-  expect(body.properties.slug.minLength).toBeGreaterThan(0);
+  // Effect halves isMinLength(3): it counts UTF-16 units, JSON Schema counts code points.
+  expect(body.properties.slug.minLength).toBe(2);
   expect(body.required).toEqual(["title", "slug"]);
   expect(
     create.responses["200"].content["application/json"].schema.properties.id,

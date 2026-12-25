@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { integer, pgTable, serial, text } from "drizzle-orm/pg-core";
+import { pgTable, serial, text } from "drizzle-orm/pg-core";
 import {
   integer as int,
   sqliteTable,
@@ -61,7 +61,6 @@ async function setup(engine: "sqlite" | "postgres") {
     items = pgTable(`items_${suffix}`, {
       id: serial("id").primaryKey(),
       label: text("label").notNull(),
-      count: integer("count").notNull().default(0),
     });
     const outbox = Brick.outboxTable("postgres", { name: `outbox_${suffix}` });
     cleanupAfterAll(
@@ -92,11 +91,10 @@ async function setup(engine: "sqlite" | "postgres") {
     ),
   );
   const db: any = await runtime.runPromise(database.Database);
-  const hub = events.bind(runtime);
-  await hub.start();
+  await events.bind(runtime).start();
   const run = (effect: Effect.Effect<any, any, any>): Promise<any> =>
     runtime.runPromise(effect);
-  return { db, hub, run, items, heard };
+  return { db, run, items, heard };
 }
 
 /** What the dispatcher logged: other suites in the process write to `console.error` too. */
@@ -115,95 +113,79 @@ for (const [engine, enabled] of engines)
       it("delivers after the commit, promptly, and not before it", async () => {
         const { db, run, items, heard } = await setup(engine);
         const error = spyOn(console, "error").mockImplementation(() => {});
-        try {
-          await run(
-            db.transaction((tx: any) =>
-              Effect.gen(function* () {
-                yield* tx.insert(items).values({ label: "kept" });
-                yield* Brick.emitEvent("item.refunded", { id: 1 });
-                // Longer than any wake-up takes: a premature delivery would be here by now.
-                yield* Effect.sleep("400 millis");
-                expect(heard).toHaveLength(0);
-              }),
-            ),
-          );
-          await waitFor(() => heard.length === 1, 3_000);
-          expect(heard[0]!.payload).toEqual({ id: 1 });
-          expect(brickErrors(error)).toEqual([]);
-        } finally {
-          error.mockRestore();
-        }
+        await run(
+          db.transaction((tx: any) =>
+            Effect.gen(function* () {
+              yield* tx.insert(items).values({ label: "kept" });
+              yield* Brick.emitEvent("item.refunded", { id: 1 });
+              // Longer than any wake-up takes: a premature delivery would be here by now.
+              yield* Effect.sleep("400 millis");
+              expect(heard).toHaveLength(0);
+            }),
+          ),
+        );
+        await waitFor(() => heard.length === 1, 3_000);
+        expect(heard[0]!.payload).toEqual({ id: 1 });
+        expect(brickErrors(error)).toEqual([]);
       });
 
       it("never delivers an event whose transaction rolled back", async () => {
         const { db, run, items, heard } = await setup(engine);
         const error = spyOn(console, "error").mockImplementation(() => {});
-        try {
-          await expect(
-            run(
-              db.transaction((tx: any) =>
-                Effect.gen(function* () {
-                  yield* tx.insert(items).values({ label: "gone" });
-                  yield* Brick.emitEvent("item.refunded", { id: 2 });
-                  yield* Effect.sleep("100 millis");
-                  return yield* Effect.fail(new Error("rolled back"));
-                }),
-              ),
+        await expect(
+          run(
+            db.transaction((tx: any) =>
+              Effect.gen(function* () {
+                yield* tx.insert(items).values({ label: "gone" });
+                yield* Brick.emitEvent("item.refunded", { id: 2 });
+                yield* Effect.sleep("100 millis");
+                return yield* Effect.fail(new Error("rolled back"));
+              }),
             ),
-          ).rejects.toThrow("rolled back");
-          await Bun.sleep(500);
-          expect(heard).toHaveLength(0);
-          expect(await run(db.select().from(items))).toHaveLength(0);
-          expect(brickErrors(error)).toEqual([]);
-        } finally {
-          error.mockRestore();
-        }
+          ),
+        ).rejects.toThrow("rolled back");
+        await Bun.sleep(500);
+        expect(heard).toHaveLength(0);
+        expect(await run(db.select().from(items))).toHaveLength(0);
+        expect(brickErrors(error)).toEqual([]);
       });
 
       it("waits for the outermost commit when Brick's own transaction is nested in the app's", async () => {
         const { db, run, items, heard } = await setup(engine);
         const error = spyOn(console, "error").mockImplementation(() => {});
-        try {
-          await run(
-            db.transaction((tx: any) =>
-              Effect.gen(function* () {
-                yield* Brick.runInTransaction(tx, (inner) =>
-                  Effect.gen(function* () {
-                    yield* inner.insert(items).values({ label: "kept" });
-                    yield* Brick.emitEvent("item.refunded", { id: 3 });
-                  }),
-                );
-                yield* Effect.sleep("400 millis");
-                expect(heard).toHaveLength(0);
-              }),
-            ),
-          );
-          await waitFor(() => heard.length === 1, 3_000);
-          expect(brickErrors(error)).toEqual([]);
-        } finally {
-          error.mockRestore();
-        }
+        await run(
+          db.transaction((tx: any) =>
+            Effect.gen(function* () {
+              yield* Brick.runInTransaction(tx, (inner) =>
+                Effect.gen(function* () {
+                  yield* inner.insert(items).values({ label: "kept" });
+                  yield* Brick.emitEvent("item.refunded", { id: 3 });
+                }),
+              );
+              yield* Effect.sleep("400 millis");
+              expect(heard).toHaveLength(0);
+            }),
+          ),
+        );
+        await waitFor(() => heard.length === 1, 3_000);
+        expect(brickErrors(error)).toEqual([]);
       });
 
       it("does not let the wake-up of a transaction that ended fail on its connection", async () => {
         const { db, run, items, heard } = await setup(engine);
         const error = spyOn(console, "error").mockImplementation(() => {});
-        try {
-          for (let id = 10; id < 15; id++)
-            await run(
-              db.transaction((tx: any) =>
-                Effect.gen(function* () {
-                  yield* tx.insert(items).values({ label: `n${id}` });
-                  yield* Brick.emitEvent("item.refunded", { id });
-                }),
-              ),
-            );
-          await waitFor(() => heard.length === 5, 3_000);
-          await Bun.sleep(100);
-          expect(brickErrors(error)).toEqual([]);
-        } finally {
-          error.mockRestore();
-        }
+        for (let id = 10; id < 15; id++)
+          await run(
+            db.transaction((tx: any) =>
+              Effect.gen(function* () {
+                yield* tx.insert(items).values({ label: `n${id}` });
+                yield* Brick.emitEvent("item.refunded", { id });
+              }),
+            ),
+          );
+        await waitFor(() => heard.length === 5, 3_000);
+        await Bun.sleep(100);
+        expect(brickErrors(error)).toEqual([]);
       });
     },
   );

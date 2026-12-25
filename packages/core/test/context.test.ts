@@ -44,7 +44,7 @@ const Authenticated = Brick.Middleware({
       : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
   },
 });
-// A second middleware reads what the first provided, as `context` once read what `identity` returned.
+// A second middleware reads what the first provided.
 const TenantOfActor = Brick.Middleware({
   provides: Tenant,
   resolve: function* () {
@@ -218,9 +218,7 @@ it("answers 500 without leaking when a required service is missing", async () =>
     name: "go",
     execute: () => Mailer.use((mailer) => mailer.send("x")),
   });
-  const log = (await import("bun:test"))
-    .spyOn(console, "error")
-    .mockImplementation(() => {});
+  const log = spyOn(console, "error").mockImplementation(() => {});
   try {
     const response = await postJson(
       track(Brick.App({ services: [service], requestLogging: false })),

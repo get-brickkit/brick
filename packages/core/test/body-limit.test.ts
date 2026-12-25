@@ -20,7 +20,6 @@ function streamed(chunks: number) {
 }
 
 function serve(maxBodyBytes: number | null = LIMIT) {
-  Brick.resetGlobalRegistry();
   const seen: { body: unknown; used: boolean; text: string }[] = [];
   const app = track(
     Brick.App({
@@ -101,25 +100,17 @@ describe("an endpoint's maxBodyBytes", () => {
 
   it("refuses a body one byte over the limit", async () => {
     const { app } = serve();
-    const { body } = streamed(4);
-    const over = new Request("http://localhost/hook", {
-      method: "POST",
-      headers: { "content-type": "text/plain" },
-      body: new ReadableStream<Uint8Array>({
-        async start(controller) {
-          const reader = body.getReader();
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            controller.enqueue(value);
-          }
-          controller.enqueue(new Uint8Array([97]));
-          controller.close();
-        },
-      }),
-      duplex: "half",
-    } as RequestInit);
-    expect((await app.handle(over)).status).toBe(413);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(LIMIT));
+        controller.enqueue(new Uint8Array(1));
+        controller.close();
+      },
+    });
+    const response = await app.handle(
+      post({ body, duplex: "half" } as RequestInit),
+    );
+    expect(response.status).toBe(413);
   });
 
   it("does not cap a body without it", async () => {

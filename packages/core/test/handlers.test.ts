@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
-import { closed, openSocket, run, start } from "./socket-helpers";
+import { closed, openSocket, run, start, waitFor } from "./socket-helpers";
 
 class Mailer extends Context.Service<Mailer, { sent: string[] }>()(
   "test/HandlersMailer",
@@ -203,16 +203,8 @@ describe("actions", () => {
     expect(mailer.sent).toEqual(["2"]);
   });
 
-  it("takes a generator in an action and a tool", async () => {
+  it("runs a generator tool in-process with run", async () => {
     const service = Brick.Service("tools");
-    const add = service.action({
-      name: "add",
-      input: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
-      execute: function* ({ input }) {
-        yield* Effect.void;
-        return input.a + input.b;
-      },
-    });
     const tool = service.tool({
       name: "echo",
       input: Schema.Struct({ message: Schema.String }),
@@ -222,15 +214,8 @@ describe("actions", () => {
         return `Echo: ${input.message}`;
       },
     });
-    expect(await Effect.runPromise(add.run({ a: 1, b: 2 }))).toBe(3);
     expect(await Effect.runPromise(tool.run({ message: "hi" }))).toBe(
       "Echo: hi",
-    );
-    const app = serve(service);
-    const response = await postJson(app, "/api/tools/add", { a: 2, b: 3 });
-    expect(await response.json()).toBe(5);
-    expect(spanNamed("tools.add").parentSpanId).toBe(
-      spanNamed("action tools.add").spanId,
     );
   });
 });
@@ -476,21 +461,23 @@ describe("sockets", () => {
       expect([await upgrade(), await upgrade("mallory")]).toEqual([403, 403]);
       const ws = await openSocket(`${url}/v2/chat/live`, { "x-user": "ada" });
       const received: string[] = [];
+      let joined = false;
       ws.addEventListener("message", ({ data }) => {
         const frame = JSON.parse(String(data));
         if (frame.event === "message") received.push(frame.data);
+        if (frame.event === "$join") joined = true;
       });
       ws.send(JSON.stringify({ event: "say", data: "hi" }));
-      await Bun.sleep(50);
+      await waitFor(() => received.length === 2);
       await run(live.emit("user:ada", "message", "to the user room"));
       ws.send(JSON.stringify({ event: "$join", data: { room: "doc:1" } }));
-      await Bun.sleep(50);
+      await waitFor(() => joined);
       await run(live.emit("doc:1", "message", "to the doc room"));
-      await Bun.sleep(50);
+      await waitFor(() => received.length === 4);
       const ended = closed(ws);
       ws.close();
       await ended;
-      await Bun.sleep(50);
+      await waitFor(() => events.includes("close"));
       expect(received).toEqual([
         "welcome",
         "echo hi",

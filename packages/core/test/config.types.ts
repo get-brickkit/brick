@@ -2,11 +2,8 @@
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Config, Effect, type Redacted, Schema } from "effect";
 import * as Brick from "../src";
+import type { Equal } from "./type-assert";
 
-type Equal<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
-    ? true
-    : false;
 const same = <A, B>(_equal: Equal<A, B>) => {};
 
 const orders = pgTable("orders", { id: text("id").primaryKey() });

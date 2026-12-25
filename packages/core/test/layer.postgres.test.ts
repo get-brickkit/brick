@@ -141,7 +141,7 @@ suite("a database without a URL", () => {
   it("says what is missing when nothing provides the client", async () => {
     const service = Brick.Service("orders", { database: shop });
     const app = Brick.App({ services: [service], requestLogging: false });
-    await expect((app as unknown as Brick.App).start()).rejects.toThrow(
+    await expect((app as Brick.App).start()).rejects.toThrow(
       'nothing provides the Postgres client of the database "shop"',
     );
   });

@@ -56,7 +56,7 @@ function mockFetch(
     const captured = { url: String(url), init };
     calls.push(captured);
     return handler(captured);
-  }) as unknown as typeof fetch;
+  }) as typeof fetch;
   return { fetchImpl, calls };
 }
 
@@ -339,7 +339,7 @@ describe("createBrickClient", () => {
     const aborted = await client((async (_url: string, init: RequestInit) => {
       init.signal?.throwIfAborted();
       return json({});
-    }) as unknown as typeof fetch)
+    }) as typeof fetch)
       .page.list({ limit: 1 }, { signal: AbortSignal.abort() })
       .catch((error) => error);
     expect(aborted).toBeInstanceOf(DOMException);

@@ -9,7 +9,7 @@ describe("service.action", () => {
       name: "poke",
       execute: () => Effect.succeed(1),
     });
-    expect(() => Brick.Service("two").action(poke as never)).toThrow(
+    expect(() => Brick.Service("two").action(poke)).toThrow(
       "service.action takes a config, not 'poke', which is made already",
     );
   });

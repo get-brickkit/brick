@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import * as Brick from "../src";
 import { makeListener } from "../src/events/listener";
 import type { AnySchema } from "../src/action";
 import { createEvents } from "../src/events/hub";
 import { OUTBOX_DDL } from "./events-helpers";
+import { Actor, Signed } from "./helpers";
 
 const people = sqliteTable("people", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -23,19 +24,6 @@ afterEach(async () => {
 });
 
 let serial = 0;
-
-class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-/** Resolves the caller from the `x-user` header. */
-const Signed = Brick.Middleware({
-  provides: Actor,
-  error: Brick.Unauthorized,
-  resolve: ({ request }) => {
-    const id = request.headers.get("x-user");
-    return id
-      ? Effect.succeed({ id })
-      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
-  },
-});
 
 interface FixtureOptions {
   middleware?: readonly Brick.AnyMiddleware[];
@@ -71,7 +59,7 @@ function fixture(options: FixtureOptions = {}) {
       secret: { create: true, update: true },
     },
     ...options.crud,
-  } as any);
+  });
   const seen: Brick.EventDelivery[] = [];
   const migrate = Layer.effectDiscard(
     Effect.flatMap(database.Database, (db: any) =>
@@ -108,13 +96,9 @@ function fixture(options: FixtureOptions = {}) {
     runtime.runPromise(effect as Effect.Effect<A, E, never>);
   const hub = events?.bind(runtime);
   const rows = (): Promise<any[]> =>
-    run(
-      Effect.flatMap(database.Database, (db: any) => db.select().from(outbox)),
-    );
+    run(Effect.flatMap(database.Database, (db) => db.select().from(outbox)));
   const people_ = (): Promise<any[]> =>
-    run(
-      Effect.flatMap(database.Database, (db: any) => db.select().from(people)),
-    );
+    run(Effect.flatMap(database.Database, (db) => db.select().from(people)));
   return { service, resource, run, hub, seen, rows, people: people_, database };
 }
 
@@ -461,7 +445,7 @@ describe("what does not emit", () => {
 });
 
 describe("an app without events", () => {
-  it("behaves exactly as before, even with an outbox table in the database", async () => {
+  it("writes and records no event, even with an outbox table in the database", async () => {
     const { resource, run, rows, people: all } = fixture({ events: false });
     const created: any = await run(
       resource.create.run({ name: "Ada", email: "a@x" }),
@@ -497,13 +481,12 @@ describe("with row scopes", () => {
         },
       },
     });
-  const as = (id: string) =>
-    ({
-      request: new Request("http://x", { headers: { "x-user": id } }),
-    }) as any;
+  const as = (id: string) => ({
+    request: new Request("http://x", { headers: { "x-user": id } }),
+  });
   const seed = (made: ReturnType<typeof scoped>) =>
     made.run(
-      Effect.flatMap(made.database.Database, (db: any) =>
+      Effect.flatMap(made.database.Database, (db) =>
         db.insert(people).values({ name: "Ada", owner: "u1", email: "old" }),
       ),
     );
@@ -570,9 +553,7 @@ describe("sequences", () => {
     );
     expect(await all()).toHaveLength(25);
     expect(await rows()).toHaveLength(25);
-    expect(new Set((await rows()).map((row: any) => row.eventId)).size).toBe(
-      25,
-    );
+    expect(new Set((await rows()).map((row) => row.eventId)).size).toBe(25);
   });
 });
 
@@ -593,7 +574,7 @@ describe("the event catalog of a service", () => {
       catalog,
       on: ["*"],
     });
-    const emit = (name: string | any, payload: unknown) =>
+    const emit = (name: any, payload: unknown) =>
       run(Brick.emitEvent(name, payload));
     await emit(service.events.shipped, { id: "o1" });
     await emit(`${service.name}.shipped`, { id: "o2" });

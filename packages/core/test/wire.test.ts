@@ -30,9 +30,7 @@ import {
   limitRequest,
   observeRawSockets,
   observeSocketFailure,
-  postAction,
   reportLine,
-  seenError,
   seenHttp,
   socketFailureOptions,
   socketOptions,
@@ -51,8 +49,6 @@ class Down extends Schema.TaggedError<Down>()(
   { httpApiStatus: 503 },
 ) {}
 
-const ErrorShape = { name: expect.any(String), code: expect.any(String) };
-
 class Caller extends Context.Service<Caller, { id: string; role: string }>()(
   "test/Caller",
 ) {}
@@ -69,7 +65,7 @@ const SignedIn = Brick.Middleware({
 });
 
 function app() {
-  // Only `secret` needs a caller; the rest are public, as they were when nothing refused an anonymous one.
+  // Only `secret` needs a caller; the rest are public.
   const service = Brick.Service("orders", { middleware: [SignedIn] });
   service.action({
     name: "ship",
@@ -144,7 +140,7 @@ function app() {
   return { instance, client };
 }
 
-it("answers core's typed client: success bodies", async () => {
+it("answers the typed client: success bodies", async () => {
   const { client } = app();
   expect(await client.orders.ship({ id: "o2" })).toEqual({
     tracking: "trk_o2",
@@ -163,48 +159,43 @@ it("answers core's typed client: success bodies", async () => {
   ).toBe("classified");
 });
 
-it("answers core's typed client: declared, validation, auth and unexpected errors", async () => {
+it("answers the typed client: declared, validation, auth and unexpected errors", async () => {
   const { client } = app();
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    expect(
-      await client.orders.ship({ id: "o1" }).catch((error: unknown) => error),
-    ).toMatchObject({
-      ...ErrorShape,
-      name: "ActionExecutionError",
-      code: "SHIPPED",
-      status: 409,
-      message: "Already shipped",
-      details: { id: "o1" },
-    });
-    const invalid: any = await client.orders
-      .ship({ id: 1 })
-      .catch((error: unknown) => error);
-    expect(invalid).toMatchObject({
-      name: "ValidationError",
-      code: "VALIDATION_FAILED",
-      status: 400,
-    });
-    expect(invalid.errors).toEqual([
-      { path: "/id", message: expect.any(String) },
-    ]);
-    expect(
-      await client.orders.secret().catch((error: unknown) => error),
-    ).toMatchObject({
-      code: "UNAUTHORIZED",
-      status: 401,
-    });
-    const unexpected: any = await client.orders
-      .boom()
-      .catch((error: unknown) => error);
-    expect(unexpected).toMatchObject({
-      code: "INTERNAL_SERVER_ERROR",
-      status: 500,
-    });
-    expect(JSON.stringify(unexpected)).not.toContain("private");
-  } finally {
-    log.mockRestore();
-  }
+  spyOn(console, "error").mockImplementation(() => {});
+  expect(
+    await client.orders.ship({ id: "o1" }).catch((error: unknown) => error),
+  ).toMatchObject({
+    name: "ActionExecutionError",
+    code: "SHIPPED",
+    status: 409,
+    message: "Already shipped",
+    details: { id: "o1" },
+  });
+  const invalid: any = await client.orders
+    .ship({ id: 1 })
+    .catch((error: unknown) => error);
+  expect(invalid).toMatchObject({
+    name: "ValidationError",
+    code: "VALIDATION_FAILED",
+    status: 400,
+  });
+  expect(invalid.errors).toEqual([
+    { path: "/id", message: expect.any(String) },
+  ]);
+  expect(
+    await client.orders.secret().catch((error: unknown) => error),
+  ).toMatchObject({
+    code: "UNAUTHORIZED",
+    status: 401,
+  });
+  const unexpected: any = await client.orders
+    .boom()
+    .catch((error: unknown) => error);
+  expect(unexpected).toMatchObject({
+    code: "INTERNAL_SERVER_ERROR",
+    status: 500,
+  });
+  expect(JSON.stringify(unexpected)).not.toContain("private");
 });
 
 it("answers a declared error with fields and a brickCode in the JSON 0.16's declared error had", async () => {
@@ -251,8 +242,8 @@ it("echoes the trace and request ids the client sends", async () => {
   ]).toEqual(["tr_client", "req_client"]);
 });
 
-// The same HTTP surface as core 0.16 answered, recorded in `fixtures/wire`: what a browser or the typed client sees must not differ.
-describe("HTTP surface, against core", () => {
+// The same HTTP surface as 0.16 answered, recorded in `fixtures/wire`: what a browser or the typed client sees must not differ.
+describe("HTTP surface, against 0.16", () => {
   function build() {
     Brick.resetGlobalRegistry();
     const files = Brick.Service("files");
@@ -345,7 +336,7 @@ describe("HTTP surface, against core", () => {
     for (const path of ["/api-docs", "/ui", "/reference"])
       await same(() => new Request(`http://localhost${path}`));
     const paths = async (response: Response) =>
-      Object.keys(((await response.json()) as any).paths).sort();
+      Object.keys((await response.json()).paths).sort();
     const spec = () => new Request("http://localhost/spec.json");
     expect(await paths(await build().handle(spec()))).toEqual(
       await paths(await recordedResponse("wire/http", spec())),
@@ -355,9 +346,9 @@ describe("HTTP surface, against core", () => {
   it("serves a raw endpoint the same: page, status, and its place in the OpenAPI document", async () => {
     await same(() => new Request("http://localhost/p/hello"));
     await same(() => new Request("http://localhost/p/nope"));
-    const spec = (await (
+    const spec = await (
       await build().handle(new Request("http://localhost/spec.json"))
-    ).json()) as any;
+    ).json();
     expect(Object.keys(spec.paths)).toContain("/p/{slug}");
   });
 
@@ -387,7 +378,7 @@ describe("HTTP surface, against core", () => {
     );
     // The issues name the same fields.
     const paths = async (response: Response) =>
-      ((await response.json()) as any).errors.map(
+      (await response.json()).errors.map(
         (issue: { path: string }) => issue.path,
       );
     const tooBig = form(new File(["x".repeat(17)], "big.txt"));
@@ -397,8 +388,8 @@ describe("HTTP surface, against core", () => {
   });
 });
 
-// What a refused call answers: the middleware's 401 and a guard's 403, as core 0.16 answered an `authorize` that refused.
-describe("denied calls, against core", () => {
+// What a refused call answers: the middleware's 401 and a guard's 403, as 0.16 answered an `authorize` that refused.
+describe("denied calls, against 0.16", () => {
   function build() {
     Brick.resetGlobalRegistry();
     const orders = Brick.Service("orders", { middleware: [SignedIn] });
@@ -442,21 +433,21 @@ describe("denied calls, against core", () => {
     body: await response.text(),
   });
   const both = async (make: () => Request) => ({
-    effect: await seen(await build().handle(make())),
+    current: await seen(await build().handle(make())),
     frozen: await seen(await recordedResponse("wire/denied", make())),
   });
 
-  it("answers an unauthenticated call with the 401 JSON of core", async () => {
-    const { effect, frozen } = await both(request("secret"));
-    expect(effect.status).toBe(401);
-    expect(effect.ids).toEqual(["tr_client", "req_client"]);
-    // Core named the action in its message; the middleware cannot, so its message is the app's own.
-    const { message: ours, ...body } = JSON.parse(effect.body);
-    const { message: theirs, ...core } = JSON.parse(frozen.body);
+  it("answers an unauthenticated call with the 401 JSON of 0.16", async () => {
+    const { current, frozen } = await both(request("secret"));
+    expect(current.status).toBe(401);
+    expect(current.ids).toEqual(["tr_client", "req_client"]);
+    // 0.16 named the action in its message; the middleware cannot, so its message is the app's own.
+    const { message: ours, ...body } = JSON.parse(current.body);
+    const { message: theirs, ...expected } = JSON.parse(frozen.body);
     expect(ours).toBe("Sign in");
     expect(theirs).toBe("Access denied for action 'secret'");
-    expect(effect).toMatchObject({ status: frozen.status, ids: frozen.ids });
-    expect(body).toEqual(core);
+    expect(current).toMatchObject({ status: frozen.status, ids: frozen.ids });
+    expect(body).toEqual(expected);
     expect(body).toEqual({
       name: "ActionExecutionError",
       code: "UNAUTHORIZED",
@@ -465,13 +456,13 @@ describe("denied calls, against core", () => {
     });
   });
 
-  it("answers a guard's refusal with the 403 JSON of core, message included", async () => {
-    const { effect, frozen } = await both(
+  it("answers a guard's refusal with the 403 JSON of 0.16, message included", async () => {
+    const { current, frozen } = await both(
       request("admin", { authorization: "u1" }),
     );
-    expect(effect.status).toBe(403);
-    expect(effect).toEqual(frozen);
-    expect(JSON.parse(effect.body)).toEqual({
+    expect(current.status).toBe(403);
+    expect(current).toEqual(frozen);
+    expect(JSON.parse(current.body)).toEqual({
       name: "ActionExecutionError",
       code: "FORBIDDEN",
       message: "Access denied for action 'admin'",
@@ -480,20 +471,20 @@ describe("denied calls, against core", () => {
     });
   });
 
-  it("lets a caller the guard allows through, as core does", async () => {
+  it("lets a caller the guard allows through, as 0.16 did", async () => {
     for (const [action, headers] of [
       ["secret", { authorization: "u1" }],
       ["admin", { authorization: "u1", "x-role": "admin" }],
     ] as const) {
-      const { effect, frozen } = await both(request(action, headers));
-      expect(effect.status).toBe(200);
-      expect(effect).toEqual(frozen);
+      const { current, frozen } = await both(request(action, headers));
+      expect(current.status).toBe(200);
+      expect(current).toEqual(frozen);
     }
   });
 });
 
-// A raw socket route as core 0.16 served it: what a telephony provider's client sees must not differ.
-describe("raw sockets, against core", () => {
+// A raw socket route as 0.16 served it: what a telephony provider's client sees must not differ.
+describe("raw sockets, against 0.16", () => {
   function build() {
     Brick.resetGlobalRegistry();
     class Token extends Context.Service<Token, { value: string }>()(
@@ -567,7 +558,7 @@ describe("raw sockets, against core", () => {
 });
 
 // What 0.16 answered for a value an action throws that is not a declared error, `@brickkit/core` answers the same, however the value reaches it.
-describe("errors an action throws, against core", () => {
+describe("errors an action throws, against 0.16", () => {
   const kinds = errorKinds();
   const forms = {
     sync: (make: () => unknown) =>
@@ -580,9 +571,6 @@ describe("errors an action throws, against core", () => {
     fail: (make: () => unknown) => Effect.fail(make()),
   };
 
-  const post = postAction;
-  const seen = seenError;
-
   function build() {
     Brick.resetGlobalRegistry();
     const effect = Brick.Service("errs");
@@ -590,7 +578,7 @@ describe("errors an action throws, against core", () => {
       for (const [form, run] of Object.entries(forms)) {
         effect.action({
           name: `${kind}-${form}`,
-          execute: () => run(make) as unknown as Effect.Effect<never>,
+          execute: () => run(make) as Effect.Effect<never>,
         });
         // The sensitive stage wraps every failure of an action with a Sensitive field.
         effect.action({
@@ -598,76 +586,23 @@ describe("errors an action throws, against core", () => {
           output: Schema.Struct({
             secret: Schema.optionalKey(Brick.Sensitive(Schema.String)),
           }),
-          execute: () => run(make) as unknown as Effect.Effect<never>,
+          execute: () => run(make) as Effect.Effect<never>,
         });
       }
     return track(Brick.App({ services: [effect], requestLogging: false }));
   }
 
-  it("answers every kind of undeclared thrown value as 0.16 did: a throw, a rejection, Effect.die and Effect.fail", async () => {
+  const sameAsFrozen = async (suffix = "") => {
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       const effect = build();
       for (const kind of Object.keys(kinds)) {
-        const frozen = await recorded("wire/errors", kind);
-        const expected = frozen.throw.answered;
-        expect(frozen.reject.answered).toEqual(expected);
-        for (const form of Object.keys(forms))
-          expect([
-            kind,
-            form,
-            await seen(await post(effect, `${kind}-${form}`)),
-          ]).toEqual([kind, form, expected]);
-      }
-    } finally {
-      log.mockRestore();
-    }
-  });
-
-  it("logs an undeclared throw once, as 0.16 did", async () => {
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const effect = build();
-      const logged = async (name: string) => {
-        log.mockClear();
-        await post(effect, name);
-        return log.mock.calls.map((args) =>
-          args.map((arg) => inspect(arg)).join(" "),
-        );
-      };
-      for (const kind of ["plain"]) {
-        const expected = (await recorded("wire/errors", kind)).throw;
-        for (const form of Object.keys(forms)) {
-          const got = await logged(`${kind}-${form}`);
-          expect([kind, form, got.length]).toEqual([
-            kind,
-            form,
-            expected.lines,
-          ]);
-          expect([kind, form, got.join().includes("ROOT CAUSE")]).toEqual([
-            kind,
-            form,
-            expected.rootCause,
-          ]);
-        }
-      }
-    } finally {
-      log.mockRestore();
-    }
-  });
-
-  // The sensitive stage rebuilds every failure it redacts; the answer and the log must stay as 0.16's.
-  const sensitiveAsCore = async (names: string[]) => {
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const effect = build();
-      for (const kind of names) {
         const { throw: expected } = await recorded("wire/errors", kind);
         for (const form of Object.keys(forms))
           expect([
             kind,
             form,
-            await answeredAndLogged(effect, `${kind}-${form}-sensitive`, log),
+            await answeredAndLogged(effect, `${kind}-${form}${suffix}`, log),
           ]).toEqual([kind, form, expected]);
       }
     } finally {
@@ -675,129 +610,98 @@ describe("errors an action throws, against core", () => {
     }
   };
 
+  it("answers and logs every kind of undeclared thrown value as 0.16 did: a throw, a rejection, Effect.die and Effect.fail", () =>
+    sameAsFrozen());
+
+  // The sensitive stage rebuilds every failure it redacts; the answer and the log must stay as 0.16's.
   it("answers and logs a failure of an action with Sensitive fields as 0.16 did for one without", () =>
-    sensitiveAsCore(Object.keys(kinds)));
+    sameAsFrozen("-sensitive"));
 
   it("redacts a Sensitive input from the message of a declared error", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      Brick.resetGlobalRegistry();
-      const service = Brick.Service("leak");
-      const errors = {
-        validation: (token: string) =>
-          new Brick.ValidationError({
-            message: `bad token ${token}`,
-            errors: [{ path: "/token", message: "x" }],
-          }),
-        "validation-500": (token: string) =>
-          new Brick.ValidationError({
-            message: `bad token ${token}`,
-            status: 500,
-            errors: [{ path: "/token", message: "x" }],
-          }),
-        action: (token: string) => new Down({ message: `bad token ${token}` }),
-      };
-      for (const [name, make] of Object.entries(errors))
-        service.action({
-          name,
-          input: Schema.Struct({ token: Brick.Sensitive(Schema.String) }),
-          execute: ({ input }) => Effect.die(make(input.token)),
-        });
-      const effect = track(
-        Brick.App({ services: [service], requestLogging: false }),
-      );
-      for (const name of Object.keys(errors)) {
-        const response = await effect.handle(
-          new Request(`http://localhost/api/leak/${name}`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ token: "hunter2-secret" }),
-          }),
-        );
-        const body = (await response.json()) as any;
-        expect([name, body.message]).toEqual([name, "bad token [REDACTED]"]);
-      }
-      expect(
-        log.mock.calls
-          .flat()
-          .map((arg) => inspect(arg))
-          .join(" "),
-      ).not.toContain("hunter2-secret");
-    } finally {
-      log.mockRestore();
+    Brick.resetGlobalRegistry();
+    const service = Brick.Service("leak");
+    const errors = {
+      validation: (token: string) =>
+        new Brick.ValidationError({
+          message: `bad token ${token}`,
+          errors: [{ path: "/token", message: "x" }],
+        }),
+      "validation-500": (token: string) =>
+        new Brick.ValidationError({
+          message: `bad token ${token}`,
+          status: 500,
+          errors: [{ path: "/token", message: "x" }],
+        }),
+      action: (token: string) => new Down({ message: `bad token ${token}` }),
+    };
+    for (const [name, make] of Object.entries(errors))
+      service.action({
+        name,
+        input: Schema.Struct({ token: Brick.Sensitive(Schema.String) }),
+        execute: ({ input }) => Effect.die(make(input.token)),
+      });
+    const effect = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    );
+    for (const name of Object.keys(errors)) {
+      const response = await postJson(effect, `/api/leak/${name}`, {
+        token: "hunter2-secret",
+      });
+      const body = await response.json();
+      expect([name, body.message]).toEqual([name, "bad token [REDACTED]"]);
     }
-  });
-
-  it("hides everything an undeclared throw carries", async () => {
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const effect = build();
-      for (const kind of [
-        "library-404",
-        "library-500",
-        "plain",
-        "string",
-        "lookalike",
-        "code-only",
-      ]) {
-        const answered = await seen(await post(effect, `${kind}-sync`));
-        expect([kind, answered.status]).toEqual([kind, 500]);
-        expect(JSON.stringify(answered)).not.toMatch(
-          /secret|private|Looks like|NOT_FOUND/,
-        );
-      }
-    } finally {
-      log.mockRestore();
-    }
+    expect(
+      log.mock.calls
+        .flat()
+        .map((arg) => inspect(arg))
+        .join(" "),
+    ).not.toContain("hunter2-secret");
   });
 
   it("answers an MCP tool call the same", async () => {
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      Brick.resetGlobalRegistry();
-      const effect = Brick.Service("tools");
-      for (const [kind, make] of Object.entries(kinds))
-        for (const [form, run] of Object.entries(forms))
-          effect.tool({
-            name: `${kind}-${form}`,
-            description: kind,
-            input: Schema.Struct({}),
-            execute: () => run(make) as unknown as Effect.Effect<never>,
-          });
-      const effectHandler = Brick.createMcpHandler({
-        registry: Brick.createMcpRegistry({ services: [effect] }),
-        serverInfo: { name: "t", version: "1" },
-      });
-      const call = (name: string) =>
-        new Request("http://localhost/mcp", {
-          method: "POST",
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: { name, arguments: {} },
-          }),
+    spyOn(console, "error").mockImplementation(() => {});
+    Brick.resetGlobalRegistry();
+    const effect = Brick.Service("tools");
+    for (const [kind, make] of Object.entries(kinds))
+      for (const [form, run] of Object.entries(forms))
+        effect.tool({
+          name: `${kind}-${form}`,
+          description: kind,
+          input: Schema.Struct({}),
+          execute: () => run(make) as Effect.Effect<never>,
         });
-      for (const kind of Object.keys(kinds)) {
-        const expected = await recorded("wire/errors-mcp", kind);
-        for (const form of Object.keys(forms))
-          expect([
-            kind,
-            form,
-            await (
-              (await Effect.runPromise(
-                effectHandler(call(`${kind}-${form}`)) as any,
-              )) as Response
-            ).json(),
-          ]).toEqual([kind, form, expected]);
-      }
-    } finally {
-      log.mockRestore();
+    const effectHandler = Brick.createMcpHandler({
+      registry: Brick.createMcpRegistry({ services: [effect] }),
+      serverInfo: { name: "t", version: "1" },
+    });
+    const call = (name: string) =>
+      new Request("http://localhost/mcp", {
+        method: "POST",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: {} },
+        }),
+      });
+    for (const kind of Object.keys(kinds)) {
+      const expected = await recorded("wire/errors-mcp", kind);
+      for (const form of Object.keys(forms))
+        expect([
+          kind,
+          form,
+          await (
+            (await Effect.runPromise(
+              effectHandler(call(`${kind}-${form}`)) as any,
+            )) as Response
+          ).json(),
+        ]).toEqual([kind, form, expected]);
     }
   });
 });
 
-describe("socket handler failures, against core", () => {
+describe("socket handler failures, against 0.16", () => {
   it("answers a declared 5xx error with an error frame and logs the same lines as 0.16", async () => {
     Brick.resetGlobalRegistry();
     const down = () => new Down({ message: "Down" });
@@ -810,17 +714,17 @@ describe("socket handler failures, against core", () => {
       errors: [Down],
       handlers: { say: () => Effect.die(down()) },
     });
-    const fromCore = await recorded("wire/socket-failure");
-    const fromEffect = await observeSocketFailure(
+    const frozen = await recorded("wire/socket-failure");
+    const current = await observeSocketFailure(
       track(Brick.App({ ...socketFailureOptions, services: [effect] })),
     );
-    expect(fromCore).toMatchObject({ code: "DOWN", status: 503, logged: 0 });
-    expect(fromEffect).toEqual(fromCore);
+    expect(frozen).toMatchObject({ code: "DOWN", status: 503, logged: 0 });
+    expect(current).toEqual(frozen);
   });
 });
 
-// A failed input check answers the same JSON as core 0.16 did, `errors` included: path and message of each item.
-describe("validation failures, against core", () => {
+// A failed input check answers the same JSON as 0.16 did, `errors` included: path and message of each item.
+describe("validation failures, against 0.16", () => {
   type Case = {
     name: string;
     effect: Schema.Codec<any, any>;
@@ -1078,7 +982,7 @@ describe("validation failures, against core", () => {
     service.action({
       name: "go",
       method,
-      // Core drops an extra key unless told to reject it; so does this probe.
+      // 0.16 dropped an extra key unless told to reject it; so does this probe.
       strict: strict ?? false,
       input: effect,
       execute: () => Effect.succeed("ok"),
@@ -1095,33 +999,33 @@ describe("validation failures, against core", () => {
   }
 
   for (const item of cases)
-    it(`words ${item.name} as core does`, async () => {
-      const [core, effect] = await ask(item);
-      expect(core.status).toBe(400);
-      expect(core.body.errors.length).toBeGreaterThan(0);
-      expect(effect).toEqual(core);
+    it(`words ${item.name} as 0.16 did`, async () => {
+      const [frozen, current] = await ask(item);
+      expect(frozen.status).toBe(400);
+      expect(frozen.body.errors.length).toBeGreaterThan(0);
+      expect(current).toEqual(frozen);
     });
 
-  it("words the one thing core words wrongly: a format core has no checker for", async () => {
-    const [core, effect] = await ask({
+  it("words the one thing 0.16 worded wrongly: a format it had no checker for", async () => {
+    const [frozen, current] = await ask({
       name: "format",
       effect: struct({ a: Schema.String.check(Schema.isUUID()) }),
       input: { a: "x" },
     });
-    // Core: `Unknown format 'uuid'`, which it answers for any value. Effect names the format it checks.
-    expect(core.body.errors).toEqual([
+    // 0.16: `Unknown format 'uuid'`, which it answered for any value. Effect names the format it checks.
+    expect(frozen.body.errors).toEqual([
       { path: "/a", message: "Unknown format 'uuid'" },
     ]);
-    expect(effect.body.errors).toEqual([
+    expect(current.body.errors).toEqual([
       { path: "/a", message: "Expected string to match 'uuid' format" },
     ]);
-    expect({ ...effect.body, errors: 0 }).toEqual({
-      ...core.body,
+    expect({ ...current.body, errors: 0 }).toEqual({
+      ...frozen.body,
       errors: 0,
     });
   });
 
-  // Core hides an output failure's errors over HTTP (a bare 500), so they show in-process, on the thrown error.
+  // The wire hides an output failure's errors over HTTP (a bare 500), so they show in-process, on the thrown error.
   const outputCases: [string, Schema.Codec<any, any>, unknown][] = [
     [
       "a tuple of the wrong length",
@@ -1136,7 +1040,7 @@ describe("validation failures, against core", () => {
   ];
 
   for (const [name, effect, value] of outputCases)
-    it(`words ${name} in an output as core does`, async () => {
+    it(`words ${name} in an output as 0.16 did`, async () => {
       Brick.resetGlobalRegistry();
       const service = Brick.Service("probe");
       const effectGo = service.action({
@@ -1168,12 +1072,8 @@ describe("validation failures, against core", () => {
     });
     const app = await effectTestApp({ services: [service] });
     try {
-      const response = await app.fetch("/api/probe/go", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ a: "x", b: 1 }),
-      });
-      expect((await response.json()).errors).toEqual([
+      const { body } = await askProbe(app.fetch, { a: "x", b: 1 });
+      expect(body.errors).toEqual([
         { path: "/a", message: "a is too short" },
         { path: "/b", message: "b must be text" },
       ]);
@@ -1195,21 +1095,15 @@ describe("validation failures, against core", () => {
     });
     const app = await effectTestApp({ services: [service] });
     try {
-      const response = await app.fetch("/api/probe/go", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      expect((await response.json()).errors).toEqual([
-        { path: "/a", message: "a is required" },
-      ]);
+      const { body } = await askProbe(app.fetch, {});
+      expect(body.errors).toEqual([{ path: "/a", message: "a is required" }]);
     } finally {
       await app.cleanup();
     }
   });
 });
 
-describe("an extra key in a strict input, against core", () => {
+describe("an extra key in a strict input, against 0.16", () => {
   const struct = Schema.Struct;
   const effectNested = struct({ b: Schema.String });
   /** The Effect input schema of each shape the tests ask, named as `wire/strict` names them. */
@@ -1270,12 +1164,12 @@ describe("an extra key in a strict input, against core", () => {
   }
 
   it("rejects an extra key at the root the same way", async () => {
-    const [core, effect] = await ask("default", { ...ok, z: 1 }, true);
-    expect(core.status).toBe(400);
-    expect(core.body.errors).toEqual([
+    const [frozen, current] = await ask("default", { ...ok, z: 1 }, true);
+    expect(frozen.status).toBe(400);
+    expect(frozen.body.errors).toEqual([
       { path: "/z", message: "Unexpected property" },
     ]);
-    expect(effect).toEqual(core);
+    expect(current).toEqual(frozen);
   });
 
   it("accepts an extra key in a nested object, an array item and an optional object", async () => {
@@ -1285,12 +1179,12 @@ describe("an extra key in a strict input, against core", () => {
       l: [{ b: "y", extra: 1 }],
       o: { b: "y", extra: 1 },
     };
-    const [core, effect] = await ask("default", input, true);
-    expect(core.status).toBe(200);
-    expect(effect.status).toBe(200);
-    // Core hands `execute` the body as it came; effect decodes it, so a struct drops what it does not declare.
-    expect(core.body).toEqual(input);
-    expect(effect.body).toEqual({
+    const [frozen, current] = await ask("default", input, true);
+    expect(frozen.status).toBe(200);
+    expect(current.status).toBe(200);
+    // 0.16 handed `execute` the body as it came; now it is decoded, so a struct drops what it does not declare.
+    expect(frozen.body).toEqual(input);
+    expect(current.body).toEqual({
       ...ok,
       o: { b: "y" },
     });
@@ -1298,94 +1192,94 @@ describe("an extra key in a strict input, against core", () => {
 
   it("accepts an extra key inside a nullable or union object", async () => {
     const input = { n: { b: "y", extra: 1 }, u: { b: "y", extra: 1 } };
-    const [core, effect] = await ask("union", input, true);
-    expect(core.status).toBe(200);
-    expect(effect.status).toBe(200);
-    const [rejected, effectRejected] = await ask(
+    const [frozen, current] = await ask("union", input, true);
+    expect(frozen.status).toBe(200);
+    expect(current.status).toBe(200);
+    const [rejected, currentRejected] = await ask(
       "union",
       { ...input, z: 1 },
       true,
     );
     expect(rejected.status).toBe(400);
-    expect(effectRejected).toEqual(rejected);
+    expect(currentRejected).toEqual(rejected);
   });
 
   it("reports no union failure for a nested extra key beside another failure", async () => {
-    const [core, effect] = await ask(
+    const [frozen, current] = await ask(
       "nullable",
       { a: 1, n: { b: "y", extra: 1 } },
       true,
     );
-    expect(core.status).toBe(400);
-    expect(effect).toEqual(core);
+    expect(frozen.status).toBe(400);
+    expect(current).toEqual(frozen);
   });
 
   it("still reports a check on a nested object that an extra key kept from running", async () => {
-    const [, effect] = await ask(
+    const [, current] = await ask(
       "check",
       { n: { a: 2, b: 1, extra: 1 } },
       true,
     );
-    expect(effect.status).toBe(400);
-    expect(effect.body.errors).toEqual([
+    expect(current.status).toBe(400);
+    expect(current.body.errors).toEqual([
       { path: "/n", message: "a must be below b" },
     ]);
   });
 
   it("reports only the root's extra keys when nested ones are there too", async () => {
-    const [core, effect] = await ask(
+    const [frozen, current] = await ask(
       "default",
       { ...ok, n: { b: "y", extra: 1 }, z: 1 },
       true,
     );
-    expect(core.status).toBe(400);
-    expect(effect).toEqual(core);
+    expect(frozen.status).toBe(400);
+    expect(current).toEqual(frozen);
   });
 
   it("still reports a nested failure that is not an extra key", async () => {
-    const [core, effect] = await ask(
+    const [frozen, current] = await ask(
       "default",
       { ...ok, n: { b: 1, extra: 1 }, z: 1 },
       true,
     );
-    expect(core.status).toBe(400);
-    expect(effect).toEqual(core);
+    expect(frozen.status).toBe(400);
+    expect(current).toEqual(frozen);
   });
 
   it("applies to a query the same way", async () => {
-    const [rejected, effectRejected] = await ask(
+    const [rejected, currentRejected] = await ask(
       "query",
       { a: "x", b: "1" },
       true,
       "GET",
     );
     expect(rejected.status).toBe(400);
-    expect(effectRejected).toEqual(rejected);
-    const [accepted, effectAccepted] = await ask(
+    expect(currentRejected).toEqual(rejected);
+    const [accepted, currentAccepted] = await ask(
       "query",
       { a: "x" },
       true,
       "GET",
     );
     expect(accepted.status).toBe(200);
-    expect(effectAccepted).toEqual(accepted);
+    expect(currentAccepted).toEqual(accepted);
   });
 
-  it('closes every object with strict: "deep", as a core schema that closes each one', async () => {
-    const [core, effect] = await ask(
+  it('closes every object with strict: "deep", as a 0.16 schema that closed each one', async () => {
+    const [frozen, current] = await ask(
       "deep",
       { n: { b: "y", extra: 1 } },
       "deep",
     );
-    expect(core.status).toBe(400);
-    expect(core.body.errors).toEqual([
+    expect(frozen.status).toBe(400);
+    expect(frozen.body.errors).toEqual([
       { path: "/n/extra", message: "Unexpected property" },
     ]);
-    expect(effect).toEqual(core);
+    expect(current).toEqual(frozen);
   });
 });
 
-describe("a body that is not JSON, against core", () => {
+describe("a body that is not JSON, against 0.16", () => {
   const run = async (path: string) => {
     Brick.resetGlobalRegistry();
     const service = Brick.Service("probe");
@@ -1412,8 +1306,8 @@ describe("a body that is not JSON, against core", () => {
   };
 
   it("answers an action as a ValidationError with the trace headers", async () => {
-    const [core, effect] = await run("/api/probe/go");
-    expect(core).toEqual({
+    const [frozen, current] = await run("/api/probe/go");
+    expect(frozen).toEqual({
       status: 400,
       type: "application/json",
       ids: [true, "req_mine"],
@@ -1426,20 +1320,20 @@ describe("a body that is not JSON, against core", () => {
         requestId: "req_mine",
       },
     });
-    expect(effect).toEqual(core);
+    expect(current).toEqual(frozen);
   });
 
   it("answers a raw endpoint the same", async () => {
-    const [core, effect] = await run("/raw");
-    expect(core.body).toMatchObject({
+    const [frozen, current] = await run("/raw");
+    expect(frozen.body).toMatchObject({
       name: "ValidationError",
       errors: [{ path: "", message: "Body is not valid JSON" }],
     });
-    expect(effect).toEqual(core);
+    expect(current).toEqual(frozen);
   });
 });
 
-describe("how a body is read, against core", () => {
+describe("how a body is read, against 0.16", () => {
   const targets = [
     "/api/probe/go",
     "/api/probe/opt",
@@ -1492,17 +1386,17 @@ describe("how a body is read, against core", () => {
 
   for (const path of targets.slice(0, 3))
     for (const [name, type, body] of bodies)
-      it(`reads ${name} for ${path} as core does`, async () => {
-        const [core, effect] = await ask(path, type, body);
-        expect(effect).toEqual(core);
+      it(`reads ${name} for ${path} as 0.16 did`, async () => {
+        const [frozen, current] = await ask(path, type, body);
+        expect(current).toEqual(frozen);
       });
 
   for (const path of targets)
     for (const type of ["application/json", "Application/JSON"])
       for (const body of [undefined, ""])
-        it(`reads ${type} with ${body === undefined ? "no body" : "an empty body"} for ${path} over a real listener as core does`, async () => {
-          const [core, effect] = await ask(path, type, body, "http");
-          expect(effect).toEqual(core);
+        it(`reads ${type} with ${body === undefined ? "no body" : "an empty body"} for ${path} over a real listener as 0.16 did`, async () => {
+          const [frozen, current] = await ask(path, type, body, "http");
+          expect(current).toEqual(frozen);
         });
 
   for (const [name, type, body] of [
@@ -1510,9 +1404,9 @@ describe("how a body is read, against core", () => {
     ["no body", "application/json", undefined],
     ["an object", "application/json", '{"a":"x"}'],
   ] as const)
-    it(`reads ${name} for an input of any value over a real listener as core does`, async () => {
-      const [core, effect] = await ask("/api/probe/any", type, body, "http");
-      expect(effect).toEqual(core);
+    it(`reads ${name} for an input of any value over a real listener as 0.16 did`, async () => {
+      const [frozen, current] = await ask("/api/probe/any", type, body, "http");
+      expect(current).toEqual(frozen);
     });
 
   it("applies a top-level input's decoding default when there is no body", async () => {
@@ -1547,13 +1441,13 @@ describe("how a body is read, against core", () => {
     "image/png",
   ])
     for (const path of ["/api/probe/opt", "/api/probe/go"])
-      it(`reads a ${type} body for ${path} as no body, as core does`, async () => {
-        const [core, effect] = await ask(path, type, '{"a":"x"}', "http");
-        expect(effect).toEqual(core);
+      it(`reads a ${type} body for ${path} as no body, as 0.16 did`, async () => {
+        const [frozen, current] = await ask(path, type, '{"a":"x"}', "http");
+        expect(current).toEqual(frozen);
       });
 
   for (const body of ["a=x&a=y", "a=x"])
-    it(`reads the form ${body} for a list as core does`, async () => {
+    it(`reads the form ${body} for a list as 0.16 did`, async () => {
       Brick.resetGlobalRegistry();
       const service = Brick.Service("probe");
       service.action({
@@ -1574,17 +1468,17 @@ describe("how a body is read, against core", () => {
     });
 
   it("is the one place the two differ: an action with no input does not read its body", async () => {
-    const [core, effect] = await ask(
+    const [frozen, current] = await ask(
       "/api/probe/noin",
       "application/json",
       "{bad",
     );
-    expect(core.status).toBe(400);
-    expect(effect.status).toBe(200);
+    expect(frozen.status).toBe(400);
+    expect(current.status).toBe(200);
   });
 });
 
-describe("TestApp fetch, against core", () => {
+describe("TestApp fetch, against 0.16", () => {
   it("routes a Request, a URL and a path the same, with and without an init", async () => {
     Brick.resetGlobalRegistry();
     const service = Brick.Service("probe");
@@ -1614,14 +1508,11 @@ describe("TestApp fetch, against core", () => {
   });
 });
 
-describe("onResponse and onError, against core", () => {
-  /** An app with both hooks set: what an action, a failure and a plugin's middleware do. */
+describe("onResponse and onError, against 0.16", () => {
+  /** An app with both hooks set: what an action and a failure do. */
   function hooked() {
     Brick.resetGlobalRegistry();
     const reported: string[] = [];
-    const options = hookOptions((request, error) =>
-      reported.push(reportLine(request, error)),
-    );
     const service = Brick.Service("hooks");
     service.action({ name: "ok", execute: () => Effect.succeed({ ok: true }) });
     service.action({
@@ -1635,10 +1526,11 @@ describe("onResponse and onError, against core", () => {
     });
     const effect = track(
       Brick.App({
-        ...options,
+        ...hookOptions,
         onError: ({ error, request }) =>
           Effect.sync(() => void reported.push(reportLine(request, error))),
-        onResponse: (context) => Effect.sync(() => options.onResponse(context)),
+        onResponse: (context) =>
+          Effect.sync(() => hookOptions.onResponse(context)),
         services: [service],
       }),
     );
@@ -1646,31 +1538,27 @@ describe("onResponse and onError, against core", () => {
   }
 
   it("sets the same headers on every kind of response, and reports the same failures", async () => {
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const { effect, reported } = hooked();
-      const expected = await recorded<{
-        responses: Record<string, { headers: string[][]; status: number }>;
-        reported: string[];
-      }>("wire/hooks");
-      for (const item of hookRequests) {
-        const [name] = item;
-        const fromEffect = await effect.handle(hookRequest(item));
-        expect(headersOf(fromEffect), name).toEqual(
-          expected.responses[name]!.headers,
-        );
-        expect(fromEffect.headers.get("x-frame-options"), name).toBe("DENY");
-        expect(fromEffect.status, name).toBe(expected.responses[name]!.status);
-      }
-      expect(reported).toEqual(["/api/hooks/boom secret"]);
-      expect(expected.reported).toEqual(reported);
-    } finally {
-      log.mockRestore();
+    spyOn(console, "error").mockImplementation(() => {});
+    const { effect, reported } = hooked();
+    const expected = await recorded<{
+      responses: Record<string, { headers: string[][]; status: number }>;
+      reported: string[];
+    }>("wire/hooks");
+    for (const item of hookRequests) {
+      const [name] = item;
+      const fromEffect = await effect.handle(hookRequest(item));
+      expect(headersOf(fromEffect), name).toEqual(
+        expected.responses[name]!.headers,
+      );
+      expect(fromEffect.headers.get("x-frame-options"), name).toBe("DENY");
+      expect(fromEffect.status, name).toBe(expected.responses[name]!.status);
     }
+    expect(reported).toEqual(["/api/hooks/boom secret"]);
+    expect(expected.reported).toEqual(reported);
   });
 });
 
-describe("an output key set to undefined, against core", () => {
+describe("an output key set to undefined, against 0.16", () => {
   const cases: [string, Schema.Codec<any, any> | undefined][] = [
     [
       "an optional field",
@@ -1724,7 +1612,7 @@ describe("an output key set to undefined, against core", () => {
     });
 });
 
-describe("a body over its limit, against core", () => {
+describe("a body over its limit, against 0.16", () => {
   const targets = ["/raw", "/api/hooks/signed"] as const;
   const sizes: [string, number][] = [
     ["under the limit", LIMIT - 1],
@@ -1743,7 +1631,7 @@ describe("a body over its limit, against core", () => {
       maxBodyBytes: LIMIT,
       replay: false,
       execute: () => Effect.void,
-    } as never);
+    });
     const effectApp = await effectTestApp({ services: [effectHooks] });
     effectApp.app.endpoint({
       method: "POST",
@@ -1768,11 +1656,11 @@ describe("a body over its limit, against core", () => {
     for (const [name, size] of sizes)
       for (const streamed of [false, true])
         it(`answers ${path} the same for a body ${name}, ${streamed ? "chunked" : "with Content-Length"}`, async () => {
-          const [core, effect] = await ask(path, size, streamed);
-          expect(effect).toEqual(core);
-          expect(core.status).toBe(size > LIMIT ? 413 : 200);
+          const [frozen, current] = await ask(path, size, streamed);
+          expect(current).toEqual(frozen);
+          expect(frozen.status).toBe(size > LIMIT ? 413 : 200);
           if (size > LIMIT)
-            expect(core.body).toMatchObject({
+            expect(frozen.body).toMatchObject({
               code: "PAYLOAD_TOO_LARGE",
               message: `Request body exceeds ${LIMIT} bytes`,
               status: 413,

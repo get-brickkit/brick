@@ -4,21 +4,11 @@ import { Effect } from "effect";
 import * as Brick from "../src";
 import { track } from "./helpers";
 
+export { waitFor } from "./events-helpers";
+
 /** A socket call as a promise: `await run(live.emit("doc:1", "message", "hi"))`. */
 export const run = <A, E>(effect: Effect.Effect<A, E>) =>
   Effect.runPromise(effect);
-
-/** Polls `check` until it holds, and throws if it does not within `ms`. */
-export async function waitFor(
-  check: () => boolean | Promise<boolean>,
-  ms = 2000,
-): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > deadline) throw new Error("waitFor: timed out");
-    await Bun.sleep(5);
-  }
-}
 
 const sockets: WebSocket[] = [];
 afterEach(() => {
@@ -58,7 +48,7 @@ export function start(
 }
 
 /** The JSON the contract of a socket carries for a string payload, as `@brickkit/core`'s codegen writes it. */
-export const stringSchema = { __brick_kind: "String", type: "string" };
+const stringSchema = { __brick_kind: "String", type: "string" };
 
 /** The browser contract of the `chat.live` socket, mounted at `path`, whose only output is `message: string`. */
 export function chatContract<TInput>(path: string): {

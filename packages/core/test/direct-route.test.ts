@@ -195,31 +195,23 @@ describe("an action answered without the router", () => {
   });
 
   it("answers a body that breaks off as the router does", async () => {
-    const errors = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const { routed, direct } = await ask(() =>
-        send(
-          new ReadableStream({
-            pull: (controller) => controller.error(new Error("cut")),
-          }),
-        )(),
-      );
-      expect(direct).toEqual(routed);
-    } finally {
-      errors.mockRestore();
-    }
+    spyOn(console, "error").mockImplementation(() => {});
+    const { routed, direct } = await ask(() =>
+      send(
+        new ReadableStream({
+          pull: (controller) => controller.error(new Error("cut")),
+        }),
+      )(),
+    );
+    expect(direct).toEqual(routed);
   });
 
   it("answers a result that cannot be sent with the hidden 500, as the router does", async () => {
-    const errors = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const { routed, direct } = await ask(get("/things/as/bigint"));
-      expect(direct).toEqual(routed);
-      expect(direct.status).toBe(500);
-      expect(direct.body).not.toContain("BigInt");
-    } finally {
-      errors.mockRestore();
-    }
+    spyOn(console, "error").mockImplementation(() => {});
+    const { routed, direct } = await ask(get("/things/as/bigint"));
+    expect(direct).toEqual(routed);
+    expect(direct.status).toBe(500);
+    expect(direct.body).not.toContain("BigInt");
   });
 });
 
@@ -290,15 +282,11 @@ it("answers 500 when the request logger throws, now or after a wait, as the rout
       },
     });
   });
-  const errors = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    for (const path of ["/api/slow/now", "/api/slow/later"]) {
-      const { routed, direct } = await ask(get(path));
-      expect(direct.status).toBe(500);
-      expect(direct).toEqual(routed);
-    }
-  } finally {
-    errors.mockRestore();
+  spyOn(console, "error").mockImplementation(() => {});
+  for (const path of ["/api/slow/now", "/api/slow/later"]) {
+    const { routed, direct } = await ask(get(path));
+    expect(direct.status).toBe(500);
+    expect(direct).toEqual(routed);
   }
 });
 

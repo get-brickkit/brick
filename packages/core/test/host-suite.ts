@@ -70,15 +70,13 @@ export function hostSuite(
           Effect.provideContext(context),
         ) as Effect.Effect<A>,
       );
-    await event(Brick.syncSchema(database as never));
-    const db: any = await event(database.Database as never);
+    await event(Brick.syncSchema(database));
+    const db: any = await event(database.Database);
     return {
-      app,
       db,
       event,
-      outbox: outbox as any,
-      schedules: schedules as any,
-      name: service.name,
+      outbox,
+      schedules,
       seen,
       start: new Date(start),
       /** Emits `count` events in one transaction. */
@@ -99,10 +97,7 @@ export function hostSuite(
       runs: async (name: string) =>
         (
           (await event(
-            db
-              .select()
-              .from(schedules)
-              .where(eq((schedules as any).name, name)),
+            db.select().from(schedules).where(eq(schedules.name, name)),
           )) as any[]
         )[0],
       close: () => Effect.runPromise(Scope.close(scope, Exit.void)),
@@ -164,10 +159,7 @@ export function hostSuite(
       Array.from({ length: 3 }, () => host.event(drainDue)),
     );
     await Bun.sleep(2);
-    if (ran < 6)
-      expect((await host.event(nextDueAt))!.getTime()).toBeLessThanOrEqual(
-        host.start.getTime() + MINUTE,
-      );
+    expect(await host.event(nextDueAt)).toEqual(host.start);
     await drains;
     await host.event(drainDue);
     expect({ most, ran }).toEqual({ most: 1, ran: 6 });
@@ -212,7 +204,7 @@ export function hostSuite(
       service.schedule({
         name: "every",
         every: "15m",
-        run: (run: any) =>
+        run: (run) =>
           Effect.promise(async () => {
             ran.push(run);
             await Bun.sleep(2);
@@ -221,13 +213,13 @@ export function hostSuite(
       service.schedule({
         name: "daily",
         cron: "0 9 * * *",
-        run: (run: any) => Effect.sync(() => void ran.push(run)),
+        run: (run) => Effect.sync(() => void ran.push(run)),
       });
       service.schedule({
         name: "off",
         every: "15m",
         enabled: false,
-        run: (run: any) => Effect.sync(() => void ran.push(run)),
+        run: (run) => Effect.sync(() => void ran.push(run)),
       });
     });
     const fire = (name: string, at: Date) => host.event(fireSchedule(name, at));

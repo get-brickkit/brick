@@ -4,14 +4,26 @@ import { Effect } from "effect";
 import * as Brick from "../src";
 import { recorded } from "./recorded";
 import { sqliteFixture } from "./crud-helpers";
-import { grouping } from "./openapi-grouping";
 
 const articles = sqliteTable("articles", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   name: text("name").notNull(),
 });
 
-test("OpenAPI groups a resource's routes under `service · resource` and marks them, as core does", async () => {
+/** What of a document groups its routes: the tags, and each operation's tags and resource. */
+const grouping = (document: any) => ({
+  tags: document.tags.map((tag: any) => [tag.name, tag.description]),
+  operations: Object.fromEntries(
+    Object.entries(document.paths).flatMap(([path, methods]: [string, any]) =>
+      Object.entries(methods).map(([method, operation]: [string, any]) => [
+        `${method} ${path}`,
+        { tags: operation.tags, resource: operation["x-brick-resource"] },
+      ]),
+    ),
+  ),
+});
+
+test("OpenAPI groups a resource's routes under `service · resource` and marks them, as 0.16 did", async () => {
   const f = sqliteFixture({ articles }, [
     "create table articles (id integer primary key autoincrement, name text not null)",
   ]);
@@ -46,31 +58,5 @@ test("OpenAPI groups a resource's routes under `service · resource` and marks t
       ).replaceAll(f.service.name, "shop"),
     ),
   );
-  const theirs: ReturnType<typeof grouping> =
-    await recorded("openapi/grouping");
-  expect(ours.tags.map(([name]: string[]) => name)).toEqual([
-    "shop",
-    "shop · article",
-    "other",
-  ]);
-  expect(ours.operations["post /api/shop/article/query"]).toEqual({
-    tags: ["shop · article"],
-    resource: "article",
-  });
-  expect(ours.operations["post /api/shop/article/{id}/archive"]).toEqual({
-    tags: ["shop · article"],
-    resource: "article",
-  });
-  expect(ours.operations["get /api/shop/ping"]).toEqual({
-    tags: ["shop"],
-    resource: undefined,
-  });
-  // Every operation both versions have is grouped alike, and the tags are the same.
-  const shared = Object.keys(ours.operations).filter(
-    (key) => key in theirs.operations,
-  );
-  expect(shared.length).toBeGreaterThan(5);
-  for (const key of shared)
-    expect(ours.operations[key], key).toEqual(theirs.operations[key]);
-  expect(ours.tags).toEqual(theirs.tags);
+  expect(ours).toEqual(await recorded("openapi/grouping"));
 });

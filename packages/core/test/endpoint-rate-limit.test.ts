@@ -228,8 +228,15 @@ describe("rateLimit on endpoints", () => {
         requestLogging: false,
       }),
     );
-    const response = await get(app, "/x");
-    expect(response.status).toBe(500);
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await get(app, "/x")).status).toBe(500);
+      expect(log.mock.calls.flat().join(" ")).toContain(
+        "Endpoint 'GET /x', which declares rateLimit, needs a key-value storage",
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("is described in OpenAPI as a 429 with Retry-After and the error schema", () => {
@@ -303,13 +310,6 @@ describe("onRateLimited", () => {
     }
   });
 
-  it("is a type error to give it an async function", () => {
-    // @ts-expect-error a promise is not a Response
-    const hook: Brick.EndpointDefinition["onRateLimited"] = async () =>
-      new Response("late");
-    expect(hook).toBeDefined();
-  });
-
   it("is refused at mount without a rateLimit", () => {
     const orphan = {
       method: "GET",
@@ -363,34 +363,30 @@ describe("rateLimit on endpoints, edge cases", () => {
 
   it("warns once when a per ip limit finds no address, and does not limit", async () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const calls: string[] = [];
-      const app = track(
-        Brick.App({
-          services: [],
-          endpoints: [
-            {
-              method: "GET",
-              path: "/noaddr",
-              rateLimit: { per: "ip", max: 1, windowMs: 60_000 },
-              handler: () => Effect.sync(() => void calls.push("x")),
-            },
-          ],
-          storage: storage(),
-          requestLogging: false,
-        }),
-      );
-      for (let i = 0; i < 3; i++)
-        expect((await get(app, "/noaddr")).status).toBe(200);
-      expect(calls).toHaveLength(3);
-      const lines = warn.mock.calls.filter(([line]) =>
-        String(line).includes("no client address"),
-      );
-      expect(lines).toHaveLength(1);
-      expect(String(lines[0]?.[0])).toContain("endpoint 'GET /noaddr'");
-    } finally {
-      warn.mockRestore();
-    }
+    const calls: string[] = [];
+    const app = track(
+      Brick.App({
+        services: [],
+        endpoints: [
+          {
+            method: "GET",
+            path: "/noaddr",
+            rateLimit: { per: "ip", max: 1, windowMs: 60_000 },
+            handler: () => Effect.sync(() => void calls.push("x")),
+          },
+        ],
+        storage: storage(),
+        requestLogging: false,
+      }),
+    );
+    for (let i = 0; i < 3; i++)
+      expect((await get(app, "/noaddr")).status).toBe(200);
+    expect(calls).toHaveLength(3);
+    const lines = warn.mock.calls.filter(([line]) =>
+      String(line).includes("no client address"),
+    );
+    expect(lines).toHaveLength(1);
+    expect(String(lines[0]?.[0])).toContain("endpoint 'GET /noaddr'");
   });
 
   it("serves a count limit from memory and refuses a reject limit that follows it, while the storage is down", async () => {
@@ -430,19 +426,14 @@ describe("rateLimit on endpoints, edge cases", () => {
         requestLogging: false,
       }),
     );
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    spyOn(console, "warn").mockImplementation(() => {});
     const error = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      expect((await get(mixed, "/mixed")).status).toBe(200);
-      down = true;
-      // The count limit is served from memory, the reject limit behind it refuses.
-      const refused = await get(mixed, "/mixed");
-      expect(refused.status).toBe(503);
-      expect(refused.headers.get("retry-after")).toBe("1");
-      expect(error).not.toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
-      error.mockRestore();
-    }
+    expect((await get(mixed, "/mixed")).status).toBe(200);
+    down = true;
+    // The count limit is served from memory, the reject limit behind it refuses.
+    const refused = await get(mixed, "/mixed");
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get("retry-after")).toBe("1");
+    expect(error).not.toHaveBeenCalled();
   });
 });

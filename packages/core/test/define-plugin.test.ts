@@ -7,6 +7,7 @@ import * as Brick from "../src";
 import { version } from "../package.json";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { get, postJson, track } from "./helpers";
+import { waitFor } from "./socket-helpers";
 
 class Labeller extends Context.Service<Labeller, { label: string }>()(
   "test/define-plugin/Labeller",
@@ -117,9 +118,7 @@ describe("Brick.Plugin manifest", () => {
       /@acme\/brick-notes: option "access"/,
     );
     const none = Brick.Plugin({ name: "@acme/none", resource: () => ({}) });
-    expect(() => (none as any)({ extra: 1 })).toThrow(
-      "@acme/none takes no options",
-    );
+    expect(() => none({ extra: 1 })).toThrow("@acme/none takes no options");
   });
 
   it("checks requires on the same host", () => {
@@ -144,7 +143,7 @@ describe("Brick.Plugin manifest", () => {
 
   it("refuses a host the plugin has no part for", () => {
     const { service } = host();
-    expect(() => service.use(notes() as never)).toThrow(
+    expect(() => service.use(notes())).toThrow(
       "@acme/brick-notes cannot be installed on a service; use resource.use()",
     );
     expect(() =>
@@ -192,7 +191,7 @@ describe("plugin tables", () => {
         ),
       ),
     ).pipe(Layer.provide(database.layer));
-    const write = service.action({
+    service.action({
       name: "write",
       execute: ({ ctx }) =>
         Effect.gen(function* () {
@@ -211,7 +210,6 @@ describe("plugin tables", () => {
     expect(await (await postJson(app, "/api/pages/write")).text()).toBe(
       "1700000000000",
     );
-    void write;
   });
 
   it("uses the install prefix and refuses a clash", () => {
@@ -447,12 +445,12 @@ describe("app part and lifecycle", () => {
     expect(calls).toEqual(["start ok", "stop ok"]);
   });
 
+  const broken = Brick.Plugin({
+    name: "@acme/broken",
+    app: ({ on }) => on("start", () => Effect.fail(new Error("no connection"))),
+  });
+
   it("listen refuses to serve when a plugin fails to start", async () => {
-    const broken = Brick.Plugin({
-      name: "@acme/broken",
-      app: ({ on }) =>
-        on("start", () => Effect.fail(new Error("no connection"))),
-    });
     const logged = spyOn(console, "error").mockImplementation(() => {});
     const app = Brick.App({
       services: [],
@@ -512,43 +510,30 @@ describe("app part and lifecycle", () => {
       },
     });
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const mounted = track(
-        Brick.App({ services: [], requestLogging: false, plugins: [hooked()] }),
-      );
-      await mounted.fetch("http://localhost/_health");
-      await mounted.fetch("http://localhost/_health");
-      expect(calls).toEqual([]);
-      expect(warn.mock.calls).toEqual([
-        [
-          "[Brick] app.fetch serves requests, but nothing started the app, so plugin start hooks do not run. Call `await app.start()` before serving.",
-        ],
-      ]);
-      const started = track(
-        Brick.App({ services: [], requestLogging: false, plugins: [hooked()] }),
-      );
-      await started.start();
-      await started.fetch("http://localhost/_health");
-      expect(warn).toHaveBeenCalledTimes(1);
-    } finally {
-      warn.mockRestore();
-    }
+    const mounted = track(
+      Brick.App({ services: [], requestLogging: false, plugins: [hooked()] }),
+    );
+    await mounted.fetch("http://localhost/_health");
+    await mounted.fetch("http://localhost/_health");
+    expect(calls).toEqual([]);
+    expect(warn.mock.calls).toEqual([
+      [
+        "[Brick] app.fetch serves requests, but nothing started the app, so plugin start hooks do not run. Call `await app.start()` before serving.",
+      ],
+    ]);
+    const started = track(
+      Brick.App({ services: [], requestLogging: false, plugins: [hooked()] }),
+    );
+    await started.start();
+    await started.fetch("http://localhost/_health");
+    expect(warn).toHaveBeenCalledTimes(1);
   });
-
-  const brokenPlugin = (calls: string[] = []) =>
-    Brick.Plugin({
-      name: "@acme/broken",
-      app: ({ on }) => {
-        on("start", () => Effect.fail(new Error("no connection")));
-        on("stop", () => Effect.sync(() => void calls.push("stop")));
-      },
-    });
 
   it("serve rejects, and serves nothing, when a plugin fails to start", async () => {
     const app = Brick.App({
       services: [],
       requestLogging: false,
-      plugins: [brokenPlugin()()],
+      plugins: [broken()],
     });
     try {
       await expect(app.serve({ port: 0 })).rejects.toThrow("no connection");
@@ -610,14 +595,11 @@ describe("app part and lifecycle", () => {
       services: [],
       requestLogging: false,
       layer,
-      plugins: [brokenPlugin()()],
+      plugins: [broken()],
     });
     try {
       app.listen(0);
-      for (let wait = 0; wait < 100 && !logged.mock.calls.length; wait++)
-        await Bun.sleep(5);
-      await Bun.sleep(20);
-      expect(released).toBe(true);
+      await waitFor(() => released);
     } finally {
       logged.mockRestore();
       await app.stop();
@@ -636,10 +618,8 @@ describe("app part and lifecycle", () => {
     });
     const plugin = Brick.Plugin({
       name: "@acme/ok",
-      app: ({ on }) => {
-        on("start", () => Effect.void);
-        on("stop", () => Effect.sync(() => void calls.push("stop")));
-      },
+      app: ({ on }) =>
+        on("stop", () => Effect.sync(() => void calls.push("stop"))),
     });
     const app = Brick.App({
       services: [service],
@@ -763,24 +743,20 @@ describe("plugin services", () => {
       sqlite: ":memory:",
     });
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const service = Brick.Service("delivering", { database });
-      service.listener({ name: "noop", on: "*", run: () => Effect.void });
-      const app = track(
-        Brick.App({
-          services: [service],
-          requestLogging: false,
-        }),
-      );
-      await app.fetch("http://localhost/_health");
-      expect(warn.mock.calls).toEqual([
-        [
-          "[Brick] app.fetch serves requests, but nothing started the app, so event delivery and schedules do not run. Call `await app.start()` and `await app.events.start()` before serving.",
-        ],
-      ]);
-    } finally {
-      warn.mockRestore();
-    }
+    const service = Brick.Service("delivering", { database });
+    service.listener({ name: "noop", on: "*", run: () => Effect.void });
+    const app = track(
+      Brick.App({
+        services: [service],
+        requestLogging: false,
+      }),
+    );
+    await app.fetch("http://localhost/_health");
+    expect(warn.mock.calls).toEqual([
+      [
+        "[Brick] app.fetch serves requests, but nothing started the app, so event delivery and schedules do not run. Call `await app.start()` and `await app.events.start()` before serving.",
+      ],
+    ]);
   });
 
   it("reaches the listeners and schedules a plugin adds to its host service", async () => {
@@ -792,7 +768,7 @@ describe("plugin services", () => {
       sqlite: ":memory:",
     });
     const migrate = Layer.effectDiscard(
-      Effect.flatMap(database.Database, (db: any) =>
+      Effect.flatMap(database.Database, (db) =>
         Effect.andThen(db.run(OUTBOX_DDL), db.run(SCHEDULES_DDL)),
       ),
     ).pipe(Layer.provide(database.layer)) as Layer.Layer<never, any, never>;
@@ -840,14 +816,9 @@ describe("plugin services", () => {
     const app = track(
       Brick.App({ services: [service], requestLogging: false, docs: false }),
     );
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      expect(
-        (await postJson(app, "/api/unprovided/notify-send", { to: "a" }))
-          .status,
-      ).toBe(500);
-    } finally {
-      log.mockRestore();
-    }
+    spyOn(console, "error").mockImplementation(() => {});
+    expect(
+      (await postJson(app, "/api/unprovided/notify-send", { to: "a" })).status,
+    ).toBe(500);
   });
 });

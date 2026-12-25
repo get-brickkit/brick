@@ -19,7 +19,7 @@ function limited(
   const action = service.action({
     name: "login",
     input: Login,
-    rateLimit: rateLimit as any,
+    rateLimit,
     execute: () => Effect.succeed({ ok: true }),
     ...extra,
   });
@@ -306,13 +306,13 @@ describe('per: "ip"', () => {
   it("fails the call when clientIp returns anything but a non-empty string or undefined", async () => {
     const { service } = limited({ per: "ip", max: 5, windowMs: 60_000 });
     const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      for (const bad of ["", 7, Promise.resolve("1.1.1.1")]) {
-        const app = serve(service, { clientIp: (() => bad) as never });
-        expect((await login(app)).status).toBe(500);
-      }
-    } finally {
-      log.mockRestore();
+    for (const bad of ["", 7, Promise.resolve("1.1.1.1")]) {
+      const app = serve(service, { clientIp: (() => bad) as never });
+      expect((await login(app)).status).toBe(500);
+      expect(log.mock.calls.flat().join(" ")).toContain(
+        "clientIp must return a non-empty string",
+      );
+      log.mockClear();
     }
   });
 
@@ -355,13 +355,7 @@ describe('per: "actor"', () => {
       rateLimit: { per: "actor", max: 1, windowMs: 60_000 },
       execute: () => Effect.succeed("ok"),
     });
-    const app = track(
-      Brick.App({
-        services: [service],
-        storage: memoryStorage(),
-        requestLogging: false,
-      }),
-    );
+    const app = serve(service);
     const { port } = app.listen(0);
     const call = (user?: string) =>
       fetch(`http://localhost:${port}/api/crm/export`, {
@@ -388,13 +382,7 @@ describe('per: "actor"', () => {
       },
       execute: () => Effect.succeed("ok"),
     });
-    const app = track(
-      Brick.App({
-        services: [service],
-        storage: memoryStorage(),
-        requestLogging: false,
-      }),
-    );
+    const app = serve(service);
     const call = (user?: string) =>
       postJson(app, "/api/crm/export", {}, user ? { "x-user": user } : {});
     expect((await call("u1")).status).toBe(200);
@@ -452,14 +440,10 @@ describe("rate limits at startup", () => {
     const { service } = limited({ per: () => "k", max: 1, windowMs: 1000 });
     const app = serve(service, { storage: undefined });
     const error = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      expect((await login(app)).status).toBe(500);
-      expect(error.mock.calls.flat().join(" ")).toContain(
-        `Action 'login' of service "auth", which declares rateLimit, needs a key-value storage`,
-      );
-    } finally {
-      error.mockRestore();
-    }
+    expect((await login(app)).status).toBe(500);
+    expect(error.mock.calls.flat().join(" ")).toContain(
+      `Action 'login' of service "auth", which declares rateLimit, needs a key-value storage`,
+    );
   });
 
   it('refuses per: "actor" on a service without identity', () => {
@@ -524,20 +508,16 @@ describe("rate limits while the storage is down", () => {
     const { service } = limited({ per: () => "k", max: 2, windowMs: 60_000 });
     const app = serve(service, { storage });
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      expect((await login(app)).status).toBe(200);
-      state.down = true;
-      expect((await login(app)).status).toBe(200);
-      expect((await login(app)).status).toBe(200);
-      expect((await login(app)).status).toBe(429);
-      expect(
-        warn.mock.calls.filter(([line]) =>
-          String(line).includes("storage is unavailable"),
-        ),
-      ).toHaveLength(1);
-    } finally {
-      warn.mockRestore();
-    }
+    expect((await login(app)).status).toBe(200);
+    state.down = true;
+    expect((await login(app)).status).toBe(200);
+    expect((await login(app)).status).toBe(200);
+    expect((await login(app)).status).toBe(429);
+    expect(
+      warn.mock.calls.filter(([line]) =>
+        String(line).includes("storage is unavailable"),
+      ),
+    ).toHaveLength(1);
   });
 
   it("refuses an action with 503 when its limit says whenStorageDown: reject", async () => {
@@ -549,21 +529,17 @@ describe("rate limits while the storage is down", () => {
       whenStorageDown: "reject",
     });
     const app = serve(service, { storage });
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      expect((await login(app)).status).toBe(200);
-      state.down = true;
-      for (let i = 0; i < 3; i++) {
-        const refused = await login(app);
-        expect(refused.status).toBe(503);
-        expect(await refused.json()).toMatchObject({
-          code: "SERVICE_UNAVAILABLE",
-          status: 503,
-          message: "Rate limit storage is unavailable; retry later",
-        });
-      }
-    } finally {
-      warn.mockRestore();
+    spyOn(console, "warn").mockImplementation(() => {});
+    expect((await login(app)).status).toBe(200);
+    state.down = true;
+    for (let i = 0; i < 3; i++) {
+      const refused = await login(app);
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({
+        code: "SERVICE_UNAVAILABLE",
+        status: 503,
+        message: "Rate limit storage is unavailable; retry later",
+      });
     }
   });
 
@@ -575,52 +551,46 @@ describe("rate limits while the storage is down", () => {
       windowMs: 600_000,
       whenStorageDown: "reject",
     });
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const outcome = await Effect.runPromise(
-        Effect.gen(function* () {
-          const run = Effect.map(
-            Effect.exit(action.run({ email: "a" })),
-            (exit) => exit._tag === "Success",
-          );
-          const first = yield* run;
-          state.down = true;
-          const down = yield* run;
-          // The storage is back, but the probe is not due yet: still refused, cheaply.
-          state.down = false;
-          yield* TestClock.adjust("500 millis");
-          const early = yield* run;
-          // Due: the call tries the storage itself and is served.
-          yield* TestClock.adjust("600 millis");
-          const recovered = yield* run;
-          // And the next one needs no wait.
-          const next = yield* run;
-          // Down again: a due probe that fails refuses, and the next one waits for the next probe.
-          state.down = true;
-          yield* TestClock.adjust("5 seconds");
-          const failed = yield* run;
-          state.down = false;
-          const waiting = yield* run;
-          yield* TestClock.adjust("1 second");
-          const back = yield* run;
-          return { first, down, early, recovered, next, failed, waiting, back };
-        }).pipe(
-          Effect.provide(TestApp.layer({ services: [service], storage })),
-        ),
-      );
-      expect(outcome).toEqual({
-        first: true,
-        down: false,
-        early: false,
-        recovered: true,
-        next: true,
-        failed: false,
-        waiting: false,
-        back: true,
-      });
-    } finally {
-      warn.mockRestore();
-    }
+    spyOn(console, "warn").mockImplementation(() => {});
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const run = Effect.map(
+          Effect.exit(action.run({ email: "a" })),
+          (exit) => exit._tag === "Success",
+        );
+        const first = yield* run;
+        state.down = true;
+        const down = yield* run;
+        // The storage is back, but the probe is not due yet: still refused, cheaply.
+        state.down = false;
+        yield* TestClock.adjust("500 millis");
+        const early = yield* run;
+        // Due: the call tries the storage itself and is served.
+        yield* TestClock.adjust("600 millis");
+        const recovered = yield* run;
+        // And the next one needs no wait.
+        const next = yield* run;
+        // Down again: a due probe that fails refuses, and the next one waits for the next probe.
+        state.down = true;
+        yield* TestClock.adjust("5 seconds");
+        const failed = yield* run;
+        state.down = false;
+        const waiting = yield* run;
+        yield* TestClock.adjust("1 second");
+        const back = yield* run;
+        return { first, down, early, recovered, next, failed, waiting, back };
+      }).pipe(Effect.provide(TestApp.layer({ services: [service], storage }))),
+    );
+    expect(outcome).toEqual({
+      first: true,
+      down: false,
+      early: false,
+      recovered: true,
+      next: true,
+      failed: false,
+      waiting: false,
+      back: true,
+    });
   });
 
   it("answers a rejected call with Retry-After, and neither logs it nor gives it to onError, while a real 5xx still is", async () => {
@@ -641,35 +611,30 @@ describe("rate limits while the storage is down", () => {
       storage,
       onError: ({ error }: { error: unknown }) =>
         Effect.sync(() => void reported.push(error)),
-    } as never);
+    });
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     const error = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      state.down = true;
-      for (let i = 0; i < 5; i++) {
-        const refused = await login(app);
-        expect(refused.status).toBe(503);
-        expect(refused.headers.get("retry-after")).toBe("1");
-        expect(await refused.json()).toMatchObject({
-          details: { retryAfterSeconds: 1 },
-        });
-      }
-      expect(reported).toHaveLength(0);
-      expect(error).not.toHaveBeenCalled();
-      expect(
-        warn.mock.calls.filter(([line]) =>
-          String(line).includes("storage is unavailable"),
-        ),
-      ).toHaveLength(1);
-      expect(
-        (await postJson(app, "/api/auth/broken", { email: "a" })).status,
-      ).toBe(500);
-      expect(reported).toHaveLength(1);
-      expect(error).toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
-      error.mockRestore();
+    state.down = true;
+    for (let i = 0; i < 5; i++) {
+      const refused = await login(app);
+      expect(refused.status).toBe(503);
+      expect(refused.headers.get("retry-after")).toBe("1");
+      expect(await refused.json()).toMatchObject({
+        details: { retryAfterSeconds: 1 },
+      });
     }
+    expect(reported).toHaveLength(0);
+    expect(error).not.toHaveBeenCalled();
+    expect(
+      warn.mock.calls.filter(([line]) =>
+        String(line).includes("storage is unavailable"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      (await postJson(app, "/api/auth/broken", { email: "a" })).status,
+    ).toBe(500);
+    expect(reported).toHaveLength(1);
+    expect(error).toHaveBeenCalled();
   });
 
   it("decides per limit: one that counts keeps serving beside one that rejects", async () => {
@@ -680,15 +645,11 @@ describe("rate limits while the storage is down", () => {
     ]);
     const lenient = limited({ per: () => "a", max: 5, windowMs: 60_000 });
     const app = serve(service, { storage });
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      state.down = true;
-      expect((await login(app)).status).toBe(503);
-      const open = serve(lenient.service, { storage });
-      expect((await login(open)).status).toBe(200);
-    } finally {
-      warn.mockRestore();
-    }
+    spyOn(console, "warn").mockImplementation(() => {});
+    state.down = true;
+    expect((await login(app)).status).toBe(503);
+    const open = serve(lenient.service, { storage });
+    expect((await login(open)).status).toBe(200);
   });
 
   it("serves an endpoint on in-memory counts by default, and refuses it with 503 on request", async () => {
@@ -713,21 +674,17 @@ describe("rate limits while the storage is down", () => {
         requestLogging: false,
       }),
     );
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      state.down = true;
-      expect((await get(app, "/open")).status).toBe(200);
-      // Counted in memory: over its max, it gets the custom answer.
-      expect((await get(app, "/open")).status).toBe(202);
-      // A rejected request is not a limited one: the 503 error, not onRateLimited.
-      const refused = await get(app, "/strict");
-      expect(refused.status).toBe(503);
-      expect(await refused.json()).toMatchObject({
-        code: "SERVICE_UNAVAILABLE",
-      });
-    } finally {
-      warn.mockRestore();
-    }
+    spyOn(console, "warn").mockImplementation(() => {});
+    state.down = true;
+    expect((await get(app, "/open")).status).toBe(200);
+    // Counted in memory: over its max, it gets the custom answer.
+    expect((await get(app, "/open")).status).toBe(202);
+    // A rejected request is not a limited one: the 503 error, not onRateLimited.
+    const refused = await get(app, "/strict");
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({
+      code: "SERVICE_UNAVAILABLE",
+    });
   });
 
   it("is described in OpenAPI with a 503 when a limit rejects", () => {

@@ -6,7 +6,7 @@ import { sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import * as Brick from "../src";
-import { OUTBOX_DDL, sync } from "./events-helpers";
+import { OUTBOX_DDL, sync, waitFor } from "./events-helpers";
 import { track } from "./helpers";
 
 const items = sqliteTable("items", {
@@ -14,11 +14,6 @@ const items = sqliteTable("items", {
   label: text("label").notNull(),
 });
 const outbox = Brick.outboxTable("sqlite");
-
-const waitFor = async (condition: () => boolean) => {
-  for (let i = 0; i < 200 && !condition(); i++) await Bun.sleep(10);
-  if (!condition()) throw new Error("Timed out");
-};
 
 afterEach(() => {
   delete process.env.BRICK_ROLE;
@@ -50,7 +45,7 @@ function setup(role?: Brick.Role, sqlite = ":memory:") {
       ...(role ? { role } : {}),
       layer: Layer.mergeAll(
         Layer.effectDiscard(
-          Effect.flatMap(database.Database, (db: any) =>
+          Effect.flatMap(database.Database, (db) =>
             Effect.andThen(
               db.run(
                 sql`create table if not exists items (id integer primary key autoincrement, label text not null)`,
@@ -162,77 +157,53 @@ describe("what runs in each role", () => {
     const { app } = setup("all");
     spyOn(app.events!, "start").mockRejectedValue(new Error("no dispatcher"));
     const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      await expect(app.serve({ port: 0 })).rejects.toThrow("no dispatcher");
-      // The failed start stops the app in the background; this stop meets it.
-      await Promise.all([app.stop(), app.stop()]);
-      await Bun.sleep(0);
-      expect(
-        log.mock.calls.filter((call) =>
-          String(call[0]).includes("Stopping after a failed start failed"),
-        ),
-      ).toEqual([]);
-    } finally {
-      log.mockRestore();
-    }
+    await expect(app.serve({ port: 0 })).rejects.toThrow("no dispatcher");
+    // The failed start stops the app in the background; this stop meets it.
+    await Promise.all([app.stop(), app.stop()]);
+    await Bun.sleep(0);
+    expect(
+      log.mock.calls.filter((call) =>
+        String(call[0]).includes("Stopping after a failed start failed"),
+      ),
+    ).toEqual([]);
   });
 
   it("api leaves the events it recorded for a worker on the same database", async () => {
-    {
-      const file = newFile();
-      const make = (role: Brick.Role) => {
-        const heard: Brick.EventDelivery[] = [];
-        const database = Brick.Database("main", {
-          tables: { outbox },
-          sqlite: file,
-        });
-        const service = Brick.Service(`roles_shared_${++serial}`, { database });
-        service.listener({
-          name: "heard",
-          on: "mail.*",
-          run: (delivery) => sync(() => heard.push(delivery)),
-        });
-        const app = track(
-          Brick.App({
-            services: [service],
-            role,
-            layer: Layer.effectDiscard(
-              Effect.flatMap(database.Database, (db: any) =>
-                db.run(OUTBOX_DDL),
-              ),
-            ).pipe(Layer.provide(database.layer)) as Layer.Layer<
-              never,
-              any,
-              never
-            >,
-            events: {
-              dispatch: { intervalMs: 10 },
-            },
-            requestLogging: false,
-            docs: false,
-          }),
-        );
-        return { app, heard };
-      };
-      const api = make("api");
-      await api.app.serve({ port: 0 });
-      await api.app.runPromise(
-        Brick.emitEvent("mail.queued", { to: "a@x.test" }),
-      );
-      await Bun.sleep(100);
-      expect(api.heard).toHaveLength(0);
-      const worker = make("worker");
-      await worker.app.serve({ port: 0 });
-      await waitFor(() => worker.heard.length === 1);
-      expect(api.heard).toHaveLength(0);
-    }
+    const file = newFile();
+    const api = setup("api", file);
+    await api.app.serve({ port: 0 });
+    await api.emit();
+    await Bun.sleep(100);
+    expect(api.heard).toHaveLength(0);
+    const worker = setup("worker", file);
+    await worker.app.serve({ port: 0 });
+    await waitFor(() => worker.heard.length === 1);
+    expect(api.heard).toHaveLength(0);
   });
 });
 
 describe("the workflow engine in an api process", () => {
+  const engineProcess = (
+    role: Brick.Role,
+    file: string,
+    workflow: Layer.Layer<never, any, Brick.WorkflowEngine.WorkflowEngine>,
+    leaseMs: number,
+  ) => {
+    // The role reaches the engine as the app's infrastructure does.
+    const engine = Layer.provide(
+      Brick.workflowEngine(
+        Brick.Database("engine", { tables: {}, sqlite: file }),
+        { leaseMs, retention: false },
+      ),
+      Layer.succeed(Brick.ProcessRole)(role),
+    ) as Layer.Layer<Brick.WorkflowEngine.WorkflowEngine, any>;
+    return ManagedRuntime.make(
+      Layer.mergeAll(engine, Layer.provide(workflow, engine)),
+    );
+  };
+
   it("does not take runs nobody holds, and a worker does", async () => {
     const file = newFile();
-    const database = () => Brick.Database("main", { tables: {}, sqlite: file });
     const order = Brick.Workflow.make("RoleOrder", {
       payload: { id: Schema.String },
       success: Schema.String,
@@ -248,25 +219,8 @@ describe("the workflow engine in an api process", () => {
           return open ? Effect.void : Effect.never;
         }),
       }).pipe(Effect.as("ok"));
-    const process_ = (role: Brick.Role) => {
-      // The role reaches the engine as the app's infrastructure does.
-      const engine = Layer.provide(
-        Brick.workflowEngine(database(), {
-          leaseMs: 600_000,
-          retention: false,
-        }),
-        Layer.succeed(Brick.ProcessRole)(role),
-      ) as Layer.Layer<Brick.WorkflowEngine.WorkflowEngine, any>;
-      return ManagedRuntime.make(
-        Layer.mergeAll(
-          engine,
-          Layer.provide(order.toLayer(handler as any), engine) as Layer.Layer<
-            never,
-            any
-          >,
-        ),
-      );
-    };
+    const process_ = (role: Brick.Role) =>
+      engineProcess(role, file, order.toLayer(handler), 600_000);
 
     const first = process_("all");
     await first.runPromise(order.execute({ id: "r1" }, { discard: true }));
@@ -299,27 +253,8 @@ describe("the workflow engine in an api process", () => {
       success: Schema.String,
     });
     const handler = () => Brick.DurableDeferred.await(Approval);
-    const process_ = (role: Brick.Role) => {
-      const engine = Layer.provide(
-        Brick.workflowEngine(
-          Brick.Database("engine", { tables: {}, sqlite: file }),
-          {
-            leaseMs: 300,
-            retention: false,
-          },
-        ),
-        Layer.succeed(Brick.ProcessRole)(role),
-      ) as Layer.Layer<Brick.WorkflowEngine.WorkflowEngine, any>;
-      return ManagedRuntime.make(
-        Layer.mergeAll(
-          engine,
-          Layer.provide(order.toLayer(handler as any), engine) as Layer.Layer<
-            never,
-            any
-          >,
-        ),
-      );
-    };
+    const process_ = (role: Brick.Role) =>
+      engineProcess(role, file, order.toLayer(handler), 300);
     const a = process_(starter);
     const b = process_(approver);
     try {

@@ -174,7 +174,7 @@ describe("ctx.config", () => {
     );
     const answer = await handler(
       new Request("http://host/api/hosted/ask"),
-      Context.empty() as never,
+      Context.empty(),
     );
     expect(await answer.text()).toBe("host");
     await dispose();
@@ -185,7 +185,7 @@ describe("ctx.config", () => {
     await expect(
       failing.handler(
         new Request("http://host/api/hosted/ask"),
-        Context.empty() as never,
+        Context.empty(),
       ),
     ).rejects.toThrow("Missing required config: NAME.");
   });
@@ -306,7 +306,7 @@ describe("the check at start", () => {
       { disableLogger: true },
     );
     await expect(
-      handler(new Request("http://host/_health"), Context.empty() as never),
+      handler(new Request("http://host/_health"), Context.empty()),
     ).rejects.toThrow("Missing required config: RESEND_KEY.");
     // As for the config of a service: neither document has it.
     const without = Brick.App(options);

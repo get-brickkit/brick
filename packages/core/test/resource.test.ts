@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Effect } from "effect";
 import * as Brick from "../src";
 
 const rows = sqliteTable("generic_rows", {
@@ -75,4 +74,3 @@ void identity;
 void resource.create;
 // @ts-expect-error CRUD policies belong to a plugin, not the generic resource host.
 service.resource({ name: "invalid", table, fields: { title: { read: true } } });
-void Effect;

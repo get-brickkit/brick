@@ -14,7 +14,6 @@ class Declined extends Brick.BrickError {
 }
 
 function fixture() {
-  Brick.resetGlobalRegistry();
   const service = Brick.Service("thrown");
   const lookalike = service.action({
     name: "lookalike",
@@ -24,7 +23,7 @@ function fixture() {
         throw new Lookalike("Looks like a failure");
       }),
   });
-  const declined = service.action({
+  service.action({
     name: "declined",
     public: true,
     execute: () =>
@@ -40,9 +39,7 @@ function fixture() {
     },
   });
   return {
-    service,
     lookalike,
-    declined,
     missing,
     app: track(Brick.App({ services: [service], requestLogging: false })),
   };
@@ -77,7 +74,6 @@ it("fails run with the error itself, and toWireError reads the status the wire s
 });
 
 it("lets a middleware resolve undefined, and counts that caller by IP", async () => {
-  Brick.resetGlobalRegistry();
   class Actor extends Context.Service<Actor, { id: string } | undefined>()(
     "test/OptionalActor",
   ) {}

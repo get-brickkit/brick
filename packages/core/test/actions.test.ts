@@ -52,22 +52,18 @@ it("checks the output: a mismatch is a 500 validation error without its details"
     output: Schema.Struct({ id: Schema.String }),
     execute: () => Effect.succeed({ id: 1 as unknown as string }),
   });
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const failure = await Effect.runPromise(Effect.flip(bad.run()));
-    expect(failure).toBeInstanceOf(Brick.ValidationError);
-    expect(failure).toMatchObject({ status: 500 });
-    const response = await postJson(
-      track(Brick.App({ services: [service], requestLogging: false })),
-      "/api/outputs/bad",
-    );
-    expect(response.status).toBe(500);
-    const body = await response.json();
-    expect(body).toMatchObject({ name: "ValidationError", status: 500 });
-    expect(body.errors).toBeUndefined();
-  } finally {
-    log.mockRestore();
-  }
+  spyOn(console, "error").mockImplementation(() => {});
+  const failure = await Effect.runPromise(Effect.flip(bad.run()));
+  expect(failure).toBeInstanceOf(Brick.ValidationError);
+  expect(failure).toMatchObject({ status: 500 });
+  const response = await postJson(
+    track(Brick.App({ services: [service], requestLogging: false })),
+    "/api/outputs/bad",
+  );
+  expect(response.status).toBe(500);
+  const body = await response.json();
+  expect(body).toMatchObject({ name: "ValidationError", status: 500 });
+  expect(body.errors).toBeUndefined();
 });
 
 it("lets execute call another action with the same ctx", async () => {

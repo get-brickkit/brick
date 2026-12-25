@@ -8,7 +8,7 @@ import { Effect, ManagedRuntime } from "effect";
 import * as Brick from "../src";
 import { patchFixture, patchSuite } from "./patches-suite";
 
-patchSuite("sqlite", () => patchFixture("sqlite"), []);
+patchSuite("sqlite", () => patchFixture("sqlite"));
 
 describe("patches on sqlite, while another process runs them", () => {
   const dir = mkdtempSync(join(tmpdir(), "brick-patches-"));

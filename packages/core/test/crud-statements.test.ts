@@ -37,7 +37,7 @@ async function setup(access: any = "public") {
     table: events,
     access,
     fields,
-  } as any);
+  });
   const app = f.app();
   const base = `/api/${f.service.name}/event`;
   const proto = await f.db((db) =>
