@@ -87,6 +87,14 @@ A Postgres app did not bundle with Vite or `bun build` unless you installed the 
 
 An app with no database also stops carrying both SQL dialects: a one-action app goes from 601 KB to 535 KB minified. And if two copies of `@brickkit/core` end up in one app, it says so at startup and names the services involved. ([#343](https://github.com/get-brickkit/brick/pull/343) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🛑 An app that cannot start says why, and says it early
+
+- A missing variable now stops the app before your migrations run. It used to change your database schema first, and then refuse to start.
+- A missing migrations folder has an error that names the folder and where Brick looked. It used to be a bare `ENOENT`.
+- An action with a `per: "ip"` limit warns in the log when a request has no client address. Such a request is not limited, as before. Set `clientIp` on the app to limit it.
+
+([#392](https://github.com/get-brickkit/brick/pull/392) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#365](https://github.com/get-brickkit/brick/issues/365), [#366](https://github.com/get-brickkit/brick/issues/366) and [#367](https://github.com/get-brickkit/brick/issues/367))
+
 ### 🔧 Small repairs
 
 - `syncSchema` on Postgres writes a default of `null`, a `jsonb` default and a literal `$1` correctly. `null` used to become the text `'null'`. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
@@ -106,6 +114,15 @@ guard: () => Effect.succeed(isOwner),
 // After
 guard: () =>
   isOwner ? Effect.void : Effect.fail(new Forbidden({ message: "Owners only" })),
+```
+
+- If you provide a `ConfigProvider` beside your migrations, put it around the layer instead. An app whose values come only from that provider does not start when it has a migration or a patch to apply:
+
+```ts
+// Before
+layer: Layer.merge(Migrated, provider),
+// After
+layer: Layer.provideMerge(Migrated, provider),
 ```
 
 - If a listener calls an email provider or another API, set `concurrency` on it. A backlog used to reach that API at about 50 calls a second, and now it goes as fast as the API answers.
