@@ -16,7 +16,7 @@ The app below deletes expired sessions at 03:00 Berlin time and sends a welcome 
 import * as Brick from "@brickkit/core";
 import { lt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Config, Context, Effect, Layer, Schema } from "effect";
+import { Clock, Config, Context, Effect, Layer, Schema } from "effect";
 
 export const sessions = sqliteTable("sessions", {
   id: text("id").primaryKey(),
@@ -67,10 +67,9 @@ accounts.schedule({
   name: "delete-expired-sessions",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
-  run: function* ({ slot, ctx }) {
-    yield* ctx.db
-      .delete(sessions)
-      .where(lt(sessions.expiresAt, new Date(slot)));
+  run: function* ({ ctx }) {
+    const now = new Date(yield* Clock.currentTimeMillis);
+    yield* ctx.db.delete(sessions).where(lt(sessions.expiresAt, now));
   },
 });
 

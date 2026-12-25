@@ -206,7 +206,7 @@ export const upload = documentsService.action({
 
 Each owner is a tenant of the storage, so one owner's files sit apart from another's, and the row records the owner too.
 
-Bun takes a file's type from the extension of its file name, not from the bytes. A client that renames `evil.exe` to `evil.pdf` passes. That's why the links below always download as an attachment: a mislabeled file never renders in the browser. If you need to know what a file really is, inspect the bytes yourself.
+A file's type is the one the client sent for it, not one read from the bytes. A client that sends `evil.exe` as `application/pdf` passes. That's why the links below always download as an attachment: a mislabeled file never renders in the browser. If you need to know what a file really is, inspect the bytes yourself.
 
 ## Sign a link that expires
 

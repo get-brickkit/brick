@@ -161,7 +161,7 @@ The callback of 'orders.ship' returned a Promise. Write it as function* and yiel
 Validation failed for action 'get' output. /total: Expected number; /items/1/sku: Expected string
 ```
 
-- An output that fails its schema names up to five fields and the types they should have. The log leaves out values, record keys and your custom messages. Your callers still see only the 500.
+- An output that fails its schema names up to five fields, each with its type when that has a plain name, such as `Expected number`. For a `Date` or a class it says `Expected another type`, and for a rule such as a minimum `Failed a check`. The log leaves out values, record keys and your custom messages. Your callers still see only the 500.
 - An `async` callback that rejects gets its reason in the log too.
 - A forgotten `yield*` before a returned Effect says so.
 - An unknown field in `crud()` comes with the columns that your table does have.
@@ -194,6 +194,7 @@ When lint cannot see it, such as for a helper from another file, the message tel
 - `brick lint` no longer refuses a `format` annotation in a socket schema. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 - `brick dev` notices a file that you save in the moment it starts watching. It used to miss that save, and then wait for another. ([#409](https://github.com/get-brickkit/brick/pull/409) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#379](https://github.com/get-brickkit/brick/issues/379))
 - A test that moves its `TestClock` by days is fast when the app has a `workflowEngine`. The engine used to look for lost runs once for every 10 seconds that passed. The 28 tests of our booking example went from 30 seconds to half a second. ([#409](https://github.com/get-brickkit/brick/pull/409) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#352](https://github.com/get-brickkit/brick/issues/352))
+- The docs tell the truth in two more places. An uploaded file's type is the `Content-Type` that the client sent, not the extension of its name. And the two cleanup guides delete every session that has expired by now: after downtime, their old code kept some for another night. If you copied it, copy it again. ([#397](https://github.com/get-brickkit/brick/pull/397) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#347](https://github.com/get-brickkit/brick/issues/347))
 - The agent skill has a short first page and one file for each topic, so your coding agent finds the right rule sooner. ([#363](https://github.com/get-brickkit/brick/pull/363) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### Before you upgrade
