@@ -3,7 +3,14 @@ import { mkdtemp, mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { missingDriversThrow } from "../src/optional-drivers";
-import { freePort, runCli, tempProject, waitFor } from "./helpers";
+import {
+  capture,
+  freePort,
+  runCli,
+  tempProject,
+  waitFor,
+  waitForOutput,
+} from "./helpers";
 
 it("rejects an entry that exports no app", async () => {
   const root = resolve(import.meta.dir, "../../..");
@@ -142,17 +149,15 @@ export default Brick.App({
       stdout: "pipe",
       stderr: "pipe",
     });
-    const out = new Response(server.stdout).text();
-    const err = new Response(server.stderr).text();
-    await Bun.sleep(1500);
+    const output = capture(server);
+    await waitForOutput(output.read, "serving no HTTP");
+    await waitForOutput(output.read, "worker tick");
     // Still running: it did not die reading the port of a server it never opened.
     expect(server.exitCode).toBeNull();
     server.kill();
     await server.exited;
-    const text = await out;
-    expect(await err).not.toContain("TypeError");
-    expect(text).toContain("worker tick");
-    expect(text).toContain("serving no HTTP");
+    await output.finished;
+    expect(output.read()).not.toContain("TypeError");
   } finally {
     server?.kill();
     await server?.exited;

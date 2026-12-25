@@ -243,11 +243,18 @@ describe("DevDocs", () => {
       const changes: number[] = [];
       docs.onChange(() => changes.push(docs.revision));
 
-      await writeFile(
-        join(root, "docs/guide/faq.mdx"),
-        "---\ntitle: FAQ\n---\n\n# Questions\n",
-      );
-      await waitFor(() => changes.length > 0);
+      // macOS reports nothing for a file written in the moment after a watch starts, so write until it is noticed.
+      let written = 0;
+      await waitFor(async () => {
+        if (Date.now() - written > 1_000) {
+          await writeFile(
+            join(root, "docs/guide/faq.mdx"),
+            "---\ntitle: FAQ\n---\n\n# Questions\n",
+          );
+          written = Date.now();
+        }
+        return changes.length > 0;
+      });
       const names = () =>
         docs
           .info()
