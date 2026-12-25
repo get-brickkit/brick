@@ -158,6 +158,33 @@ const readFrom = <A>(
     );
   });
 
+/** The readers of one app, by the provider they read from, so the checks before and after its layer read each value once. */
+export type ConfigReaders = WeakMap<
+  ConfigProvider.ConfigProvider,
+  AppConfig["Service"]
+>;
+
+const readerOf = (
+  readers: ConfigReaders,
+  provider: ConfigProvider.ConfigProvider,
+): AppConfig["Service"] => {
+  let reader = readers.get(provider);
+  if (!reader) {
+    const known = new Map<AnyConfig, unknown>();
+    reader = {
+      records: new WeakMap(),
+      read: <A>(config: Config.Config<A>) =>
+        known.has(config)
+          ? Effect.succeed(known.get(config) as A)
+          : Effect.tap(readFrom(config, provider), (value) =>
+              Effect.sync(() => known.set(config, value)),
+            ),
+    };
+    readers.set(provider, reader);
+  }
+  return reader;
+};
+
 /** The config of one running app, each value read once from the app's own `ConfigProvider`. */
 export class AppConfig extends Context.Service<
   AppConfig,
@@ -169,21 +196,12 @@ export class AppConfig extends Context.Service<
     readonly records: WeakMap<ConfigRecord, object>;
   }
 >()("@brickkit/core/AppConfig") {
-  static readonly layer = Layer.effect(AppConfig)(
-    Effect.gen(function* () {
-      const provider = yield* ConfigProvider.ConfigProvider;
-      const known = new Map<AnyConfig, unknown>();
-      return {
-        records: new WeakMap(),
-        read: <A>(config: Config.Config<A>) =>
-          known.has(config)
-            ? Effect.succeed(known.get(config) as A)
-            : Effect.tap(readFrom(config, provider), (value) =>
-                Effect.sync(() => known.set(config, value)),
-              ),
-      };
-    }),
-  );
+  static readonly layer = (readers: ConfigReaders) =>
+    Layer.effect(AppConfig)(
+      Effect.map(ConfigProvider.ConfigProvider, (provider) =>
+        readerOf(readers, provider),
+      ),
+    );
 }
 
 /** What was read while the app's own layer was built, before its `ConfigProvider` was known. */
@@ -289,6 +307,56 @@ export const checkConfigs = (
       ? Effect.fail(new ConfigProblem([...missing], [...invalid]))
       : Effect.void,
   );
+
+/** Where a `ConfigProvider` goes in the app's `layer`, for the errors about one that is beside it. */
+export const PROVIDE_AROUND =
+  "around the whole of it, as Layer.provideMerge(layer, ConfigProvider.layer(...)): a layer beside it is built without it.";
+
+/**
+ * What migrations and patches run before they apply anything, told whether
+ * there is something to apply. While the app's own layer is built at a start it
+ * is the app's config check, so a start that cannot succeed leaves the database
+ * as it was. With nothing to apply it only warns, once per app. Anywhere else it
+ * does nothing.
+ */
+export const BeforeSchemaChange = Context.Reference<
+  (pending: boolean) => Effect.Effect<void, ConfigProblem>
+>("@brickkit/core/BeforeSchemaChange", {
+  defaultValue: () => () => Effect.void,
+});
+
+/**
+ * The check for `BeforeSchemaChange`. Nobody can tell whether a layer holds a
+ * `ConfigProvider` before it is built, so a value may be in the provider around
+ * the app or in the one around the schema change.
+ */
+export const schemaChangeCheck = (
+  configs: () => readonly AnyConfig[],
+  readers: ConfigReaders,
+): Effect.Effect<(pending: boolean) => Effect.Effect<void, ConfigProblem>> =>
+  Effect.map(ConfigProvider.ConfigProvider, (around) => {
+    let warned = false;
+    const checkWith = (provider: ConfigProvider.ConfigProvider) =>
+      Effect.provideService(
+        checkConfigs(configs()),
+        AppConfig,
+        readerOf(readers, provider),
+      );
+    const check = Effect.flatMap(ConfigProvider.ConfigProvider, (provider) =>
+      provider === around
+        ? checkWith(around)
+        : Effect.catch(checkWith(around), () => checkWith(provider)),
+    );
+    const warn = (problem: ConfigProblem) =>
+      Effect.sync(() => {
+        if (warned) return;
+        warned = true;
+        console.warn(
+          `[Brick] The migrations and patches in the app's \`layer\` do not see all of the app's config, so the next pending one will stop the start. ${problem.message}. If a ConfigProvider in that \`layer\` has the value, provide it ${PROVIDE_AROUND}`,
+        );
+      });
+    return (pending) => (pending ? check : Effect.catch(check, warn));
+  });
 
 /**
  * What a layer of the app failed with, when that was config: with every other
