@@ -54,15 +54,10 @@ const connect = (running: Running, nickname: string, server: URL) =>
   }).chat.live.connect({ token: () => nickname, reconnect: false });
 
 const deliver = (running: Running) =>
-  Effect.flatMap(Effect.fromNullishOr(running.app.events), (events) =>
-    Effect.promise(() => events.drain()),
-  );
+  Effect.promise(() => running.events.drain());
 
 const runSchedules = (running: Running) =>
-  Effect.flatMap(
-    Effect.fromNullishOr(running.app.events?.schedules),
-    (schedules) => Effect.promise(() => schedules.drain()),
-  );
+  Effect.promise(() => running.events.schedules.drain());
 
 const postAs = (running: Running, roomId: string, text: string) =>
   clientFor(running, "alice").chat.postMessage({ roomId, text });

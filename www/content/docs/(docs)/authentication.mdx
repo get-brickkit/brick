@@ -54,6 +54,7 @@ const articles = Brick.Service("articles", { middleware: [Authenticated] });
 // ---cut---
 export const whoAmI = articles.action({
   name: "whoAmI",
+  input: Schema.Struct({}),
   output: Schema.Struct({ id: Schema.String }),
   execute: function* () {
     const actor = yield* Actor;

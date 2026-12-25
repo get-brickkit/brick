@@ -276,6 +276,7 @@ export {
   type DerivedFieldPolicy,
   type BulkOperation as CrudBulkOperation,
   type Fields as CrudFields,
+  type HookBase as CrudHookBase,
   type FilterOperator as CrudFilterOperator,
   type Operation as CrudOperation,
   type ReadRow as CrudReadRow,
