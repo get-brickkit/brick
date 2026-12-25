@@ -2,7 +2,7 @@ import { Cause, Effect, Exit, Result, Schema, Tracer } from "effect";
 import { createLogger } from "./context";
 import type { AnySchema } from "./action";
 import { isRefusal } from "./errors";
-import { runGuard } from "./guard";
+import { runGuard, type AnyGuarded } from "./guard";
 import { handler, type AnyHandled } from "./handler";
 import { socketPath } from "./socket";
 import {
@@ -82,7 +82,7 @@ export interface RawSocketConfig<
   readonly guard?: (params: {
     ctx: Ctx;
     request: Request;
-  }) => Callback<void, Run>;
+  }) => Run extends true ? Effect.Effect<void, unknown, any> : AnyGuarded;
   /** The initial per-connection `socket.state` (default `{}`). */
   readonly state?: (params: {
     ctx: Ctx;

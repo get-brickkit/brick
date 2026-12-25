@@ -10,10 +10,11 @@ export type Yielded = Effect.Effect<any, any, any>;
  * `G` is what the generator yields, so its requirements reach the type of the
  * action. A literal in a result is not checked against the output schema, in
  * either form: write `as const` or `satisfies typeof Output.Type` on it.
+ * `N` is what the generator is resumed with: `any` lets another one delegate to it (`yield*`).
  */
-export type Handled<A, E, R, G extends Yielded = never> =
+export type Handled<A, E, R, G extends Yielded = never, N = never> =
   | Effect.Effect<A, E, R>
-  | Generator<G, A, never>;
+  | Generator<G, A, N>;
 
 /** `Handled` for a callback whose errors and requirements are not tracked. */
 export type AnyHandled<A = unknown> =
