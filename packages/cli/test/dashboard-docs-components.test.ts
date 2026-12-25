@@ -34,30 +34,24 @@ describe("DocsCopyButton", () => {
 
 describe("DocsTree", () => {
   it("keeps a folder's open or closed choice with the folder when the docs change", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const s: any = yield* HtmlScene.make(DocsTree, {
-            nodes: [folder("a", "one"), folder("b", "two")],
-            current: [],
-          } as never);
-          s.click(HtmlLocator.role("button", { name: "Expand b" }));
-          // A page is added above both folders.
-          s.props({
-            nodes: [
-              { type: "page", name: "New", url: "/new" },
-              folder("a", "one"),
-              folder("b", "two"),
-            ],
-            current: [],
-          });
-          s.expect(
-            HtmlLocator.role("button", { name: "Collapse b" }),
-          ).toExist();
-          s.expect(HtmlLocator.role("button", { name: "Expand a" })).toExist();
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const s: any = yield* HtmlScene.make(DocsTree, {
+        nodes: [folder("a", "one"), folder("b", "two")],
+        current: [],
+      });
+      s.click(HtmlLocator.role("button", { name: "Expand b" }));
+      // A page is added above both folders.
+      s.props({
+        nodes: [
+          { type: "page", name: "New", url: "/new" },
+          folder("a", "one"),
+          folder("b", "two"),
+        ],
+        current: [],
+      });
+      s.expect(HtmlLocator.role("button", { name: "Collapse b" })).toExist();
+      s.expect(HtmlLocator.role("button", { name: "Expand a" })).toExist();
+    }).pipe(Effect.scoped, Effect.runSync));
 });
 
 describe("the table of contents' reading mark", () => {
@@ -115,7 +109,7 @@ describe("the table of contents' reading mark", () => {
       seen,
       scroll,
       stop: async () => {
-        await Effect.runPromise(Effect.sync(() => fiber.interruptUnsafe()));
+        fiber.interruptUnsafe();
         for (const [name, descriptor] of saved)
           if (descriptor) Object.defineProperty(globals, name, descriptor);
           else delete globals[name];

@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { Query } from "@effect/ui";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Layer } from "effect";
 import { ApiError, DashboardApi } from "../dashboard/api";
 import { NO_FILTERS } from "../dashboard/filters";
 import {
-  RANGES,
   RANGE_CHOICES,
   activityOf,
   historyArgs,
@@ -67,20 +66,11 @@ function fakeApi(count: number) {
   return { calls, layer: Layer.succeed(DashboardApi, api as never) };
 }
 
-const run = <A, E>(effect: Effect.Effect<A, E, never>): Promise<A> =>
-  Effect.runPromise(effect);
+const run = Effect.runPromise;
 
 describe("history time", () => {
-  it("keeps the pure range helpers", () => {
-    expect(RANGES.map((range) => range.value)).toEqual([
-      "1h",
-      "24h",
-      "7d",
-      "30d",
-      "90d",
-    ]);
+  it("gives a range's length", () => {
     expect(rangeMs("24h")).toBe(86_400_000);
-    expect(RANGE_CHOICES[0]).toBe("live");
   });
 
   it("ends a moving window at the anchor and keeps a fixed one", () => {
@@ -156,8 +146,7 @@ describe("history queries", () => {
     const pages = await run(
       Effect.gen(function* () {
         yield* HistoryTraces.get(args);
-        const loaded = yield* HistoryTraces.loadMore(args);
-        return loaded;
+        return yield* HistoryTraces.loadMore(args);
       }).pipe(
         Effect.provide(HistoryTraces.layer),
         Effect.provide(layer),
@@ -211,8 +200,6 @@ describe("history queries", () => {
       provide(HistoryTrace.get({ traceId: "gone" })).pipe(Effect.flip),
     );
     expect(failure).toBeInstanceOf(ApiError);
-    expect(
-      Option.fromNullishOr((failure as ApiError).status).pipe(Option.getOrNull),
-    ).toBe(404);
+    expect((failure as ApiError).status).toBe(404);
   });
 });

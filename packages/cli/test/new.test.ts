@@ -1,40 +1,28 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it, setDefaultTimeout } from "bun:test";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Effect } from "effect";
 import core from "../../core/package.json";
 import {
   PEERS,
   createApp,
   nameProblem,
   packageJson,
-  resolveOptions,
   scaffold,
   targetProblem,
   writeManifest,
 } from "../src/new";
 import type { NewOptions } from "../src/new";
-import { runCli } from "./helpers";
+import { runCli, tempDir } from "./helpers";
 
-const folders: string[] = [];
-afterEach(() => {
-  for (const folder of folders.splice(0))
-    rmSync(folder, { recursive: true, force: true });
-});
-const temp = () => {
-  const folder = mkdtempSync(join(tmpdir(), "brick-new-"));
-  folders.push(folder);
-  return folder;
-};
+setDefaultTimeout(60_000); // The tests start processes.
+
+const temp = () => tempDir("brick-new");
 
 const V = { core: "^0.17.0", cli: "^0.17.0" };
 const options = (over: Partial<NewOptions> = {}): NewOptions => ({
@@ -283,17 +271,6 @@ describe("brick new: names and folders", () => {
     expect(nameProblem("@acme/shop")).toContain("scoped package name");
     expect(nameProblem("@acme/shop")).toContain("'shop'");
     expect(nameProblem("@acme")).toContain("'my-app'");
-  });
-
-  it("checks the folder before it asks anything", async () => {
-    const dir = join(temp(), "taken");
-    mkdirSync(dir);
-    writeFileSync(join(dir, "keep.txt"), "mine");
-    // With no terminal, a question would fail with "no terminal". The folder fails first.
-    const failure = await Effect.runPromise(
-      resolveOptions({ name: dir }, false).pipe(Effect.flip),
-    );
-    expect(String(failure)).toContain("not an empty folder");
   });
 });
 

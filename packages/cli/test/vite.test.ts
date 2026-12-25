@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { rm } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import * as Brick from "@brickkit/core";
 import {
@@ -11,7 +11,16 @@ import { createServer, isRunnableDevEnvironment, build } from "vite";
 import { brickClient } from "../src/vite";
 import { tempProject, waitFor } from "./helpers";
 
-it("loads any default-exported app and reloads edits to its action dependencies", async () => {
+const serve = (root: string, entry: string) =>
+  createServer({
+    configFile: false,
+    root,
+    logLevel: "silent",
+    plugins: [brickClient({ entry })],
+    server: { middlewareMode: true },
+  });
+
+it("loads an app exported as `app` from any file and reloads edits to its action dependencies", async () => {
   const root = await tempProject("vite-test");
   const actions = (value: string) => `import { Effect, Schema } from "effect";
 import * as Brick from "@brickkit/core";
@@ -24,19 +33,12 @@ export default service;
     join(root, "any-name.ts"),
     `import * as Brick from "@brickkit/core";
 import service from "./actions";
-export default Brick.App({ services: [service], requestLogging: false });
+export const app = Brick.App({ services: [service], requestLogging: false });
 `,
   );
-  const server = await createServer({
-    configFile: false,
-    root,
-    logLevel: "silent",
-    plugins: [brickClient({ entry: "./any-name.ts" })],
-    server: { middlewareMode: true },
-  });
+  const server = await serve(root, "./any-name.ts");
   try {
     const environment = server.environments.ssr!;
-    expect(isRunnableDevEnvironment(environment)).toBe(true);
     if (!isRunnableDevEnvironment(environment))
       throw new Error("Missing runnable SSR environment");
     const contractFile = join(root, "_brick/contract.ts");
@@ -63,10 +65,8 @@ export default Brick.App({ services: [service], requestLogging: false });
         (await Bun.file(contractFile).text()).includes('"locale": string')
       );
     }, 5000);
-    expect(await Bun.file(contractFile).text()).toContain('"locale": string');
   } finally {
     await server.close();
-    await rm(root, { recursive: true, force: true });
   }
 }, 10000);
 
@@ -108,11 +108,11 @@ export default service;
         plugins: [brickClient({ entry: "../api/app.ts", dashboard: false })],
         server: { middlewareMode: true },
       });
-    return { folder, root, edit, start };
+    return { root, edit, start };
   };
 
   it("loads the app, and again after an edit outside the Vite root", async () => {
-    const { folder, root, edit, start } = await project("vite-prebundled");
+    const { root, edit, start } = await project("vite-prebundled");
     const server = await start();
     try {
       expect(server.environments.ssr!.depsOptimizer).toBeDefined();
@@ -126,70 +126,20 @@ export default service;
       expect(await contract()).not.toContain('"before": string');
     } finally {
       await server.close();
-      await rm(folder, { recursive: true, force: true });
     }
   }, 15000);
 
   it("keeps what an earlier start pre-bundled", async () => {
-    const { folder, root, start } = await project("vite-prebundled-cache");
+    const { root, start } = await project("vite-prebundled-cache");
     const cache = join(root, "node_modules/.vite/deps_ssr");
-    try {
-      const first = await start();
-      await waitFor(() => Bun.file(join(cache, "_metadata.json")).exists());
-      await first.close();
-      await Bun.write(join(cache, "kept"), "");
-      await (await start()).close();
-      expect(await Bun.file(join(cache, "kept")).exists()).toBe(true);
-    } finally {
-      await rm(folder, { recursive: true, force: true });
-    }
+    const first = await start();
+    await waitFor(() => Bun.file(join(cache, "_metadata.json")).exists());
+    await first.close();
+    await Bun.write(join(cache, "kept"), "");
+    await (await start()).close();
+    expect(await Bun.file(join(cache, "kept")).exists()).toBe(true);
   }, 15000);
 });
-
-it("loads an @brickkit/core app, writes its contract, and serves it through the virtual module", async () => {
-  const root = await tempProject("vite-effect");
-  await Bun.write(
-    join(root, "app.ts"),
-    `import { Effect, Schema } from "effect";
-import * as Brick from "@brickkit/core";
-const service = Brick.Service("pages");
-service.action({
-  name: "title",
-  input: Schema.Struct({ id: Schema.String }),
-  output: Schema.String,
-  execute: ({ input }) => Effect.succeed("page " + input.id),
-});
-export const app = Brick.App({ services: [service], requestLogging: false });
-`,
-  );
-  const server = await createServer({
-    configFile: false,
-    root,
-    logLevel: "silent",
-    plugins: [brickClient({ entry: "./app.ts", dashboard: false })],
-    server: { middlewareMode: true },
-  });
-  try {
-    const environment = server.environments.ssr!;
-    if (!isRunnableDevEnvironment(environment))
-      throw new Error("Missing runnable SSR environment");
-    expect(await Bun.file(join(root, "_brick/contract.ts")).text()).toContain(
-      'BrickClientAction<{ "id": string; }, string, {}>',
-    );
-    const app = (await environment.runner.import("virtual:brick-app")).default;
-    const response = await app.fetch(
-      new Request("http://localhost/api/pages/title", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id: "7" }),
-      }),
-    );
-    expect(await response.text()).toBe("page 7");
-  } finally {
-    await server.close();
-    await rm(root, { recursive: true, force: true });
-  }
-}, 10000);
 
 it("rejects a default export that is no app and prevents browser imports of the backend", async () => {
   const root = await tempProject("vite-test");
@@ -198,36 +148,26 @@ it("rejects a default export that is no app and prevents browser imports of the 
     join(root, "client.ts"),
     'import app from "virtual:brick-app"; console.log(app);\n',
   );
-  try {
-    await expect(
-      createServer({
-        configFile: false,
-        root,
-        logLevel: "silent",
-        plugins: [brickClient({ entry: "bad.ts" })],
-        server: { middlewareMode: true },
-      }),
-    ).rejects.toThrow("export an app made with Brick.App()");
-    await Bun.write(
-      join(root, "good.ts"),
-      `import * as Brick from "@brickkit/core";
+  await expect(serve(root, "bad.ts")).rejects.toThrow(
+    "export an app made with Brick.App()",
+  );
+  await Bun.write(
+    join(root, "good.ts"),
+    `import * as Brick from "@brickkit/core";
 export default Brick.App({ services: [], requestLogging: false });`,
-    );
-    await expect(
-      build({
-        configFile: false,
-        root,
-        logLevel: "silent",
-        plugins: [brickClient({ entry: "good.ts" })],
-        build: {
-          write: false,
-          rolldownOptions: { input: join(root, "client.ts") },
-        },
-      }),
-    ).rejects.toThrow("server-only");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  );
+  await expect(
+    build({
+      configFile: false,
+      root,
+      logLevel: "silent",
+      plugins: [brickClient({ entry: "good.ts" })],
+      build: {
+        write: false,
+        rolldownOptions: { input: join(root, "client.ts") },
+      },
+    }),
+  ).rejects.toThrow("server-only");
 });
 
 it("generates the contract before a cold production build without bundling the backend", async () => {
@@ -241,41 +181,32 @@ export const api = createBrickQueryClient({ baseUrl: "http://localhost", contrac
 export const options = api.records.search.queryOptions({ input: { term: "typed" } });
 `,
   );
-  try {
-    expect(await Bun.file(join(root, "_brick/contract.ts")).exists()).toBe(
-      false,
-    );
-    const result = await build({
-      configFile: false,
-      root,
-      logLevel: "silent",
-      plugins: [brickClient({ entry })],
-      build: {
-        write: false,
-        rolldownOptions: { input: join(root, "client.ts") },
-      },
-    });
-    expect(await Bun.file(join(root, "_brick/contract.ts")).exists()).toBe(
-      true,
-    );
-    const outputs = Array.isArray(result) ? result : [result];
-    const source = outputs
-      .flatMap((output) => ("output" in output ? output.output : []))
-      .filter((output) => output.type === "chunk")
-      .map((output) => output.code)
-      .join("\n");
-    expect(source).toContain("/v2/records/:doctype/value");
-    expect(source).not.toContain("__backend_only__");
-    expect(source).not.toContain("__unselected__");
-    expect(source).not.toContain("Brick.Service");
-    expect(source).not.toContain("bun:sqlite");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  expect(await Bun.file(join(root, "_brick/contract.ts")).exists()).toBe(false);
+  const result = await build({
+    configFile: false,
+    root,
+    logLevel: "silent",
+    plugins: [brickClient({ entry })],
+    build: {
+      write: false,
+      rolldownOptions: { input: join(root, "client.ts") },
+    },
+  });
+  expect(await Bun.file(join(root, "_brick/contract.ts")).exists()).toBe(true);
+  const outputs = Array.isArray(result) ? result : [result];
+  const source = outputs
+    .flatMap((output) => ("output" in output ? output.output : []))
+    .filter((output) => output.type === "chunk")
+    .map((output) => output.code)
+    .join("\n");
+  expect(source).toContain("/v2/records/:doctype/value");
+  expect(source).not.toContain("__backend_only__");
+  expect(source).not.toContain("__unselected__");
+  expect(source).not.toContain("Brick.Service");
+  expect(source).not.toContain("bun:sqlite");
 });
 
 it("preserves unchanged contracts and recovers from invalid edits with updated schemas and routes", async () => {
-  const { stat } = await import("node:fs/promises");
   const root = await tempProject("vite-test");
   const file = join(root, "actions.ts");
   const output = join(root, "_brick/contract.ts");
@@ -365,7 +296,6 @@ export default service;
     expect(await Bun.file(output).text()).toContain("GET");
   } finally {
     await server.close();
-    await rm(root, { recursive: true, force: true });
   }
 }, 15000);
 
@@ -384,13 +314,7 @@ it("removes actions registered on an imported service singleton after edits", as
     join(root, "app.ts"),
     'import * as Brick from "@brickkit/core"; import { service } from "./service"; import "./actions"; export default Brick.App({ services: [service] });',
   );
-  const server = await createServer({
-    configFile: false,
-    root,
-    logLevel: "silent",
-    plugins: [brickClient({ entry: "app.ts" })],
-    server: { middlewareMode: true },
-  });
+  const server = await serve(root, "app.ts");
   try {
     expect(await Bun.file(contractFile).text()).toContain('"removed"');
     await Bun.write(registration, source("added"));
@@ -403,7 +327,6 @@ it("removes actions registered on an imported service singleton after edits", as
     expect(updatedSource).not.toContain('"removed"');
   } finally {
     await server.close();
-    await rm(root, { recursive: true, force: true });
   }
 }, 10000);
 

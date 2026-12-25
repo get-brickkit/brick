@@ -3,10 +3,8 @@ import { Schema } from "effect";
 import * as Brick from "@brickkit/core";
 import { startDevServer } from "../src/runner";
 import { printBanner } from "../src/serve";
-import { mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
 import path from "path";
-import { freePort } from "./helpers";
+import { freePort, tempDir } from "./helpers";
 
 describe("startDevServer", () => {
   it("needs an entry", async () => {
@@ -22,7 +20,7 @@ describe("startDevServer", () => {
   });
 
   it("watches the entry's folder, not folders named after the working directory", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "brick-watch-"));
+    const root = tempDir("brick-watch");
     const entry = path.join(root, "server", "app.ts");
     await Bun.write(entry, "export {};");
     const lines: string[] = [];
@@ -30,13 +28,10 @@ describe("startDevServer", () => {
       lines.push(String(line));
     });
     try {
-      const dev = (await startDevServer({ entry, port: freePort() })) as {
-        stop(): void;
-      };
+      const dev = await startDevServer({ entry, port: freePort() });
       dev.stop();
     } finally {
       log.mockRestore();
-      rmSync(root, { recursive: true, force: true });
     }
     // The working directory here has a src folder of its own.
     expect(lines.find((line) => line.includes("Watching"))).toEndWith(
@@ -45,7 +40,7 @@ describe("startDevServer", () => {
   });
 
   it("refuses a dashboard on the app's port, when PORT sets it too", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "brick-port-"));
+    const root = tempDir("brick-port");
     const filename = path.join(root, "app.ts");
     await Bun.write(filename, "export {};");
     const previous = process.env.PORT;
@@ -57,7 +52,6 @@ describe("startDevServer", () => {
     } finally {
       if (previous === undefined) delete process.env.PORT;
       else process.env.PORT = previous;
-      rmSync(root, { recursive: true, force: true });
     }
   });
 });

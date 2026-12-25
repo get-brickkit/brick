@@ -4,14 +4,12 @@ import { Effect, Schema } from "effect";
 import { DASHBOARD_TOOL_NAMES } from "../src/dashboard-mcp";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
+import { names, post, rpc } from "./mcp-helpers";
 
 beforeEach(Brick.resetGlobalRegistry);
 
 const token = "0123456789abcdef-secret";
 const agentKey = "agent-api-key-0123456789";
-const rpc = (method: string, params?: unknown, id = 1) =>
-  JSON.stringify({ jsonrpc: "2.0", id, method, params });
-
 const refunds: { orderId: string; by?: string }[] = [];
 
 const support = Brick.Plugin({
@@ -122,34 +120,16 @@ async function setup(
   };
 }
 
-const post = (
-  base: string,
-  body: string,
-  headers: Record<string, string> = {},
-) =>
-  fetch(`${base}/mcp`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...headers },
-    body,
-  });
-
-async function names(base: string, headers: Record<string, string> = {}) {
-  const { result } = await (
-    await post(base, rpc("tools/list"), headers)
-  ).json();
-  return result.tools.map((tool: { name: string }) => tool.name) as string[];
-}
-
+/** The tool's raw answer: the app's tools also send `structuredContent`. */
 async function call(
   base: string,
   name: string,
   args: Record<string, unknown>,
   headers: Record<string, string> = {},
 ) {
-  const { result, error } = await (
+  return (
     await post(base, rpc("tools/call", { name, arguments: args }), headers)
   ).json();
-  return { result, error };
 }
 
 /** The dashboard's own tools in a list, and the app's. */
@@ -232,7 +212,7 @@ describe("the app's tools on /mcp, in production", () => {
     const { base } = await setup({ mode: "production", auth: { token } });
     const headers = { authorization: `Bearer ${token}` };
     const listed = await names(base, headers);
-    expect(apps(listed).sort()).toEqual(READ_TOOLS.sort());
+    expect(apps(listed).sort()).toEqual(READ_TOOLS);
     expect(
       (await call(base, "find_order", { id: "o1" }, headers)).result.isError,
     ).toBeUndefined();
@@ -252,7 +232,7 @@ describe("the app's tools on /mcp, in production", () => {
       mode: "production",
       auth: { authorize: () => true },
     });
-    expect(apps(await names(base)).sort()).toEqual(READ_TOOLS.sort());
+    expect(apps(await names(base)).sort()).toEqual(READ_TOOLS);
     const refused = await call(base, "create_refund", { orderId: "o1" });
     expect(refused.result.isError).toBe(true);
     expect(refunds).toEqual([]);

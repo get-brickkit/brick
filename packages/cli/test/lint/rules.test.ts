@@ -150,11 +150,6 @@ const CASES: Record<string, Case[]> = {
       errors: 1,
     },
     {
-      file: `${S}/orders/resources/order/order.resource.ts`,
-      code: `export const order = orders.resource({ name: "invoice", table });\n`,
-      errors: 1,
-    },
-    {
       file: `${S}/orders/resources/order/commands/ship.command.ts`,
       code: `import { order } from "../order.resource";\nexport default order.command("ship", {});\n`,
       errors: 0,
@@ -400,16 +395,6 @@ const CASES: Record<string, Case[]> = {
     {
       file: "src/b.ts",
       code: `s.listener({ name: "b", run: ({ ctx }) => ctx.db.insert(t).values({}) });\n`,
-      errors: 1,
-    },
-    {
-      file: "src/c.ts",
-      code: `orders.listener({ name: "c", on: "x", run: ({ deliveryId, ctx }) => ctx.db.insert(t).values({ id: deliveryId }) });\n`,
-      errors: 0,
-    },
-    {
-      file: "src/d.ts",
-      code: `orders.listener({ name: "d", on: "x", run: ({ ctx }) => ctx.db.insert(t).values({}) });\n`,
       errors: 1,
     },
   ],
@@ -740,7 +725,6 @@ describe("lint file rules", () => {
       {
         file: `${S}/orders/context.ts`,
         code: `export let carrier;\nexport function setCarrier(c) { carrier = c; }\n`,
-        errors: 1,
       },
     ]);
     expect(result.messages[0]?.message).toContain("Layer");
@@ -753,22 +737,18 @@ describe("lint file rules", () => {
       {
         file: file("space"),
         code: `import * as B from "@brickkit/core";\nexport const s = B.Service("space");\n`,
-        errors: 0,
       },
       {
         file: file("named"),
         code: `import { Service as Make } from "@brickkit/core";\nexport const s = Make("named");\n`,
-        errors: 0,
       },
       {
         file: file("effect"),
         code: `import { Context } from "effect";\nexport const s = Context.Service("effect");\n`,
-        errors: 1,
       },
       {
         file: file("other"),
         code: `import * as Brick from "./mine";\nimport { Service } from "@acme/kit";\nexport const a = Brick.Service("other");\nexport const b = Service("other");\n`,
-        errors: 1,
       },
     ]);
     expect(

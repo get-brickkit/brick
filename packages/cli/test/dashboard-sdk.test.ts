@@ -70,13 +70,9 @@ const Host = Html.component({
 });
 
 const run = (test: (s: any) => void) =>
-  Effect.runSync(
-    Effect.scoped(
-      Effect.gen(function* () {
-        test(yield* HtmlScene.make(Host, {}));
-      }),
-    ),
-  );
+  Effect.gen(function* () {
+    test(yield* HtmlScene.make(Host, {}));
+  }).pipe(Effect.scoped, Effect.runSync);
 
 describe("base components on UI SDK's web components", () => {
   it("draws a segmented control of items, and reports a pick but not a clear", () =>

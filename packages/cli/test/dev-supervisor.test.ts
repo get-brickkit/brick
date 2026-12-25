@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { capture, freePort, settle, tempProject, waitFor } from "./helpers";
 
@@ -49,7 +49,6 @@ test("worker exits are reported and edits recover without intentional-exit warni
     child.kill();
     await child.exited;
     await logs.finished;
-    await rm(directory, { recursive: true, force: true });
   }
   expect(logs.read().match(/Application process exited/g)).toHaveLength(2);
 }, 15000);
@@ -130,8 +129,6 @@ setInterval(() => {}, 1000);`,
     child.kill();
     await child.exited;
     await logs.finished;
-    await rm(directory, { recursive: true, force: true });
-    await rm(external, { recursive: true, force: true });
   }
 }, 15000);
 
@@ -198,7 +195,6 @@ process.on("message", () => { server.stop(); process.exit(0); });`,
         }
       }
       await logs.finished;
-      await rm(directory, { recursive: true, force: true });
     }
   }, 15000);
 }
@@ -244,8 +240,6 @@ test("recovers when an external dependency has invalid syntax on initial startup
     child.kill();
     await child.exited;
     await logs.finished;
-    await rm(directory, { recursive: true, force: true });
-    await rm(external, { recursive: true, force: true });
   }
 }, 15000);
 
@@ -281,7 +275,6 @@ test("a worker whose app throws while it starts reports a startup error", async 
     ).toEqual(["startup"]);
   } finally {
     child.kill();
-    await rm(directory, { recursive: true, force: true });
   }
 }, 15000);
 
@@ -334,6 +327,5 @@ export default Brick.App({ services: [] });`;
     child.kill();
     await child.exited;
     await logs.finished;
-    await rm(directory, { recursive: true, force: true });
   }
 }, 20000);

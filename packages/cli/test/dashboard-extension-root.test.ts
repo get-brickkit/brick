@@ -31,24 +31,20 @@ describe("an extension's root", () => {
   afterEach(() => setLoadedExtension(before));
 
   it("says it failed and still gives the dashboard", () => {
-    setLoadedExtension({ roots: [WrappingRoot as never] });
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene: any = yield* HtmlScene.make(Root, {
-            route: { _tag: "Requests", params: {} },
-          } as never);
-          scene.childFailure(WrappingRoot, "root-0", new Error("boom"));
-          expect(Locator.textOf(scene.root)).toContain(
-            "Dashboard extension: root failed",
-          );
-          expect(
-            walk(scene.root).some(
-              (node) => node._tag === "Child" && node.key === "shell",
-            ),
-          ).toBe(true);
-        }),
-      ),
-    );
+    setLoadedExtension({ roots: [WrappingRoot] });
+    Effect.gen(function* () {
+      const scene: any = yield* HtmlScene.make(Root, {
+        route: { _tag: "Requests", params: {} },
+      } as never);
+      scene.childFailure(WrappingRoot, "root-0", new Error("boom"));
+      expect(Locator.textOf(scene.root)).toContain(
+        "Dashboard extension: root failed",
+      );
+      expect(
+        walk(scene.root).some(
+          (node) => node._tag === "Child" && node.key === "shell",
+        ),
+      ).toBe(true);
+    }).pipe(Effect.scoped, Effect.runSync);
   });
 });
