@@ -54,7 +54,7 @@ export default defineConfig({
 });
 ```
 
-`lint.rules` sets any rule to `"error"`, `"warn"`, or `"off"`, whether or not a preset turns it on. An unknown rule name fails the config check. `brick/no-cross-service-tables` is always an error, and setting it to anything else fails. `lint.verbs` adds words that [`brick/naming`](#naming) accepts at the start of an action name. No rule checks test files, files under `test/`, `tests/`, `__tests__/`, or `node_modules`, or the `generated` folder.
+`lint.rules` sets any rule to `"error"`, `"warn"`, or `"off"`, whether or not a preset turns it on. An unknown rule name fails the config check. `brick/no-cross-service-tables` is always an error, and setting it to anything else fails. `lint.verbs` adds words that [`brick/naming`](#naming) accepts at the start of an action name. No rule checks test files, files under `test/`, `tests/`, `__tests__/`, or `node_modules`, or the `generated` folder. A service can have such a name: the rules check `src/services/tests/` when a `*.service.ts` file straight in it defines `Brick.Service("tests")`. They still skip the test files and test folders inside it.
 
 ## Layout rules
 
@@ -185,6 +185,15 @@ ordersService.resource({ name: "order", table: orders });
 ### no-server-in-client
 
 Files under `web/` are browser code. They import only `@brickkit/core/client`, `@brickkit/core/tanstack-query`, other files under `web/`, and the generated contract. Type-only imports are allowed.
+
+A relative import that ends in `?raw` or `?url` can also name a file outside `web/`, such as `../CHANGELOG.md?raw`, because the browser gets text or an address, not code. The rule allows only these kinds of file:
+
+- **Text:** `.md`, `.mdx`, `.txt`, `.css`, and `.pdf`.
+- **Images:** `.svg`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, and `.ico`.
+- **Fonts:** `.woff`, `.woff2`, `.ttf`, and `.otf`.
+- **Audio and video:** `.mp3`, `.mp4`, `.webm`, `.ogg`, `.wav`, and `.m4a`.
+
+The file must exist under that exact name, and no folder or file name in its path can start with a dot. A link counts as the file that it leads to. The rule flags every other kind, such as `.json`, `.csv`, `.sql`, and `.html`, because such a file can hold credentials, data, or server templates. To use one, move it into `web/` when it is safe for everyone to read.
 
 ```ts title="web/src/api.ts" nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Browser code imports only @brickkit/core/client and the generated contract, not "@brickkit/core".
