@@ -8,6 +8,7 @@ type Step = {
   name?: string;
   uses?: string;
   run?: string;
+  if?: string;
   with?: Record<string, string>;
 };
 type Job = {
@@ -95,6 +96,11 @@ test("every package must build, typecheck, test, and pack before publishing, wit
   const commands = validate!.steps.map((step) => step.run ?? "").join("\n");
   for (const command of [/\bbuild\b/, /\btypecheck\b/, /\btest\b/, /npm pack/])
     expect(commands).toMatch(command);
+  // CI covers these on a pull request; a release must never skip them.
+  for (const name of ["Typecheck package", "Test package"])
+    expect(validate!.steps.find((step) => step.name === name)?.if).toBe(
+      "github.event_name != 'pull_request'",
+    );
   expect(commit!.needs).toContain("validate");
   expect(publish!.needs).toContain("validate");
   expect(publish!.needs).not.toContain("commit");

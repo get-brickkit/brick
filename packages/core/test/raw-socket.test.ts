@@ -401,22 +401,24 @@ describe("raw sockets", () => {
 
     it("counts an upgrade from its start, and frees the slot when it is refused", async () => {
       const service = Brick.Service("calls");
-      let slow = true;
+      const entered = Promise.withResolvers<void>();
+      const refuse = Promise.withResolvers<void>();
       service.rawSocket({
         name: "feed",
         maxConnections: 1,
         guard: () =>
           Effect.gen(function* () {
-            if (slow) yield* Effect.promise(() => Bun.sleep(100));
+            entered.resolve();
+            yield* Effect.promise(() => refuse.promise);
             return yield* new Brick.Forbidden({ message: "Refused" });
           }),
         message: () => Effect.void,
       });
       const { url } = start(service);
       const first = upgrade(`${url}/api/calls/feed`);
-      await Bun.sleep(20);
-      slow = false;
+      await entered.promise;
       expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(503);
+      refuse.resolve();
       expect((await first).status).toBe(403);
       // The refused upgrade released its slot.
       expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(403);
