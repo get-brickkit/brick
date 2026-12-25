@@ -464,11 +464,12 @@ export function generateSQLiteIndexDdl(
   opts: { ownerField?: string; sortFields?: string[] } = {},
 ): string[] {
   const tableName = getTableName(table);
+  const target = tableTarget(table);
   const stmts: string[] = [];
   const push = (name: string, cols: string[]) => {
     const colList = cols.map((c) => `"${c}"`).join(", ");
     stmts.push(
-      `CREATE INDEX IF NOT EXISTS "${name}" ON "${tableName}" (${colList});`,
+      `CREATE INDEX IF NOT EXISTS "${name}" ON ${target} (${colList});`,
     );
   };
 
@@ -535,7 +536,7 @@ export function ensureResourceIndexes(
         const c = columnNameOf(table, f);
         if (c) {
           stmts.push(
-            `CREATE INDEX IF NOT EXISTS "idx_${tableName}_${c}_trgm" ON "${tableName}" USING gin ("${c}" gin_trgm_ops);`,
+            `CREATE INDEX IF NOT EXISTS "idx_${tableName}_${c}_trgm" ON ${tableTarget(table)} USING gin ("${c}" gin_trgm_ops);`,
           );
         }
       }
@@ -629,6 +630,12 @@ const qualified = (schema: string | undefined, name: string) =>
   schema && schema !== "public"
     ? `${quote(schema)}.${quote(name)}`
     : quote(name);
+/** A table's name in SQL, with its Postgres schema. */
+const tableTarget = (table: Table) =>
+  qualified(
+    is(table, PgTable) ? getTableConfig(table).schema : undefined,
+    getTableName(table),
+  );
 const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 const dialect = /* @__PURE__ */ new PgDialect();
@@ -753,17 +760,24 @@ const createMissingPostgresTables = (db: any, tables: PgTable[]) =>
       const { schema, columns } = getTableConfig(table);
       if (schema && schema !== "public") schemas.add(schema);
       for (const col of columns as any[])
-        if (isPgEnum(col.enum))
-          enums.set(qualified(col.enum.schema, col.enum.enumName), col.enum);
+        if (isPgEnum(col.enum)) {
+          const { schema: home, enumName } = col.enum;
+          if (home && home !== "public") schemas.add(home);
+          enums.set(qualified(home, enumName), col.enum);
+        }
     }
     const existing = names(
       yield* db.execute(
         sql`select n.nspname || '.' || t.typname as name from pg_type t join pg_namespace n on n.oid = t.typnamespace where t.typtype = 'e'`,
       ),
     );
-    const statements = [...schemas].map(
-      (schema) => `CREATE SCHEMA IF NOT EXISTS ${quote(schema)}`,
+    // Postgres checks the right to create a schema before IF NOT EXISTS.
+    const namespaces = names(
+      yield* db.execute(sql`select nspname as name from pg_namespace`),
     );
+    const statements = [...schemas]
+      .filter((schema) => !namespaces.has(schema))
+      .map((schema) => `CREATE SCHEMA IF NOT EXISTS ${quote(schema)}`);
     for (const [name, pgEnum] of enums)
       if (!existing.has(`${pgEnum.schema ?? "public"}.${pgEnum.enumName}`))
         statements.push(

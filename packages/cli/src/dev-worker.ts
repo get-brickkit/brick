@@ -5,7 +5,11 @@ import { inspector } from "./dev-inspector";
 import { stopAllEvents } from "./protocol";
 import { devApplication } from "./dev-application";
 import type { WorkerErrorPhase } from "./dashboard-protocol";
-import { sendToSupervisor, type WorkerOptions } from "./dev-protocol";
+import {
+  changedAt,
+  sendToSupervisor,
+  type WorkerOptions,
+} from "./dev-protocol";
 import { reportWorkerError, workerTelemetry } from "./dev-telemetry";
 import { attempt, interruptOn, onProcess } from "./lifecycle";
 
@@ -46,7 +50,7 @@ const stopEvents = Effect.addFinalizer(() =>
 
 // Scan local imports so dependencies outside the app directory are watched too.
 const scanDependencies = Effect.gen(function* () {
-  const files = new Set<string>();
+  const files: Record<string, number> = {};
   yield* attempt(() =>
     Bun.build({
       entrypoints: [options.entry],
@@ -57,7 +61,7 @@ const scanDependencies = Effect.gen(function* () {
           name: "brick:dependencies",
           setup(build) {
             build.onLoad({ filter: /./ }, (args) => {
-              files.add(args.path);
+              files[args.path] = changedAt(args.path);
               return undefined;
             });
           },
@@ -68,7 +72,7 @@ const scanDependencies = Effect.gen(function* () {
     // Awaited: a build error ends this process, and the list must arrive first.
     Effect.ensuring(
       Effect.promise(() =>
-        sendToSupervisor({ type: "brick:dependencies", files: [...files] }),
+        sendToSupervisor({ type: "brick:dependencies", files }),
       ),
     ),
   );

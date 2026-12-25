@@ -27,6 +27,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { MANIFEST_FILE } from "../../definitions";
 import { closing, code, coreCall } from "../../source-edit";
+import { returnsResponse } from "../returns-response";
 import { version } from "../../../package.json";
 
 const MANIFEST_STEM = MANIFEST_FILE.replace(/\.ts$/, "");
@@ -346,19 +347,34 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "action-schemas": rule(
-    "Every action, command and tool declares input and output.",
+    "Every action, command and tool declares input and output. An action that returns a Response has no output.",
     (context) => {
       return {
         CallExpression(node: Node) {
           const definition = definitionOf(node);
           if (!definition || !HANDLERS.includes(definition.kind)) return;
+          const execute = getProperty(definition.config, "execute")?.value;
           const missing = ["input", "output"].filter(
-            (key) => !getProperty(definition.config, key),
+            (key) =>
+              !getProperty(definition.config, key) &&
+              !(
+                key === "output" &&
+                definition.kind === "action" &&
+                returnsResponse(execute, context.sourceCode.scopeManager)
+              ),
           );
+          const hint =
+            missing.includes("output") &&
+            definition.kind === "action" &&
+            /\bResponse\b|\bfetch\(/.test(
+              context.sourceCode.getText(execute ?? node),
+            )
+              ? ' If its only result is a Response, it needs no output, but the rule must see that: make execute a generator that ends with "const r: Response = yield* ...; return r;".'
+              : "";
           if (missing.length)
             context.report({
               node: definition.nameNode ?? node,
-              message: `${definition.kind} ${definition.name ? `"${definition.name}" ` : ""}declares no ${missing.join(" or ")}.`,
+              message: `${definition.kind} ${definition.name ? `"${definition.name}" ` : ""}declares no ${missing.join(" or ")}.${hint}`,
             });
         },
       };

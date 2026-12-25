@@ -4,18 +4,18 @@ description: Package a Brick app on PostgreSQL into a Docker image that applies 
 snippets: checked
 ---
 
-Build a Docker image on the official Bun image. The container applies the database migrations, then starts the app with `brick start` on the port in `PORT`. Docker checks the container's health at `/_health`.
+Bundle the app into one file with `brick build`, and run it on the official slim Bun image, without `node_modules`. The app applies its database migrations when it starts, then serves on the port in `PORT`. Docker checks the container's health at `/_health`.
 
-You need a Brick app on PostgreSQL with `@brickkit/cli` and `@effect/sql-pg` in its `dependencies`, Docker, and a PostgreSQL database that the container can reach.
+You need a Brick app on PostgreSQL with `@effect/sql-pg` and `@brickkit/cli` installed, Docker, and a PostgreSQL database that the container can reach.
 
-## Read the database URL from the environment
+## Read the database URL from the environment, and migrate at start
 
-The image is the same in every environment, so the app reads its database URL from `DATABASE_URL`. A container without the variable stops when it starts, with an error that names it.
+The image is the same in every environment, so the app reads its database URL from `DATABASE_URL`. A container without the variable stops when it starts, with an error that names it. The app's `layer` applies the migrations before the first request.
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
 import { pgTable, text } from "drizzle-orm/pg-core";
-import { Config, Schema } from "effect";
+import { Config, Layer, Schema } from "effect";
 
 const notes = pgTable("notes", {
   id: text("id").primaryKey(),
@@ -41,7 +41,11 @@ notebook.action({
   },
 });
 
-export default Brick.App({ services: [notebook] });
+const Migrated = Layer.effectDiscard(
+  Brick.migrateDatabase(database, "drizzle/notebook"),
+).pipe(Layer.provide(database.layer));
+
+export default Brick.App({ services: [notebook], layer: Migrated });
 ```
 
 ## Generate the migrations
@@ -61,14 +65,17 @@ Each database gets its own folder, named after the first argument of `Brick.Data
 ## Write the Dockerfile
 
 ```dockerfile title="Dockerfile"
-FROM oven/bun:1
-WORKDIR /usr/src/app
-
+FROM oven/bun:1 AS build
+WORKDIR /app
 COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile --production
+RUN bun install --frozen-lockfile
+COPY . .
+RUN bunx brick build src/app.ts
 
-COPY src ./src
-COPY drizzle ./drizzle
+FROM oven/bun:1-slim
+WORKDIR /app
+COPY --from=build /app/dist/brick ./dist/brick
+COPY --from=build /app/drizzle ./drizzle
 
 ENV NODE_ENV=production
 ENV PORT=3000
@@ -78,19 +85,21 @@ USER bun
 HEALTHCHECK --interval=10s --timeout=3s \
 	CMD bun -e "const r = await fetch('http://localhost:' + process.env.PORT + '/_health'); process.exit(r.ok ? 0 : 1)"
 
-CMD ["sh", "-c", "bun run brick db migrate src/app.ts && exec bun run brick start src/app.ts"]
+CMD ["bun", "dist/brick/server.js"]
 ```
 
-- `bun install --production` keeps `@brickkit/cli`, which the container runs, because it is in `dependencies`.
-- `brick db migrate` applies the migrations that have not run yet and records them in the database. On a database that is up to date, it changes nothing.
-- `exec` makes `brick start` the container's main process, so `docker stop` sends it `SIGTERM`. Brick then stops the server, closes the database connections, and exits.
-- `brick start` listens on `PORT`. The `--port` flag overrides it.
+- The first stage installs everything and builds. The second holds the bundle and the migrations, and nothing else: the bundle of this app is 1.7 MB, where its `node_modules` is over 100 MB.
+- The app reads `drizzle/notebook` from the folder it runs in, so the image keeps that path. `migrateDatabase` applies the migrations that have not run yet. On a database that is up to date, it changes nothing.
+- `bun` is the container's main process, so `docker stop` sends it `SIGTERM`. Brick then stops the server, closes the database connections, and exits.
+- The bundle listens on `PORT`.
+- An app that serves the [production dashboard](/docs/dashboard/production-dashboard) needs `@brickkit/cli` in the image too. [Compile it](/docs/cli/build#--compile-makes-one-executable) instead, which puts the dashboard into the executable.
 - The health check calls `/_health` with `bun -e`, so the image needs no `curl`. Brick answers with `200` and `{"status":"ok"}`.
 
 Keep local files out of the image with a `.dockerignore`:
 
 ```txt title=".dockerignore"
 node_modules
+dist
 .env
 .git
 *.db
@@ -103,12 +112,10 @@ docker build --pull -t notes .
 docker run -d -p 3000:3000 -e DATABASE_URL=postgres://notes:secret@db.example.com:5432/notes notes
 ```
 
-The container logs the migration, then the server:
+The container logs that it serves:
 
 ```txt
-notebook (postgres): migrations in /usr/src/app/drizzle/notebook applied
-⚡ API Gateway running on: http://localhost:3000
-🩺 Health check:        http://localhost:3000/_health
+Brick compiled server listening on http://localhost:3000
 ```
 
 Call the health check and the action:
@@ -123,4 +130,4 @@ curl -X POST localhost:3000/api/notebook/add -H 'content-type: application/json'
 {"id":"c9d77345-b291-448b-8af2-e466e3a6f94b"}
 ```
 
-Several containers can start at once against one database. `brick db migrate` holds a lock while it migrates, so the containers take turns, and each one after the first finds the migrations applied.
+Several containers can start at once against one database. `migrateDatabase` holds a lock while it migrates, so the containers take turns, and each one after the first finds the migrations applied.

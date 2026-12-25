@@ -198,6 +198,19 @@ test("a package publishes only after the @brickkit versions it depends on", () =
   expect(wait).toBeLessThan(runs.findIndex((run) => /npm publish/.test(run)));
 });
 
+test("a release reads its notes from the changelog before anything is published", () => {
+  const names = prepare!.steps.map((step) => step.name);
+  const notes = prepare!.steps.findIndex((step) =>
+    step.run?.includes("scripts/changelog.ts"),
+  );
+  expect(notes).toBeGreaterThan(names.indexOf("Resolve candidate"));
+  expect(prepare!.steps[notes]!.if).toBe("github.event_name != 'pull_request'");
+  expect(publish!.needs).toContain("prepare");
+  expect(release!.steps.map((step) => step.run ?? "").join("\n")).toContain(
+    'scripts/changelog.ts "$tag"',
+  );
+});
+
 test("every job of a release needs the gate, and none runs when it stops", () => {
   const { gate, ...later } = workflow.jobs;
   const needs = (name: string): string[] =>

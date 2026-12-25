@@ -156,6 +156,14 @@ in the example folder, or `examples:generate` fails.
 `entry` is a module that exports the app as its default. It must not call
 `listen()`.
 
+## Changelog
+
+`/changelog` is made from the root `CHANGELOG.md`. A person that a section names gets a picture when `public/avatars/<login>.jpg` exists, so a reader's browser asks GitHub for nothing:
+
+```sh
+curl -sL "https://github.com/<login>.png?size=96" -o www/public/avatars/<login>.jpg
+```
+
 ## Document database schemas
 
 Add a `### Schema` section when a table's columns are part of what the reader must know.

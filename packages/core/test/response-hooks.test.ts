@@ -255,3 +255,74 @@ describe("Brick.App({ onError })", () => {
     expect(response.headers.get("x-trace-id")).toBeTruthy();
   });
 });
+
+describe("a reply that no Response can be made of", () => {
+  it.each([
+    ["a middleware returns it", () => Effect.succeed(Response.error())],
+    [
+      "a middleware fails with status 0",
+      () =>
+        Effect.fail(
+          new Brick.BrickError({ code: "NONE", message: "none", status: 0 }),
+        ),
+    ],
+  ])("is the logged 500 when %s", async (_, reply) => {
+    const logged = quiet();
+    logged.mockClear();
+    const failures: unknown[] = [];
+    const plugin = Brick.Plugin({
+      name: "@acme/none",
+      app: ({ middleware }) => {
+        middleware(({ set }) => {
+          set.headers["x-passed"] = "yes";
+          return reply();
+        });
+      },
+    });
+    const server = app({
+      plugins: [plugin()],
+      onError: ({ error }) => Effect.sync(() => void failures.push(error)),
+      onResponse: ({ headers }) =>
+        Effect.sync(() => headers.set("x-frame-options", "DENY")),
+    });
+    const { port } = server.listen(0);
+    for (const response of [
+      await get(server, "/raw"),
+      await fetch(`http://localhost:${port}/raw`),
+    ]) {
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({
+        code: "INTERNAL_SERVER_ERROR",
+        status: 500,
+      });
+      expect(response.headers.get("x-passed")).toBe("yes");
+      expect(response.headers.get("x-frame-options")).toBe("DENY");
+    }
+    const message = "Brick: no response can have the status 0";
+    expect(failures).toEqual([new Error(message), new Error(message)]);
+    expect(
+      logged.mock.calls.filter((call) => call.join(" ").includes(message)),
+    ).toHaveLength(2);
+  });
+
+  it("is a failure of onError, which keeps Brick's own 500", async () => {
+    const logged = quiet();
+    logged.mockClear();
+    const server = app({ onError: () => Effect.succeed(Response.error()) });
+    const { port } = server.listen(0);
+    for (const response of [
+      await postJson(server, "/api/s/boom"),
+      await fetch(`http://localhost:${port}/api/s/boom`, { method: "POST" }),
+    ]) {
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({
+        code: "INTERNAL_SERVER_ERROR",
+      });
+    }
+    expect(
+      logged.mock.calls.filter((call) =>
+        call.join(" ").includes("The onError hook failed"),
+      ),
+    ).toHaveLength(2);
+  });
+});

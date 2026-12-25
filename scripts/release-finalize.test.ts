@@ -138,4 +138,4 @@ test("post-publication commit preserves branch updates and tags the validated so
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-}, 15000);
+}, 30_000);

@@ -2,7 +2,6 @@ import { Context, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import type { AnyAction } from "./action";
 import type { LayerCheck, LayerOut } from "./app-requirements";
-import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
 import type { AppEvents, ScheduleControl } from "./events/hub";
 import type { ProcessRole } from "./role";
@@ -70,7 +69,8 @@ export class TestApp extends Context.Service<
    * Everything runs on a `TestClock`, the app's own fibers and the test's:
    * `background` loops, schedules, the outbox's retries, and any sleep, such as
    * a handler's `Effect.sleep("50 millis")`, which waits until the test calls
-   * `TestClock.adjust`. It starts at the real time. Events are not started
+   * `TestClock.adjust`. It starts at the real time. Only the workflow engine's
+   * own loops, which renew leases and look for lost runs, keep real time. Events are not started
    * (unless `BRICK_ROLE` is `worker`, whose `start()` starts them): deliver them
    * with `events.drain()` of `TestApp`, and run what is due with
    * `events.schedules.drain()`, after `TestClock.adjust` or
@@ -78,8 +78,8 @@ export class TestApp extends Context.Service<
    * timed by the database's `now()`, which `TestClock` does not move.
    *
    * It takes the options of `Brick.App`, `actions` included. It provides the
-   * services Brick always provides (the databases, `ProcessRole`,
-   * `BackgroundScope`); `Events`, `AppStorage` and `Telemetry` are in the
+   * services Brick always provides (the databases and `ProcessRole`);
+   * `Events`, `AppStorage` and `Telemetry` are in the
    * context when their option is set, but not in the type: read the events as
    * `events` of `TestApp`.
    *
@@ -107,11 +107,7 @@ export class TestApp extends Context.Service<
   >(
     options: AppOptions<TActions, TLayer> & LayerCheck<TActions, TLayer> = {},
   ): Layer.Layer<
-    | TestApp
-    | LayerOut<TLayer>
-    | DatabaseService<any>
-    | ProcessRole
-    | BackgroundScope,
+    TestApp | LayerOut<TLayer> | DatabaseService<any> | ProcessRole,
     unknown
   > {
     return Layer.effectContext(

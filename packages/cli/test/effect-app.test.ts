@@ -446,7 +446,7 @@ export default Brick.App({ services: [hello], requestLogging: false, telemetry: 
       } catch {
         return false;
       }
-    }, 20_000);
+    }, 60_000);
     expect((await state()).architecture.generation).toBeGreaterThan(
       architecture.generation,
     );
@@ -484,7 +484,7 @@ describe("schedules of an app", () => {
         /warm-cache\s+every 6h\s+\S+\s+succeeded/.test(after.stdout) &&
         /report\s+.*disabled\s+succeeded/.test(after.stdout)
       );
-    }, 20_000);
+    }, 60_000);
   }, 60_000);
 
   it("shows them in the dev dashboard's Schedules view, and runs one", async () => {

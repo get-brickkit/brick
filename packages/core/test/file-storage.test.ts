@@ -1569,18 +1569,23 @@ describe("streaming writes", () => {
 
   it("runs the stream in the caller's context, so TestClock moves it", async () => {
     const acme = localFiles().in("acme");
+    const reading = Promise.withResolvers<void>();
     const stored = await run(
       Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(
           acme.putStream(
             Stream.fromEffect(
-              Effect.sleep("1 hour").pipe(Effect.as(new Uint8Array(4))),
+              Effect.suspend(() => {
+                reading.resolve();
+                return Effect.sleep("1 hour");
+              }).pipe(Effect.as(new Uint8Array(4))),
             ),
             { maxBytes: BIG },
           ),
         );
-        yield* Effect.yieldNow;
-        yield* Effect.promise(() => Bun.sleep(50));
+        // The sleep starts right after this, once the file is open.
+        yield* Effect.promise(() => reading.promise);
+        yield* Effect.promise(() => Bun.sleep(0));
         yield* TestClock.adjust("1 hour");
         return yield* Fiber.join(fiber);
       }).pipe(Effect.provide(TestClock.layer())),

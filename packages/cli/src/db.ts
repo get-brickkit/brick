@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type * as Brick from "@brickkit/core";
 import { Cause, Effect, Exit } from "effect";
 import { ConfigError } from "./config";
@@ -25,12 +26,14 @@ const TABLE_SCHEMA = Symbol.for("drizzle:Schema");
 const TABLE_COLUMNS = Symbol.for("drizzle:Columns");
 const ENTITY_KIND = Symbol.for("drizzle:entityKind");
 const EXTRA_CONFIG = Symbol.for("drizzle:ExtraConfigBuilder");
+const IS_PG_ENUM = Symbol.for("drizzle:isPgEnum");
 
 interface Column {
   name: string;
   isUnique?: boolean;
   uniqueName?: string;
   enum?: unknown;
+  getSQLType(): string;
 }
 
 const tableName = (table: Table) =>
@@ -165,14 +168,17 @@ export async function runDbCommand(
           `Brick: no migrations in ${folder}; run \`brick db generate\` first.`,
         );
     }
+  const writes: (() => void)[] = [];
   for (const entry of databases) {
     // One layout for any database count, so adding a database never moves another's migrations.
     const folder = join(options.out, entry.name);
     const label = `${entry.name} (${entry.engine})`;
     if (command === "generate") {
-      const file = await generate(entry, folder, options.name, label);
-      console.log(
-        file ? `${label}: wrote ${file}` : `${label}: no schema changes`,
+      const write = await planMigration(entry, folder, options.name, label);
+      writes.push(() =>
+        console.log(
+          write ? `${label}: wrote ${write()}` : `${label}: no schema changes`,
+        ),
       );
     } else if (command === "migrate") {
       // The app's own core, which it runs at startup, so the two never read a
@@ -199,6 +205,8 @@ export async function runDbCommand(
       );
     }
   }
+  // All or nothing: a folder that `generate` cannot read stops it before any migration is written.
+  for (const write of writes) write();
 }
 
 /** A connection that `push` runs SQL through: Bun's own drivers, so the CLI needs no drizzle driver. */
@@ -377,16 +385,82 @@ function upgradeFolder(folder: string, label: string): boolean {
   return true;
 }
 
-type Snapshot = { id: string; version: string };
+type Snapshot = { id: string; version: string; prevIds?: string[] };
 
 /** A snapshot of drizzle-kit's own CLI on Postgres: what one migration changed, not the whole schema. */
 type DiffSnapshot = Snapshot & { type: "diff"; prevIds: string[] };
 
-const isDiff = (snapshot: Snapshot | undefined): snapshot is DiffSnapshot =>
-  (snapshot as Partial<DiffSnapshot> | undefined)?.type === "diff";
+/** One row of a whole-schema snapshot: a table, or a part of one, which names its `table`. */
+interface Entity {
+  entityType: string;
+  schema?: string;
+  table?: string;
+  name?: string;
+  /** Set on a Postgres column of an enum type, whose name is `type`. */
+  typeSchema?: string | null;
+  type?: string;
+  /** Set on a foreign key. */
+  schemaTo?: string;
+  tableTo?: string;
+}
 
-const readSnapshot = (folder: string, name: string): Snapshot =>
-  JSON.parse(readFileSync(join(folder, name, "snapshot.json"), "utf8"));
+type WholeSnapshot = Snapshot & { ddl: Entity[] };
+
+/** A migration's snapshot, with its folder and the ids of the snapshots it followed. */
+interface Migration {
+  name: string;
+  snapshot: Snapshot;
+  parents: string[];
+}
+
+const isDiff = (snapshot: Snapshot): snapshot is DiffSnapshot =>
+  (snapshot as Partial<DiffSnapshot>).type === "diff";
+
+/**
+ * The folder's snapshots by id, in folder order. One that drizzle-kit 0.31 wrote
+ * has no `prevIds`: its journal was one ordered list, so it follows the one before it.
+ */
+function readSnapshots(folder: string): Map<string, Migration> {
+  const byId = new Map<string, Migration>();
+  let before: string | undefined;
+  const names = migrationFolders(folder);
+  for (const name of names) {
+    const file = join(folder, name, "snapshot.json");
+    // Only the last may not lack one: its change would be written again.
+    if (!existsSync(file)) {
+      if (name !== names.at(-1)) continue;
+      throw new ConfigError(`Brick: ${file} is missing; restore it from git.`);
+    }
+    const snapshot: Snapshot = JSON.parse(readFileSync(file, "utf8"));
+    const twin = byId.get(snapshot.id);
+    if (twin && !isDeepStrictEqual(twin.snapshot, snapshot))
+      throw new ConfigError(
+        `Brick: in ${folder}, the snapshots of ${twin.name} and ${name} have the same id and differ. Give the one in ${file} an \`id\` of its own, a new UUID, and run \`brick db generate\` again.`,
+      );
+    const parents =
+      snapshot.prevIds ?? twin?.parents ?? (before ? [before] : []);
+    // The first follows an empty schema, as an id that is not in the folder does.
+    byId.set(snapshot.id, {
+      name,
+      snapshot,
+      parents: parents.length ? parents : [""],
+    });
+    before = snapshot.id;
+  }
+  return byId;
+}
+
+/** The parents of a first migration: ours, and drizzle-kit's. */
+const NO_SNAPSHOT = new Set(["", "00000000-0000-0000-0000-000000000000"]);
+
+/** `id` and every snapshot it follows, those missing from the folder included. */
+function historyOf(byId: Map<string, Migration>, id: string): Set<string> {
+  const history = new Set([id]);
+  // The loop also visits the ids it adds.
+  for (const each of history)
+    for (const parent of byId.get(each)?.parents ?? []) history.add(parent);
+  return history;
+}
 
 /**
  * The whole schema after the migration of a diff snapshot. drizzle-kit's
@@ -396,17 +470,10 @@ const readSnapshot = (folder: string, name: string): Snapshot =>
  */
 async function wholeSnapshot(
   folder: string,
+  byId: Map<string, Migration>,
   last: DiffSnapshot,
 ): Promise<Snapshot> {
   const { reconstruct, up } = await import("drizzle-kit/api-postgres");
-  const byId = new Map(
-    migrationFolders(folder)
-      .filter((name) => existsSync(join(folder, name, "snapshot.json")))
-      .map((name) => {
-        const snapshot = readSnapshot(folder, name);
-        return [snapshot.id, { name, snapshot }] as const;
-      }),
-  );
   const files: Record<string, unknown> = {};
   const ids = new Set([last.id]);
   // The loop also visits the ids it adds.
@@ -435,71 +502,299 @@ async function wholeSnapshot(
   }
 }
 
+/** The table an entity belongs to, or the entity itself when it is no part of a table. */
+const ownerOf = ({ entityType, schema, table, name }: Entity) => {
+  const path = [schema, table ?? name].filter(Boolean).join(".");
+  return table || entityType === "tables"
+    ? path
+    : `${entityType.replace(/s$/, "")} ${path}`;
+};
+
+/** What an entity cannot be without: its Postgres schema, its column's enum, and the table its foreign key points at. */
+const needsOf = (entity: Entity) => [
+  ...(entity.schema ? [`schema ${entity.schema}`] : []),
+  ...(entity.typeSchema ? [`enum ${entity.typeSchema}.${entity.type}`] : []),
+  ...(entity.tableTo
+    ? [[entity.schemaTo, entity.tableTo].filter(Boolean).join(".")]
+    : []),
+];
+
+/** What the migrations of one branch did, by owner. */
+interface Changes {
+  changed: Set<string>;
+  /** Those of `changed` that lost or altered a part they had, rather than only gained one. */
+  altered: Set<string>;
+  /** What those in `changed` need, before or after the change. */
+  needed: Set<string>;
+}
+
+/** A schema's entities by owner. */
+const byOwner = (ddl: readonly Entity[]) =>
+  Map.groupBy(ddl, (entity) => ownerOf(entity));
+
+/** An owner's entities, each as text that is equal when the entity is. */
+const textsOf = (entities: readonly Entity[] = []) =>
+  new Set(
+    entities.map((entity) =>
+      JSON.stringify(
+        Object.entries(entity).sort(([a], [b]) => (a < b ? -1 : 1)),
+      ),
+    ),
+  );
+
+/**
+ * The schema the folder's migrations lead to, and the ids of the snapshots that
+ * no other follows, which the next one follows. Merged git branches leave
+ * several of those. drizzle-kit combines them only inside its own CLI, and there
+ * not from the whole-schema snapshots Brick writes. So take each table from the
+ * branch that changed it, and stop when two branches changed the same one, or
+ * when one altered what a table the other changed needs. The SQL of both then
+ * may not run, or leaves another schema than the snapshots say, such as a SQLite
+ * rebuild that drops a column the other branch added.
+ */
+async function previousSchema(
+  folder: string,
+  upgrade: (snapshot: Snapshot) => WholeSnapshot,
+): Promise<{ snapshot?: WholeSnapshot; ids: string[] }> {
+  const byId = readSnapshots(folder);
+  const followed = new Set([...byId.values()].flatMap((it) => it.parents));
+  const ids = [...byId.keys()].filter((id) => !followed.has(id));
+  const circular = [...byId].some(([id, { parents }]) =>
+    parents.some((parent) => historyOf(byId, parent).has(id)),
+  );
+  if (circular)
+    throw new ConfigError(
+      `Brick: the snapshots in ${folder} follow each other in a circle; restore their \`prevIds\` from git.`,
+    );
+  const read = new Map<string, WholeSnapshot>();
+  const schemaOf = async (id: string) => {
+    let whole = read.get(id);
+    const snapshot = byId.get(id)?.snapshot;
+    if (!whole && snapshot) {
+      whole = upgrade(
+        isDiff(snapshot)
+          ? await wholeSnapshot(folder, byId, snapshot)
+          : snapshot,
+      );
+      read.set(id, whole);
+    }
+    return whole;
+  };
+  if (ids.length < 2)
+    return { snapshot: ids[0] ? await schemaOf(ids[0]) : undefined, ids };
+  const orphan = [...byId].find(([, { parents }]) =>
+    parents.some((parent) => !NO_SNAPSHOT.has(parent) && !byId.has(parent)),
+  );
+  if (orphan) {
+    const [id, { name }] = orphan;
+    const without = migrationFolders(folder).filter(
+      (each) => each < name && !existsSync(join(folder, each, "snapshot.json")),
+    );
+    const after = [...byId.keys()]
+      .filter((each) => historyOf(byId, each).has(id))
+      .map((each) => byId.get(each)!.name);
+    throw new ConfigError(
+      `Brick: cannot read the snapshots in ${folder}: ${name} follows a snapshot that is missing. ${without.length ? `Without a snapshot.json: ${without.join(", ")}. ` : ""}Restore it from git. When it is lost and no database you keep ran them, delete ${[...without, ...after].join(", ")} and run \`brick db generate\` again. Copy out SQL you wrote by hand first.`,
+    );
+  }
+
+  /** What the migrations in `history` and not in `other` did, one by one: a later one may undo another. */
+  const changedIn = (history: Set<string>, other: Set<string>) => {
+    const own = [...history.difference(other)].filter((id) => byId.has(id));
+    const key = own.sort().join();
+    const found = changes.get(key) ?? changedBy(own);
+    changes.set(key, found);
+    return found;
+  };
+  // A merge asks for the changes before it, so without this each merge doubles the work.
+  const changes = new Map<string, Promise<Changes>>();
+  const changedBy = async (ids: string[]): Promise<Changes> => {
+    const changed = new Set<string>();
+    const altered = new Set<string>();
+    const needed = new Set<string>();
+    for (const id of ids) {
+      const migration = byId.get(id)!;
+      const after = byOwner((await schemaOf(id))!.ddl);
+      const parents = await Promise.all(
+        migration.parents.map(async (parent) => ({
+          history: historyOf(byId, parent),
+          // An empty schema for the first migration.
+          before: byOwner((await schemaOf(parent))?.ddl ?? []),
+        })),
+      );
+      const owners = [after, ...parents.map((parent) => parent.before)];
+      for (const owner of new Set(owners.flatMap((it) => [...it.keys()]))) {
+        const now = textsOf(after.get(owner));
+        const same = parents.filter(({ before }) =>
+          isDeepStrictEqual(textsOf(before.get(owner)), now),
+        );
+        for (const parent of parents) {
+          if (same.includes(parent)) continue;
+          // After a merge, a difference from one parent is no change when the other parent made it.
+          let inherited = false;
+          for (const { history } of same)
+            inherited ||= (
+              await changedIn(history, parent.history)
+            ).changed.has(owner);
+          if (inherited) continue;
+          changed.add(owner);
+          const had = parent.before.get(owner) ?? [];
+          if (!textsOf(had).isSubsetOf(now)) altered.add(owner);
+          for (const entity of [...had, ...(after.get(owner) ?? [])])
+            for (const need of needsOf(entity)) needed.add(need);
+        }
+      }
+    }
+    return { changed, altered, needed };
+  };
+
+  const combined = new Map<string, Entity[]>();
+  let known = new Set<string>();
+  for (const [index, id] of ids.entries()) {
+    const schema = (await schemaOf(id))!;
+    const history = historyOf(byId, id);
+    for (const other of ids.slice(0, index)) {
+      const otherHistory = historyOf(byId, other);
+      const ours = await changedIn(history, otherHistory);
+      const theirs = await changedIn(otherHistory, history);
+      const clash = ours.changed
+        .intersection(theirs.changed)
+        .union(ours.altered.intersection(theirs.needed))
+        .union(theirs.altered.intersection(ours.needed));
+      if (clash.size)
+        throw new ConfigError(branchConflict(folder, clash, byId, [other, id]));
+    }
+    const own = byOwner(schema.ddl);
+    for (const owner of (await changedIn(history, known)).changed) {
+      const entities = own.get(owner);
+      if (entities) combined.set(owner, entities);
+      else combined.delete(owner);
+    }
+    known = known.union(history);
+  }
+  const last = (await schemaOf(ids.at(-1)!))!;
+  return { snapshot: { ...last, ddl: [...combined.values()].flat() }, ids };
+}
+
+/** What to do about two branches that `previousSchema` cannot combine. */
+function branchConflict(
+  folder: string,
+  owners: Set<string>,
+  byId: Map<string, Migration>,
+  [first, second]: [string, string],
+): string {
+  const nameOf = (id: string) => byId.get(id)!.name;
+  /** The folders of `id`'s branch, with those that follow them. */
+  const branch = (id: string, other: string) => {
+    const own = historyOf(byId, id).difference(historyOf(byId, other));
+    return [...byId.keys()]
+      .filter((each) => !historyOf(byId, each).isDisjointFrom(own))
+      .map(nameOf)
+      .join(", ");
+  };
+  return [
+    `Brick: two git branches with migrations were merged in ${folder}, and what they did to ${[...owners].sort().join(", ")} cannot be combined safely. Their last migrations are ${nameOf(first)} and ${nameOf(second)}. No migration was written.`,
+    `First choice: delete the folders of a branch that no database you keep ran, either ${branch(first, second)}, or ${branch(second, first)}. Copy out SQL you wrote by hand, and run \`brick db generate\` again. It writes that change again, after the other branch.`,
+    `If databases you keep ran both: add ${JSON.stringify(first)} to \`prevIds\` in ${join(folder, nameOf(second), "snapshot.json")} and run \`brick db generate\` again. If the new migration.sql repeats a change that those databases have, delete it there, and leave \`SELECT 1;\` when none remains.`,
+    `Then run \`brick db migrate\` and \`brick db push\` on an empty database and on a copy of one you keep. Push must print \`no schema changes\` on both. If it changes the empty one, a migration above lost something, such as a SQLite rebuild without a column of the other branch: add it to that migration.sql, which databases that ran it do not run again. If it changes only the copy, make that change by hand in the databases you keep.`,
+  ].join("\n");
+}
+
+/** What drizzle's `pgEnum(name, values)` returns. */
+type PgEnum = (() => unknown) & { enumName: string; schema?: string };
+
+/** Stands for drizzle's `pgSchema(name)`, which drizzle-kit takes by its entity kind. */
+class PgSchema {
+  static readonly [ENTITY_KIND] = "PgSchema";
+  constructor(readonly schemaName: string) {}
+}
+
+/** The Postgres enums the tables' columns use, by qualified name. */
+const enumsOf = (tables: readonly Table[]) =>
+  new Map(
+    tables
+      .flatMap(columnsOf)
+      .map((column) => column.enum as PgEnum | undefined)
+      // A `text` column's `enum` is a list of strings or missing, a type's a function.
+      .filter((type) => typeof type === "function")
+      .map((type) => [`${type.schema ?? "public"}.${type.enumName}`, type]),
+  );
+
+/** The Postgres schemas the tables and their enums are in. */
+const namespacesOf = (tables: readonly Table[]) =>
+  new Set([
+    ...tables.map((table) => tableNamespace(table) ?? "public"),
+    ...[...enumsOf(tables).values()].map(({ schema }) => schema ?? "public"),
+  ]);
+
 /**
  * The schema drizzle-kit reads: the tables, plus the Postgres schemas
  * (namespaces) and enums they use, which drizzle-kit only creates when handed.
  */
 function drizzleSchema(tables: readonly Table[]): Record<string, unknown> {
-  // drizzle-kit takes a schema by its entity kind, as `pgSchema(name)` makes it.
-  class PgSchema {
-    static readonly [ENTITY_KIND] = "PgSchema";
-    constructor(readonly schemaName: string) {}
-  }
   const schema: Record<string, unknown> = {};
-  for (const table of tables) {
-    const namespace = tableNamespace(table);
-    schema[`table:${namespace ?? "public"}.${tableName(table)}`] = table;
-    if (namespace && namespace !== "public")
+  for (const table of tables)
+    schema[`table:${tableNamespace(table) ?? "public"}.${tableName(table)}`] =
+      table;
+  for (const [name, type] of enumsOf(tables)) schema[`enum:${name}`] = type;
+  for (const namespace of namespacesOf(tables))
+    if (namespace !== "public")
       schema[`schema:${namespace}`] = new PgSchema(namespace);
-    for (const column of columnsOf(table))
-      if (typeof column.enum === "function")
-        schema[
-          `enum:${(column.enum as unknown as { enumName: string }).enumName}`
-        ] = column.enum;
-  }
   return schema;
 }
 
 /**
- * Diff the tables against the folder's last snapshot with drizzle-kit and write
+ * Diff the tables against the schema of the folder's snapshots with drizzle-kit and write
  * the SQL and snapshot in drizzle-kit 1.0's layout, which `migrateDatabase`
  * reads: `<YYYYMMDDHHMMSS>_<name>/migration.sql` and `snapshot.json`. A folder
- * Brick 0.16 wrote is moved into that layout first. Returns the SQL file, if any.
+ * Brick 0.16 wrote is moved into that layout first. Returns what writes the
+ * migration and gives its SQL file, if there is a change.
  */
-async function generate(
+async function planMigration(
   entry: AppDatabase,
   folder: string,
   name = "migration",
   label: string,
-): Promise<string | undefined> {
+): Promise<(() => string) | undefined> {
   const postgres = entry.engine === "postgres";
   if (upgradeFolder(folder, label))
     console.log(`${label}: moved ${folder} to drizzle-kit 1.0's layout`);
-  const last = migrationFolders(folder).at(-1);
-  const read = last ? readSnapshot(folder, last) : undefined;
-  const prev = isDiff(read) ? await wholeSnapshot(folder, read) : read;
-  const schema = drizzleSchema(entry.tables);
-  // drizzle-kit's generateMigration upgrades a 0.31 snapshot itself on Postgres, not on SQLite.
   const kit = postgres
     ? await import("drizzle-kit/api-postgres")
     : await import("drizzle-kit/payload/sqlite");
-  const cur: Snapshot = await kit.generateDrizzleJson(schema, prev?.id);
-  const from =
-    prev && !postgres && prev.version === "6"
-      ? (kit as typeof import("drizzle-kit/payload/sqlite")).up(prev as never)
-      : (prev ?? (await kit.generateDrizzleJson({})));
+  const { snapshot: prev, ids } = await previousSchema(folder, (snapshot) =>
+    postgres
+      ? (kit as typeof import("drizzle-kit/api-postgres")).up(snapshot).snapshot
+      : ((snapshot.version === "6"
+          ? (kit as typeof import("drizzle-kit/payload/sqlite")).up(
+              snapshot as never,
+            )
+          : snapshot) as WholeSnapshot),
+  );
+  const cur: Snapshot = await kit.generateDrizzleJson(
+    drizzleSchema(entry.tables),
+  );
+  if (ids.length) cur.prevIds = ids;
+  const from = prev ?? (await kit.generateDrizzleJson({}));
   const statements = await answering((hints) =>
     kit.generateMigration(from as never, cur as never, { hints }),
   );
   if (!statements.length) return undefined;
-  // A second after the last, as drizzle-kit does, so two made in one second keep their order.
-  const at = Math.max(Date.now(), last ? stampTime(last) + 1000 : 0);
-  const target = join(folder, `${stamp(at)}_${name}`);
-  mkdirSync(target, { recursive: true });
-  const file = join(target, "migration.sql");
-  writeFileSync(file, statements.join(`\n${BREAKPOINT}\n`));
-  writeFileSync(join(target, "snapshot.json"), JSON.stringify(cur, null, 2));
-  return file;
+  return () => {
+    // A second after the last, as drizzle-kit does, so two made in one second keep their order.
+    const last = migrationFolders(folder).at(-1);
+    const at = Math.max(Date.now(), last ? stampTime(last) + 1000 : 0);
+    const target = join(folder, `${stamp(at)}_${name}`);
+    mkdirSync(target, { recursive: true });
+    const file = join(target, "migration.sql");
+    // A database can have the schema: `generate` once left out one that holds only enums, so apps made it by hand.
+    const safe = statements.map((statement) =>
+      statement.replace(/^CREATE SCHEMA (?=")/, "CREATE SCHEMA IF NOT EXISTS "),
+    );
+    writeFileSync(file, safe.join(`\n${BREAKPOINT}\n`));
+    writeFileSync(join(target, "snapshot.json"), JSON.stringify(cur, null, 2));
+    return file;
+  };
 }
 
 /** The SQL text of a drizzle `sql.raw(text)`, which is all drizzle-kit's Postgres push hands the database. */
@@ -508,6 +803,45 @@ function rawText(query: unknown): string {
     .map((chunk) => chunk.value ?? "")
     .join("");
 }
+
+/** The Postgres enums, each with its labels and the tables with a column of it, or of an array of it. */
+const ENUMS = `
+  SELECT nspname AS "schema", typname AS "name",
+    (SELECT json_agg(enumlabel ORDER BY enumsortorder) FROM pg_catalog.pg_enum WHERE enumtypid = pg_type.oid) AS "values",
+    (
+      SELECT coalesce(json_agg(homes.nspname || '.' || relname), '[]')
+      FROM pg_catalog.pg_attribute
+      JOIN pg_catalog.pg_class ON pg_class.oid = attrelid
+      JOIN pg_catalog.pg_namespace homes ON homes.oid = relnamespace
+      WHERE atttypid IN (pg_type.oid, typarray) AND relkind IN ('r', 'p') AND NOT attisdropped
+    ) AS "tables"
+  FROM pg_catalog.pg_type
+  JOIN pg_catalog.pg_namespace ON pg_namespace.oid = typnamespace
+  WHERE typtype = 'e'`;
+
+interface EnumRow {
+  schema: string;
+  name: string;
+  values: string[];
+  tables: string[];
+}
+
+/** Drops an enum unless something still depends on it, or another role owns it. */
+const dropUnused = ({ schema, name }: EnumRow) => {
+  const type = [schema, name]
+    .map((part) => `"${part.replaceAll('"', '""')}"`)
+    .join(".");
+  return `DO $brick$ BEGIN DROP TYPE ${type}; EXCEPTION WHEN dependent_objects_still_exist OR insufficient_privilege THEN NULL; END $brick$`;
+};
+
+/** The types that columns name themselves, such as a `customType`, as `<schema>.<name>` or a bare name. */
+const typesNamed = (tables: readonly Table[]) =>
+  new Set(
+    tables
+      .flatMap(columnsOf)
+      .filter((column) => typeof column.enum !== "function")
+      .map((column) => column.getSQLType().replace(/"|(\[\d*\])+$/g, "")),
+  );
 
 /**
  * Make the database match the tables with drizzle-kit's push, touching only
@@ -522,6 +856,50 @@ async function push(
   const schema = drizzleSchema(entry.tables);
   if (entry.engine === "postgres") {
     const { pushSchema } = await import("drizzle-kit/api-postgres");
+    const tables = new Set(
+      entry.tables.map(
+        (table) => `${tableNamespace(table) ?? "public"}.${tableName(table)}`,
+      ),
+    );
+    const namespaces = namespacesOf(entry.tables);
+    const enums = new Set(enumsOf(entry.tables).keys());
+    const enumRows = async () =>
+      (await connection.rows(ENUMS)) as unknown as EnumRow[];
+    const inUse = ({ tables: users }: EnumRow) =>
+      users.some((table) => tables.has(table));
+    const named = typesNamed(entry.tables);
+    // The enums the app no longer declares, and its tables have. drizzle-kit has
+    // to see one to change its column, and drops what it is not handed: hand it
+    // the enum and its schema. Whether to drop it, Postgres decides at the end.
+    const givenUp = (await enumRows()).filter(
+      (row) =>
+        inUse(row) &&
+        !enums.has(`${row.schema}.${row.name}`) &&
+        !named.has(`${row.schema}.${row.name}`) &&
+        !named.has(row.name),
+    );
+    for (const { schema: home, name, values } of givenUp) {
+      if (!namespaces.has(home) && home !== "public")
+        schema[`schema:${home}`] = new PgSchema(home);
+      namespaces.add(home);
+      enums.add(`${home}.${name}`);
+      schema[`enum:${home}.${name}`] = Object.assign(() => {}, {
+        [IS_PG_ENUM]: true,
+        enumName: name,
+        enumValues: values,
+        schema: home === "public" ? undefined : home,
+      });
+    }
+    // drizzle-kit filters tables by name alone, and enums and sequences only by
+    // schema, and drops those it is not handed: hide what is not the app's.
+    const isOurs = (row: Record<string, unknown>) => {
+      const name = `${row.schema}.${row.name}`;
+      // Only the rows of its query for tables and views, for enums and for sequences have these.
+      if ("partitionBy" in row) return tables.has(name);
+      if ("arrayTypeId" in row) return enums.has(name);
+      // A serial or identity column owns its sequence; a table of the app declares no other.
+      return row.isOwned !== false;
+    };
     const result = await answering(
       (hints) =>
         pushSchema(
@@ -529,15 +907,11 @@ async function push(
           // drizzle-kit reads `rows`, as node-postgres returns them.
           {
             execute: async (query: unknown) => ({
-              rows: await connection.rows(rawText(query)),
+              rows: (await connection.rows(rawText(query))).filter(isOurs),
             }),
           } as never,
           {
-            schemas: [
-              ...new Set(
-                entry.tables.map((table) => tableNamespace(table) ?? "public"),
-              ),
-            ],
+            schemas: [...namespaces],
             tables: [...names],
             entities: undefined,
             extensions: [],
@@ -553,7 +927,18 @@ async function push(
       ...result.hints.flatMap(({ statement }) => statement ?? []),
       ...result.sqlStatements,
     ];
-    if (statements.length) await connection.transaction(statements);
+    if (!statements.length) return 0;
+    await connection.transaction([...statements, ...givenUp.map(dropUnused)]);
+    if (givenUp.length) {
+      const left = await enumRows();
+      for (const { schema: home, name } of givenUp) {
+        const row = left.find((it) => it.schema === home && it.name === name);
+        if (row && !inUse(row))
+          console.log(
+            `enum ${home}.${name}: left in place, as something else still uses it or another role owns it`,
+          );
+      }
+    }
     return result.sqlStatements.length;
   }
   const { pushSchema } = await import("drizzle-kit/payload/sqlite");

@@ -46,14 +46,15 @@ export const lendBook = library.action({
 
 - Schemas come from `effect/Schema` (`Schema` of `effect`), not from `t`: `Schema.Struct`, `Schema.optional`, `Schema.Literals(["a", "b"])`, `Schema.Int.check(...)`, `Schema.Json`, `Schema.Date`.
 - `typeof X.Type` is the decoded type.
-- Declare `input` and `output` on every action. The `action-schemas` lint rule wants both, also `input: Schema.Struct({})` on a record action.
+- Declare `input` and `output` on every action. The `action-schemas` lint rule wants both, also `input: Schema.Struct({})` on a record action. An action whose every result is a `Response` has no `output`.
 - Input is decoded and output is encoded, so a `Date` travels as an ISO string.
 - Output fields that the schema does not name are dropped.
 - An unknown input key answers 400. `strict: false` drops unknown keys. `strict: "deep"` rejects them in nested objects too.
 - `method` is `POST` unless set. `GET` and `DELETE` read the input from the query string.
 - Path parameters join the input by name, as strings. Use `Schema.NumberFromString` for a number.
 - A successful call answers 200. `status: 201`, or any other 2xx, changes it, and OpenAPI documents it. `204` and `205` answer without a body.
-- An action without an `output` may return a `Response`, which is answered as it is, whatever `status` says. With an `output`, a `Response` fails the check and answers 500.
+- An action without an `output` may return a `Response`, which is answered as it is, whatever `status` says. With an `output`, a `Response` fails the check and answers 500. When the lint rule does not see that every result is a `Response`, make `execute` a generator that ends with `const response: Response = yield* ...; return response;`.
+- The generated client reads only JSON and plain text. For an event stream, it waits for the whole body and then throws `BrickTransportError: Unparsable response body`. Call such an action with `fetch`, or with `EventSource` when it is a `GET`.
 - `Sensitive(schema)` marks a secret in the output. Brick removes the field unless `reveal` allows it, so make the field `Schema.optionalKey`.
 - `UploadedFile` fields make the input a form. See `files.md`.
 

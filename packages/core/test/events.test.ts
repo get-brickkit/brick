@@ -1264,15 +1264,20 @@ describe("delivering events", () => {
          await events.bind(runtime).start();
          console.log("started");`,
       ],
-      { cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe" },
+      // Held open, it would run until this kills it, which is no exit with 0.
+      {
+        cwd: join(import.meta.dir, ".."),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 30_000,
+      },
     );
-    const exited = await Promise.race([
-      proc.exited,
-      Bun.sleep(5_000).then(() => "timeout" as const),
-    ]);
-    if (exited === "timeout") proc.kill();
-    expect(exited).toBe(0);
-  });
+    const stdout = await new Response(proc.stdout).text();
+    expect({ code: await proc.exited, stdout }).toEqual({
+      code: 0,
+      stdout: "started\n",
+    });
+  }, 60_000);
 });
 
 describe("Brick.App({ events })", () => {
@@ -1917,7 +1922,7 @@ describe("event edge cases", () => {
         ),
       ),
     );
-    await waitFor(() => seen.length > 0, 1000);
+    await waitFor(() => seen.length > 0);
     expect(seen).toEqual([{ id: 2 }]);
   });
 
