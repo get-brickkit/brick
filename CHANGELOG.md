@@ -27,6 +27,23 @@ Mount a Brick app in TanStack Start, Vite or Nitro, and it often runs on Node. T
 
 `s3()` and local file storage now work on Node 22 or later, with the same options and the same signed links. Some parts still need Bun: SQLite, `redis()`, `redisBroker()`, the `static` option, and `app.listen()` with sockets. ([#346](https://github.com/get-brickkit/brick/pull/346) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🚿 Big uploads can stream
+
+`putStream` promised to keep a large file out of memory. The raw endpoint in front of it had already read the whole file into memory, so there was not much left to promise. Now you can tell the endpoint to leave the body alone:
+
+```ts
+endpoints: [
+  {
+    method: "POST",
+    path: "/upload",
+    streamBody: true,
+    handler: ({ request }) => saveUpload(request),
+  },
+];
+```
+
+Your handler starts at once and reads `request.body` as it arrives. A 1 GiB upload to local storage peaked at 119 MB of memory, and at 3.3 GB without the option. Cap the size yourself, with `maxBytes` of `putStream`: `streamBody` and `maxBodyBytes` together stop the app at startup. `app.listen` still refuses a body over 128 MiB. ([#391](https://github.com/get-brickkit/brick/pull/391) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#361](https://github.com/get-brickkit/brick/issues/361))
+
 ### 🔐 Middleware on raw endpoints
 
 A raw endpoint ran no middleware, so each handler looked up the session by hand. Now it takes the same list as a service:
@@ -87,6 +104,10 @@ A Postgres app did not bundle with Vite or `bun build` unless you installed the 
 
 An app with no database also stops carrying both SQL dialects: a one-action app goes from 601 KB to 535 KB minified. And if two copies of `@brickkit/core` end up in one app, it says so at startup and names the services involved. ([#343](https://github.com/get-brickkit/brick/pull/343) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 📣 Emit first, listen later
+
+An action that emitted an event answered 500 until somebody listened. Now an app with no listener checks the event, records nothing and carries on. The database still needs its `outboxTable()`. An app with the role `api` still fails the emit on purpose, because the listener may live in another process, and the event would be lost. ([#385](https://github.com/get-brickkit/brick/pull/385) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#339](https://github.com/get-brickkit/brick/issues/339))
+
 ### 🛑 An app that cannot start says why, and says it early
 
 - A missing variable now stops the app before your migrations run. It used to change your database schema first, and then refuse to start.
@@ -95,8 +116,22 @@ An app with no database also stops carrying both SQL dialects: a one-action app 
 
 ([#392](https://github.com/get-brickkit/brick/pull/392) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#365](https://github.com/get-brickkit/brick/issues/365), [#366](https://github.com/get-brickkit/brick/issues/366) and [#367](https://github.com/get-brickkit/brick/issues/367))
 
+### 🐘 `brick new --db postgres` starts its Postgres
+
+The `docker-compose.yml` that it wrote mounted the volume where the Postgres 19 image does not allow it, so the container stopped at once. New apps get the right path. For an app that you already made, see "Before you upgrade". ([#395](https://github.com/get-brickkit/brick/pull/395) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#398](https://github.com/get-brickkit/brick/issues/398))
+
+### 🧹 `brick lint` and `brick add` look twice
+
+- Your web app can import text, images, fonts and media from the rest of the project with `?raw` or `?url`, such as `../CHANGELOG.md?raw`. Code, `.json` and `.env` files are still errors.
+- A service can be called `tests`. `brick lint` took its folder for a folder of tests, and skipped it.
+- `brick add schedule` and `brick add listener` find a database in a shared file such as `src/database.ts`, when your app imports it.
+
+([#389](https://github.com/get-brickkit/brick/pull/389) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#337](https://github.com/get-brickkit/brick/issues/337), [#357](https://github.com/get-brickkit/brick/issues/357) and [#364](https://github.com/get-brickkit/brick/issues/364))
+
 ### 🔧 Small repairs
 
+- A handler that returns `Response.error()` gets a 500 with the usual JSON body, and a line in the log. The request used to hang. ([#396](https://github.com/get-brickkit/brick/pull/396) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- A resource that you declare after its `crud` gets an error that tells you to swap the two. ([#385](https://github.com/get-brickkit/brick/pull/385) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#362](https://github.com/get-brickkit/brick/issues/362))
 - `syncSchema` on Postgres writes a default of `null`, a `jsonb` default and a literal `$1` correctly. `null` used to become the text `'null'`. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 - `brick lint` no longer refuses a `format` annotation in a socket schema. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 - The agent skill has a short first page and one file for each topic, so your coding agent finds the right rule sooner. ([#363](https://github.com/get-brickkit/brick/pull/363) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
@@ -116,6 +151,16 @@ guard: () =>
   isOwner ? Effect.void : Effect.fail(new Forbidden({ message: "Owners only" })),
 ```
 
+- If you made your app with `brick new --db postgres`, change one line in `docker-compose.yml` and run `docker compose up -d` again. Keep the volume. If your image is Postgres 17 or older, or you set `PGDATA`, change nothing: your data is at the old path.
+
+```yaml
+# Before
+- postgres-data:/var/lib/postgresql/data
+# After
+- postgres-data:/var/lib/postgresql
+```
+
+- `brick lint` can show errors in a service called `tests`, `test` or `__tests__` that it skipped before.
 - If you provide a `ConfigProvider` beside your migrations, put it around the layer instead. An app whose values come only from that provider does not start when it has a migration or a patch to apply:
 
 ```ts
