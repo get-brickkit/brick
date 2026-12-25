@@ -81,12 +81,12 @@
     "@effect/sql-pg": "catalog:",
     "@effect/sql-sqlite-bun": "catalog:",
     "@tanstack/query-core": "catalog:",
-    "@tanstack/vue-query": "5.107.1",
+    "@tanstack/vue-query": "5.108.9",
     "@types/bun": "catalog:",
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",
-    "vue": "^3.5.45"
+    "vue": "^3.5.48"
   }
 }
