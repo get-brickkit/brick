@@ -173,12 +173,15 @@ class PgPromiseTransaction extends PgAsyncTransaction<
   }
 }
 
-/** What a write without `returning` gives on SQLite, as `bun:sqlite` reports it. */
-interface SQLiteWritten {
+/**
+ * What a write without `returning` gives on SQLite, as `bun:sqlite` reports it.
+ * A `type`, not an `interface`: an app's declarations write it out, as it has no public name.
+ */
+type SQLiteWritten = {
   /** How many rows the write changed. */
   readonly changes: number;
   readonly lastInsertRowid: number;
-}
+};
 
 class SQLitePromiseSession extends SQLiteAsyncSession<
   "async",
