@@ -161,6 +161,7 @@ Brick answers these paths, and every other path stays yours:
 - Everything under `prefix` (`/api` by default) and `/_brick`. A route of your own under the prefix still wins, such as `/api/legacy`.
 - `/_health`, `/openapi.json`, `/docs`, and `/swagger`.
 - Each webhook with an `absolutePath`, and each entry of `endpoints`.
+- With the [`static` option](/docs/guides/serve-a-front-end) or an endpoint on `/*`, every path that has no route of yours.
 
 Two routes with the same method and path fail the layer when it is built. If your `HttpApi` serves its own `/docs` or `/openapi.json`, pass `docs: false`, or move Brick's pages with `docsPath` and `openApiPath`.
 

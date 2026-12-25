@@ -53,6 +53,8 @@ Your routes always win over a file with the same path, and so do `/_health`, `/_
 
 With `spa`, only a browser that opens a page gets `index.html`. A `fetch()`, a script, or an image that is missing gets a 404, and so does every unknown path under `/api`.
 
+A folder with an `index.html` answers it at the path with a slash. `/storybook` redirects to `/storybook/`, so the relative links of the page work. Brick never lists the files of a folder.
+
 ## Keep only hashed files in the `immutable` folder
 
 A browser keeps a file from the `immutable` folder for a year and does not ask for it again. If a file there changes under the same name, returning visitors keep the old one. Vite copies `public/assets` into the same `dist/assets` folder, so put files without a hash in another folder of `public`.

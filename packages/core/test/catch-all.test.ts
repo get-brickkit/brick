@@ -82,6 +82,22 @@ describe("an endpoint on every path", () => {
     expect((await send(app, "PUT", "/x")).status).toBe(404);
   });
 
+  it("is one route, however it is spelled", () => {
+    const refusal = "are one route";
+    expect(() =>
+      Brick.App({
+        ...quiet,
+        services: [],
+        endpoints: [everything("GET", "*"), everything("GET", "/*")],
+      }),
+    ).toThrow(refusal);
+    const app = track(
+      Brick.App({ ...quiet, services: [], endpoints: [everything()] }),
+    );
+    expect(() => app.endpoint(everything("GET", "*"))).toThrow(refusal);
+    app.endpoint(everything("POST", "*"));
+  });
+
   it("changes no answer that another route gives, for random routes", async () => {
     // A fixed seed, so a failure can be run again.
     let seed = 20261225;

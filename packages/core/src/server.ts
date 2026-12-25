@@ -1002,6 +1002,13 @@ export function createApp(
     webhook?: string,
   ) => {
     const key = routeKey(method, path);
+    if (
+      isCatchAll(path) &&
+      claimed.has(routeKey(method, path === "*" ? "/*" : "*"))
+    )
+      throw new DuplicateNameError(
+        `Brick: '${method} *' and '${method} /*' are one route. Remove one of them.`,
+      );
     if (!claimed.has(key)) {
       claimed.set(key, plugin);
       if (webhook) webhookRoutes.set(key, webhook);
@@ -1831,7 +1838,9 @@ export function createApp(
             const found =
               method === "HEAD" && matcher().find("GET", request.url)
                 ? Exit.succeed(undefined)
-                : yield* Effect.exit(Effect.promise(() => serveFile(web)));
+                : yield* Effect.exit(
+                    Effect.promise(() => serveFile(web, request.url)),
+                  );
             return yield* Exit.isSuccess(found) && !found.value
               ? notFound
               : serve(
@@ -2129,8 +2138,12 @@ export function createApp(
         // Headers a middleware set, under the response's own, as in core; CORS over both.
         for (const [name, value] of Object.entries(carried))
           if (!headers.has(name)) headers.set(name, value);
+        // A file varies by its encoding too, and a cache must know both.
+        const vary = serveFile && headers.get("vary");
         for (const [name, value] of Object.entries(corsHeaders))
           headers.set(name, value);
+        if (vary && corsHeaders.vary)
+          headers.set("vary", mergeVary(vary, corsHeaders.vary));
         response = withHeaders(response, headers);
       }
       return yield* hooked(request, response);
@@ -2506,6 +2519,16 @@ export function createApp(
       role === "worker" ? [] : [...mounts.roots, ...mounts.alone(ownRoutes())],
   };
 }
+
+/** `vary` with the header `name` in it, once. */
+const mergeVary = (vary: string, name: string) =>
+  vary
+    .split(",")
+    .some((item) =>
+      ["*", name.toLowerCase()].includes(item.trim().toLowerCase()),
+    )
+    ? vary
+    : `${vary}, ${name}`;
 
 /** Whether a route is on every path. */
 const isCatchAll = (path: string) => path === "/*" || path === "*";

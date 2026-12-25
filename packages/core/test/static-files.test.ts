@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -42,6 +43,8 @@ beforeAll(() => {
   symlinkSync(root, join(dir, "up"));
   symlinkSync(join(root, "web-private"), join(dir, "private"));
   symlinkSync(join(dir, "logo.svg"), join(dir, "icon.svg"));
+  write("releases/v2", "<h1>v2</h1>");
+  symlinkSync(join(dir, "releases/v2"), join(dir, "current.html"));
   // A compressed file is a file of the folder too.
   write("page.txt", "page");
   symlinkSync(join(root, "outside.txt"), join(dir, "page.txt.gz"));
@@ -70,7 +73,6 @@ describe("Brick.App({ static })", () => {
     for (const [path, type, text] of [
       ["/", "text/html;charset=utf-8", "<h1>home</h1>"],
       ["/index.html", "text/html;charset=utf-8", "<h1>home</h1>"],
-      ["/about", "text/html;charset=utf-8", "<h1>about</h1>"],
       ["/about/", "text/html;charset=utf-8", "<h1>about</h1>"],
       ["/logo.svg?v=2", "image/svg+xml", "<svg/>"],
       ["/icon.svg", "image/svg+xml", "<svg/>"],
@@ -276,6 +278,139 @@ describe("Brick.App({ static })", () => {
     expect(await text("/late")).toBe("late");
     expect((await ask(app, "/late", page, "HEAD")).status).toBe(404);
     expect(await text("/other")).toBe("<h1>home</h1>");
+  });
+
+  it("sends a folder's page to the path with a slash, so its relative assets load", async () => {
+    const app = make();
+    const { port } = app.listen(0);
+    for (const [path, location] of [
+      ["/about", "/about/"],
+      ["/about?a=1&b=%2F", "/about/?a=1&b=%2F"],
+      ["//about", "//about/"],
+      ["/%61bout", "/%61bout/"],
+      ["/assets/../about", "/about/"],
+    ] as const) {
+      const response = await ask(app, path);
+      expect([path, response.status]).toEqual([path, 302]);
+      // As a browser reads it: always on the same host.
+      const from = new URL(`http://localhost${path}`);
+      const to = new URL(response.headers.get("location")!, from);
+      expect(to.host).toBe("localhost");
+      expect(to.href).toBe(`http://localhost${location}`);
+    }
+    const followed = await fetch(`http://localhost:${port}/about?x=1`);
+    expect(followed.url).toBe(`http://localhost:${port}/about/?x=1`);
+    expect(await followed.text()).toBe("<h1>about</h1>");
+    // A folder with no page is not a page.
+    expect((await ask(app, "/releases")).status).toBe(404);
+  });
+
+  it("takes the type from the path that was asked for, not from what a link leads to", async () => {
+    const response = await ask(make(), "/current.html");
+    expect(response.headers.get("content-type")).toBe(
+      "text/html;charset=utf-8",
+    );
+    expect(await response.text()).toBe("<h1>v2</h1>");
+  });
+
+  // Root reads every file.
+  it.skipIf(process.getuid?.() === 0)(
+    "answers an error for a file it may not read",
+    async () => {
+      const log = spyOn(console, "error").mockImplementation(() => {});
+      write("locked.txt", "locked");
+      chmodSync(join(dir, "locked.txt"), 0);
+      const { port } = make().listen(0);
+      for (const method of ["GET", "HEAD"]) {
+        const response = await fetch(`http://localhost:${port}/locked.txt`, {
+          method,
+        });
+        expect(response.status).toBe(500);
+        expect(await response.text()).not.toContain("locked");
+      }
+      expect(JSON.stringify(log.mock.calls.map(String))).toContain("EACCES");
+      log.mockRestore();
+    },
+  );
+
+  it("keeps its Vary beside the one of CORS", async () => {
+    const path = "/assets/app-1a2b3c4d.js";
+    const headers = {
+      origin: "https://app.example.com",
+      "accept-encoding": "br",
+    };
+    const cors = "https://app.example.com";
+    const endpoint = {
+      method: "GET",
+      path: "/varies",
+      handler: () =>
+        Effect.succeed(
+          new Response("ok", { headers: { vary: "Accept, ORIGIN" } }),
+        ),
+    } as const;
+    const base = { services: [], requestLogging: false, cors } as const;
+    const files = track(
+      Brick.App({ ...base, static: { dir }, endpoints: [endpoint] }),
+    );
+    const vary = async (app: Brick.App, path: string) =>
+      (await ask(app, path, headers)).headers.get("vary");
+    expect(await vary(files, path)).toBe("Accept-Encoding, Origin");
+    expect(await vary(files, "/_health")).toBe("Origin");
+    expect(await vary(files, "/varies")).toBe("Accept, ORIGIN");
+    // An app without files answers what it did.
+    const plain = track(Brick.App({ ...base, endpoints: [endpoint] }));
+    expect(await vary(plain, "/varies")).toBe("Origin");
+    expect(await vary(plain, "/_health")).toBe("Origin");
+  });
+
+  it("reads the path as a host's prefixed router left it", async () => {
+    const app = Brick.App({
+      requestLogging: false,
+      services: [],
+      static: { dir, spa: true, immutable: "assets" },
+    });
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      Brick.layer(app).pipe(
+        Layer.provide(
+          Layer.effect(HttpRouter.HttpRouter)(
+            HttpRouter.HttpRouter.use((router) =>
+              Effect.succeed(router.prefixed("/admin")),
+            ),
+          ),
+        ),
+      ) as never,
+      { disableLogger: true },
+    );
+    const hosted = (path: string) =>
+      handler(
+        new Request(`http://localhost${path}`, { headers: page }),
+        Context.empty() as never,
+      );
+    for (const [path, status, text] of [
+      ["/admin/_health", 200, "ok"],
+      ["/admin/logo.svg", 200, "<svg/>"],
+      ["/admin//logo.svg", 200, "<svg/>"],
+      ["/admin/", 200, "<h1>home</h1>"],
+      ["/admin/users/7", 200, "<h1>home</h1>"],
+      ["/admin/api/nope", 404, "Not Found"],
+      ["/admin/assets/gone.js", 404, "Not Found"],
+      ["/admin/.env", 404, "Not Found"],
+      ["/admin/%2e%2e/outside.txt", 404, ""],
+    ] as const) {
+      const response = await hosted(path);
+      expect([path, response.status]).toEqual([path, status]);
+      expect(await response.text()).toContain(text);
+    }
+    for (const [path, location] of [
+      ["/admin/about?a=1", "/admin/about/?a=1"],
+      ["/admin", "/admin/"],
+    ] as const) {
+      const to = (await hosted(path)).headers.get("location")!;
+      expect(new URL(to, `http://localhost${path}`).href).toBe(
+        `http://localhost${location}`,
+      );
+    }
+    await dispose();
   });
 
   it("works over HTTP, and on the router of a host", async () => {

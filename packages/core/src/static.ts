@@ -1,4 +1,4 @@
-import { realpath, stat } from "node:fs/promises";
+import { open, realpath, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 
 /** A folder of files that the app serves, such as a built front end. */
@@ -58,7 +58,10 @@ const lookUp = async (dir: string, path: string) => {
       !real.startsWith(root.endsWith(sep) ? root : root + sep)
     )
       return undefined;
-    return { real, info: await stat(real) };
+    const info = await stat(real);
+    // One that cannot be read fails here, and not once its answer has begun.
+    if (info.isFile()) await (await open(real)).close();
+    return { real, info };
   } catch (error) {
     if (MISSING.has((error as NodeJS.ErrnoException).code ?? ""))
       return undefined;
@@ -93,7 +96,8 @@ const matches = (header: string | null, etag: string) =>
 
 /**
  * Answers a GET or HEAD request from the folder, or `undefined` when it has no
- * file for it. `prefix` is where the app's actions are.
+ * file for it. `prefix` is where the app's actions are, and `url` is the path of
+ * the request as the app's router reads it: a host may have taken its own prefix off.
  */
 export function staticFiles(options: StaticOptions, prefix: string) {
   if (typeof options.dir !== "string" || options.dir === "")
@@ -106,17 +110,28 @@ export function staticFiles(options: StaticOptions, prefix: string) {
   /** The file at `path`, or the `index.html` of the folder there. */
   const fileAt = async (path: string) => {
     let found = await lookUp(dir, path);
-    if (found?.info.isDirectory()) {
+    const isFolder = found?.info.isDirectory();
+    if (isFolder) {
       path = join(path, "index.html");
       found = await lookUp(dir, path);
     }
-    return found?.info.isFile() ? { ...found, path } : undefined;
+    return found?.info.isFile() ? { ...found, path, isFolder } : undefined;
   };
 
-  return async (request: Request): Promise<Response | undefined> => {
-    const path = pathOf(new URL(request.url).pathname);
+  return async (
+    request: Request,
+    url: string,
+  ): Promise<Response | undefined> => {
+    const path = pathOf(new URL(`http://x${url}`).pathname);
     if (path === undefined) return undefined;
     let file = await fileAt(path);
+    const { pathname, search } = new URL(request.url);
+    // The page's relative links start at its folder. The location is relative too, so it keeps the host and what comes before the path.
+    if (file?.isFolder && !pathname.endsWith("/"))
+      return new Response(null, {
+        status: 302,
+        headers: { location: `./${pathname.split("/").pop()}/${search}` },
+      });
     if (
       !file &&
       options.spa &&
@@ -126,14 +141,14 @@ export function staticFiles(options: StaticOptions, prefix: string) {
       file = await fileAt("index.html");
     if (!file) return undefined;
 
-    const { type } = Bun.file(file.real);
-    let sent = file;
+    const { type } = Bun.file(file.path);
+    let sent: Pick<typeof file, "real" | "info"> = file;
     let encoding: string | undefined;
     for (const [name, extension] of ENCODINGS) {
       if (!accepts(request, name)) continue;
       const compressed = await lookUp(dir, file.path + extension);
       if (!compressed?.info.isFile()) continue;
-      sent = { ...compressed, path: file.path };
+      sent = compressed;
       encoding = name;
       break;
     }
