@@ -453,7 +453,7 @@ export function Database(
   ) as unknown as DatabaseHandle<any, any>;
 }
 
-const utcText = pgTimestampTextFromUtcDate(true);
+const utcText = /* @__PURE__ */ pgTimestampTextFromUtcDate(true);
 
 function readTimestamptz(value: Date): string {
   if (Number.isNaN(value.getTime()))
