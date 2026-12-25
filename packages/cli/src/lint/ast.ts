@@ -1,7 +1,9 @@
-import { basename, dirname, relative, resolve, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { kebabCase } from "@brickkit/core/client";
 import { PROJECT_DEFAULTS } from "../config";
 import { DEFINITION_FILE, isTest, type DefinitionKind } from "../definitions";
+import { callNames } from "../source-edit";
 
 // ESTree nodes as ESLint and oxlint hand them to rules. Kept loose on purpose:
 // the rules read a handful of fields and run under both linters.
@@ -102,6 +104,23 @@ export interface FileInfo {
   exempt: boolean;
 }
 
+/**
+ * Whether a folder with the name of a test folder, such as `services/tests/`, is a service's own:
+ * a `*.service.ts` straight in it defines the service the folder is named for. A folder of
+ * test helpers has none, even when a helper there defines a service of another name.
+ */
+function isServiceFolder(services: string, folder: string): boolean {
+  const dir = join(services, folder);
+  if (!existsSync(dir)) return false;
+  return readdirSync(dir).some(
+    (file) =>
+      DEFINITION_FILE.exec(file)?.[2] === "service" &&
+      callNames(readFileSync(join(dir, file), "utf8"), "Service").some((name) =>
+        serviceFolders(name).includes(folder),
+      ),
+  );
+}
+
 export function fileInfo(context: RuleContext): FileInfo {
   const settings = brickSettings(context);
   const rel = posix(relative(settings.root, context.filename));
@@ -111,8 +130,16 @@ export function fileInfo(context: RuleContext): FileInfo {
   const parts = inServices ? rel.slice(servicesDir.length + 1).split("/") : [];
   const match = DEFINITION_FILE.exec(base);
   const segments = rel.split("/");
+  const [folder, ...rest] = parts;
+  // Only a folder that would be skipped is read from the disk.
+  const tested =
+    rest.length > 0 &&
+    isTest(`${folder}/`) &&
+    isServiceFolder(resolve(settings.root, servicesDir), folder!)
+      ? `${servicesDir}/${rest.join("/")}`
+      : rel;
   const ignored =
-    isTest(rel) ||
+    isTest(tested) ||
     segments.includes("node_modules") ||
     rel.startsWith(`${generated}/`);
   return {
@@ -120,8 +147,8 @@ export function fileInfo(context: RuleContext): FileInfo {
     rel,
     base,
     inServices,
-    service: parts.length > 1 ? parts[0] : undefined,
-    rest: parts.slice(1),
+    service: rest.length > 0 ? folder : undefined,
+    rest,
     kind: match?.[2] as DefinitionKind | undefined,
     stem: match?.[1],
     ignored,

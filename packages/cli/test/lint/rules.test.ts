@@ -673,6 +673,86 @@ const CASES: Record<string, Case[]> = {
 };
 
 describe("lint file rules", () => {
+  it("lets browser code import the text or the address of a file that is no script", () => {
+    const service = `${S}/orders/orders.service.ts`;
+    const imports = {
+      "../CHANGELOG.md?raw": 0,
+      "../CHANGELOG.md?url": 0,
+      "../CHANGELOG.md?url&no-inline": 0,
+      "../CHANGELOG.md": 1,
+      "../CHANGELOG.md?rawish": 1,
+      [`../${service}?raw`]: 1,
+      [`../${service}?url`]: 1,
+      // Vite finds orders.service.ts for it.
+      [`../${service.slice(0, -3)}?raw`]: 1,
+      "../app.js.map?raw": 1,
+      "../.env?raw": 1,
+      "../server.pem?raw": 1,
+      "../id_ed25519?raw": 1,
+      "../server.p12?url": 1,
+    };
+    const cases = Object.keys(imports).map((source, index) => ({
+      file: `web/import-${index}.ts`,
+      code: `import text from "${source}";\n`,
+    }));
+    const result = lintCases("no-server-in-client", [
+      ...cases,
+      ...[
+        "CHANGELOG.md",
+        "app.js.map",
+        ".env",
+        "server.pem",
+        "id_ed25519",
+        "server.p12",
+        service,
+      ].map((file) => ({ file, code: "" })),
+    ]);
+    expect(
+      Object.fromEntries(
+        Object.keys(imports).map((source, index) => [
+          source,
+          result.count(cases[index]!.file),
+        ]),
+      ),
+    ).toEqual(imports);
+  });
+
+  it("checks a service whose folder is named like a test folder, not a folder of test helpers", () => {
+    const code = `export const x = process.env.X;\n`;
+    const files = {
+      // The service.
+      [`${S}/tests/lib/report.ts`]: 1,
+      [`${S}/tests/actions/run.action.ts`]: 1,
+      // Its own tests.
+      [`${S}/tests/lib/report.test.ts`]: 0,
+      [`${S}/tests/__tests__/seed.ts`]: 0,
+      // Helpers, beside a service that only tests use.
+      [`${S}/__tests__/seed.ts`]: 0,
+      [`${S}/test/seed.ts`]: 0,
+      [`${S}/orders/tests/seed.ts`]: 0,
+    };
+    const result = lintCases("no-env-outside-secrets", [
+      ...Object.keys(files).map((file) => ({ file, code })),
+      {
+        file: `${S}/tests/tests.service.ts`,
+        code: `${IMPORT}export const tests = Brick.Service("tests");\n`,
+      },
+      {
+        file: `${S}/__tests__/fake.service.ts`,
+        code: `${IMPORT}export const fake = Brick.Service("fake");\n`,
+      },
+      {
+        file: `${S}/test/test.service.ts`,
+        code: `${IMPORT}// Brick.Service("test")\nexport const app = Brick.App({});\n`,
+      },
+    ]);
+    expect(
+      Object.fromEntries(
+        Object.keys(files).map((file) => [file, result.count(file)]),
+      ),
+    ).toEqual(files);
+  });
+
   it("has valid and invalid cases for every rule", () => {
     expect(Object.keys(CASES).sort()).toEqual(Object.keys(rules).sort());
   });

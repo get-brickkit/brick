@@ -23,8 +23,8 @@ import {
   WEB_DIR,
 } from "../ast";
 import { isControlEvent } from "@brickkit/core/client";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { MANIFEST_FILE } from "../../definitions";
 import { closing, code, coreCall } from "../../source-edit";
 import { version } from "../../../package.json";
@@ -205,6 +205,15 @@ const lastWord = (name: string) =>
 const firstWord = (name: string) => name.match(/^[a-z0-9]+/)?.[0] ?? "";
 const ROOM = /^[a-z][a-zA-Z0-9_-]*:./;
 
+/**
+ * Whether `file` can go to the browser as text or as a URL: it is on the disk under that very name, since Vite
+ * tries `secrets.ts` for `secrets`, and is not a script, a source map, a dotfile such as `.env`, or a key.
+ */
+const isAsset = (file: string) =>
+  !/^\.|^id_(?:rsa|dsa|ecdsa|ed25519)$|\.(?:[cm]?[jt]sx?(?:\.map)?|pem|key|crt|p12|pfx|jks|keystore)$/i.test(
+    basename(file),
+  ) && statSync(file, { throwIfNoEntry: false })?.isFile() === true;
+
 export const checkRules: Record<string, Rule> = {
   "no-server-in-client": rule(
     "Browser code imports only @brickkit/core/client and the generated contract.",
@@ -221,7 +230,12 @@ export const checkRules: Record<string, Rule> = {
             path.startsWith(`${WEB_DIR}/`) ||
             (path.startsWith(`${generated}/`) &&
               !path.endsWith(MANIFEST_STEM) &&
-              !path.endsWith(MANIFEST_FILE));
+              !path.endsWith(MANIFEST_FILE)) ||
+            // `?raw` and `?url` import the file's text or its address, not its code.
+            (/[?&](?:raw|url)(?:&|$)/.test(source) &&
+              isAsset(
+                resolve(info.settings.root, path.slice(0, path.indexOf("?"))),
+              ));
         } else
           allowed =
             !/^(@brickkit\/|bun:|node:)/.test(source) ||
