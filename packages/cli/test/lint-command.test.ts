@@ -295,10 +295,10 @@ it("no-cross-service-tables sees tables re-exported from another service", async
   });
   const result = await lint(root);
   expect(result.stdout).toContain(
-    `${S}/billing/lib/tables.ts:1:1  error  Service "billing" imports orders.table.ts from orders/`,
+    `${S}/billing/lib/tables.ts:1:1  error  Service "billing" imports orders.table.ts, which "orders" owns. Call an action of "orders" instead (yield* someAction.run(input, ctx)), or listen to its events. If no action gives what you need, add one to "orders".`,
   );
   expect(result.stdout).toContain(
-    `${S}/billing/lib/schema.ts:1:1  error  Service "billing" imports table "ordersTable" owned by "orders"`,
+    `${S}/billing/lib/schema.ts:1:1  error  Service "billing" imports the table "ordersTable", which "orders" owns. Call an action of "orders" instead`,
   );
   expect(result.code).toBe(1);
 });

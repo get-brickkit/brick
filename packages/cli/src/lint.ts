@@ -217,6 +217,8 @@ async function noCrossServiceTables(check: AppCheck, app: Brick.App, add: Add) {
     const folder = posix(relative(check.services, file)).split("/")[0]!;
     const service = serviceOfFolder(app, folder);
     if (!service) continue;
+    const message = (what: string, owner: string) =>
+      `Service "${service}" imports ${what}, which "${owner}" owns. Call an action of "${owner}" instead (yield* someAction.run(input, ctx)), or listen to its events. If no action gives what you need, add one to "${owner}".`;
     const source = readFileSync(file, "utf8");
     for (const match of source.matchAll(IMPORT)) {
       const [, typeOnly, defaultName, rest, specifier] = match;
@@ -238,7 +240,10 @@ async function noCrossServiceTables(check: AppCheck, app: Brick.App, add: Add) {
       ) {
         add(
           file,
-          `Service "${service}" imports ${basename(target)} from ${otherFolder}/; call that service's actions or listen to its events instead.`,
+          message(
+            basename(target),
+            serviceOfFolder(app, otherFolder) ?? otherFolder,
+          ),
           line,
         );
         continue;
@@ -259,7 +264,10 @@ async function noCrossServiceTables(check: AppCheck, app: Brick.App, add: Add) {
         if (owner && owner !== service)
           add(
             file,
-            `Service "${service}" imports table ${name === "default" ? basename(target) : `"${name}"`} owned by "${owner}"; call ${owner}'s actions or listen to its events instead.`,
+            message(
+              name === "default" ? basename(target) : `the table "${name}"`,
+              owner,
+            ),
             line,
           );
       }
