@@ -172,4 +172,4 @@ Record actions and commands take `access: "public"` or `{ scope }`, and a `guard
 | A `dashboard: true` action called outside the dashboard | `UNAUTHORIZED` | 401    |
 | Over the action's `rateLimit`                           | `RATE_LIMITED` | 429    |
 
-A refused call leaves no [audit](/docs/audit-log) row. A socket whose middleware or guard refuses answers the upgrade with 403, and closes an open connection with code `1008` before the next message runs. See [WebSockets](/docs/websockets).
+A refused call leaves no [audit](/docs/audit-log) row. When a socket's middleware or guard refuses, the typed client's new connection closes with code `4401` or `4403`, and an open connection closes with code `1008` before the next message runs. A raw socket answers the upgrade with 403. See [WebSockets](/docs/websockets).

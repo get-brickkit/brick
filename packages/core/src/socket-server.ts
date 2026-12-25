@@ -13,6 +13,8 @@ import {
   SOCKET_CONTROL,
   SOCKET_MAX_BYTES,
   SOCKET_PROTOCOL,
+  SOCKET_REASON_BYTES,
+  SOCKET_REFUSED_PROTOCOL,
   SOCKET_SIGNATURE_LENGTH,
   SOCKET_TOKEN_PROTOCOL,
   byteLength,
@@ -76,8 +78,43 @@ interface SocketData {
     message(ws: any, value: string | Buffer): void;
     close(ws: any, code: number, reason: string): Promise<void>;
   };
-  session: SocketSession;
+  /** Absent on a refused connection. */
+  session?: SocketSession;
   connection?: Connection;
+}
+
+/**
+ * Accepts a refused connection only to close it with the reason, which a
+ * browser cannot read from an HTTP answer. It has no session, so nothing of the
+ * app runs for it. Bun drops it if the client does not finish the close.
+ */
+function upgradeRefused(
+  request: Request,
+  server: Bun.Server<SocketData>,
+  { status, code }: NonNullable<SocketDenied["refusal"]>,
+): boolean {
+  const [close, standard] =
+    status === 401
+      ? [SOCKET_CLOSE.unauthorized, "UNAUTHORIZED"]
+      : [SOCKET_CLOSE.forbidden, "FORBIDDEN"];
+  const refusal = {
+    code: close,
+    reason: byteLength(code) <= SOCKET_REASON_BYTES ? code : standard,
+  };
+  const options = {
+    data: {
+      mounted: {
+        open: (ws: Bun.ServerWebSocket) =>
+          ws.close(refusal.code, refusal.reason),
+        message() {},
+        async close() {},
+      },
+    },
+    headers: { "Sec-WebSocket-Protocol": SOCKET_REFUSED_PROTOCOL },
+    // For a `HostSocketServer`; Bun does not read it.
+    refusal,
+  };
+  return server.upgrade(request, options);
 }
 
 /** Carries a failed run to the place that decides what it means for the connection. */
@@ -422,7 +459,7 @@ function mountSocket(
     >;
     const { room: name, since } = fields;
     if (!isSocketRoom(name) || (since !== undefined && !isSocketSeq(since)))
-      throw new SocketDenied();
+      throw new SocketDenied({});
     const topic = definition.topic(name);
     if (event === SOCKET_CONTROL.leave) {
       if (connection.requested.has(topic)) {
@@ -534,8 +571,16 @@ function mountSocket(
       try {
         session = await attempt(definition.connect(resolved));
       } catch (error) {
-        const denied = failureOf(error) instanceof SocketDenied;
+        const failure = failureOf(error);
+        const denied = failure instanceof SocketDenied;
         if (!denied) logger.error(where, describe(error));
+        else if (
+          failure.refusal &&
+          // A client that does not know it would take the accepted connection for an open one, and stop for good.
+          protocols(request).includes(SOCKET_REFUSED_PROTOCOL) &&
+          upgradeRefused(request, server, failure.refusal)
+        )
+          return undefined;
         return new Response("Socket connection refused", {
           status: denied ? 403 : 500,
         });
@@ -575,7 +620,7 @@ function mountSocket(
       };
       const connection: Connection = {
         ws,
-        session: ws.data.session,
+        session: ws.data.session!,
         wire,
         tail: Promise.resolve(),
         pending: 0,
