@@ -7,5 +7,12 @@
     "html_handling": "drop-trailing-slash",
     "not_found_handling": "none"
   },
+  "ratelimits": [
+    {
+      "name": "CHAT_RATE_LIMITER",
+      "namespace_id": "471108",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ],
   "observability": { "enabled": true }
 }
