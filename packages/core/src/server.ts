@@ -116,11 +116,15 @@ import { staticFiles, type StaticOptions } from "./static";
 import { loggerOf, type RequestLoggingOptions } from "./request-logger";
 import {
   AppConfig,
+  BeforeSchemaChange,
   EarlyReads,
+  PROVIDE_AROUND,
   checkConfigs,
   checkRecord,
   configNames,
   configsOf,
+  schemaChangeCheck,
+  type ConfigReaders,
   withOtherProblems,
   type AnyConfig,
   type ConfigRecord,
@@ -168,11 +172,13 @@ import { isForeignService } from "./service-internals";
 import { brickVersion, oneCopyHelp } from "./version";
 import type { AnyTool } from "./tool";
 import {
+  API_WITHOUT_LISTENERS,
   createEvents,
   Events,
   type AppEvents,
   type EventsDefinition,
 } from "./events/hub";
+import { isOutboxTable } from "./events/outbox";
 import type { EventsOptions } from "./events/types";
 import {
   mountSockets,
@@ -557,6 +563,12 @@ const toHttp = (answer: Answer) =>
           headers: answer.headers,
         });
 
+/**
+ * How long a `streamBody` request may stay idle under `app.listen`. Bun's 10 s also counts while the handler reads
+ * nothing, as `putStream` does when a slow S3 holds its parts. Not 0: a client that sends nothing must be cut.
+ */
+const STREAM_IDLE_SECONDS = 60;
+
 const isBunServer = (value: unknown): value is BunServer =>
   typeof (value as BunServer | undefined)?.requestIP === "function";
 
@@ -892,9 +904,8 @@ const ownLayer = (
   layer: Layer.Layer<never, any, never>,
   infrastructure: Layer.Layer<never, any, never>,
   configs: () => readonly AnyConfig[],
+  beforeSchemaChange: Layer.Layer<never>,
 ): Layer.Layer<never, any, never> => {
-  const how =
-    "around the whole of it, as Layer.provideMerge(layer, ConfigProvider.layer(...)): a layer beside it is built without it.";
   const reads: NonNullable<Context.Service.Shape<typeof EarlyReads>> = [];
   return Layer.effectDiscard(
     Effect.gen(function* () {
@@ -903,7 +914,7 @@ const ownLayer = (
       if (other.length)
         yield* Effect.fail(
           new Error(
-            `Brick: ${[...new Set(other.flatMap(({ config }) => configNames(config)))].join(", ")} was read before the app's ConfigProvider was in place. A ConfigProvider in the app's \`layer\` has to be provided ${how}`,
+            `Brick: ${[...new Set(other.flatMap(({ config }) => configNames(config)))].join(", ")} was read before the app's ConfigProvider was in place. A ConfigProvider in the app's \`layer\` has to be provided ${PROVIDE_AROUND}`,
           ),
         );
     }),
@@ -916,7 +927,7 @@ const ownLayer = (
           withOtherProblems(
             Cause.squash(cause),
             configs(),
-            `. If a ConfigProvider in the app's \`layer\` has the value, provide it ${how}`,
+            `. If a ConfigProvider in the app's \`layer\` has the value, provide it ${PROVIDE_AROUND}`,
           ),
           (problem) =>
             problem ? Effect.fail(problem) : Effect.failCause(cause),
@@ -924,7 +935,11 @@ const ownLayer = (
       ),
     ),
     Layer.provide(
-      Layer.merge(infrastructure, Layer.succeed(EarlyReads)(reads)),
+      Layer.mergeAll(
+        infrastructure,
+        Layer.succeed(EarlyReads)(reads),
+        beforeSchemaChange,
+      ),
     ),
   );
 };
@@ -1044,6 +1059,10 @@ export function createApp(
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
     checkEndpointMiddleware(def);
     checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
+    if (def.streamBody && def.maxBodyBytes !== undefined)
+      throw new Error(
+        `Endpoint '${def.method} ${def.path}' sets streamBody and maxBodyBytes, but Brick does not read the body it would cap. Remove maxBodyBytes and cap the stream in the handler, as putStream does with maxBytes.`,
+      );
     endpointRateLimit(def, undefined);
     if (def.onRateLimited && !def.rateLimit)
       throw new Error(
@@ -1208,14 +1227,32 @@ export function createApp(
   // A host's logs go where the host sends them.
   const logs = host ? Layer.empty : loggerLayer;
   const infrastructureLayer = Layer.mergeAll(logs, ...infrastructure);
+  let checking = false;
+  const readers: ConfigReaders = new WeakMap();
+  const appConfig = AppConfig.layer(readers);
+  const checkAtStart = Effect.suspend(() =>
+    checking ? checkConfigs(configs()) : Effect.void,
+  );
   // The app's layer is built with the logger, tracer, role and databases in reach, so a `background` layer in it logs and traces like a request does. Merged between the logger and the rest: it may replace the logger, and never the services Brick provides.
   const provided: Layer.Layer<never, any, never> = options.layer
     ? Layer.mergeAll(
         logs,
-        ownLayer(options.layer, infrastructureLayer, configs),
+        ownLayer(
+          options.layer,
+          infrastructureLayer,
+          configs,
+          Layer.effect(BeforeSchemaChange)(
+            schemaChangeCheck(() => (checking ? configs() : []), readers),
+          ),
+        ),
         ...infrastructure,
       )
-    : infrastructureLayer;
+    : // No layer can bring a `ConfigProvider`, so the check comes before a database opens.
+      infrastructureLayer.pipe(
+        Layer.provideMerge(
+          Layer.effectDiscard(checkAtStart).pipe(Layer.provideMerge(appConfig)),
+        ),
+      );
   /** What the services say they need, and `context` does not have. */
   const missingFrom = (context: Context.Context<never>): string[] => {
     const has = (key: Context.Key<any, any>) =>
@@ -1250,7 +1287,6 @@ export function createApp(
   // Without a layer or a host, what is missing now stays missing: say so before the first request, not with a 500 on it.
   const missing =
     host || options.layer || test ? [] : missingFrom(Context.empty());
-  let checking = false;
   const checked = Layer.effectDiscard(
     Effect.gen(function* () {
       const context = yield* Effect.context<never>();
@@ -1259,7 +1295,7 @@ export function createApp(
           try: () => refuseMissing(missingFrom(context)),
           catch: (error) => error,
         });
-      if (checking) yield* checkConfigs(configs());
+      yield* checkAtStart;
       yield* Effect.catch(settleBroker(broker), (problem) =>
         Effect.sync(() =>
           console.warn(
@@ -1268,7 +1304,7 @@ export function createApp(
         ),
       );
     }),
-  ).pipe(Layer.provideMerge(AppConfig.layer), Layer.provideMerge(provided));
+  ).pipe(Layer.provideMerge(appConfig), Layer.provideMerge(provided));
   const base: Layer.Layer<never, any, never> = Layer.mergeAll(
     Layer.empty,
     ...waiting.map((database) => database.layer),
@@ -1284,16 +1320,27 @@ export function createApp(
     options.events || listeners.length || schedules.length
       ? { ...options.events, listeners, schedules }
       : undefined;
-  if (!eventsOptions)
+  const events =
+    eventsOptions && createEvents(eventsOptions, services, telemetry, role);
+  if (!events && role === "api")
     for (const service of services) {
       const ref = Object.values(service.events).find((event) => event.plugin);
       if (ref)
         throw new Error(
-          `${ref.plugin} emits events on service "${service.name}", so the app needs events: Brick.App({ events: { ... } })`,
+          `${ref.plugin} emits events on service "${service.name}", but ${API_WITHOUT_LISTENERS}.`,
         );
     }
-  const events =
-    eventsOptions && createEvents(eventsOptions, services, telemetry, role);
+  // With an outbox and nothing to deliver, `emitEvent` still checks the event, and records nothing as no listener wants it.
+  // Internal: `app.events` stays undefined, and nothing polls a table that may not exist yet.
+  // Not with the role `api`: there `emitEvent` fails, see API_WITHOUT_LISTENERS.
+  const eventsLayer =
+    events?.layer ??
+    (role !== "api" &&
+    services.some((service) =>
+      Object.values(service.database?.tables ?? {}).some(isOutboxTable),
+    )
+      ? createEvents({ dispatch: false }, services).layer
+      : undefined);
   const definition = Object.freeze({
     services: Object.freeze([...services]),
     prefix,
@@ -1313,8 +1360,8 @@ export function createApp(
     telemetry,
     dashboard,
   });
-  const appLayer: Layer.Layer<never, any, never> = events
-    ? events.layer.pipe(Layer.provideMerge(base))
+  const appLayer: Layer.Layer<never, any, never> = eventsLayer
+    ? eventsLayer.pipe(Layer.provideMerge(base))
     : base;
   // What the app itself provides, which the services of a host never replace.
   let own: Context.Context<never> = Context.empty();
@@ -1598,7 +1645,11 @@ export function createApp(
                   ),
                 ).pipe(inApp)
               : Context.empty();
-            const body = yield* readBody(web, def.maxBodyBytes);
+            // Only for a caller that got this far: the others keep Bun's 10 s.
+            if (def.streamBody) server?.timeout(web, STREAM_IDLE_SECONDS);
+            const body = def.streamBody
+              ? undefined
+              : yield* readBody(web, def.maxBodyBytes);
             const result = yield* Effect.gen(function* () {
               const db = database && (yield* database.Database);
               return yield* run({
@@ -2223,6 +2274,7 @@ export function createApp(
     | (ListeningServer & {
         stop(force?: boolean): unknown;
         requestIP(request: Request): { address: string } | null;
+        timeout(request: Request, seconds: number): void;
       })
     | undefined;
   // Delivery and schedules start once; a failure is for the caller, who may try again.

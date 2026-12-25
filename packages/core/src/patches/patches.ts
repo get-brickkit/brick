@@ -5,6 +5,7 @@ import { syncSchema } from "../db-schema";
 import { handler, type Handled, type Yielded } from "../handler";
 import { drizzleOver, type DatabaseHandle, type DatabaseService } from "../db";
 import { runInTransaction } from "../events/transaction";
+import { BeforeSchemaChange } from "../config";
 import { isPatchTable, patchTable, type PatchTable } from "./table";
 
 /** What `Patch.incomplete` returns: the patch did not finish and runs again next time. */
@@ -351,13 +352,20 @@ export const runPatches = <TDb, R = never>(
           "runPatches: a Postgres pool of one connection cannot hold the run's lock and run a patch; set `max` (`maxConnections` on a client you provide) to 2 or more",
         ),
       );
+    const check = yield* BeforeSchemaChange;
     return yield* Effect.scoped(
       Effect.gen(function* () {
         if (postgres) yield* lockRun(db);
+        if (
+          patches.length &&
+          !(yield* tableExists(db, postgres, getTableName(table)))
+        )
+          yield* check(true);
         // Under the lock, so two runners never race to create it.
         yield* syncSchema([table], db);
         const applied = yield* appliedNames(db, table);
         yield* stray(applied);
+        yield* check(patches.some(({ name }) => !applied.has(name)));
         const ran: string[] = [];
         for (const patch of patches) {
           if (applied.has(patch.name)) continue;

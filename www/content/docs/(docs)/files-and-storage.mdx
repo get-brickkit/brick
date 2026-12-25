@@ -167,9 +167,46 @@ export const saveUpload = (tenant: string, request: Request) =>
   );
 ```
 
+Call it from a [raw endpoint](/docs/routes-and-http#a-large-upload-can-stream-to-the-handler) that sets `streamBody: true`. Without that option, Brick reads the whole body into memory before the handler runs:
+
+```ts title="src/app.ts"
+import * as Brick from "@brickkit/core";
+import { Context, Effect } from "effect";
+import { attachments } from "./attachments";
+import { saveUpload } from "./upload";
+
+class Actor extends Context.Service<Actor, { team: string }>()("app/Actor") {}
+const Authenticated = Brick.Middleware({
+  provides: Actor,
+  // A demo check. Look up a session here.
+  resolve: ({ request }) =>
+    request.headers.get("authorization") === "Bearer demo"
+      ? Effect.succeed({ team: "acme" })
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
+});
+
+export default Brick.App({
+  services: [Brick.Service("videos", { files: [attachments] })],
+  endpoints: [
+    {
+      method: "POST",
+      path: "/videos",
+      middleware: [Authenticated],
+      streamBody: true,
+      handler: function* ({ request }) {
+        if (!request.body)
+          return yield* new Brick.BadRequest({ message: "Send a file" });
+        const { id } = yield* saveUpload((yield* Actor).team, request);
+        return { id };
+      },
+    },
+  ],
+});
+```
+
 Memory stays bounded however large the body is. With S3, Brick uploads in parts of 8 MiB, three at a time, and reads the stream only as fast as parts leave, so it holds about 24 MiB on Bun, and more [on Node](#files-work-on-node-too), whose `fetch` copies each part. S3 allows 10,000 parts, which makes the largest body about 80 GB. In local mode the bytes go to a draft file next to the target, which is renamed into place when the last byte has arrived, so a reader never sees half a file.
 
-`maxBytes` is required, because any default would be a guess and an upload with no cap fills a disk or a bucket. A stream that holds more fails with `StorageError` and stores nothing. The count is of the bytes Brick reads, so a chunked body with no `Content-Length` is capped too. An endpoint's `maxBodyBytes` reads the whole body before your code runs, so leave it unset on an endpoint that streams, and let `maxBytes` be the cap.
+`maxBytes` is required, because any default would be a guess and an upload with no cap fills a disk or a bucket. A stream that holds more fails with `StorageError` and stores nothing. The count is of the bytes Brick reads, so a chunked body with no `Content-Length` is capped too. An endpoint's `maxBodyBytes` caps the body that Brick reads for you, so an endpoint with `streamBody` cannot set it, and `maxBytes` is the cap. The `StorageError` answers 500: catch it in the handler to answer another status.
 
 A stream that fails, a failed upload, and an interrupted effect (a client that disconnected, a timeout) leave no partial file, and a file that was at that id stays as it was:
 
@@ -189,6 +226,7 @@ await app.start();
 Bun.serve({
   port: 3000,
   maxRequestBodySize: 4 * 1024 ** 3, // 4 GiB; keep it at or over your maxBytes
+  idleTimeout: 60, // seconds; Bun's 10 can cut an upload while S3 is slow
   fetch: (request) => app.fetch(request),
 });
 ```
