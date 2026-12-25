@@ -361,8 +361,9 @@ describe("raw sockets", () => {
 
     it("closes 1008 when nothing authenticates within the deadline", async () => {
       const { url } = guarded();
-      const ws = await open(`${url}/api/calls/feed`);
+      // Before the upgrade, where the server starts the deadline.
       const started = Date.now();
+      const ws = await open(`${url}/api/calls/feed`);
       expect(await closed(ws)).toBe(1008);
       expect(Date.now() - started).toBeGreaterThanOrEqual(150);
     });
@@ -607,19 +608,30 @@ describe("raw sockets", () => {
 
     it("does not let an upgrade that was waiting slip in after the drain began", async () => {
       const service = Brick.Service("calls");
+      const entered = Promise.withResolvers<void>();
+      const admit = Promise.withResolvers<void>();
       service.rawSocket({
         name: "feed",
-        guard: () => Effect.promise(() => Bun.sleep(150)),
+        guard: () =>
+          Effect.promise(() => {
+            entered.resolve();
+            return admit.promise;
+          }),
         message: () => Effect.void,
       });
       const { app, url } = start(service);
       const upgrading = upgrade(`${url}/api/calls/feed`);
+      await entered.promise;
+      let drained = false;
+      const draining = app.drain(20_000).then(() => {
+        drained = true;
+      });
       await Bun.sleep(30);
-      const started = Date.now();
-      await app.drain(5000);
-      // Drain waited for the pending upgrade, which was then refused.
-      expect(Date.now() - started).toBeGreaterThanOrEqual(80);
+      // Drain waits for the pending upgrade, which is then refused.
+      expect(drained).toBe(false);
+      admit.resolve();
       expect((await upgrading).status).toBe(503);
+      await draining;
     });
   });
 

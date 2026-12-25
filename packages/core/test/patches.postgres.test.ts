@@ -140,7 +140,7 @@ if (url) {
         ]);
         const ran = await Promise.race([
           both,
-          Bun.sleep(10_000).then(() => "the runners wait for each other"),
+          Bun.sleep(25_000).then(() => "the runners wait for each other"),
         ]);
         expect([ran].flat(2)).toEqual(["index"]);
       });

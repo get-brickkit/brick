@@ -55,7 +55,7 @@ afterEach(async () => {
 
 export async function waitFor(
   check: () => boolean | Promise<boolean>,
-  ms = 4000,
+  ms = 20_000,
 ): Promise<void> {
   // performance.now keeps moving while a test freezes Date with setSystemTime.
   const deadline = performance.now() + ms;

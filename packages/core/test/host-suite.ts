@@ -140,6 +140,8 @@ export function hostSuite(
     let live = 0;
     let most = 0;
     let ran = 0;
+    const running = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const host = await setup((service) =>
       service.listener({
         name: "one-by-one",
@@ -148,6 +150,8 @@ export function hostSuite(
         run: () =>
           Effect.promise(async () => {
             most = Math.max(most, ++live);
+            running.resolve();
+            await release.promise;
             await Bun.sleep(5);
             live--;
             ran++;
@@ -158,8 +162,10 @@ export function hostSuite(
     const drains = Promise.all(
       Array.from({ length: 3 }, () => host.event(drainDue)),
     );
-    await Bun.sleep(2);
+    // One delivery runs until it is released, and the rest are due.
+    await running.promise;
     expect(await host.event(nextDueAt)).toEqual(host.start);
+    release.resolve();
     await drains;
     await host.event(drainDue);
     expect({ most, ran }).toEqual({ most: 1, ran: 6 });

@@ -121,7 +121,7 @@ export const checkCache = (
 
 /**
  * What the object of the sockets changes in the app: it serves, and leaves delivery to the Worker.
- * The Worker runs the same app, so when nothing listens there, nothing is lost: `events: {}` says so to an app
+ * The Worker runs the same app, so when nothing listens there, nothing is lost: this `events` says so to an app
  * that would otherwise fail its emits under the role `api`. It starts no delivery in that role.
  */
 export const inSocketsObject = (
@@ -130,7 +130,10 @@ export const inSocketsObject = (
 ): Partial<Brick.AppOptions> => ({
   role: "api",
   sockets: { broker },
-  ...(!app.definition.events && app.role !== "api" && { events: {} }),
+  ...(!app.definition.events &&
+    app.role !== "api" && {
+      events: { dispatch: { timer: false } },
+    }),
 });
 
 /** How long a run's claim is held by default. Under a longer one the look finds the claim, and comes back for its end. */

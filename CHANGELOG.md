@@ -108,6 +108,12 @@ An app with no database also stops carrying both SQL dialects: a one-action app 
 
 An action that emitted an event answered 500 until somebody listened. Now an app with no listener checks the event, records nothing and carries on. The database still needs its `outboxTable()`. An app with the role `api` still fails the emit on purpose, because the listener may live in another process, and the event would be lost. ([#385](https://github.com/get-brickkit/brick/pull/385) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#339](https://github.com/get-brickkit/brick/issues/339))
 
+### 🕳️ An event that falls into a hole says so
+
+You split your app into an API process and a worker, and imported a listener in the worker only. The API process then dropped the event, because Brick records an event only for the listeners that the emitting process knows. Nobody heard about it, least of all you.
+
+Now a process that leaves delivery to another one (the role `api`, or `events: { dispatch: false }`) logs a warning the first time it drops an event that you emit, and says what to import where. If nothing listens to the event anywhere, nothing is lost. An app that delivers its own events stays quiet, and so do CRUD events. ([#410](https://github.com/get-brickkit/brick/pull/410) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### 🛑 An app that cannot start says why, and says it early
 
 - A missing variable now stops the app before your migrations run. It used to change your database schema first, and then refuse to start.
@@ -182,9 +188,12 @@ When lint cannot see it, such as for a helper from another file, the message tel
 
 - With `declaration: true`, you can export a `Brick.PromiseDatabase`, an action of a service with middleware, or a `TestApp.layer`. TypeScript used to stop because a type "cannot be named". It could be, but we had kept the name to ourselves. ([#405](https://github.com/get-brickkit/brick/pull/405) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#386](https://github.com/get-brickkit/brick/issues/386))
 - A handler that returns `Response.error()` gets a 500 with the usual JSON body, and a line in the log. The request used to hang. ([#396](https://github.com/get-brickkit/brick/pull/396) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- The same goes for a plugin's middleware that returns `Response.error()`, or fails with status 0. It used to throw out of `app.fetch`. An `onError` that returns one counts as a failed hook: the log says so, and your client gets Brick's own 500. ([#408](https://github.com/get-brickkit/brick/pull/408) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 - A resource that you declare after its `crud` gets an error that tells you to swap the two. ([#385](https://github.com/get-brickkit/brick/pull/385) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#362](https://github.com/get-brickkit/brick/issues/362))
 - `syncSchema` on Postgres writes a default of `null`, a `jsonb` default and a literal `$1` correctly. `null` used to become the text `'null'`. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 - `brick lint` no longer refuses a `format` annotation in a socket schema. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- `brick dev` notices a file that you save in the moment it starts watching. It used to miss that save, and then wait for another. ([#409](https://github.com/get-brickkit/brick/pull/409) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#379](https://github.com/get-brickkit/brick/issues/379))
+- A test that moves its `TestClock` by days is fast when the app has a `workflowEngine`. The engine used to look for lost runs once for every 10 seconds that passed. The 28 tests of our booking example went from 30 seconds to half a second. ([#409](https://github.com/get-brickkit/brick/pull/409) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#352](https://github.com/get-brickkit/brick/issues/352))
 - The agent skill has a short first page and one file for each topic, so your coding agent finds the right rule sooner. ([#363](https://github.com/get-brickkit/brick/pull/363) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### Before you upgrade
