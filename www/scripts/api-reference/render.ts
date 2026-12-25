@@ -17,28 +17,13 @@ export interface Repository {
   branch: string;
 }
 
-const SECTIONS: {
-  kind: SymbolKind;
-  title: string;
-  one: string;
-  many: string;
-}[] = [
-  { kind: "function", title: "Functions", one: "function", many: "functions" },
-  { kind: "class", title: "Classes", one: "class", many: "classes" },
-  {
-    kind: "interface",
-    title: "Interfaces",
-    one: "interface",
-    many: "interfaces",
-  },
-  { kind: "type", title: "Types", one: "type", many: "types" },
-  { kind: "enum", title: "Enums", one: "enum", many: "enums" },
-  {
-    kind: "variable",
-    title: "Variables",
-    one: "variable",
-    many: "variables",
-  },
+const SECTIONS: { kind: SymbolKind; title: string }[] = [
+  { kind: "function", title: "Functions" },
+  { kind: "class", title: "Classes" },
+  { kind: "interface", title: "Interfaces" },
+  { kind: "type", title: "Types" },
+  { kind: "enum", title: "Enums" },
+  { kind: "variable", title: "Variables" },
 ];
 
 /** The id Fumadocs gives a heading, for links to a symbol on the same page. */
@@ -166,7 +151,7 @@ function code(text: string): string {
   return `${fence}${cell(padded)}${fence}`;
 }
 
-function table(headers: string[], rows: string[][]): string {
+export function table(headers: string[], rows: string[][]): string {
   return [
     `| ${headers.join(" | ")} |`,
     `| ${headers.map(() => "---").join(" | ")} |`,
@@ -207,7 +192,7 @@ interface Links {
 }
 
 /** Where each name is, from the page `current`: on it, or on the page that has it. */
-function linksFor(index: SymbolIndex, current: string): Links {
+export function linksFor(index: SymbolIndex, current: string): Links {
   const hrefs = new Map<string, string>();
   const types = new Map<string, string>();
   for (const [name, locations] of index) {
@@ -435,7 +420,6 @@ const byName = (a: ApiSymbol, b: ApiSymbol) =>
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
 
-/** The page for one entry point. */
 export function renderEntry(
   entry: EntryPage,
   repository: Repository,
@@ -477,7 +461,7 @@ export function renderEntry(
   // The page already shows the description under its title.
   out.push(
     `\`${entry.specifier}\` exports ${plural(own.length, "name")}: ${counts
-      .map((c) => plural(c.symbols.length, c.one, c.many))
+      .map((c) => plural(c.symbols.length, c.kind, c.title.toLowerCase()))
       .join(", ")}.${alsoFrom ? ` It also re-exports ${alsoFrom}.` : ""}`,
     "",
     "```ts",

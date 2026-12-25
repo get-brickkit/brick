@@ -125,7 +125,7 @@ Classic 0.16 ran drizzle-orm 0.45, so this is a Drizzle upgrade too. Read [Drizz
 2. Rewrite the schemas from `t.*` to `Schema.*`.
 3. Give `defineDatabase` a `sqlite` or `postgres` option.
 4. Move each `deps` value into a `Context.Service`, and pass its layer to `brick({ layer })`.
-5. Replace `context` and `identity` with a middleware. Rename `authorize` to `guard`, and make it fail instead of returning `false`.
+5. Replace `context` and `identity` with a middleware. Rename `authorize` to `guard`, and make it fail instead of returning `false` or calling `deny()`.
 6. Rewrite each action: `function*` instead of `async`, `yield*` instead of `await`, an error class instead of `error.CODE()`.
 7. Replace `resource(...).use(crud(...))` with `crud(service, { name, table })`.
 8. Rewrite listeners, schedules, webhooks, sockets, tools, and plugins.
@@ -135,11 +135,11 @@ Classic 0.16 ran drizzle-orm 0.45, so this is a Drizzle upgrade too. Read [Drizz
 
 ## Rewrite each area
 
-Each "0.16" tab is classic code. Each 0.17 block compiles against `@brickkit/core` 0.17.
+Each "0.16" tab is classic code.
 
 ### Schemas
 
-A schema decodes input and encodes output, so a `Date` travels as an ISO string and is a `Date` in your code. `packages/core/test/migration-guide.types.ts` checks the rows of this table.
+A schema decodes input and encodes output, so a `Date` travels as an ISO string and is a `Date` in your code.
 
 | TypeBox                                     | `effect/Schema`                                      |
 | ------------------------------------------- | ---------------------------------------------------- |
@@ -757,7 +757,7 @@ export const github = integrations.webhook({
 
 ### Rate limits and storage
 
-`rateLimit` keeps its options (`per: "ip" | "actor" | fn`, `max`, `windowMs`) and its 429 with `Retry-After`. The counter's storage moves from a service `dep` to the service's `storage` option, as in the webhook above, or to `brick({ storage })` for every service without one. A `per` function receives `{ input, ctx }` and counts before the middleware. `per: "actor"` counts after it.
+`rateLimit` keeps its options (`per: "ip" | "actor" | fn`, `max`, `windowMs`) and its 429 with `Retry-After`. The counter's storage moves from a service `dep` to the service's `storage` option, as in the webhook above, or to `brick({ storage })` for every service without one.
 
 Storage methods (`get`, `put`, `putIfAbsent`, `increment`, `delete`) return Effects. A file storage from `defineStorage({ driver: s3(...) })` has only `in(tenant)`, so every call names the tenant: `yield* files.in(tenantId).put(blob)`. Provide the handle as a layer service, and pass it to `brick({ files: [files] })` so the app serves the signed links of `s3({ local })` at `/_brick/files`.
 
@@ -1103,27 +1103,6 @@ test("answers 404 for a missing order", async () => {
 ```
 
 A thrown value that is not a declared failure reaches the test as `InternalServerError`, as an HTTP caller gets a 500.
-
-## What 0.17 removes
-
-None of these has a shim or an alias.
-
-| Removed                                                         | Use instead                                         |
-| --------------------------------------------------------------- | --------------------------------------------------- |
-| Elysia, `app.get`, `app.post`, `onRequest`, `onAfterHandle`     | `endpoints`, plugin `routes.endpoint`, `onResponse` |
-| TypeBox `t`, `Static`                                           | `effect/Schema`                                     |
-| `@brickkit/crud`, `resource.use(crud())`                        | `crud(service, { name, table })`                    |
-| `@brickkit/effect`                                              | `@brickkit/core`                                    |
-| `deps`, `useDeps`, `ctx.deps`                                   | A `Context.Service` in `brick({ layer })`           |
-| `context`, `identity`, `ctx.user`, `authorize`, `deny()`        | `defineMiddleware`, `Actor`, `guard`                |
-| `errors: { CODE }`, `error.CODE()`, `STANDARD_ERRORS`           | Error classes                                       |
-| `ctx.logger`, `Logger`, `createLogger`                          | `Effect.log`                                        |
-| `emitEvent(ctx, ...)`, the `{ tx }` option                      | `emitEvent(event, payload)`                         |
-| `database.getDb()`, `close()`, `attachDatabase`                 | `yield* database.Database`                          |
-| `createTestApp`                                                 | `TestApp.layer`                                     |
-| Workflow SDK, `@brickkit/redis-world`, `@brickkit/bullmq-world` | `workflowEngine`, `effect/workflow`                 |
-| `app.workflowWorld()`                                           | `app.workflowRuns()`                                |
-| Lint rules `declared-errors` and `return-error`                 | The type checker                                    |
 
 ## New in 0.17
 

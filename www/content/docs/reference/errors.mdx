@@ -4,7 +4,7 @@ description: Every error Brick answers with, its code and status, and the JSON b
 snippets: checked
 ---
 
-This page lists the error classes `@brickkit/core` exports, the codes Brick answers with on its own, and the JSON body every failed HTTP call returns. The tables are ordered by status.
+Every failed HTTP call returns this JSON body. The tables below are ordered by status.
 
 ```json
 {
@@ -26,7 +26,7 @@ A failed action call answers with `Content-Type: application/json;charset=utf-8`
 | `name`      | `string`            | Always                                 | `"ValidationError"`, `"ActionExecutionError"`, or `"InternalServerError"`. See [the `name` field](#the-name-field). |
 | `code`      | `string`            | Always                                 | A SCREAMING_SNAKE_CASE code, such as `NOT_FOUND`.                                                                   |
 | `message`   | `string`            | Always                                 | The error's message.                                                                                                |
-| `status`    | `number`            | Always                                 | The HTTP status, 400 to 599, or 499.                                                                                |
+| `status`    | `number`            | Always                                 | The HTTP status, 400 to 599.                                                                                        |
 | `details`   | `unknown`           | When the error has details             | The error's `details` field, else its other fields. Never on a `ValidationError`.                                   |
 | `errors`    | `ValidationIssue[]` | On a `ValidationError` with status 400 | One entry per failed check.                                                                                         |
 | `requestId` | `string`            | Always                                 | The request's id, the same value as the `x-request-id` response header.                                             |
@@ -90,6 +90,8 @@ These codes come from a `BrickError`, which carries a free `code`, `status`, `me
 | `HTTP_ERROR`            | 400 to 499 | The thrown value's `message`, else `Endpoint error` | A raw endpoint failed with a value that has a numeric `status` from 400 to 499.                                                                    |
 | `PAYLOAD_TOO_LARGE`     | 413        | `Request body exceeds <limit> bytes`                | The request body is over its limit. Brick refuses it from `Content-Length` before it reads the body, or stops reading a chunked body at the limit. |
 | `CLIENT_CLOSED_REQUEST` | 499        | `Client Closed Request`                             | The work was interrupted and nothing failed, such as when the client disconnected. Brick does not log it as a server error.                        |
+| `SERVICE_UNAVAILABLE`   | 503        | `Rate limit storage is unavailable; retry later`    | The storage of a rate limit with `whenStorageDown: "reject"` is down. The answer carries `Retry-After`.                                            |
+| `SERVICE_UNAVAILABLE`   | 503        | `Webhook verification is unavailable; retry later`  | The secret lookup of a webhook failed.                                                                                                             |
 | `SERVICE_UNAVAILABLE`   | 503        | `Webhook storage is unavailable; retry later`       | A webhook could not record its delivery because its storage is down. `details` holds the storage's message.                                        |
 
 Infrastructure errors need no declaring and answer 500 with `name: "InternalServerError"` and the generic message. Brick logs them. They are `SqlError`, the drizzle Effect driver errors (`EffectDrizzleError`, `EffectDrizzleQueryError`, `EffectTransactionRollbackError`, `MigratorInitError`), `StorageError`, and `StorageUnavailableError`. The `InfrastructureError` type is their union.

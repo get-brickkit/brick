@@ -2,7 +2,7 @@ import { CheckIcon, CopyIcon, XIcon } from "lucide-react";
 import * as React from "react";
 
 import { useCopy } from "@/lib/clipboard";
-import { cn } from "@/lib/utils";
+import { cn } from "cn";
 import { trackEvent } from "@/lib/analytics";
 
 /** Brick and the peers every app needs. */

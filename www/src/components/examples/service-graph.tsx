@@ -1,6 +1,5 @@
-import { useId, useRef } from "react";
+import { type RefObject, useEffect, useId, useRef, useState } from "react";
 import type { ExampleService } from "@/lib/examples";
-import { FillPattern, useInView } from "@/lib/dither";
 
 const ROW = 34;
 const NODE_H = 26;
@@ -110,9 +109,7 @@ function orderedEvents(service: ExampleService, items: Item[]) {
     const at = items.findIndex((item) => item.emits.includes(name));
     return at < 0 ? Infinity : at;
   };
-  return service.events
-    .map((event) => event.name)
-    .sort((a, b) => rank(a) - rank(b));
+  return [...service.events].sort((a, b) => rank(a) - rank(b));
 }
 
 const shortName = (event: string) => event.slice(event.indexOf(".") + 1);
@@ -176,6 +173,24 @@ function Node({
 }
 
 const PULSE_LENGTH = 0.2;
+
+/** Whether the element is on screen, or within 120px of it. `false` until the first observation. */
+function useInView(ref: RefObject<Element | null>): boolean {
+  const [inView, setInView] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setInView(entry?.isIntersecting ?? false),
+      { rootMargin: "120px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref]);
+
+  return inView;
+}
 
 /**
  * SVG of an architecture export: each service sits between its database tables
@@ -262,13 +277,20 @@ export function ServiceGraph({
           aria-label={`Service graph: ${services.map((s) => s.name).join(", ")}`}
         >
           <defs>
-            <FillPattern
+            {/* A 4x4 Bayer dither at 70% ink. */}
+            <pattern
               id={`${id}-pulse`}
-              fill="gradient"
-              color="--gopher"
-              level={0.7}
-              cell={2}
-            />
+              width={8}
+              height={8}
+              patternUnits="userSpaceOnUse"
+              shapeRendering="crispEdges"
+            >
+              <path
+                d="M0 0h4v1h-4zM1 1h1v1h-1zM3 1h1v1h-1zM0 2h1v1h-1zM2 2h2v1h-2zM1 3h1v1h-1zM3 3h1v1h-1z"
+                transform="scale(2)"
+                style={{ fill: "var(--gopher)" }}
+              />
+            </pattern>
           </defs>
           <g className="fill-muted-foreground font-mono text-[10px] uppercase">
             {present.table && (
@@ -337,48 +359,26 @@ export function ServiceGraph({
             let chain = 0;
             const heardBy = (name: string, e: number) =>
               reactions.flatMap((r, index) =>
-                r.on.includes(name) ? [{ d: toReaction(e, index), index }] : [],
+                r.on.includes(name) ? [toReaction(e, index)] : [],
               );
             for (const { name, e } of orphans) {
               const at = chain++;
               pulses.push(
                 { d: toOrphan(e), hop: 0, chain: at },
-                ...heardBy(name, e).map(({ d }) => ({ d, hop: 1, chain: at })),
+                ...heardBy(name, e).map((d) => ({ d, hop: 1, chain: at })),
               );
             }
             items.forEach((item, i) => {
               for (const name of item.emits) {
                 const e = events.indexOf(name);
-                if (e < 0) continue;
                 const at = chain++;
                 pulses.push(
                   { d: toItem(i), hop: 0, chain: at },
                   { d: toEvent(i, e), hop: 1, chain: at },
-                  ...heardBy(name, e).map(({ d }) => ({
-                    d,
-                    hop: 2,
-                    chain: at,
-                  })),
+                  ...heardBy(name, e).map((d) => ({ d, hop: 2, chain: at })),
                 );
               }
             });
-
-            const pulsesLayer = (
-              <>
-                {pulses.map(({ d, hop, chain: at }, k) => (
-                  <path
-                    key={k}
-                    d={d}
-                    pathLength={1}
-                    strokeDasharray={`${PULSE_LENGTH} 2`}
-                    stroke={`url(#${id}-pulse)`}
-                    strokeWidth={6}
-                    className="graph-pulse fill-none"
-                    style={{ animationDelay: `${at * 2 + hop}s` }}
-                  />
-                ))}
-              </>
-            );
 
             return (
               <g key={service.name}>
@@ -400,7 +400,7 @@ export function ServiceGraph({
                         y={ty}
                         width={WIDTH.table}
                         label={table.name}
-                        detail={`${table.columns.length} cols`}
+                        detail={`${table.columns} cols`}
                       />
                     </g>
                   );
@@ -413,18 +413,13 @@ export function ServiceGraph({
                   />
                 ))}
                 {items.flatMap((item, i) =>
-                  item.emits.flatMap((name) => {
-                    const e = events.indexOf(name);
-                    return e < 0
-                      ? []
-                      : [
-                          <path
-                            key={`emit:${item.label}:${name}`}
-                            d={toEvent(i, e)}
-                            className="fill-none stroke-gopher/60"
-                          />,
-                        ];
-                  }),
+                  item.emits.map((name) => (
+                    <path
+                      key={`emit:${item.label}:${name}`}
+                      d={toEvent(i, events.indexOf(name))}
+                      className="fill-none stroke-gopher/60"
+                    />
+                  )),
                 )}
                 {reactions.flatMap((reaction, r) =>
                   reaction.on.map((name) => (
@@ -442,7 +437,18 @@ export function ServiceGraph({
                     className="fill-none stroke-gopher/60"
                   />
                 ))}
-                {pulsesLayer}
+                {pulses.map(({ d, hop, chain: at }, k) => (
+                  <path
+                    key={k}
+                    d={d}
+                    pathLength={1}
+                    strokeDasharray={`${PULSE_LENGTH} 2`}
+                    stroke={`url(#${id}-pulse)`}
+                    strokeWidth={6}
+                    className="graph-pulse fill-none"
+                    style={{ animationDelay: `${at * 2 + hop}s` }}
+                  />
+                ))}
                 {items.map((item, i) => (
                   <Node
                     key={`${item.kind}:${item.label}`}

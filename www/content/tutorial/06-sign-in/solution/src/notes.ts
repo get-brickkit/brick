@@ -37,7 +37,6 @@ export const note = Brick.crud(notesService, {
       create: true,
       update: true,
       filter: ["contains"],
-      sort: true,
     },
     body: { read: true, create: true, update: true },
     ownerId: { read: true },

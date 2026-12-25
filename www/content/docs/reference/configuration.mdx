@@ -1,6 +1,6 @@
 ---
 title: Configuration
-description: Every option of Brick.App(), every key of brick.config.ts, and the environment variables Brick reads, with types and defaults.
+description: Every option of Brick.App() and the environment variables Brick reads, with types and defaults, and where the brick.config.ts keys are listed.
 snippets: checked
 ---
 
@@ -88,45 +88,7 @@ The type is `AppOptions`. Nested option types link to the [`@brickkit/core` API 
 
 ## `brick.config.ts` keys
 
-The file default-exports `defineConfig({...})` from `@brickkit/cli/config`. The CLI uses the `brick.config.ts` in the working folder or the nearest parent, or the file `--config` names. Paths are relative to the folder that holds the file. The type is `BrickConfig`.
-
-| Key                          | Type                                                    | Default                     | Description                                                                                                               |
-| ---------------------------- | ------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `entry`                      | `string`                                                | `"src/app.ts"`              | The app entry. It exports the app, as its default export or as `app`.                                                     |
-| `services`                   | `string`                                                | `"src/services"`            | The folder scanned for definition files.                                                                                  |
-| `generated`                  | `string`                                                | `"_brick"`                  | The folder for `services.gen.ts` and the default client contract.                                                         |
-| `client.output`              | `string`                                                | `"<generated>/contract.ts"` | Where `brick gen client` and `brick dev` write the client contract.                                                       |
-| `openapi.output`             | `string`                                                | None                        | Where `brick gen` writes the OpenAPI document.                                                                            |
-| `dev.port`                   | `number`, 1 to 65535                                    | `4000`                      | The port of `brick dev`. `--port` and `PORT` take precedence.                                                             |
-| `dev.frontend`               | `string`                                                | None                        | A command `brick dev` starts once the client contract exists. Needs `client.output`.                                      |
-| `dev.dashboard`              | `false` or `{ port?, historyDays? }`                    | On                          | `false` turns off the `brick dev` dashboard.                                                                              |
-| `dev.dashboard.port`         | `number`, 1 to 65535                                    | `9400`                      | The port of the `brick dev` dashboard.                                                                                    |
-| `dev.dashboard.historyDays`  | `number`, 0 or more                                     | `90`                        | Days of requests the dashboard keeps on disk. `0` keeps none.                                                             |
-| `build.outdir`               | `string`                                                | `"dist/brick"`              | Where `brick build` writes.                                                                                               |
-| `build.requestLogging`       | `boolean`                                               | `true`                      | Accepted only as `true`. `false` stops `brick build` with a `ConfigError`. Set `requestLogging` in `Brick.App()` instead. |
-| `dashboard.extension`        | `string`                                                | None                        | A dashboard extension module whose default export is `defineDashboard(...)`.                                              |
-| `dashboard.theme.light`      | `Record<string, string>`                                | None                        | Dashboard theme tokens for light mode.                                                                                    |
-| `dashboard.theme.dark`       | `Record<string, string>`                                | None                        | Dashboard theme tokens for dark mode.                                                                                     |
-| `dashboard.theme.radius`     | `string`                                                | None                        | A CSS length for the dashboard's corner radius.                                                                           |
-| `dashboard.theme.fonts.sans` | `string`                                                | None                        | A CSS `font-family` value for text.                                                                                       |
-| `dashboard.theme.fonts.mono` | `string`                                                | None                        | A CSS `font-family` value for code.                                                                                       |
-| `lint.presets`               | `("recommended" \| "layout" \| "strict" \| "plugin")[]` | None                        | The lint presets `brick lint` applies.                                                                                    |
-| `lint.rules`                 | `Record<string, "error" \| "warn" \| "off">`            | None                        | A severity for each lint rule.                                                                                            |
-| `lint.ignore`                | `string[]`                                              | None                        | Glob patterns `brick lint` skips.                                                                                         |
-| `lint.verbs`                 | `string[]`                                              | None                        | Single lowercase words that `brick/naming` accepts at the start of an action name, besides Brick's own list.              |
-
-The CLI validates the file when it loads it. An unknown key, a wrong type, or `dev.frontend` without `client.output` stops the command with a `ConfigError` that names the key, such as `brick.config.ts: dev.port must be a port number`.
-
-## Precedence of the port
-
-`brick dev` and `brick start` pick the port in this order:
-
-1. The `--port` flag.
-2. The `PORT` environment variable.
-3. `dev.port` in `brick.config.ts`, for `brick dev` only.
-4. `4000`.
-
-A port outside 1 to 65535 stops the command with `Invalid port: <n>. Port must be an integer between 1 and 65535`.
+[brick.config.ts](/docs/cli/config) lists every key, its default and the flag it replaces. [The port follows one order](/docs/cli#the-port-follows-one-order) says which port wins. The type is `BrickConfig`.
 
 ## Environment variables
 

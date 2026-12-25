@@ -16,7 +16,7 @@ import { Suspense, useState } from "react";
 import { AISearch, AISearchPanel } from "@/components/ai/search";
 import { EditOnGitHub } from "@/components/edit-on-github";
 import { Wordmark } from "@/components/logo";
-import { useMDXComponents } from "@/components/mdx";
+import { getMDXComponents } from "@/components/mdx";
 import { baseOptions } from "@/lib/layout.shared";
 import { gitConfig, repoUrl } from "@/lib/shared";
 import { canonicalRedirect } from "@/lib/redirects";
@@ -58,7 +58,7 @@ const serverLoader = createServerFn({
       title: page.data.title,
       description: page.data.description ?? "",
       url: page.url,
-      markdownUrl: slugsToMarkdownPath(page.slugs).url,
+      markdownUrl: slugsToMarkdownPath(page.slugs),
       pageTree: await source.serializePageTree(source.getPageTree()),
       path: page.path,
       lastModified: page.data.lastModified?.toISOString(),
@@ -104,7 +104,6 @@ function TocFooter({
 const clientLoader = browserCollections.docs.createClientLoader({
   component(
     { toc, frontmatter, default: MDX },
-    // you can define props for the component
     {
       markdownUrl,
       path,
@@ -120,15 +119,12 @@ const clientLoader = browserCollections.docs.createClientLoader({
       <DocsPage
         toc={toc}
         tableOfContent={{
-          //   style: "clerk",
           footer: tocFooter,
         }}
         tableOfContentPopover={{ footer: tocFooter }}
       >
-        <DocsTitle className="docs-title">{frontmatter.title}</DocsTitle>
-        <DocsDescription className="docs-description">
-          {frontmatter.description}
-        </DocsDescription>
+        <DocsTitle>{frontmatter.title}</DocsTitle>
+        <DocsDescription>{frontmatter.description}</DocsDescription>
         <div className="-mt-4 flex flex-row items-center gap-2 border-b pb-6">
           <MarkdownCopyButton
             markdownUrl={markdownUrl}
@@ -146,7 +142,7 @@ const clientLoader = browserCollections.docs.createClientLoader({
           </a>
         </div>
         <DocsBody>
-          <MDX components={useMDXComponents()} />
+          <MDX components={getMDXComponents()} />
         </DocsBody>
       </DocsPage>
     );

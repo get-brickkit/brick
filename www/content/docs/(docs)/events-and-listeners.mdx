@@ -167,7 +167,7 @@ A listener runs without a request, also when that request's commit started it. N
 
 ## `*` listens to every event
 
-A trailing `*` in `on` matches a prefix, such as `orders.*`, and `*` alone matches every event of the app. Give a listener that forwards everything a service of its own. The service needs no database:
+Give a listener that forwards everything a service of its own. The service needs no database:
 
 ```ts
 import * as Brick from "@brickkit/core";

@@ -5,7 +5,7 @@ import { Migrated, notesService } from "./notes";
 // Give the app somewhere to count calls: storage.
 export default Brick.App({
   title: "Notes API",
-  description: "Notes for signed-in users, with events and a nightly purge.",
+  description: "Notes for signed-in users, with events and a scheduled purge.",
   services: [notesService],
   layer: Migrated,
 });

@@ -56,8 +56,7 @@ export function LessonNav({
                   <Link
                     to="/tutorial/$slug"
                     params={{ slug: lesson.slug }}
-                    className="flex items-center gap-2 px-2 py-1.5 text-sm hover:bg-muted data-[current=true]:font-medium"
-                    data-current={lesson.slug === current.slug}
+                    className="flex items-center gap-2 px-2 py-1.5 text-sm hover:bg-muted data-[status=active]:font-medium"
                   >
                     <span className="w-5 shrink-0 text-right font-mono text-xs text-muted-foreground">
                       {i + 1}

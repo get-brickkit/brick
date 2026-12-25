@@ -128,7 +128,6 @@ The plugin also serves the dashboard at port 9400 during `vite dev`. Pass `dashb
 import { createBrickClient } from "@brickkit/core/client";
 import { contract, type AppContract } from "../../_brick/contract";
 
-// In the browser, call the page's own origin. During server rendering, call the server by its URL.
 export const api = createBrickClient<AppContract>({
   baseUrl:
     typeof window === "undefined"

@@ -67,17 +67,7 @@ function Meta({
 
 function ExampleDetail() {
   const example = Route.useLoaderData();
-  const { services } = example.architecture;
   const others = getExamples().filter(({ slug }) => slug !== example.slug);
-  const graph = (
-    <div>
-      <ServiceGraph services={services} />
-      <p className="mt-3 text-xs text-muted-foreground">
-        Service graph: {exampleSummary(example)}
-      </p>
-    </div>
-  );
-
   return (
     <main className="space-y-16 py-14 sm:py-20">
       <header className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
@@ -99,15 +89,6 @@ function ExampleDetail() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3 lg:pb-0.5">
-          {example.demo && (
-            <a
-              href={example.demo}
-              {...external}
-              className="home-button home-button-primary h-11"
-            >
-              Live demo <ArrowUpRightIcon className="size-4" />
-            </a>
-          )}
           <a
             href={exampleGitHubUrl(example.slug)}
             {...external}
@@ -123,15 +104,10 @@ function ExampleDetail() {
 
       <div className="grid gap-x-12 gap-y-16 lg:grid-cols-[minmax(0,1fr)_17rem]">
         <div className="min-w-0 lg:col-start-1">
-          {example.image ? (
-            <img
-              src={example.image}
-              alt={`${example.title} running`}
-              className="w-full rounded-lg border"
-            />
-          ) : (
-            graph
-          )}
+          <ServiceGraph services={example.architecture.services} />
+          <p className="mt-3 text-xs text-muted-foreground">
+            Service graph: {exampleSummary(example)}
+          </p>
         </div>
 
         <aside className="min-w-0 lg:sticky lg:top-24 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-start">
@@ -215,8 +191,6 @@ function ExampleDetail() {
               </ol>
             </Section>
           )}
-
-          {example.image && <Section title="Service graph">{graph}</Section>}
 
           {example.customize.length > 0 && (
             <Section title="Make it yours">

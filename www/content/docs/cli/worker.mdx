@@ -36,7 +36,7 @@ Both `brick worker` and `brick start --role worker` set `BRICK_ROLE=worker`, so 
 - `brick worker` needs an app with a listener or a schedule, and stops with an error if the app only records events. It prints the listeners and schedules it runs.
 - `brick start --role worker` starts any app, including one with only `background` layers and no events. It serves the app's production dashboard if the app asks for one.
 
-Use `brick start --role` to deploy one command with a different role per process. Use `brick worker` to have the CLI refuse an app with nothing to deliver.
+Use `brick start --role` to deploy one command with a different role per process.
 
 ## Flags
 

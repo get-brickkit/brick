@@ -34,11 +34,6 @@ export interface Check {
   run(api: Api): Promise<void>;
 }
 
-/** A failed expectation. Its message is what the learner reads. */
-export class CheckFailed extends Error {
-  override readonly name = "CheckFailed";
-}
-
 /** The checks of one lesson, in order. They share one running app. */
 export const checks = (list: readonly Check[]): readonly Check[] => list;
 
@@ -111,7 +106,7 @@ const detail = (reply: Reply): string => {
 
 export function expect(value: unknown): Expectation {
   const fail = (hint: string | undefined, plain: string): never => {
-    throw new CheckFailed(hint ?? plain);
+    throw new Error(hint ?? plain);
   };
   return {
     toBe(expected, hint) {
@@ -127,9 +122,9 @@ export function expect(value: unknown): Expectation {
         fail(hint, `Expected ${show(value)} to contain ${show(expected)}.`);
     },
     toHaveStatus(status, hint) {
-      if (!isReply(value)) throw new CheckFailed("Expected a reply.");
+      if (!isReply(value)) throw new Error("Expected a reply.");
       if (value.status !== status)
-        throw new CheckFailed(
+        throw new Error(
           `${hint ?? value.request} answered ${value.status}, expected ${status}${detail(value)}.`,
         );
     },

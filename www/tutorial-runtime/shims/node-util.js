@@ -12,4 +12,3 @@ export const inspect = Object.assign((value) => show(value), {
 });
 export const formatWithOptions = (_options, ...args) =>
   args.map(show).join(" ");
-export default { inspect, formatWithOptions };

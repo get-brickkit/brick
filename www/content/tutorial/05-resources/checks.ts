@@ -1,4 +1,4 @@
-import { check, checks, expect } from "@/tutorial/checks";
+import { check, checks, expect, type Api } from "@/tutorial/checks";
 
 interface Note {
   id: string;
@@ -9,10 +9,7 @@ interface Page {
   items: Note[];
 }
 
-const create = (
-  api: { post(path: string, body: unknown): Promise<{ body: unknown }> },
-  title: string,
-) =>
+const create = (api: Api, title: string) =>
   api
     .post("/api/notes/note", { title, body: "text" })
     .then((reply) => reply.body as Note);

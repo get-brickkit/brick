@@ -1,6 +1,5 @@
 import type {
   CheckResult,
-  ErrorPhase,
   Files,
   FromWorker,
   LearnerPath,
@@ -13,7 +12,6 @@ import type {
 export class RuntimeError extends Error {
   constructor(
     message: string,
-    readonly phase: ErrorPhase,
     readonly file?: LearnerPath,
     readonly line?: number,
   ) {
@@ -69,7 +67,6 @@ export class TutorialRuntime {
         resolve({
           id: 0,
           type: "error",
-          phase: "start",
           message: event.message || "The tutorial worker failed to start.",
         });
     };
@@ -109,7 +106,6 @@ export class TutorialRuntime {
       resolve({
         id: 0,
         type: "error",
-        phase: "fetch",
         message: "The app was stopped.",
       });
     this.#pending.clear();
@@ -118,9 +114,7 @@ export class TutorialRuntime {
   #call(message: Without<ToWorker>): Promise<Answer> {
     const worker = this.#worker;
     if (!worker)
-      return Promise.reject(
-        new RuntimeError("Nothing is loaded yet.", "fetch"),
-      );
+      return Promise.reject(new RuntimeError("Nothing is loaded yet."));
     return new Promise((resolve) => {
       const id = ++this.#next;
       this.#pending.set(id, (answer) => {
@@ -133,12 +127,7 @@ export class TutorialRuntime {
 
   #error(answer: Answer): RuntimeError {
     if (answer.type !== "error")
-      return new RuntimeError("The worker answered out of order.", "fetch");
-    return new RuntimeError(
-      answer.message,
-      answer.phase,
-      answer.file,
-      answer.line,
-    );
+      return new RuntimeError("The worker answered out of order.");
+    return new RuntimeError(answer.message, answer.file, answer.line);
   }
 }

@@ -55,7 +55,7 @@ export const signUp = accounts.action({
   },
 });
 
-export const welcome = accounts.listener({
+accounts.listener({
   name: "welcome-email",
   on: accounts.events.signedUp,
   run: function* ({ payload }) {
@@ -63,7 +63,7 @@ export const welcome = accounts.listener({
   },
 });
 
-export const cleanup = accounts.schedule({
+accounts.schedule({
   name: "delete-expired-sessions",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",

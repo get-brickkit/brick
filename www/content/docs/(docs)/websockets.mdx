@@ -204,10 +204,8 @@ export default Brick.App({
 });
 ```
 
-`redisBroker` reads `REDIS_URL` when you pass no `url`, then falls back to `redis://localhost:6379`. While Redis is unreachable, it holds up to 1000 emits (`queue`) and reconnects with a growing delay. A broker that you write yourself implements the `SocketBroker` interface.
+`redisBroker` reads `REDIS_URL` when you pass no `url`, then falls back to `redis://localhost:6379`. While Redis is unreachable, it holds up to 1000 emits (`queue`) and reconnects with a growing delay. A broker that you write yourself implements the `SocketBroker` interface. Topics are `<service>.<socket>:<room>`.
 
 ## Sockets need a listening server
 
 `app.listen()`, `app.serve()`, and `brick start` serve sockets. `app.fetch` does not, so `TestApp`'s `fetch` cannot open one. Test a socket against `app.listen(0)`.
-
-The socket protocol, the route, the close codes, and the broker topics (`<service>.<socket>:<room>`) are the same as in Brick 0.16.

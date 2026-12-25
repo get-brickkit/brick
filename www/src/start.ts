@@ -19,12 +19,12 @@ const csrfMiddleware = createCsrfMiddleware({
 
 const llmMiddleware = createMiddleware().server(async ({ next, request }) => {
   const url = new URL(request.url);
+  const wantsMarkdown = isMarkdownPreferred(request, {
+    markdownMediaTypes: ["text/markdown"],
+  });
 
   if (url.pathname === "/openapi.json") return Response.json(openapi);
-  if (
-    url.pathname === "/" &&
-    isMarkdownPreferred(request, { markdownMediaTypes: ["text/markdown"] })
-  ) {
+  if (url.pathname === "/" && wantsMarkdown) {
     return markdownResponse(homepageMarkdown, { negotiated: true });
   }
   if (
@@ -35,9 +35,7 @@ const llmMiddleware = createMiddleware().server(async ({ next, request }) => {
       .slice(docsRoute.length)
       .split("/")
       .filter((v) => v.length > 0);
-    if (
-      isMarkdownPreferred(request, { markdownMediaTypes: ["text/markdown"] })
-    ) {
+    if (wantsMarkdown) {
       const page = source.getPage(slugs);
       if (!page) return markdownNotFound();
       return markdownResponse(await getLLMText(page), {
@@ -46,14 +44,13 @@ const llmMiddleware = createMiddleware().server(async ({ next, request }) => {
       });
     }
     const result = await next();
-    const vary = result.response.headers.get("Vary");
-    result.response.headers.set("Vary", vary ? `${vary}, Accept` : "Accept");
+    result.response.headers.append("Vary", "Accept");
     return result;
   }
 
   const originalRequest = request.clone();
   // The HTML router rejects Markdown-only Accept headers before rendering 404s.
-  if (isMarkdownPreferred(request, { markdownMediaTypes: ["text/markdown"] })) {
+  if (wantsMarkdown) {
     request.headers.set("Accept", "text/html");
   }
   const result = await next();

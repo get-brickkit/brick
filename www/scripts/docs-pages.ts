@@ -37,6 +37,6 @@ export function docsPageFiles(
 }
 
 /** The URL path of every docs page under `dir`, sorted. */
-export function docsPagePaths(dir: string, prefix = "/docs"): string[] {
-  return [...docsPageFiles(dir, prefix).keys()].sort();
+export function docsPagePaths(dir: string): string[] {
+  return [...docsPageFiles(dir).keys()].sort();
 }
