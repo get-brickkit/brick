@@ -54,7 +54,7 @@ export default Brick.App({ services: [bank], layer: Migrated });
 
 - Tables come from `drizzle-orm/sqlite-core` or `drizzle-orm/pg-core`. Brick does not re-export them. They need `drizzle-orm@1.0.0-rc.6`.
 - `Brick.Database(name, { tables, sqlite | postgres })` returns a handle. Nothing connects until the app builds its layer.
-- Services can share one database: pass each the same handle. Put it under the services folder, such as `src/services/shared/database.ts`, because `brick add` looks only there and in the app entry. Each table stays in the folder of the service that owns it.
+- Services can share one database: pass each the same handle. Put it in a file of the project, such as `src/database.ts`, and import it by a relative path, so that `brick add` finds it. Each table stays in the folder of the service that owns it.
 - Queries are Effects: `yield*` them. `ctx.db` is the database in an action, a listener and a schedule. Elsewhere, use `yield* database.Database`.
 - `runInTransaction(ctx.db, (tx) => ...)` commits all or nothing. A nested one is a savepoint. `onTransactionCommit(effect)` runs work after the commit.
 - `db.$client` is the typed `@effect/sql` client, a `PgClient` or a `SqliteClient`. A `tx` has none, and `ctx.db.$client` inside a transaction joins it.
