@@ -295,6 +295,34 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await reaches(both, out);
     });
 
+    it("goes on when one kept database ran only one branch and another only the other", async () => {
+      const out = await merged({ a: [title], b: [pinned] });
+      const message = await run("generate", both, out).catch(String);
+      expect(message).toContain("ran both, or one ran each");
+      const snapshot = await snapshotOf(out, "b1");
+      snapshot.prevIds.push((await snapshotOf(out, "a1")).id);
+      await writeFile(
+        await fileOf(out, "b1", "snapshot.json"),
+        JSON.stringify(snapshot),
+      );
+      await run("generate", both, out, { name: "merge" });
+      // The title: the database that ran only b gets it from a1.
+      expect(await sqlOf(out, "merge")).toContain("title");
+      expect(message).toContain("or get from a folder they have not run");
+      await writeFile(await fileOf(out, "merge", "migration.sql"), "SELECT 1;");
+      if (applies)
+        for (const [branch, schema] of [
+          ["a", title],
+          ["b", pinned],
+        ] as const) {
+          const kept = await newDatabase(out);
+          await run("migrate", schema, join(out, "..", branch), { at: kept });
+          await reaches(both, out, kept);
+        }
+      await reaches(both, out);
+      expect(await run("generate", both, out)).toContain("no schema changes");
+    });
+
     it("stops when both made the same change, and one of them is enough", async () => {
       const out = await merged({ a: [title], b: [title] });
       const message = await run("generate", title, out).catch(String);
@@ -345,6 +373,43 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await rm(join(out, "notes", folder), { recursive: true });
       await run("generate", both, out, { name: "again" });
       await reaches(both, out);
+    });
+
+    it("goes on without a lost snapshot, when a kept database ran the folders", async () => {
+      const all = { ...both, tags: ["color"] };
+      const out = await merged({ a: [title, both, all] });
+      const kept = applies ? await newDatabase(out) : undefined;
+      if (kept) await run("migrate", all, out, { at: kept });
+      const [main, a1, a2] = await folders(out);
+      const file = await fileOf(out, "a2", "snapshot.json");
+      const follow = async (prevIds: string[]) => {
+        const snapshot = await snapshotOf(out, "a2");
+        await writeFile(file, JSON.stringify({ ...snapshot, prevIds }));
+      };
+      // A snapshot in the middle: the next one follows the one before it.
+      await rm(join(out, "notes", a1!, "snapshot.json"));
+      const { id } = await snapshotOf(out, "main");
+      const middle = await run("generate", all, out).catch(String);
+      expect(middle).toContain(`set \`prevIds\` to ["${id}"] in ${file}`);
+      await follow([id]);
+      expect(await run("generate", all, out)).toContain("no schema changes");
+      if (kept) await reaches(all, out, kept);
+      await reaches(all, out);
+
+      // A squashed history, and a branch from before it: the oldest one follows none.
+      await follow([randomUUID()]);
+      for (const folder of [main!, a1!])
+        await rm(join(out, "notes", folder), { recursive: true });
+      const late = join(out, "notes", "29990101000000_late");
+      await cp(join(out, "notes", a2!), late, { recursive: true });
+      const snapshot = await snapshotOf(out, "a2");
+      await writeFile(
+        join(late, "snapshot.json"),
+        JSON.stringify({ ...snapshot, id: randomUUID(), prevIds: [id] }),
+      );
+      expect(await run("generate", all, out).catch(String)).toContain(
+        `set \`prevIds\` to [] in ${file}`,
+      );
     });
 
     it("names two snapshots with one id", async () => {
@@ -638,6 +703,57 @@ for (const engine of ["sqlite", "postgres"] as const) {
             expect(await folders(out)).toEqual(before);
           });
 
+      it("combines an enum that only gained values with changes to the tables that use it", async () => {
+        const base = pgEnum("status", ["b", "d"]);
+        const notes = (type: typeof base, more = {}) =>
+          pgTable("notes", { id: id(), s: type("s"), ...more });
+        const make =
+          (values: [string, ...string[]], other: number): Schema =>
+          () => {
+            const type = pgEnum("status", values) as typeof base;
+            const tags = (more = {}) => pgTable("tags", { id: id(), ...more });
+            return [
+              { notes: notes(type), tags: tags() },
+              { notes: notes(type), tags: tags({ s: type("s").default("d") }) },
+              { notes: notes(type, { t: type("t").array() }), tags: tags() },
+              {
+                notes: notes(type),
+                tags: tags(),
+                more: pgTable("more", { s: type("s") }),
+              },
+              {
+                notes: pgTable("notes", {
+                  id: id(),
+                  s: type("s").notNull().default("b"),
+                }),
+                tags: tags(),
+              },
+            ][other]!;
+          };
+        for (const values of [
+          ["b", "d", "e"],
+          ["a", "b", "c", "d"],
+        ] as [string, ...string[]][])
+          for (const other of [1, 2, 3, 4])
+            for (const branches of [
+              { a: [make(values, 0)], b: [make(["b", "d"], other)] },
+              { a: [make(["b", "d"], other)], b: [make(values, 0)] },
+            ]) {
+              const out = await merged(branches, (at) =>
+                run("generate", make(["b", "d"], 0), at, { name: "main" }),
+              );
+              const all = make(values, other);
+              expect(await run("generate", all, out)).toContain(
+                "no schema changes",
+              );
+              if (!applies) continue;
+              const kept = await newDatabase(out);
+              await run("migrate", all, join(out, "..", "b"), { at: kept });
+              await reaches(all, out, kept);
+              await reaches(all, out);
+            }
+      });
+
       it("combines a new enum, a new schema and a table that uses an old one", async () => {
         const old = () => status("x")("s");
         const notes = () => pgTable("notes", { id: id(), s: old() });
@@ -677,7 +793,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await run("migrate", wanted, out, { at: kept });
       const message = await run("generate", wanted, out).catch(String);
       expect(message).toContain(
-        "an empty database and on a copy of one you keep",
+        "an empty database and on a copy of each one you keep",
       );
       const snapshot = await snapshotOf(out, "b1");
       snapshot.prevIds.push((await snapshotOf(out, "a1")).id);
