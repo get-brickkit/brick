@@ -369,6 +369,7 @@ export {
   type ActionSchema,
   type ArchitectureApplication,
   type ArchitectureSchema,
+  type EndpointSchema,
   type ServiceSchema,
   exportArchitecture,
 } from "./architecture";

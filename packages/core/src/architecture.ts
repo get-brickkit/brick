@@ -3,6 +3,7 @@ import { classCode, classStatus, classTag, type ErrorClass } from "./errors";
 import { toJsonSchemaDocument } from "./json-schema";
 import { getActionAccess } from "./access";
 import type { ActionAccessPolicy } from "./action-meta";
+import type { EndpointDefinition } from "./endpoints";
 import { actionOwners, getActionRoute, type RouteIR } from "./routes";
 import type { AnyService } from "./service";
 import type { SocketSchema } from "./socket-types";
@@ -39,6 +40,20 @@ export interface ActionSchema {
   tags?: readonly string[];
 }
 
+/** A raw endpoint of the app. */
+export interface EndpointSchema {
+  method: HttpMethod;
+  path: string;
+  summary?: string;
+  description?: string;
+  /** Whether middleware checks the caller before the handler runs. */
+  hasAuthorize: boolean;
+  accessPolicy: ActionAccessPolicy;
+  /** The plugin that registered it. */
+  plugin?: string;
+  tags?: readonly string[];
+}
+
 export interface ServiceSchema {
   name: string;
   /** The service options as JSON. The functions, such as `context`, are left out. */
@@ -59,6 +74,8 @@ export interface ServiceSchema {
 export interface ArchitectureSchema {
   version: string;
   services: ServiceSchema[];
+  /** Present when the app serves raw endpoints. */
+  endpoints?: EndpointSchema[];
   /** Present when the app has an `events` option. */
   events?: unknown;
   /** Every plugin installation, with its dashboard extension. */
@@ -73,6 +90,7 @@ export interface ArchitectureApplication {
   sockets?: readonly AppSocket[];
   events?: unknown;
   plugins?: readonly unknown[];
+  endpoints?: readonly EndpointSchema[];
 }
 
 const jsonSchema = (schema: AnySchema) => {
@@ -81,6 +99,21 @@ const jsonSchema = (schema: AnySchema) => {
     ? { ...root, $defs: definitions }
     : root;
 };
+
+/** An endpoint as the architecture shows it. `guarded` says whether middleware checks its caller. */
+export const describeEndpoint = (
+  def: EndpointDefinition,
+  guarded: boolean,
+): EndpointSchema => ({
+  method: def.method,
+  path: def.path,
+  ...(def.summary && { summary: def.summary }),
+  ...(def.description && { description: def.description }),
+  hasAuthorize: guarded,
+  accessPolicy: guarded ? "authorized" : "public",
+  ...(def.plugin && { plugin: def.plugin }),
+  ...(def.tags && { tags: def.tags }),
+});
 
 /**
  * The architecture of an app: each service with its database and its actions,
@@ -94,6 +127,9 @@ export function exportArchitecture(
     ...(application.events ? { events: application.events } : {}),
     ...(application.plugins?.length
       ? { plugins: [...application.plugins] }
+      : {}),
+    ...(application.endpoints?.length
+      ? { endpoints: [...application.endpoints] }
       : {}),
     services: application.services.map((service) => {
       const routes = new Map(

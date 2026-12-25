@@ -1,11 +1,14 @@
-import type { Layer } from "effect";
+import type { Effect, Layer, Scope } from "effect";
+import type { HttpRouter, HttpServerRequest } from "effect/http";
 import type { WorkflowEngine } from "effect/workflow";
 import type { AnyAction } from "./action";
 import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
 import type { Events } from "./events/hub";
 import type { FilesIn } from "./files";
-import type { Via, ViaOf } from "./middleware";
+import type { EndpointDefinition } from "./endpoints";
+import type { Run } from "./handler";
+import type { AnyMiddleware, Needed, Provided, Via, ViaOf } from "./middleware";
 import type { ProcessRole } from "./role";
 import type { AnyService } from "./service";
 import type { AppStorage } from "./storage";
@@ -91,19 +94,78 @@ type ClientsOf<S extends readonly AnyService[]> = S[number] extends infer X
     : never
   : never;
 
+/** What the request of an endpoint brings, beside the app's services. */
+type RequestServices =
+  | Scope.Scope
+  | HttpServerRequest.HttpServerRequest
+  | HttpServerRequest.ParsedSearchParams
+  | HttpRouter.RouteContext;
+
+/** What an endpoint needs of the layer: what its handler needs less what its middleware provides, and what the middleware needs. */
+type NeededByEndpoint<R, M extends readonly AnyMiddleware[]> = Exclude<
+  NeededBy<Exclude<R, Provided<M>>> | NeededBy<Needed<M>>,
+  RequestServices
+>;
+
+type MiddlewareOf<T> = T extends {
+  readonly middleware: infer M extends readonly AnyMiddleware[];
+}
+  ? M
+  : readonly [];
+
+/** What one endpoint of a literal array needs of the layer. */
+type EndpointNeeds<T> = T extends {
+  readonly handler: (...args: any) => infer H;
+}
+  ? NeededByEndpoint<Effect.Services<Run<H>>, MiddlewareOf<T>>
+  : never;
+
+type Unmet<Missing> = [Missing] extends [never]
+  ? unknown
+  : {
+      readonly "add the middleware that provides this to the endpoint's `middleware`, or provide it in the app's `layer`": Missing;
+    };
+
+/** Intersected with the argument of `app.endpoint()`: nothing when the endpoint's middleware, the app (`TProvided`) and Brick provide what it needs. */
+export type EndpointCheck<
+  R,
+  M extends readonly AnyMiddleware[],
+  TProvided,
+> = Unmet<Exclude<NeededByEndpoint<R, M>, TProvided | Infrastructure>>;
+
+/** `EndpointCheck` for each of `Brick.App({ endpoints })`, and no unknown option: with a typo in `middleware` the endpoint would be open to anyone. Without a layer, `StillNeeded` carries what they need. */
+export type EndpointsCheck<T extends readonly EndpointDefinition[], L> = {
+  readonly endpoints?: {
+    readonly [K in keyof T]: {
+      readonly [
+        Unknown in Exclude<keyof T[K], keyof EndpointDefinition>
+      ]: never;
+    } & ([L] extends [undefined]
+      ? unknown
+      : Unmet<Exclude<EndpointNeeds<T[K]>, LayerOut<L> | Infrastructure>>);
+  };
+};
+
 /** What a host must provide to an app of these services, checked against these actions: what Brick does not. */
 export type NeededFromHost<
   S extends readonly AnyService[],
   A extends readonly AnyAction[],
-> = Exclude<UsesOf<S> | RequirementsOf<A>, Infrastructure> | ClientsOf<S>;
+  T extends readonly EndpointDefinition[] = readonly [],
+> =
+  | Exclude<
+      UsesOf<S> | RequirementsOf<A> | EndpointNeeds<T[number]>,
+      Infrastructure
+    >
+  | ClientsOf<S>;
 
 /** What an app without a `layer`, or whose layer leaves out a Postgres client or a file driver, still needs before it can run. */
 export type StillNeeded<
   S extends readonly AnyService[],
   A extends readonly AnyAction[],
   L,
+  T extends readonly EndpointDefinition[] = readonly [],
 > = [L] extends [undefined]
-  ? NeededFromHost<S, A>
+  ? NeededFromHost<S, A, T>
   : Exclude<ClientsOf<S>, LayerOut<L>>;
 
 /** What a `layer` must provide. An app without one is not checked here: `StillNeeded` carries it. */
@@ -111,7 +173,9 @@ export type AppCheck<
   S extends readonly AnyService[],
   A extends readonly AnyAction[],
   L,
-> = [L] extends [undefined] ? unknown : LayerCheck<A, L> & UsesLayerCheck<S, L>;
+  T extends readonly EndpointDefinition[] = readonly [],
+> = EndpointsCheck<T, L> &
+  ([L] extends [undefined] ? unknown : LayerCheck<A, L> & UsesLayerCheck<S, L>);
 
 /** `LayerCheck` for the services' `uses`. */
 export type UsesLayerCheck<S extends readonly AnyService[], L> = [

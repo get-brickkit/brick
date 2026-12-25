@@ -1,6 +1,7 @@
 import type { Handled, Yielded } from "./handler";
 import type { HttpMethod } from "./action";
 import type { AnyDatabaseHandle } from "./db";
+import type { AnyMiddleware } from "./middleware";
 import { retryAfterHeader, type RateLimit } from "./rate-limit";
 import { pathParamNames, toOpenApiPath } from "./routes";
 import type { AnyService } from "./service";
@@ -43,7 +44,7 @@ export interface RateLimitedContext extends EndpointLimitInput {
   requestId: string;
 }
 
-/** An endpoint's limit: as an action's, but never `per: "actor"`, since an endpoint runs no middleware and has no actor. */
+/** An endpoint's limit: as an action's, but never `per: "actor"`, since it counts before the endpoint's middleware knows the actor. */
 export type EndpointRateLimit = Omit<
   RateLimit<EndpointLimitInput, EndpointLimitContext>,
   "per"
@@ -60,7 +61,12 @@ export type EndpointRateLimit = Omit<
  * `app.endpoint()`. Its handler returns an Effect, or a generator that yields them, which may need the services
  * of the app's `layer`; a failure becomes the same error JSON as an action's.
  */
-export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
+export interface EndpointDefinition<
+  E = any,
+  R = any,
+  G extends Yielded = any,
+  TMiddleware extends readonly AnyMiddleware[] = readonly AnyMiddleware[],
+> {
   method: EndpointMethod;
   /** Path with `:name` parameters, such as `/p/:slug`. */
   path: string;
@@ -69,6 +75,15 @@ export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
    * empty 200. `ctx.set` changes the status and headers of the other kinds.
    */
   handler: (ctx: EndpointContext) => Handled<unknown, E, R, G>;
+  /**
+   * What checks the caller, the same values a service takes. They run in order
+   * for each request, after `rateLimit` and before the body is read, and the
+   * handler gets what they provide (`yield* Actor`). A failure answers the error
+   * JSON an action behind them would. Without it anyone may call the endpoint:
+   * the middleware of `service` does not apply. A `resolve` that reads the body
+   * must read `request.clone()`, or the handler's `body` cannot be read.
+   */
+  middleware?: TMiddleware;
   /** Where `ctx.db` comes from: a service, or its name. Defaults to the first service with a database. */
   service?: AnyService | string;
   /** An explicit database, independent of a service. */
@@ -90,7 +105,7 @@ export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
    * the app's key-value storage, the way an action's `rateLimit` is. It counts
    * before the body is read and before the handler runs. `per` is `"ip"` or a
    * function of `{ input: { params, query }, ctx: { request } }`; there is no
-   * `"actor"`, since an endpoint runs no middleware. A `per` function gets the
+   * `"actor"`, since it counts before `middleware` runs. A `per` function gets the
    * path parameters decoded and as written, so `/px/ABC` and `/px/abc` are two
    * keys: normalize the value in `per` the way the handler does. A request over
    * the limit answers `RATE_LIMITED` (429) with `Retry-After`, or what
@@ -122,6 +137,10 @@ export function resolveEndpointDatabase(
     )?.database;
   return services.find((item) => item.database)?.database;
 }
+
+/** Whether middleware checks the caller of an endpoint. */
+export const isGuarded = (def: EndpointDefinition): boolean =>
+  Boolean(def.middleware?.length);
 
 const errorContent = (code: string, status: number) => ({
   "application/json": {
@@ -156,8 +175,19 @@ export function endpointPaths(
       ...(def.tags && { tags: def.tags }),
       ...(def.plugin && { "x-brick-plugin": def.plugin }),
       ...(params.length > 0 && { parameters: params }),
+      ...(isGuarded(def) && { security: [{ bearerAuth: [] }] }),
       responses: {
         200: { description: "Successful response" },
+        ...(isGuarded(def) && {
+          401: {
+            description: "Authentication required",
+            content: errorContent("UNAUTHORIZED", 401),
+          },
+          403: {
+            description: "Access denied",
+            content: errorContent("FORBIDDEN", 403),
+          },
+        }),
         // With onRateLimited the answer is the endpoint's own, which OpenAPI cannot describe.
         ...(def.rateLimit &&
           !def.onRateLimited && {

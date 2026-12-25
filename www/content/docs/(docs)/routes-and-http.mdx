@@ -85,7 +85,42 @@ export default Brick.App({
 });
 ```
 
-A raw endpoint has no schemas and no middleware. It does not appear in the typed client. Set `maxBodyBytes` on one that reads a body, since an endpoint's body has no limit by default. Set `rateLimit` on a public one, and `onRateLimited` when it must answer in its own format. See [Rate limits](/docs/rate-limits#a-raw-endpoint-takes-ratelimit-too).
+A raw endpoint has no schemas. It does not appear in the typed client. Set `maxBodyBytes` on one that reads a body, since an endpoint's body has no limit by default. Set `rateLimit` on a public one, and `onRateLimited` when it must answer in its own format. See [Rate limits](/docs/rate-limits#a-raw-endpoint-takes-ratelimit-too).
+
+### An endpoint is open until you list middleware
+
+Anyone may call a raw endpoint. The middleware of a service does not protect it, even when the endpoint names that `service`. List the [middleware](/docs/authentication) in `middleware`, and the handler reads what it provides:
+
+```ts
+import * as Brick from "@brickkit/core";
+import { Context, Effect } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
+const Authenticated = Brick.Middleware({
+  provides: Actor,
+  resolve: () => Effect.succeed({ id: "u1" }),
+});
+// ---cut---
+export default Brick.App({
+  endpoints: [
+    {
+      method: "POST",
+      path: "/upload",
+      middleware: [Authenticated],
+      maxBodyBytes: 5_000_000,
+      handler: function* ({ request }) {
+        const actor = yield* Actor;
+        const bytes = yield* Effect.promise(() => request.arrayBuffer());
+        return { owner: actor.id, size: bytes.byteLength };
+      },
+    },
+  ],
+});
+```
+
+The middleware runs after the rate limit and before the body is read, so a caller that it refuses cannot make the app read a large upload. Its failures answer the same error JSON as an action's. A `resolve` that needs the body, such as a signature check, must read `request.clone()`.
+
+`yield* Actor` in an endpoint that lists no middleware for it is a type error. OpenAPI and `/_brick/services` show which endpoints have middleware.
 
 ## HTTP options apply to every response
 
