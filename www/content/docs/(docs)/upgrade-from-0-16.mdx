@@ -276,7 +276,7 @@ export const cancel = ordersService.action({
 </Tabs>
 
 - **An anonymous caller stops at the middleware** with a 401. In 0.16, `ctx.user` was `null` and the action ran. Mark each action that anonymous callers need `public: true`. In a public action, `yield* Actor` is a type error.
-- **`guard` fails, and succeeds with nothing.** Drop the trailing `return true`. A guard that succeeds with any value, `false` included, answers 500 and never lets the call through.
+- **`guard` fails, and succeeds with nothing.** Drop the trailing `return true`. A guard that succeeds with any value, `false` included, is a type error. If a cast hides it, the call answers 500 and never goes through.
 - **Helpers read the actor themselves.** A policy that took `ctx.session` becomes an `Effect<void, Forbidden, Actor>`.
 - **A value derived from the request is another middleware.** List it after the one it reads: `middleware: [Authenticated, TeamFromHeader]`.
 - **Jobs provide an actor.** Listeners, schedules, workflows, and webhooks have no request. Where one calls a guarded action, provide a system actor of your own type: `cancel.run(input).pipe(Effect.provideService(Actor, systemActor))`.

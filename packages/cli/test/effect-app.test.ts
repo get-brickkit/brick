@@ -226,7 +226,7 @@ export const notCrud = () => Brick.emitEvent("invoice.archive", {});
     const tables = rule("no-cross-service-tables");
     expect(tables).toHaveLength(1);
     expect(tables[0]).toStartWith(`${S}/billing/lib/report.ts:1:1`);
-    expect(tables[0]).toContain('owned by "orders"');
+    expect(tables[0]).toContain('which "orders" owns');
     expect(code).toBe(1);
   }, 60_000);
 });
