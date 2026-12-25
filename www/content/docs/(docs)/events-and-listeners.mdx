@@ -111,7 +111,7 @@ const queueEmail = (to: string) =>
   app.runPromise(Brick.emitEvent("email.queued", { to }));
 ```
 
-Every process that emits must load the listeners, also when another process delivers. Brick records one row per listener it knows at that moment, so an event that no loaded listener wants is gone, and a listener added later does not get it. The same is true for the events of CRUD writes. Import the listener files in the entry that all processes share, not in the worker's entry alone. One case fails instead: `emitEvent` in a process with the role `api`, when the app has no listener, no schedule and no `events` option. Do not rely on it to find a missing listener. An `api` process with any of the three, and every CRUD write, drops the event without an error.
+Every process that emits must load the listeners, also when another process delivers. Brick records one row per listener it knows at that moment, so an event that no loaded listener wants is gone, and a listener added later does not get it. The same is true for the events of CRUD writes. Import the listener files in the entry that all processes share, not in the worker's entry alone. One case fails instead: `emitEvent`, or a command that returns `emit`, in a process with the role `api`, when the app has no listener, no schedule and no `events` option. Do not rely on it to find a missing listener. An `api` process with any of the three, and every CRUD write, drops the event without an error.
 
 `emitEvent` fails as a defect when it runs outside an app, or when no database with an outbox table can take the event.
 
