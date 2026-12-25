@@ -1,4 +1,10 @@
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { PROJECT_DEFAULTS } from "../../src/config";
 import { runFileRules, type LintMessage } from "../../src/lint/run";
@@ -17,13 +23,20 @@ export interface Case {
 export function lintCases(
   rule: string,
   cases: Omit<Case, "errors">[],
-  options?: { listedConfig?: string[]; verbs?: string[] },
+  options?: {
+    listedConfig?: string[];
+    verbs?: string[];
+    /** Links to make, each to its target as written. */
+    links?: Record<string, string>;
+  },
 ) {
   const root = realpathSync(tempDir("brick-lint-test"));
   for (const { file, code } of cases) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), code);
   }
+  for (const [link, target] of Object.entries(options?.links ?? {}))
+    symlinkSync(target, join(root, link));
   const run = (fix?: boolean): LintMessage[] =>
     runFileRules({
       root,

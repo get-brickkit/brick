@@ -111,6 +111,40 @@ describe("docs routes", () => {
     expect((await get(served, "/openapi.json")).status).toBe(200);
   });
 
+  it("escapes the title and the document's URL", async () => {
+    const title = "R&D </title><b>x</b>";
+    const served = app({
+      title,
+      openApiPath: '/a"b</script>',
+      reference: { path: "/reference", specUrl: '/spec?a=1&b="2"' },
+    });
+    const read = async (path: string) => {
+      const found = { title: "", url: "" };
+      await new HTMLRewriter()
+        .on("title", { text: ({ text }) => void (found.title += text) })
+        .on("script[data-url]", {
+          element: (script) =>
+            void (found.url = script.getAttribute("data-url")!),
+        })
+        .transform(await get(served, path))
+        .text();
+      return found;
+    };
+    // HTMLRewriter gives text and attributes as they are in the source.
+    const escaped = "R&amp;D &lt;/title>&lt;b>x&lt;/b>";
+    expect(await read("/docs")).toEqual({
+      title: `${escaped} — API Reference`,
+      url: "/a&quot;b&lt;/script>",
+    });
+    expect(await read("/reference")).toEqual({
+      title: `${escaped} — API Reference`,
+      url: "/spec?a=1&amp;b=&quot;2&quot;",
+    });
+    const swagger = await (await get(served, "/swagger")).text();
+    expect(swagger).toContain(`<title>${escaped} — Swagger UI</title>`);
+    expect(swagger).toContain(String.raw`url: "/a\"b\u003c/script>",`);
+  });
+
   it("moves them with openApiPath, docsPath and swaggerPath", async () => {
     const served = app({
       openApiPath: "/spec.json",
