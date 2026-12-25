@@ -199,7 +199,9 @@ export function crud<
       continue;
     }
     if (!Object.hasOwn(columns, key))
-      throw new Error(`Unknown CRUD field '${key}' on '${name}'`);
+      throw new Error(
+        `Unknown CRUD field '${key}' on '${name}': the table has ${Object.keys(columns).join(", ")}. A field that is no column needs \`resolve\`.`,
+      );
     const column = columns[key]!;
     schemas[key] = policy.schema ?? columnSchema(column);
     checkJsonSchema(schemas[key]);
