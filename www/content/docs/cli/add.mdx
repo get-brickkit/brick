@@ -189,16 +189,16 @@ A tool takes no `rateLimit`, so a tool in a service with no middleware gets the 
 
 ## Flags
 
-| Flag                | Default                   | Description                                                                                                     |
-| :------------------ | :------------------------ | :-------------------------------------------------------------------------------------------------------------- |
-| `<kind>`            | required                  | `service`, `action`, `resource`, `listener`, `schedule`, `workflow`, `socket`, `tool`, `webhook`, or `command`. |
-| `<name>`            | required                  | The name of the new definition.                                                                                 |
-| `--service <name>`  | the only service          | The service that owns it. Not for `service`.                                                                    |
-| `--resource <name>` | none                      | The resource that owns an action or command. A command needs one.                                               |
-| `--on <event>`      | `<service>.changed`       | The event a listener hears, as `<service>.<event>`, `<service>.*`, or `*`. Only for `listener`.                 |
-| `--db sqlite`       | none                      | Gives a new service a SQLite database. Only for `service`.                                                      |
-| `--dry-run`         | off                       | Prints what would be written and changes nothing.                                                               |
-| `--config <path>`   | nearest `brick.config.ts` | The config file to read.                                                                                        |
+| Flag                | Default                   | Description                                                                                                                                                                |
+| :------------------ | :------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<kind>`            | required                  | `service`, `action`, `resource`, `listener`, `schedule`, `workflow`, `socket`, `tool`, `webhook`, or `command`.                                                            |
+| `<name>`            | required                  | The name of the new definition.                                                                                                                                            |
+| `--service <name>`  | the only service          | The service that owns it. Not for `service`.                                                                                                                               |
+| `--resource <name>` | none                      | The resource that owns an action or command. A command needs one.                                                                                                          |
+| `--on <event>`      | `<service>.changed`       | The event a listener hears, as `<service>.<event>`, `<service>.*`, or `*`. A CRUD resource's events are `<resource>.create`, `.update` and `.delete`. Only for `listener`. |
+| `--db sqlite`       | none                      | Gives a new service a SQLite database. Only for `service`.                                                                                                                 |
+| `--dry-run`         | off                       | Prints what would be written and changes nothing.                                                                                                                          |
+| `--config <path>`   | nearest `brick.config.ts` | The config file to read.                                                                                                                                                   |
 
 ## Config keys
 

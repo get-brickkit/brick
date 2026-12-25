@@ -40,7 +40,7 @@ bunx @brickkit/cli new my-app
 
 ## Build a minimal API
 
-Define a service, mount it, and start the server.
+Define a service and export the app that mounts it, in `src/app.ts`:
 
 ```ts
 import * as Brick from "@brickkit/core";
@@ -60,20 +60,25 @@ pages.action({
       : Effect.fail(new Brick.NotFound({ message: "No such page" })),
 });
 
-const app = Brick.App({ services: [pages] });
-app.listen(4000);
+export default Brick.App({ services: [pages] });
 ```
 
-This serves `GET /api/pages/get?id=home`.
+Start it, and it restarts when you save a file:
+
+```sh
+bunx brick dev src/app.ts
+```
+
+This serves `http://localhost:4000/api/pages/get?id=home`.
 
 Inspect the same app without starting it:
 
 ```sh
-brick gen openapi src/app.ts --output openapi.json
-brick info src/app.ts
+bunx brick gen openapi src/app.ts --output openapi.json
+bunx brick info src/app.ts
 ```
 
-The entry module must export the app, as its default export or as `app`, and must not call `.listen()` inside it. Keep the listener in a separate bootstrap file. The [CLI reference](https://www.brickkit.dev/docs/cli) covers every command.
+The entry module must export the app, as its default export or as `app`, and must not call `.listen()`: `brick dev` and `brick start` do that. The [CLI reference](https://www.brickkit.dev/docs/cli) covers every command.
 
 ## Packages
 

@@ -108,6 +108,12 @@ An app with no database also stops carrying both SQL dialects: a one-action app 
 
 An action that emitted an event answered 500 until somebody listened. Now an app with no listener checks the event, records nothing and carries on. The database still needs its `outboxTable()`. An app with the role `api` still fails the emit on purpose, because the listener may live in another process, and the event would be lost. ([#385](https://github.com/get-brickkit/brick/pull/385) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#339](https://github.com/get-brickkit/brick/issues/339))
 
+### 🕳️ An event that falls into a hole says so
+
+You split your app into an API process and a worker, and imported a listener in the worker only. The API process then dropped the event, because Brick records an event only for the listeners that the emitting process knows. Nobody heard about it, least of all you.
+
+Now a process that leaves delivery to another one (the role `api`, or `events: { dispatch: false }`) logs a warning the first time it drops an event that you emit, and says what to import where. If nothing listens to the event anywhere, nothing is lost. An app that delivers its own events stays quiet, and so do CRUD events. ([#410](https://github.com/get-brickkit/brick/pull/410) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### 🛑 An app that cannot start says why, and says it early
 
 - A missing variable now stops the app before your migrations run. It used to change your database schema first, and then refuse to start.
@@ -115,6 +121,24 @@ An action that emitted an event answered 500 until somebody listened. Now an app
 - An action with a `per: "ip"` limit warns in the log when a request has no client address. Such a request is not limited, as before. Set `clientIp` on the app to limit it.
 
 ([#392](https://github.com/get-brickkit/brick/pull/392) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#365](https://github.com/get-brickkit/brick/issues/365), [#366](https://github.com/get-brickkit/brick/issues/366) and [#367](https://github.com/get-brickkit/brick/issues/367))
+
+### 🔀 Two branches, two migrations, no echo
+
+You added a column on one branch, and a colleague changed the schema on another. After the merge, `brick db generate` wrote your column a second time, as if you had not been clear enough the first time.
+
+Now it reads the migrations of both branches. If their changes have nothing to do with each other, the next migration holds only what is new. If they touch, for example in the same table, `generate` stops, writes nothing, and tells you how to go on. [The db page](https://www.brickkit.dev/docs/cli/db) has the steps. ([#394](https://github.com/get-brickkit/brick/pull/394) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#340](https://github.com/get-brickkit/brick/issues/340))
+
+### 🧷 `brick db push` leaves other apps alone
+
+On Postgres, `push` could drop things that were not yours: an enum or a sequence of another app in a schema that it reads, without asking, or another app's table with the name of one of yours in a different schema. Now it touches only the tables of your app and the enums that they use.
+
+Three more fixes for apps with a `pgSchema`:
+
+- `push` failed with `type "status" already exists` when your tables were in one schema and their enum was in another. Now it finds the enum.
+- `brick db generate` and `syncSchema` create a schema that holds only an enum. `generate` also creates both of two enums that share a name in different schemas.
+- `ensureResourceIndexes` puts the indexes on your table, and not on a table of the same name in `public`.
+
+([#404](https://github.com/get-brickkit/brick/pull/404) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#402](https://github.com/get-brickkit/brick/issues/402))
 
 ### 🐘 `brick new --db postgres` starts its Postgres
 
@@ -127,6 +151,23 @@ The `docker-compose.yml` that it wrote mounted the volume where the Postgres 19 
 - `brick add schedule` and `brick add listener` find a database in a shared file such as `src/database.ts`, when your app imports it.
 
 ([#389](https://github.com/get-brickkit/brick/pull/389) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#337](https://github.com/get-brickkit/brick/issues/337), [#357](https://github.com/get-brickkit/brick/issues/357) and [#364](https://github.com/get-brickkit/brick/issues/364))
+
+### 💬 Errors that finish their sentence
+
+`iter.next is not a function` is what you got for writing `async` out of habit. True, and about as useful as a smoke alarm that says "hm". Now the log tells you what went wrong and what to write:
+
+```txt
+The callback of 'orders.ship' returned a Promise. Write it as function* and yield* each step ...
+Validation failed for action 'get' output. /total: Expected number; /items/1/sku: Expected string
+```
+
+- An output that fails its schema names up to five fields and the types they should have. The log leaves out values, record keys and your custom messages. Your callers still see only the 500.
+- An `async` callback that rejects gets its reason in the log too.
+- A forgotten `yield*` before a returned Effect says so.
+- An unknown field in `crud()` comes with the columns that your table does have.
+- A port in use tells you to set `PORT` or pass `--port`.
+
+The README's first app also runs now, together with the two commands after it. And the [Docker guide](https://www.brickkit.dev/docs/guides/deploy-with-docker) ships a 1.7 MB bundle, and leaves over 100 MB of `node_modules` at home. ([#400](https://github.com/get-brickkit/brick/pull/400) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#338](https://github.com/get-brickkit/brick/issues/338))
 
 ### 📡 A stream is a fine answer
 
@@ -147,6 +188,7 @@ When lint cannot see it, such as for a helper from another file, the message tel
 
 - With `declaration: true`, you can export a `Brick.PromiseDatabase`, an action of a service with middleware, or a `TestApp.layer`. TypeScript used to stop because a type "cannot be named". It could be, but we had kept the name to ourselves. ([#405](https://github.com/get-brickkit/brick/pull/405) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#386](https://github.com/get-brickkit/brick/issues/386))
 - A handler that returns `Response.error()` gets a 500 with the usual JSON body, and a line in the log. The request used to hang. ([#396](https://github.com/get-brickkit/brick/pull/396) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- The same goes for a plugin's middleware that returns `Response.error()`, or fails with status 0. It used to throw out of `app.fetch`. An `onError` that returns one counts as a failed hook: the log says so, and your client gets Brick's own 500. ([#408](https://github.com/get-brickkit/brick/pull/408) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 - A resource that you declare after its `crud` gets an error that tells you to swap the two. ([#385](https://github.com/get-brickkit/brick/pull/385) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#362](https://github.com/get-brickkit/brick/issues/362))
 - `syncSchema` on Postgres writes a default of `null`, a `jsonb` default and a literal `$1` correctly. `null` used to become the text `'null'`. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 - `brick lint` no longer refuses a `format` annotation in a socket schema. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
@@ -188,6 +230,9 @@ layer: Layer.merge(Migrated, provider),
 layer: Layer.provideMerge(Migrated, provider),
 ```
 
+- `brick db generate` can stop on branches that you merged long ago, once for each pair that changed the same thing, even if you corrected the migration by hand. The message has the steps, and each pair is settled for good.
+- On Postgres, `brick db push` no longer drops an enum or a sequence that no table of your app uses. Drop a leftover one by hand.
+- If two of your Postgres enums share a name in different schemas, and you created one of them by hand, the next `brick db generate` writes a `CREATE TYPE` for it. Delete that statement if your databases have the type.
 - If a listener calls an email provider or another API, set `concurrency` on it. A backlog used to reach that API at about 50 calls a second, and now it goes as fast as the API answers.
 - If a proxy in front of your sockets drops the `Sec-WebSocket-Protocol` header, let it pass. Without it, a browser client connects on its second try, and one with `reconnect: false` does not connect.
 

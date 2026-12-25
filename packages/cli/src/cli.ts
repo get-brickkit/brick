@@ -827,7 +827,7 @@ const add = Command.make(
     on: optionalValue(
       "on",
       "event",
-      "Event a listener hears (default <service>.changed)",
+      "Event a listener hears: <service>.<event>, or <resource>.create for a CRUD (default <service>.changed)",
     ),
     db: optionalValue("db", "sqlite", "Give a new service a SQLite database"),
     dryRun: toggle("dry-run", "Print what would be written and change nothing"),
