@@ -1,6 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { rm } from "node:fs/promises";
 import { resolve, join } from "node:path";
+import * as Brick from "@brickkit/core";
+import {
+  createBrickClient,
+  type BrickClientSocket,
+} from "@brickkit/core/client";
+import { Context, Effect } from "effect";
 import { createServer, isRunnableDevEnvironment, build } from "vite";
 import { brickClient } from "../src/vite";
 import { tempProject, waitFor } from "./helpers";
@@ -400,3 +406,53 @@ it("removes actions registered on an imported service singleton after edits", as
     await rm(root, { recursive: true, force: true });
   }
 }, 10000);
+
+it("passes a refused socket on through the dev proxy, so the client stops", async () => {
+  const Never = Brick.Middleware({
+    provides: Context.Service<{ id: string }>("test/proxy/Actor"),
+    resolve: () => Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
+  });
+  const service = Brick.Service("chat", { middleware: [Never] });
+  service.socket({ name: "live", input: {}, output: {}, handlers: {} });
+  const app = Brick.App({ services: [service], requestLogging: false });
+  const server = await createServer({
+    configFile: false,
+    root: await tempProject("vite-proxy"),
+    logLevel: "silent",
+    server: {
+      port: 0,
+      proxy: {
+        "/api": { target: `http://localhost:${app.listen(0).port}`, ws: true },
+      },
+    },
+  });
+  try {
+    await server.listen();
+    const { port } = server.httpServer!.address() as { port: number };
+    const live = createBrickClient({
+      baseUrl: `http://localhost:${port}`,
+      contract: {
+        chat: {
+          live: {
+            kind: "socket",
+            name: "live",
+            serviceName: "chat",
+            config: { path: "/api/chat/live" },
+            output: {},
+          } satisfies BrickClientSocket,
+        },
+      },
+    }).chat.live.connect();
+    try {
+      await expect(live.ready).rejects.toMatchObject({
+        kind: "refused",
+        code: "UNAUTHORIZED",
+      });
+    } finally {
+      live.close();
+    }
+  } finally {
+    await server.close();
+    await app.stop(true);
+  }
+});

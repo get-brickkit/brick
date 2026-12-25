@@ -57,6 +57,8 @@ export function decodeError(
 
 /** The subprotocol a Brick socket client offers and the server echoes. */
 export const SOCKET_PROTOCOL = "brick.v1";
+/** Offered beside `brick.v1` and chosen for a refused connection, so the client knows as it opens that only a close code follows. */
+export const SOCKET_REFUSED_PROTOCOL = "brick.refused";
 /** `brick.token.<token>`: a bearer token carried as a subprotocol, since browsers can't set headers on a WebSocket. */
 export const SOCKET_TOKEN_PROTOCOL = "brick.token.";
 
@@ -92,8 +94,9 @@ export const SOCKET_CLOSE = {
   invalidServerMessage: 4000,
   /** Client: its send buffer is full. */
   clientBufferFull: 4001,
-  /** Not sent by Brick: for proxies or custom servers refusing auth after the upgrade. */
+  /** The upgrade was refused with a 401. The reason is the error's code. */
   unauthorized: 4401,
+  /** The upgrade was refused with a 403. The reason is the error's code. */
   forbidden: 4403,
 } as const;
 

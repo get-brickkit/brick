@@ -14,6 +14,41 @@ declare const WebSocketPair: new () => {
   1: WebSocket & { accept(): void };
 };
 
+/** On the object's answer for a refused connection: how the Worker is to close it. Only the Worker sees it. */
+const REFUSED = "x-brick-refused";
+
+/** Hands workerd's own `101` answer, which carries the socket, through Effect's. */
+const switching = (response: Response) =>
+  HttpServerResponse.setBody(
+    HttpServerResponse.empty({ status: 101 }),
+    HttpBody.raw(response),
+  );
+
+/**
+ * The object's answer to an upgrade, for the client. A refused connection is
+ * accepted and closed here in the Worker: in the object, a client that does not
+ * finish the close would keep it running, and billed.
+ */
+export function closeRefused(
+  answer: HttpServerResponse.HttpServerResponse,
+): HttpServerResponse.HttpServerResponse {
+  const refused = answer.headers[REFUSED];
+  if (refused === undefined) return answer;
+  const { code, reason } = JSON.parse(decodeURIComponent(refused));
+  const { 0: client, 1: wire } = new WebSocketPair();
+  wire.accept();
+  wire.close(code, reason);
+  return switching(
+    new Response(null, {
+      status: 101,
+      webSocket: client,
+      headers: {
+        "sec-websocket-protocol": answer.headers["sec-websocket-protocol"]!,
+      },
+    } as ResponseInit),
+  );
+}
+
 type Publish = Parameters<SocketBroker["publish"]>;
 
 /** Serves an app's sockets with `WebSocketPair`, as `Bun.serve` does with its own. */
@@ -26,7 +61,20 @@ export function socketServer(
     publish: (topic, frame) => {
       for (const socket of topics.get(topic) ?? []) socket.send(frame);
     },
-    upgrade: (request, { data, headers }) => {
+    upgrade: (request, { data, headers, refusal }) => {
+      if (refusal) {
+        const answer = new Response(null, {
+          status: 403,
+          ...(headers && { headers }),
+        });
+        // Encoded: a reason may hold characters that a header may not.
+        answer.headers.set(
+          REFUSED,
+          encodeURIComponent(JSON.stringify(refusal)),
+        );
+        accepted.set(request, answer);
+        return true;
+      }
       const { 0: client, 1: wire } = new WebSocketPair();
       const mine = new Set<string>();
       const leave = (topic: string) => {
@@ -117,10 +165,7 @@ export const SocketsObject = (
             const web = yield* HttpServerRequest.toWeb(request);
             const response = yield* Effect.promise(() => server.fetch(web));
             return response.status === 101
-              ? HttpServerResponse.setBody(
-                  HttpServerResponse.empty({ status: 101 }),
-                  HttpBody.raw(response),
-                )
+              ? switching(response)
               : HttpServerResponse.fromWeb(response);
           }).pipe(Effect.orDie),
           publish: (...[message, replay]: Publish) =>

@@ -32,20 +32,24 @@ export interface BrickSocketConnectOptions {
   signal?: AbortSignal;
   /** Limits each opening attempt. */
   timeoutMs?: number;
-  /** Called on every connect and reconnect; sent as the `brick.token.<token>` subprotocol. */
+  /** Called on every connect and reconnect, and after the server refused the last token; sent as the `brick.token.<token>` subprotocol. Return a fresh token: the client stops when it gets the refused one again. */
   token?: () => string | Promise<string>;
   /** On by default. `false` ends the client at the first close. */
   reconnect?: false | BrickSocketReconnectOptions;
 }
 
 export class BrickSocketError extends Error {
+  /** Why the server refused the connection: the `code` of the middleware's or guard's error, such as `UNAUTHORIZED`. */
+  readonly code: string | undefined;
+
   constructor(
     readonly kind: "connection" | "protocol" | "backpressure" | "refused",
     message: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { code?: string },
   ) {
     super(message, options);
     this.name = "BrickSocketError";
+    this.code = options?.code;
   }
 }
 
@@ -63,7 +67,7 @@ export interface BrickSocketClient<
   Output,
   Errors = {},
 > extends BrickSocketSender<Input> {
-  /** Resolves on the first open; rejects if the client closes before it. */
+  /** Resolves on the first open; rejects if the client closes before it, with kind `refused` and a `code` when the server refused the connection. */
   readonly ready: Promise<void>;
   readonly status: BrickSocketStatus;
   onStatus(listener: (status: BrickSocketStatus) => void): () => void;
