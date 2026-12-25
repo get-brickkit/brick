@@ -2,9 +2,57 @@
 
 What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli` and `@brickkit/alchemy`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
-## Unreleased
+## 0.19.0 (2026-12-25)
 
-**Your front end moved in with your API. They share a port now, and it is going well.**
+**Your front end moved in with your API. They share a port now, and it is going well. This version also closes two security holes, so read the first two entries before the fun ones.**
+
+### 🔒 An access check in the wrong place stops the app
+
+A record action and a command take `guard` beside `access`. Brick 0.18.4 and older ignored a `guard` that was inside `access`, so the action ran for every caller that the middleware and `scope` let through. `tsc` did not report it when `access` was a variable. Up to 0.16, the option was called `authorize`, and the same happened. See the advisory: [GHSA-7gvf-7vmh-gq7r](https://github.com/get-brickkit/brick/security/advisories/GHSA-7gvf-7vmh-gq7r), severity high.
+
+Declaring such an action now throws. The error names the action and says what to write:
+
+```ts
+// Before: the guard never ran
+note.command("archive", { access: { scope, guard }, decide });
+// After
+note.command("archive", { access: { scope }, guard, decide });
+```
+
+The same check covers the other places where Brick ignored an access option:
+
+- `guard`, `authorize`, `access`, `scope`, `middleware` and `rateLimit` stop the app at the definition when that kind of definition does not read them. Examples are a `scope` beside the `access` of `crud()`, a `delete` inside it, a `rateLimit` on a socket, and a `guard` on `static`.
+- An option that a class or a prototype holds stops the app where Brick would lose it. This covers `guard`, `rateLimit`, `dashboard`, `output` and `checkInput` on a resource's action and a plugin's action, `input` on a plugin's action, `input` and `rateLimit` on a webhook, the `hooks` of `crud()`, and a route switched off with `false`.
+- `public: true` in a place that does not read it is a warning, because it opens nothing. `public: false` on an endpoint without `middleware` stops the app, because anyone may call that endpoint.
+- `tsc` reports an unknown key inside the `access` of `crud()`, such as `write`.
+
+Tools and the actions of a plugin now accept `rateLimit`, `audit` and `reveal` in their types. ([#418](https://github.com/get-brickkit/brick/pull/418) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🔒 `Sensitive` fields leaked, and now they do not
+
+In 0.18.4 and older, a field marked `Sensitive` could be sent to the caller or written to logs and traces. See the advisory: [GHSA-rqg2-xq4x-gqf8](https://github.com/get-brickkit/brick/security/advisories/GHSA-rqg2-xq4x-gqf8), severity high.
+
+**In the answer of an action, and in the result of an MCP tool.** The marked value was sent although `reveal` did not allow it when the mark was:
+
+- inside a `ReadonlyMap`, `ReadonlySet`, `HashMap`, `HashSet`, `Chunk`, `Option`, `Result` or `Exit`, at any depth;
+- on the key of a `Schema.Record`;
+- on a field that the schema renames with `Schema.encodeKeys`;
+- on a field that your own `Schema.decodeTo` renames, also when both sides have the mark;
+- inside `Schema.fromJsonString`;
+- on only one side of `Schema.decodeTo`.
+
+This includes the answers of record actions and commands. Marked fields in structs, arrays, tuples, unions, classes and the values of a record were removed correctly.
+
+**In logs, error answers and traces:**
+
+- A marked input was not replaced with `[REDACTED]` when it was, or decoded to, a `Map`, a `Set`, a `Redacted`, a `URL`, bytes or the key of a record. It then stood in your log lines, in traces, and in the message or `details` of an error. The error answer went to the caller.
+- A mark inside a `Map`, or on only one side of `Schema.decodeTo`, did not hide the input in logs. A marked value in a log annotation, or in an error that `execute` throws, could reach the logs too.
+- A marked input could stand in a trace, also when it was a plain string.
+- When a schema refused a value inside `execute`, or in the payload of an event, the log line of Brick printed the value. This happened without a mark too, because Brick cannot know which value is a secret there.
+
+**On sockets**, a mark did nothing: the value was sent and logged as it is.
+
+Now marked values are removed or replaced in all of these places. The log lines that Brick writes name the field and what was wrong, and leave the value out. A line of your own, such as `Effect.logError("bad", error)`, still prints what you give it. ([#418](https://github.com/get-brickkit/brick/pull/418) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🏠 Brick serves your front end
 
@@ -102,7 +150,7 @@ A process delivered about 50 waiting events a second, however fast your listener
 
 A Postgres app did not bundle with Vite or `bun build` unless you installed the SQLite driver too, and the other way round. Now you install only the driver you use. ([#356](https://github.com/get-brickkit/brick/pull/356) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
-An app with no database also stops carrying both SQL dialects: a one-action app goes from 601 KB to 535 KB minified. And if two copies of `@brickkit/core` end up in one app, it says so at startup and names the services involved. ([#343](https://github.com/get-brickkit/brick/pull/343) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+An app with no database also stops carrying both SQL dialects: a one-action app goes from 659 KB to 563 KB minified. And if two copies of `@brickkit/core` end up in one app, it says so at startup and names the services involved. ([#343](https://github.com/get-brickkit/brick/pull/343) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 📣 Emit first, listen later
 
@@ -207,7 +255,6 @@ When lint cannot see it, such as for a helper from another file, the message tel
 
 - Upgrade `@brickkit/core` and `@brickkit/cli` together. A new `brick build` cannot build an app on an older core.
 - Run `tsc`. The new types can stop code that compiled before. [Upgrade from 0.17](https://www.brickkit.dev/docs/upgrade-from-0-17#fix-the-crud-hooks-that-no-longer-compile) lists each case with its fix.
-- On a record action or a command, `guard` goes beside `access`, not inside it. Fix every place that `tsc` reports before you deploy. `crud()` still takes its `guard` inside `access`.
 - A guard fails to refuse. It no longer compiles when it returns a value:
 
 ```ts
@@ -244,6 +291,65 @@ layer: Layer.provideMerge(Migrated, provider),
 - If two of your Postgres enums share a name in different schemas, and you created one of them by hand, the next `brick db generate` writes a `CREATE TYPE` for it. Delete that statement if your databases have the type.
 - If a listener calls an email provider or another API, set `concurrency` on it. A backlog used to reach that API at about 50 calls a second, and now it goes as fast as the API answers.
 - If a proxy in front of your sockets drops the `Sec-WebSocket-Protocol` header, let it pass. Without it, a browser client connects on its second try, and one with `reconnect: false` does not connect.
+
+#### If an access option is in the wrong place
+
+- Run `tsc`, then start the app once outside production. If an access option is in the wrong place, the app does not start. The error names the definition and says where the option goes.
+- For each error, find out who could use that definition until now. In 0.18.4 and older, the check that you wrote there did not run. Look at your request logs and the audit log, and correct data that the wrong person changed.
+- Search for `access:` on record actions and commands also when `tsc` is clean, because an `any` or plain JavaScript hides the mistake. `guard` goes beside `access`. For `crud()`, `guard` stays inside `access`.
+- `crud()` has one `guard` for all operations. If `access` has a key such as `delete` or `write`, move that check into `guard` and test `operation` there. To switch an operation off, use `operations: { delete: false }`. Brick throws for the name of an operation. For another name, such as `write`, only `tsc` reports it.
+- If you pass an instance of a class as a config, or as the `hooks` of `crud()`, and the app does not start, pass a plain object that holds the options itself.
+- If your class for the `access` of `crud()` has other public members, `tsc` now reports them. Pass `{ guard, scope }` instead.
+- If you cannot upgrade now, move `guard` beside `access` in your current version (up to 0.16, `authorize`). It works there in every version since 0.11.
+
+#### If you use `Sensitive`
+
+**An app that leaked may not start on 0.19.0 until you change its schema.** Start it once outside production. Each error names the service, the action and the field. Each change below can alter an answer, so check the clients that read it.
+
+**1. A secret inside a container in a required field.** The error says `sensitive output field '/rows/*/token' is inside '/rows', which is removed unless reveal allows it`. Brick removes the whole container, so its field must be optional:
+
+```ts
+// Before: the token was sent
+output: Schema.Struct({ rows: Schema.ReadonlyMap(Schema.String, Row) });
+// After: `rows` is absent from the answer
+output: Schema.Struct({
+  rows: Schema.optionalKey(Schema.ReadonlyMap(Schema.String, Row)),
+});
+// Or: only the token is absent. `token` is optional in Row, and `execute` returns an array
+output: Schema.Struct({ rows: Schema.Array(Row) });
+```
+
+When the output itself is the container, return a struct that holds it in an optional field, or return an array of rows. The same applies to a record with a `Sensitive` key.
+
+If the field that holds the container is optional already, the app starts without an error, and the whole field is absent from the answer. Look for these: search for `Sensitive` inside `ReadonlyMap`, `ReadonlySet`, `HashMap`, `HashSet`, `Chunk`, `Option`, `Result` and `Exit`, and for `Schema.Record` with a `Sensitive` key.
+
+**2. A mark on one side of `Schema.decodeTo`.** The error says `What it decodes from marks '/token', which the decoded schema does not`. Mark the field on both sides, under the same name, and make it optional:
+
+```ts
+const Token = Schema.optionalKey(Sensitive(Schema.String));
+Schema.Struct({ id: Schema.String, token: Token }).pipe(
+  Schema.decodeTo(Schema.Struct({ id: Schema.String, token: Token })),
+);
+```
+
+To give the field another name on the wire, use `Schema.encodeKeys`, and not a transformation of your own.
+
+**3. A secret that is one part of a string,** such as `id:secret`, which decodes to `{ id, secret }`. Brick cannot remove half of a string, so the mark covers the whole decoded value, and the error is the one of point 2. Make the whole field optional, and return the public part in a field of its own:
+
+```ts
+output: Schema.Struct({
+  id: Schema.String,
+  credential: Schema.optionalKey(Credential), // the marked string that decodes to { id, secret }
+});
+```
+
+As an input, such a schema needs no change.
+
+**4. A mark in a socket.** The error says `marks '/t' Sensitive, which sockets do not support yet`. It covers the input and output of `socket`, and raw sockets. Send an id over the socket, and load the secret with an action. If the client must have the value over the socket, remove the mark. Brick then no longer hides that value from logs.
+
+**5. The caller must get the secret,** for example an API key that is shown once. Set `reveal: true` on the action, or a `reveal` function that decides for each field. With `reveal: true`, the errors of points 1 to 3 do not appear. A `reveal` function does not remove them.
+
+If a value may have leaked, upgrading does not take it back. [The advisory](https://github.com/get-brickkit/brick/security/advisories/GHSA-rqg2-xq4x-gqf8) says what to look for, what to rotate, and what to do if you cannot upgrade now.
 
 ### Thank you
 
