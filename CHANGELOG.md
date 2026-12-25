@@ -116,6 +116,24 @@ An action that emitted an event answered 500 until somebody listened. Now an app
 
 ([#392](https://github.com/get-brickkit/brick/pull/392) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#365](https://github.com/get-brickkit/brick/issues/365), [#366](https://github.com/get-brickkit/brick/issues/366) and [#367](https://github.com/get-brickkit/brick/issues/367))
 
+### 🔀 Two branches, two migrations, no echo
+
+You added a column on one branch, and a colleague changed the schema on another. After the merge, `brick db generate` wrote your column a second time, as if you had not been clear enough the first time.
+
+Now it reads the migrations of both branches. If their changes have nothing to do with each other, the next migration holds only what is new. If they touch, for example in the same table, `generate` stops, writes nothing, and tells you how to go on. [The db page](https://www.brickkit.dev/docs/cli/db) has the steps. ([#394](https://github.com/get-brickkit/brick/pull/394) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#340](https://github.com/get-brickkit/brick/issues/340))
+
+### 🧷 `brick db push` leaves other apps alone
+
+On Postgres, `push` could drop things that were not yours: an enum or a sequence of another app in a schema that it reads, without asking, or another app's table with the name of one of yours in a different schema. Now it touches only the tables of your app and the enums that they use.
+
+Three more fixes for apps with a `pgSchema`:
+
+- `push` failed with `type "status" already exists` when your tables were in one schema and their enum was in another. Now it finds the enum.
+- `brick db generate` and `syncSchema` create a schema that holds only an enum. `generate` also creates both of two enums that share a name in different schemas.
+- `ensureResourceIndexes` puts the indexes on your table, and not on a table of the same name in `public`.
+
+([#404](https://github.com/get-brickkit/brick/pull/404) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#402](https://github.com/get-brickkit/brick/issues/402))
+
 ### 🐘 `brick new --db postgres` starts its Postgres
 
 The `docker-compose.yml` that it wrote mounted the volume where the Postgres 19 image does not allow it, so the container stopped at once. New apps get the right path. For an app that you already made, see "Before you upgrade". ([#395](https://github.com/get-brickkit/brick/pull/395) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#398](https://github.com/get-brickkit/brick/issues/398))
@@ -170,6 +188,9 @@ layer: Layer.merge(Migrated, provider),
 layer: Layer.provideMerge(Migrated, provider),
 ```
 
+- `brick db generate` can stop on branches that you merged long ago, once for each pair that changed the same thing, even if you corrected the migration by hand. The message has the steps, and each pair is settled for good.
+- On Postgres, `brick db push` no longer drops an enum or a sequence that no table of your app uses. Drop a leftover one by hand.
+- If two of your Postgres enums share a name in different schemas, and you created one of them by hand, the next `brick db generate` writes a `CREATE TYPE` for it. Delete that statement if your databases have the type.
 - If a listener calls an email provider or another API, set `concurrency` on it. A backlog used to reach that API at about 50 calls a second, and now it goes as fast as the API answers.
 - If a proxy in front of your sockets drops the `Sec-WebSocket-Protocol` header, let it pass. Without it, a browser client connects on its second try, and one with `reconnect: false` does not connect.
 
