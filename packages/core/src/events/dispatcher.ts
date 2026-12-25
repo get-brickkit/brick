@@ -225,7 +225,7 @@ export function makeDispatcher(config: {
   const options = resolveDispatchOptions(config.options);
   const inFlight = new Set<Fiber.Fiber<void>>();
   const turn = Semaphore.makeUnsafe(1);
-  let worker: Fiber.Fiber<number> | undefined;
+  let worker: Fiber.Fiber<number | "full"> | undefined;
   const purge = config.purge ?? { last: 0 };
 
   // What the listeners ask for, read from their definitions: nothing is stored on a row.
@@ -242,6 +242,9 @@ export function makeDispatcher(config: {
   }
   const { running, wake: wakers } = config.slots ?? makeSlots();
   const withTimeout = [...timeouts.values()].flat();
+
+  /** Whether the last claim may have left due rows behind. */
+  let more = false;
 
   const claim = (limit: number) =>
     Effect.flatMap(nowDate, (now) => claimAt(limit, now));
@@ -261,10 +264,17 @@ export function makeDispatcher(config: {
           ),
         )
       : staleBy(options.claimTimeoutMs);
-    const due = or(
-      and(eq(table.status, "pending"), lte(table.availableAt, now)),
-      and(eq(table.status, "claimed"), stale),
-    );
+    // Two selects, not one with an `or`: each reads its rows from the index on
+    // status and availableAt, where an `or` walks past every delivered row.
+    const abandoned = {
+      where: and(eq(table.status, "claimed"), stale),
+      order: [asc(table.seq)],
+    };
+    const due = {
+      where: and(eq(table.status, "pending"), lte(table.availableAt, now)),
+      // No tie-break by seq: the database would sort every row due at the same time.
+      order: [asc(table.availableAt)],
+    };
     // A listener at its cap is left out of the select: a claim that waits for a
     // free slot would run out its timeout, and another worker would take it.
     // The slots of the others are taken now, before the select, so a dispatcher
@@ -292,27 +302,31 @@ export function makeDispatcher(config: {
       });
     return runInTransaction(db, (tx) =>
       Effect.gen(function* () {
-        const select = (excluded: readonly string[]) => {
+        const select = (
+          { where, order }: typeof due,
+          excluded: readonly string[],
+          count: number,
+        ) => {
           let select = tx
             .select()
             .from(table)
             .where(
               excluded.length
-                ? and(due, notInArray(table.listener, [...excluded]))
-                : due,
+                ? and(where, notInArray(table.listener, [...excluded]))
+                : where,
             )
-            .orderBy(asc(table.seq))
-            .limit(limit);
+            .orderBy(...order)
+            .limit(count);
           if (postgres) select = select.for("update", { skipLocked: true });
           return query<OutboxRow[]>(select);
         };
-        // A capped listener takes up to its room, in seq order; its other rows wait.
+        // A capped listener takes up to its room, in order; its other rows wait.
         const left = new Map(room);
         const taken = new Map<number, OutboxRow>();
         const trimmed = new Set<string>();
         const take = (rows: readonly OutboxRow[]) => {
           for (const row of rows) {
-            if (taken.has(row.seq)) continue;
+            if (taken.has(row.seq) || taken.size === limit) continue;
             const free = left.get(row.listener);
             if (free === undefined) taken.set(row.seq, row);
             else if (free > 0) {
@@ -321,16 +335,25 @@ export function makeDispatcher(config: {
             } else trimmed.add(row.listener);
           }
         };
-        const first = yield* select(full);
-        take(first);
-        // A capped listener's backlog can fill the batch with rows it has no
-        // room for: one more select, without it, fills the rest. At most two
-        // selects a tick, and one unless a cap trimmed something.
-        if (trimmed.size && first.length === limit)
-          take(yield* select([...full, ...trimmed]));
-        const picked = [...taken.values()]
-          .sort((a, b) => a.seq - b.seq)
-          .slice(0, limit);
+        // Abandoned rows first: they have waited longest, and there are few.
+        let cut = false;
+        for (const rows of [abandoned, due]) {
+          const count = limit - taken.size;
+          if (!count) break;
+          const first = yield* select(rows, [...full, ...trimmed], count);
+          cut = first.length === count;
+          take(first);
+          // A capped listener's backlog can fill the batch with rows it has no
+          // room for: one more select, without it, fills the rest.
+          if (trimmed.size && cut && taken.size < limit) {
+            const rest = yield* select(rows, [...full, ...trimmed], limit);
+            cut = rest.length === limit;
+            take(rest);
+          }
+        }
+        // Set once the claim knows: a delivery that ends meanwhile reads it.
+        more = cut || taken.size === limit;
+        const picked = [...taken.values()].sort((a, b) => a.seq - b.seq);
         if (!picked.length) return [] as ClaimedRow[];
         yield* query(
           tx
@@ -367,14 +390,15 @@ export function makeDispatcher(config: {
     if (options.retainDeliveredMs === 0 || now - purge.last < PURGE_INTERVAL_MS)
       return Effect.void;
     purge.last = now;
-    return db
-      .delete(table)
-      .where(
-        and(
-          eq(table.status, "delivered"),
-          lt(table.deliveredAt, new Date(now - options.retainDeliveredMs)),
-        ),
-      ) as Effect.Effect<unknown>;
+    const cutoff = new Date(now - options.retainDeliveredMs);
+    return db.delete(table).where(
+      and(
+        eq(table.status, "delivered"),
+        // A row is due before it is delivered: this adds no rows, and lets the index find them.
+        lt(table.availableAt, cutoff),
+        lt(table.deliveredAt, cutoff),
+      ),
+    ) as Effect.Effect<unknown>;
   });
 
   /** Still the claim this delivery made: a late outcome must not overwrite the claim that took the row over. */
@@ -507,7 +531,8 @@ export function makeDispatcher(config: {
 
   const claimAndRun = Effect.gen(function* () {
     const room = options.batchSize - inFlight.size;
-    if (room <= 0) return 0;
+    // Without a delivery to wait for, there is no room to come: `batchSize` is 0.
+    if (room <= 0) return inFlight.size ? ("full" as const) : 0;
     const rows = yield* claim(room);
     for (const row of rows) {
       const capped = caps.has(row.listener);
@@ -517,7 +542,11 @@ export function makeDispatcher(config: {
         ),
       );
       inFlight.add(fiber);
-      fiber.addObserver(() => inFlight.delete(fiber));
+      fiber.addObserver(() => {
+        inFlight.delete(fiber);
+        // Fill the slot now, not on the next interval. Deliveries that end together share one claim.
+        if (more) Effect.runForkWith(config.context)(wake);
+      });
     }
     // The deliveries are started: a failed purge must not hide them from `drain`.
     yield* logged(purgeDelivered);
@@ -535,10 +564,12 @@ export function makeDispatcher(config: {
     });
 
   // Uninterruptible: stopping must not abandon rows that are claimed but not yet started.
-  const tickWhen = (allowed: () => boolean): Effect.Effect<number> =>
+  const tickWhen = (allowed: () => boolean): Effect.Effect<number | "full"> =>
     turn.withPermits(1)(
       Effect.uninterruptible(
-        Effect.suspend(() => (allowed() ? claimAndRun : Effect.succeed(0))),
+        Effect.suspend(() =>
+          allowed() ? claimAndRun : Effect.succeed(0 as const),
+        ),
       ),
     );
   const tick = tickWhen(() => true);
@@ -581,6 +612,8 @@ export function makeDispatcher(config: {
       for (;;) {
         const started = yield* tick;
         yield* settled;
+        // The timer's deliveries filled the batch, so this looked at nothing yet.
+        if (started === "full") continue;
         if (started === 0) return total;
         total += started;
       }

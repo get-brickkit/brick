@@ -23,7 +23,7 @@ import {
   Schema,
 } from "effect";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import * as Brick from "../src";
 import { makeEvents } from "../src/events/catalog";
 import { makeListener } from "../src/events/listener";
@@ -148,10 +148,6 @@ const claimSelects = (statements: string[]) =>
   );
 const claims = (statements: string[]) =>
   statements.filter((text) => text === "BEGIN IMMEDIATE").length;
-
-/** The claim select of 0.17.0, before listeners had options. */
-const CLAIM_0_17_0 =
-  'select "seq", "id", "event_id", "listener", "name", "payload", "trace_id", "source", "occurred_at", "status", "attempts", "last_error", "available_at", "claimed_at", "delivered_at" from "brick_outbox" where (((("brick_outbox"."status" = ?) and ("brick_outbox"."available_at" <= ?))) or ((("brick_outbox"."status" = ?) and ("brick_outbox"."claimed_at" < ?)))) order by "brick_outbox"."seq" asc limit ?';
 
 /** Hubs a test started with a short timer: stopped after it, so none ticks on past its database. */
 const started: { stop(): Promise<void> }[] = [];
@@ -1095,7 +1091,7 @@ describe("delivering events", () => {
     expect(calls).toEqual({ short: 2, long: 1 });
   });
 
-  it("claims with the select of 0.17.0 when no listener sets an option, or none is at its cap", async () => {
+  it("filters the claim by no listener when none sets an option, or none is at its cap", async () => {
     for (const options of [{}, { concurrency: 2 }]) {
       const ctx = await setup([
         { name: "mail", on: "item.create", ...options, run: noop },
@@ -1104,11 +1100,12 @@ describe("delivering events", () => {
       const statements = await sqlDuring(() => ctx.hub.drain());
       const selects = claimSelects(statements);
       expect(selects.length).toBeGreaterThan(0);
-      for (const text of selects) expect(text).toBe(CLAIM_0_17_0);
+      for (const text of selects)
+        expect(text.slice(text.indexOf("where"))).not.toContain('"listener"');
     }
   });
 
-  it("runs one select per tick however many capped listeners there are", async () => {
+  it("runs two selects per tick, for due and abandoned rows, however many capped listeners there are", async () => {
     const ctx = await setup(
       Array.from({ length: 20 }, (_, index) => ({
         name: `capped-${index}`,
@@ -1119,7 +1116,47 @@ describe("delivering events", () => {
       })),
     );
     const statements = await sqlDuring(() => ctx.hub.drain());
-    expect(claimSelects(statements)).toHaveLength(1);
+    expect(claimSelects(statements)).toHaveLength(2);
+  });
+
+  it("works off a backlog at once, not one batch per interval", async () => {
+    let done = 0;
+    const ctx = await setup(
+      [{ name: "mail", on: "item.create", run: () => sync(() => done++) }],
+      { timer: true, intervalMs: 60_000, batchSize: 5 },
+    );
+    for (let i = 0; i < 100; i++) await ctx.record();
+    await startHub(ctx.hub);
+    await waitFor(() => done === 100);
+    await waitFor(async () => (await ctx.hub.counts()).delivered === 100);
+    // Each delivery was claimed once.
+    for (const row of await ctx.rows()) expect(row.attempts).toBe(1);
+  });
+
+  it("keeps to the batch size while it works off a backlog", async () => {
+    let active = 0;
+    let peak = 0;
+    let done = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "slow",
+          on: "item.create",
+          run: () =>
+            Effect.gen(function* () {
+              peak = Math.max(peak, ++active);
+              yield* Effect.sleep(5);
+              active--;
+              done++;
+            }),
+        },
+      ],
+      { timer: true, intervalMs: 60_000, batchSize: 4 },
+    );
+    for (let i = 0; i < 30; i++) await ctx.record();
+    await startHub(ctx.hub);
+    await waitFor(() => done === 30);
+    expect(peak).toBe(4);
   });
 
   it("fills the batch past a capped listener's backlog with at most one more select", async () => {
@@ -1154,8 +1191,9 @@ describe("delivering events", () => {
     });
     expect(peak).toBe(2);
     expect(done.filter((name) => name === "free")).toHaveLength(20);
+    // One for the due rows, one for the abandoned, and one more past the cap.
     expect(claimSelects(statements).length).toBeLessThanOrEqual(
-      2 * claims(statements),
+      3 * claims(statements),
     );
   });
 
@@ -1184,6 +1222,119 @@ describe("delivering events", () => {
     // Ten finishes wake the dispatcher: a tick each would make 20 claims, and a busy machine adds a few to the 2 it takes.
     expect(claims(statements)).toBeLessThanOrEqual(8);
   });
+
+  it("works off a backlog in the slots that slow deliveries leave", async () => {
+    const gate = Promise.withResolvers<void>();
+    let quick = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "slow",
+          on: "item.slow",
+          run: () => Effect.promise(() => gate.promise),
+        },
+        { name: "quick", on: "item.quick", run: () => sync(() => quick++) },
+      ],
+      { timer: true, intervalMs: 60_000, batchSize: 4 },
+    );
+    for (let i = 0; i < 3; i++) await ctx.record("item.slow");
+    for (let i = 0; i < 30; i++) await ctx.record("item.quick");
+    await startHub(ctx.hub);
+    try {
+      await waitFor(() => quick === 30);
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  it("drains nothing, and ends, with a batch size of zero", async () => {
+    const ctx = await setup([{ name: "mail", on: "item.create", run: noop }], {
+      batchSize: 0,
+    });
+    await ctx.record();
+    expect(await ctx.hub.drain()).toBe(0);
+  });
+
+  it("ends a drain while the dispatcher still gets new events", async () => {
+    const ctx = await setup(
+      [{ name: "slow", on: "item.create", run: () => Effect.sleep(20) }],
+      { timer: true, intervalMs: 60_000, batchSize: 50 },
+    );
+    await startHub(ctx.hub);
+    let busy = true;
+    const traffic = (async () => {
+      while (busy) {
+        await ctx.record();
+        await Bun.sleep(2);
+      }
+    })();
+    try {
+      await waitFor(async () => (await ctx.hub.counts()).delivered > 0);
+      const ended = await Promise.race([
+        ctx.hub.drain().then(() => true),
+        Bun.sleep(1000).then(() => false),
+      ]);
+      expect(ended).toBe(true);
+    } finally {
+      busy = false;
+      await traffic;
+    }
+  });
+
+  it("drains all that is due next to a dispatcher that works off the same backlog", async () => {
+    const ctx = await setup(
+      [{ name: "slow", on: "item.create", run: () => Effect.sleep(3) }],
+      { timer: true, intervalMs: 60_000, batchSize: 2 },
+    );
+    for (let i = 0; i < 40; i++) await ctx.record();
+    await startHub(ctx.hub);
+    await waitFor(async () => (await ctx.hub.counts()).delivered > 0);
+    await ctx.hub.drain();
+    expect(await ctx.hub.counts()).toEqual({
+      pending: 0,
+      claimed: 0,
+      delivered: 40,
+      dead: 0,
+    });
+  });
+
+  it.each([
+    ["fills the batch", {}, 1],
+    ["is at its cap", { concurrency: 1 }, 4],
+  ])(
+    "takes over an abandoned claim of a listener that %s during a backlog, not after it",
+    async (_when, cap, batchSize) => {
+      const order: string[] = [];
+      const ctx = await setup(
+        [
+          {
+            name: "slow",
+            on: "item.*",
+            ...cap,
+            run: (event) =>
+              Effect.andThen(
+                Effect.sleep(5),
+                sync(() => order.push(event.name)),
+              ),
+          },
+        ],
+        { timer: true, intervalMs: 20, batchSize, claimTimeoutMs: 500 },
+      );
+      for (let i = 0; i < 60; i++) await ctx.record();
+      await startHub(ctx.hub);
+      await waitFor(() => order.length > 2);
+      // Another process claimed it and died: last in line, and its claim has run out.
+      await ctx.record("item.abandoned");
+      await ctx.run(
+        ctx.db
+          .update(outbox)
+          .set({ status: "claimed", claimedAt: new Date(Date.now() - 1000) })
+          .where(eq(outbox.name, "item.abandoned")),
+      );
+      await waitFor(() => order.length === 61);
+      expect(order.indexOf("item.abandoned")).toBeLessThan(40);
+    },
+  );
 
   it("keeps no delivered rows when retention is zero", async () => {
     const ctx = await setup([{ name: "mail", on: "item.create", run: noop }], {

@@ -123,7 +123,7 @@ export interface DispatchOptions {
   timer?: boolean;
   /** How often to look for deliveries that are due, in milliseconds. Default 1000. */
   intervalMs?: number;
-  /** Most deliveries claimed at once. Default 50. */
+  /** Most deliveries that run at once in this process, for each outbox. Default 50. */
   batchSize?: number;
   /** Attempts before a delivery is parked as dead. Default 8. */
   maxAttempts?: number;
