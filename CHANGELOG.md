@@ -1,0 +1,430 @@
+# Changelog
+
+What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli` and `@brickkit/alchemy`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
+
+## Unreleased
+
+**Your front end moved in with your API. They share a port now, and it is going well.**
+
+### 🏠 Brick serves your front end
+
+Serving a built site used to take three routes (`/`, `/:page`, `/:page/*`) and a file handler with your own check for `../`. An endpoint on `/*` was no way out either: the app refused to start, because Brick's own 404 was sitting there.
+
+Now it is one option:
+
+```ts
+export default Brick.App({
+  services: [orders],
+  static: { dir: "./web/dist", spa: true, immutable: "assets" },
+});
+```
+
+You get `ETag` and 304 answers, `.br` and `.gz` files when they lie beside the original, and `index.html` for the pages of a single-page app. A missing script still answers 404, and not a cheerful page of HTML. Dotfiles are never served. An endpoint on `/*` works too, and answers what no other route does. [The guide](https://www.brickkit.dev/docs/guides/serve-a-front-end) has the rest. ([#354](https://github.com/get-brickkit/brick/pull/354) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🟢 Files work on Node
+
+Mount a Brick app in TanStack Start, Vite or Nitro, and it often runs on Node. There, every file call answered `Bun is not defined`. Correct, and no help at all.
+
+`s3()` and local file storage now work on Node, with the same options and the same signed links. Some parts still need Bun: SQLite, `redis()`, `redisBroker()`, the `static` option, and `app.listen()` with sockets. ([#346](https://github.com/get-brickkit/brick/pull/346) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🔐 Middleware on raw endpoints
+
+A raw endpoint ran no middleware, so each handler looked up the session by hand. Now it takes the same list as a service:
+
+```ts
+endpoints: [
+  {
+    method: "GET",
+    path: "/export.csv",
+    middleware: [Authenticated],
+    handler: function* () {
+      const actor = yield* Actor;
+      return yield* exportFor(actor.id);
+    },
+  },
+];
+```
+
+It runs before the body is read. An endpoint without `middleware` works as before, and does not borrow the middleware of its service. ([#344](https://github.com/get-brickkit/brick/pull/344) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🤝 One database for you and your promise libraries
+
+Better Auth awaits its queries, and a Brick database answers with Effects. So an app with both on Postgres opened a second connection pool, and the two never shared a transaction.
+
+`Brick.PromiseDatabase(database)` gives you the same Drizzle database with promises, on the connections that are already open. It works on Postgres and SQLite, and inside `runInTransaction` it joins the transaction. [Add Better Auth](https://www.brickkit.dev/docs/guides/add-better-auth) uses it. ([#355](https://github.com/get-brickkit/brick/pull/355) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🚪 A refused socket finds out that it was refused
+
+When your server refused a socket, the browser saw "connection failed", and the typed client tried again. And again. `ready` never settled, so your UI never learned that somebody just had to sign in.
+
+Now `ready` rejects with a `BrickSocketError` that has a `code`, such as `UNAUTHORIZED`, and the client stops. If you pass a `token` function, the client asks it for a fresh token first. This needs the new client and the new server. Older clients behave as they did. ([#349](https://github.com/get-brickkit/brick/pull/349) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#335](https://github.com/get-brickkit/brick/issues/335))
+
+### 🏁 Commands that know when to leave
+
+`brick lint` printed "No lint problems" and then stayed, like the last guest at a party, whenever your app held a timer or a connection pool. `gen`, `db` and `info` did the same. Now every command that finishes also exits.
+
+Two more from the same visit:
+
+- `brick db generate` on Postgres reads the snapshots that drizzle-kit's own CLI writes. It used to crash on them.
+- A local storage folder gets its own `.gitignore`, so uploads stay out of your commits.
+
+([#345](https://github.com/get-brickkit/brick/pull/345) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#336](https://github.com/get-brickkit/brick/issues/336))
+
+### 🧭 Types that tell you sooner
+
+- **CRUD hooks are typed.** `tx` was `any`, and one query in `beforeCreate` gave you a compile error in a test file far away. Now `tx`, `data`, `row` and `id` come from your table. ([#350](https://github.com/get-brickkit/brick/pull/350) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- **A guard that returns a value does not compile.** `guard: () => Effect.succeed(false)` looked fine and then answered 500 to every call. A guard fails to refuse, and returns nothing to agree. ([#353](https://github.com/get-brickkit/brick/pull/353) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- **`brick/naming` learned more verbs**, such as `analyze` and `deactivate`. Add your own with `lint.verbs`. App-wide lint rules now leave your test folders alone. ([#353](https://github.com/get-brickkit/brick/pull/353) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#332](https://github.com/get-brickkit/brick/issues/332))
+- **`TestApp` gives you `events`**, so a test can call `events.drain()` without a detour. ([#350](https://github.com/get-brickkit/brick/pull/350) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 📦 Bundlers stop asking for a database you do not use
+
+A Postgres app did not bundle with Vite or `bun build` unless you installed the SQLite driver too, and the other way round. Now you install only the driver you use. ([#356](https://github.com/get-brickkit/brick/pull/356) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+An app with no database also stops carrying both SQL dialects: a one-action app goes from 601 KB to 515 KB minified. And if two copies of `@brickkit/core` end up in one app, it says so at startup and names the services involved. ([#343](https://github.com/get-brickkit/brick/pull/343) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🔧 Small repairs
+
+- `syncSchema` on Postgres writes a default of `null`, a `jsonb` default and a literal `$1` correctly. `null` used to become the text `'null'`. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- `Brick.Database` passes every Postgres option on to the driver. It used to drop the ones it did not know, without a word. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- `brick lint` no longer refuses transforms such as `Schema.Date` in a socket schema. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- The agent skill has a short first page and one file for each topic, so your coding agent finds the right rule sooner. ([#363](https://github.com/get-brickkit/brick/pull/363) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### Before you upgrade
+
+- Upgrade `@brickkit/core` and `@brickkit/cli` together. A new `brick build` cannot build an app on an older core.
+- Run `tsc`. The new types can stop code that compiled before. [Upgrade from 0.17](https://www.brickkit.dev/docs/upgrade-from-0-17#fix-the-crud-hooks-that-no-longer-compile) lists each case with its fix.
+- `guard` goes beside `access`, not inside it. Fix every place that `tsc` reports before you deploy.
+- A guard fails to refuse. It no longer compiles when it returns a value:
+
+```ts
+// Before
+guard: () => Effect.succeed(isOwner),
+// After
+guard: () =>
+  isOwner ? Effect.void : Effect.fail(new Forbidden({ message: "Owners only" })),
+```
+
+- If a proxy in front of your sockets drops the `Sec-WebSocket-Protocol` header, let it pass. Without it, a browser client connects on its second try, and one with `reconnect: false` does not connect.
+
+### Thank you
+
+Code and bug reports: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
+- [drizzle-kit](https://github.com/drizzle-team/drizzle-orm), whose `reconstruct` rebuilds a whole schema from its snapshots. `brick db generate` uses it.
+- [versitygw](https://github.com/versity/versitygw), the local S3 server that we tried the Node file storage against.
+
+## 0.18.3 (2026-12-25)
+
+**A security release. Please upgrade.**
+
+### 🛡️ A small form could block the process
+
+A form with many fields, or a JSON body with many unknown keys, took far too long to read, before anyone had signed in. The advisory is [GHSA-q9mg-4wrj-wjmw](https://github.com/get-brickkit/brick/security/advisories/GHSA-q9mg-4wrj-wjmw), with severity high.
+
+Brick now reads both in one pass. The answers and the order of the errors stay the same. ([#370](https://github.com/get-brickkit/brick/pull/370) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### Before you upgrade
+
+Nothing to prepare. Upgrade soon if anyone outside can reach your app.
+
+### Thank you
+
+Code: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
+## 0.18.2 (2026-12-24)
+
+**Four bugs walked into a patch release. None of them walked out.**
+
+### 🗃️ SQLite runs your whole migration
+
+If you wrote a SQLite migration by hand, with several commands and no `--> statement-breakpoint` between them, only the first command ran. The migration was still recorded as applied. Now every command runs, and if one fails, nothing of that migration is applied. ([#331](https://github.com/get-brickkit/brick/pull/331) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#302](https://github.com/get-brickkit/brick/issues/302))
+
+### 📭 An event can carry nothing
+
+Emitting an event with a `null` or `Schema.Void` payload failed, and took the writes of your action down with it. Nothing is now a perfectly good thing to say. ([#331](https://github.com/get-brickkit/brick/pull/331) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#303](https://github.com/get-brickkit/brick/issues/303))
+
+### 🌍 Your error page reaches the browser
+
+A response that you made in `onError` had no CORS headers, so the browser hid it, and you debugged a CORS problem that was really a 500. Now it has them. ([#331](https://github.com/get-brickkit/brick/pull/331) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#304](https://github.com/get-brickkit/brick/issues/304))
+
+### 📐 OpenAPI names that validators accept
+
+`Where:article` is not a legal component name. It is `Where_article` now. ([#331](https://github.com/get-brickkit/brick/pull/331) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#305](https://github.com/get-brickkit/brick/issues/305))
+
+### Before you upgrade
+
+- A database that recorded a half-run SQLite migration is not repaired. If you have a hand-written migration with several commands, compare your tables with it, and add what is missing in a new migration.
+- If you generate code from the OpenAPI document, the `Where:<resource>` types get a new name.
+
+### Thank you
+
+Code and all four bug reports: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
+## 0.18.1 (2026-12-24)
+
+**Three security fixes, and nothing else.**
+
+### 🛡️ What is fixed
+
+- `Sensitive` around a schema with a check, such as a minimum length, now hides the field: [GHSA-vf4f-hx98-vrch](https://github.com/get-brickkit/brick/security/advisories/GHSA-vf4f-hx98-vrch), severity high.
+- Resource commands on Postgres that arrive together now take turns on the row: [GHSA-xp6w-7vmq-mv4m](https://github.com/get-brickkit/brick/security/advisories/GHSA-xp6w-7vmq-mv4m), severity high.
+- An action that you call as another user now resolves the later middleware again: [GHSA-49m4-m24v-r43w](https://github.com/get-brickkit/brick/security/advisories/GHSA-49m4-m24v-r43w), severity medium.
+
+([#330](https://github.com/get-brickkit/brick/pull/330) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### Before you upgrade
+
+An app can stop starting when a **required** output field is `Sensitive` and has a check, because Brick now removes that field. Make it optional, or set `reveal`.
+
+### Thank you
+
+Code: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
+## 0.18.0 (2026-12-24)
+
+**Everything is called `Brick.Something` now. We ran out of verbs to put after `define`.**
+
+### 🧱 One import, one way to do it
+
+Brick had two ways to do most things, and you always found the other one in the docs. Now there is one. Listeners and schedules belong to a service, and secrets are Effect's own `Config`:
+
+```ts
+// Before
+const stripeKey = defineSecret("STRIPE_KEY");
+const orders = defineService("orders", { database });
+const receipt = defineListener({ name: "receipt", on: placed, run });
+export default brick({ services: [orders], events: { listeners: [receipt] } });
+
+// After
+import * as Brick from "@brickkit/core";
+
+const stripeKey = Config.Redacted("STRIPE_KEY");
+const orders = Brick.Service("orders", { database, config: { stripeKey } });
+orders.listener({ name: "receipt", on: placed, run });
+export default Brick.App({ services: [orders] });
+```
+
+If values are missing at startup, one error names all of them. A codemod does most of the move, and prints what it leaves to you. ([#288](https://github.com/get-brickkit/brick/pull/288) and [#284](https://github.com/get-brickkit/brick/pull/284) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+Is there a `Config` that only a layer reads? List it in `Brick.App({ config })`, and the check covers it too. The lint rule `brick/declared-config` finds the ones you forgot. ([#292](https://github.com/get-brickkit/brick/pull/292) and [#293](https://github.com/get-brickkit/brick/pull/293) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### ☁️ Brick on Cloudflare
+
+`@brickkit/alchemy` is a new package. Give it your app, and it creates the Queue, the Cron Triggers, the R2 buckets and the Durable Objects that the app needs, and nothing that it does not. If a database is missing, that is a compile error, and not a surprise at 2 in the morning.
+
+When we released it, requests, Postgres, config and rate limits had run on real Cloudflare. Queues, crons, R2 and sockets had run only on its local runtime. [Run on Cloudflare](https://www.brickkit.dev/docs/guides/run-on-cloudflare) shows the way. ([#289](https://github.com/get-brickkit/brick/pull/289) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🧩 Brick inside the Effect app you already have
+
+`Brick.layer(app)` puts Brick's routes on your own `HttpRouter`, and leaves every other path alone. They share your layers and your connection pool. ([#285](https://github.com/get-brickkit/brick/pull/285) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### ⚡ Half the CPU for each request
+
+Most of the CPU of a request was not Effect. It was our own steps around your handler. We were the slow colleague all along.
+
+| Small action, compiled | Before  | After   |
+| :--------------------- | :------ | :------ |
+| CPU for each request   | 37.6 µs | 19.9 µs |
+| Requests per second    | 31,000  | 50,900  |
+
+That is the median of 7 rounds on a busy Mac, so trust the ratio more than the numbers. `Bun.serve({ fetch: app.fetch })`, which our docs told you to write, also stops answering 404 to everything. Sorry about that one. ([#294](https://github.com/get-brickkit/brick/pull/294) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 📦 One file, no Bun on the server
+
+`brick build --compile` turns your app into one executable. Our chat example starts in 24 ms instead of 81, and uses 47 MB of memory instead of 125 after 130,000 requests. A tiny action that only returns a constant gets a little slower, from 16 to 19 µs of CPU. Bun calls its compiler experimental, so `server.js` stays the default. ([#299](https://github.com/get-brickkit/brick/pull/299) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 👯 Two processes that get along
+
+Run two copies of an app, or let one die at a bad moment, and seven things could go wrong. All seven are fixed:
+
+- An event that crashes its process is now parked after its last attempt. It used to come back forever.
+- A listener that never returned kept its slot, until the process delivered nothing at all.
+- During a deploy, the old and the new version reset each other's schedules, and an `every` schedule could stop.
+- A manual `trigger()` could answer `true` and never run.
+- Two processes could publish socket messages in the wrong order, and the client dropped the older one.
+- A short Redis outage lost socket messages without a sign. Now they arrive, or `onGap` runs.
+- After a long storage outage, a webhook that was already handled could run again.
+
+([#287](https://github.com/get-brickkit/brick/pull/287) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🔌 Sockets, rooms and dropped connections
+
+A client in more than 32 rooms could not come back after a dropped connection. `close()` inside a listener did not close. Some missed messages were lost without `onGap`. All of that is fixed. ([#327](https://github.com/get-brickkit/brick/pull/327) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#310](https://github.com/get-brickkit/brick/issues/310), [#311](https://github.com/get-brickkit/brick/issues/311), [#312](https://github.com/get-brickkit/brick/issues/312), [#318](https://github.com/get-brickkit/brick/issues/318), [#319](https://github.com/get-brickkit/brick/issues/319), [#324](https://github.com/get-brickkit/brick/issues/324) and [#325](https://github.com/get-brickkit/brick/issues/325))
+
+### 📅 30 February is not a day
+
+`crud()` took 30 February and saved 2 March. Now it answers 400. Paging on Postgres could repeat a page forever or skip rows for some column types, and a malformed uuid or number answered 500. Those are fixed too. ([#328](https://github.com/get-brickkit/brick/pull/328) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#309](https://github.com/get-brickkit/brick/issues/309), [#314](https://github.com/get-brickkit/brick/issues/314), [#315](https://github.com/get-brickkit/brick/issues/315), [#316](https://github.com/get-brickkit/brick/issues/316), [#317](https://github.com/get-brickkit/brick/issues/317), [#321](https://github.com/get-brickkit/brick/issues/321) and [#322](https://github.com/get-brickkit/brick/issues/322))
+
+### 🕑 The night the clocks change
+
+A cron schedule in the hour that the clocks skip lost every run after the first. `*/15 2 * * *` now runs four times that night, as it should. ([#306](https://github.com/get-brickkit/brick/pull/306) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🫙 No fields means no fields
+
+An action with `input: Schema.Struct({})` answered 200 to anything you sent it, and handed the extra keys to your code. Now it answers 400, as every other input does. ([#298](https://github.com/get-brickkit/brick/pull/298) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🩹 Patches wait their turn
+
+Two deploys that ran patches together could hang forever, or one could fail because the other was slow. The second one now waits and says so in the log. ([#326](https://github.com/get-brickkit/brick/pull/326) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#301](https://github.com/get-brickkit/brick/issues/301), [#313](https://github.com/get-brickkit/brick/issues/313), [#320](https://github.com/get-brickkit/brick/issues/320) and [#323](https://github.com/get-brickkit/brick/issues/323))
+
+### 🛡️ Security
+
+`crud()` refuses `filter` and `sort` on a field with `scrub`. The advisory is [GHSA-vx2r-85mh-mhpq](https://github.com/get-brickkit/brick/security/advisories/GHSA-vx2r-85mh-mhpq), severity medium. ([#329](https://github.com/get-brickkit/brick/pull/329) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### Before you upgrade
+
+This is a breaking release. [Upgrade from 0.17](https://www.brickkit.dev/docs/upgrade-from-0-17) has the codemod and the full list. Read these first:
+
+- **Name each database after its migrations folder.** `Brick.Database` takes a name, and `brick db` looks in `drizzle/<name>`. If your database had no name, give it the name of the first service that used it. With another name, `brick db` generates your migrations again.
+- **`KEY=` in `.env` now counts as missing.** It used to be an empty string. If you empty `DATABASE_URL` to keep tests away from a real database, and the app has a default URL, the tests now reach that default.
+- **A listener stops after 60 seconds** and is tried again. Set `claimTimeout` on each one that needs longer.
+- **An app can stop starting** when `crud()` has a text filter on a Postgres column that is not text, a sort or an ordered filter on a SQLite `blob` bigint, or a `filter` or `sort` on a field with `scrub`. The error names the field.
+
+The routes, the framework's tables and your clients stay as they are. One exception: a client that sends extra keys to an action without input fields now gets a 400.
+
+### Thank you
+
+Code and bug reports: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
+- [TLA-ts](https://github.com/aidenybai/tla-ts), a model checker for TypeScript. It pointed at six of the seven bugs in "Two processes that get along", and we reproduced each one on real Postgres and Redis.
+- [Alchemy](https://github.com/alchemy-run/alchemy), which does the work of creating things on Cloudflare in `@brickkit/alchemy`.
+- [Bun](https://github.com/oven-sh/bun), whose compiler in 1.5 makes `brick build --compile` possible.
+
+## 0.17.2 (2026-12-24)
+
+**A short one: a security fix, a newer Effect, and homework.**
+
+### 🛡️ A read-only resource is read-only
+
+A `crud()` resource with no writable field accepted writes. It refuses them now. The advisory is [GHSA-p527-4fcc-p54f](https://github.com/get-brickkit/brick/security/advisories/GHSA-p527-4fcc-p54f), severity high. ([#295](https://github.com/get-brickkit/brick/pull/295) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🧬 Effect 4.2
+
+Brick now needs `effect` 4.2.1, so you can use it next to libraries that need 4.2. ([#283](https://github.com/get-brickkit/brick/pull/283) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🎓 Learn Brick without installing Brick
+
+The [interactive tutorial](https://www.brickkit.dev/tutorial) has twelve lessons, and your app runs in your browser. It checks your homework, and there is a "Show answer" button. We will not tell anyone. ([4166c7d](https://github.com/get-brickkit/brick/commit/4166c7d1) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### Before you upgrade
+
+Update the Effect packages together with Brick: `effect@4.2.1`, and `@effect/sql-pg@4.2.1` or `@effect/sql-sqlite-bun@4.2.1`.
+
+### Thank you
+
+Code: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
+## 0.17.1 (2026-12-08)
+
+**The day after. We built real apps on 0.17.0, and came back with a shopping list.**
+
+### 🚦 Rate limits on raw endpoints
+
+A tracking pixel or a redirect can now have a `rateLimit`, and `onRateLimited` answers in your own format. You also choose what happens while the storage of the limit is down: keep counting in memory, or refuse with 503. ([#279](https://github.com/get-brickkit/brick/pull/279) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🪝 Webhooks for many tenants
+
+If each of your customers has a webhook secret of their own, `secret` can now be a function that looks it up for each request. And `absolutePath: "/webhooks/stripe"` serves a webhook at the URL that the provider already has. ([#278](https://github.com/get-brickkit/brick/pull/278) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 📎 Files: show them, stream them, keep their names
+
+- `url(id, { disposition: "inline" })` lets a browser show an image or a PDF. Types that can run code still download.
+- `putStream` stores a stream without holding it in memory. A 1.5 GiB stream to a local folder peaked at 74 MB.
+- `files.in(tenant, { ids: "key" })` works with keys that are already in your bucket.
+
+([#280](https://github.com/get-brickkit/brick/pull/280) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🐢 Listeners with a speed limit
+
+`concurrency: 2` runs at most two deliveries of a listener at once in one process. `claimTimeout: "10 minutes"` gives a slow one the time it needs. ([#277](https://github.com/get-brickkit/brick/pull/277) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🔧 And a type
+
+A wrapper around `service.tool` can leave out `public` again. The upgrade guide from 0.16 also covers more of what 0.17 does differently. ([#276](https://github.com/get-brickkit/brick/pull/276) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### Before you upgrade
+
+Nothing to prepare. If you wrote your own fake of a file storage for tests, it now needs a `putStream`.
+
+### Thank you
+
+Code: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
+- [SeaweedFS](https://github.com/seaweedfs/seaweedfs), the S3 server that we tried the streaming uploads against.
+
+## 0.17.0 (2026-12-07)
+
+**We had two frameworks in one repository. They had a long talk, and Effect kept the house.**
+
+### 🧱 Brick is Effect only
+
+`@brickkit/effect` is now `@brickkit/core`. The Elysia and TypeBox version, `@brickkit/crud`, and the Redis and BullMQ worlds are gone, with no aliases. Handlers are generators, and `ctx` carries much less:
+
+```ts
+// Before
+execute: async ({ input, ctx, error }) => {
+  ctx.logger.info("refunding");
+  if (!(await ctx.deps.carrier.cancel(input.id))) throw error.ALREADY_SHIPPED();
+};
+
+// After
+execute: function* ({ input }) {
+  yield* Effect.log("refunding");
+  const carrier = yield* Carrier;
+  if (!(yield* carrier.cancel(input.id)))
+    return yield* new AlreadyShipped({ message: "Already shipped" });
+}
+```
+
+Your clients should not notice. The routes, the JSON and the socket protocol are held to recordings of what 0.16 answered. ([#203](https://github.com/get-brickkit/brick/pull/203), [#184](https://github.com/get-brickkit/brick/pull/184) and [#186](https://github.com/get-brickkit/brick/pull/186) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🎯 Errors and users with real types
+
+- **Errors are classes.** List them in `errors`, and the compiler checks that your action fails with nothing else. ([#188](https://github.com/get-brickkit/brick/pull/188) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- **Auth is a middleware.** It provides an `Actor`, and your action asks for it with `yield* Actor`. No more `ctx.user` of type "good luck". ([#191](https://github.com/get-brickkit/brick/pull/191) and [#275](https://github.com/get-brickkit/brick/pull/275) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🐣 `brick new` and `brick add`
+
+`bunx @brickkit/cli new my-app` writes an app that installs, passes its own lint and tests, and answers requests. `brick add action refund` then puts each new piece in the right folder. If it cannot do that safely, it says what to do and leaves your files alone. ([#270](https://github.com/get-brickkit/brick/pull/270) and [#268](https://github.com/get-brickkit/brick/pull/268) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🏭 Things that run without a request
+
+- `background("poll", effect, { every: "30 seconds" })` replaces the loop you started by hand. One app can run as `api`, `worker` or both. ([#193](https://github.com/get-brickkit/brick/pull/193) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- Patches are data changes that run once for each database, after the migrations. ([#181](https://github.com/get-brickkit/brick/pull/181) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- `brick events` lists the deliveries that gave up, and `--retry` gives them another go. ([#252](https://github.com/get-brickkit/brick/pull/252) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#223](https://github.com/get-brickkit/brick/issues/223))
+- The dashboard shows workflow runs in its own view, with each attempt. ([#182](https://github.com/get-brickkit/brick/pull/182) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🎁 Smaller presents
+
+- `status: 201` on an action, `rateLimit` on `crud()`, and `socket.id` and a `leave` handler for presence. ([#271](https://github.com/get-brickkit/brick/pull/271) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- `stripeSignature` checks Stripe webhooks, so you can delete yours. Sockets accept clients that send no `Origin`, such as Bun and Node. ([#255](https://github.com/get-brickkit/brick/pull/255) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#224](https://github.com/get-brickkit/brick/issues/224), [#225](https://github.com/get-brickkit/brick/issues/225) and [#226](https://github.com/get-brickkit/brick/issues/226))
+- The agent skill comes with the npm package, so it matches the version you installed. ([#179](https://github.com/get-brickkit/brick/pull/179) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🗄️ Migrations that keep your rows
+
+On SQLite, a migration that rebuilt a table could delete the rows of the tables that refer to it. Brick now keeps them, and rolls back if a reference would break. ([#245](https://github.com/get-brickkit/brick/pull/245) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#243](https://github.com/get-brickkit/brick/issues/243))
+
+Two processes that start together no longer race to create the same tables. ([#242](https://github.com/get-brickkit/brick/pull/242) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#208](https://github.com/get-brickkit/brick/issues/208) and [#209](https://github.com/get-brickkit/brick/issues/209)) And the folder that `brick db generate` writes is now one that your app can read at startup. ([#240](https://github.com/get-brickkit/brick/pull/240) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#206](https://github.com/get-brickkit/brick/issues/206) and [#207](https://github.com/get-brickkit/brick/issues/207))
+
+### 🔦 `brick dev` tells you what happened
+
+Log lines from schedules and listeners went nowhere, and a 500 printed no cause. Now both are in your terminal, and the dashboard shows requests without a setting. ([#241](https://github.com/get-brickkit/brick/pull/241) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#212](https://github.com/get-brickkit/brick/issues/212) and [#213](https://github.com/get-brickkit/brick/issues/213)) ([#249](https://github.com/get-brickkit/brick/pull/249) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#214](https://github.com/get-brickkit/brick/issues/214), [#218](https://github.com/get-brickkit/brick/issues/218) and [#234](https://github.com/get-brickkit/brick/issues/234))
+
+### Before you upgrade
+
+This is a breaking release, and one app moves all at once. [Upgrade from 0.16](https://www.brickkit.dev/docs/upgrade-from-0-16) goes through it area by area. Check these before you deploy:
+
+- **Unknown input keys answer 400.** Set `strict: false` on an action whose callers send extra ones.
+- **Two actions on one route stop the app at startup.** The second one used to be ignored. ([#251](https://github.com/get-brickkit/brick/pull/251) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#231](https://github.com/get-brickkit/brick/issues/231))
+- **There is no way back to 0.16 for a database** after 0.17 has migrated it. Make a backup first.
+
+### Thank you
+
+Code and bug reports: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
+- [Effect](https://github.com/Effect-TS/effect), which the whole framework now stands on.
+- [Drizzle](https://github.com/drizzle-team/drizzle-orm), for the Effect drivers in its 1.0 release candidates.
+- [skills](https://github.com/vercel-labs/skills), which links the agent skill from the installed package.
+
+Older versions have their notes on [GitHub](https://github.com/get-brickkit/brick/releases).

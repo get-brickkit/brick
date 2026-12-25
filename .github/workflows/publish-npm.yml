@@ -86,6 +86,12 @@ jobs:
           # packages: every non-private packages/*/package.json directory, as a JSON
           # array; tag: v<their one version>. Fails on a version or tag mismatch.
           bun scripts/published-packages.ts >> "$GITHUB_OUTPUT"
+      # A stable version without its section in CHANGELOG.md stops here, before the publish job.
+      - name: Read the release notes
+        if: github.event_name != 'pull_request'
+        env:
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
+        run: bun scripts/changelog.ts "$RELEASE_TAG"
       # Private manifests ride along unchanged; only published ones were staged.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -307,7 +313,7 @@ jobs:
         run: |
           tag="$RELEASE_TAG"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            bun scripts/release-notes.ts > /tmp/brick-release-notes.md
+            bun scripts/changelog.ts "$tag" > /tmp/brick-release-notes.md
             flags=(--latest)
             if [[ "$tag" == *-beta.* ]]; then flags=(--prerelease --latest=false); fi
             gh release create "$tag" --target "$RELEASE_SHA" \

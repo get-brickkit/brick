@@ -67,5 +67,7 @@ The hooks are defined in `lefthook.yml` and run on pre-commit. They check whites
 ## Send the pull request
 
 - Describe what changes and how you verified it. Link the run output or the command you used.
+- If users notice the change, add it to "Unreleased" in `CHANGELOG.md`. The "Changelog" part of `CLAUDE.md` says how.
+- Your GitHub name goes into the changelog, with a link to your profile and your picture on brickkit.dev/changelog. This also counts when you report a bug, review or give an idea. If you do not want that, say so in the issue or the pull request, now or later, and we leave you out.
 - Keep generated files out of the diff. `_brick/` contract output is ignored by Git.
-- Do not run `bun run release`. Releases run from a clean `main` (stable) or `beta` checkout through `scripts/release.ts` and the `publish-npm.yml` workflow.
+- Do not run `bun run release`. Releases run from a clean `main` (stable) or `beta` checkout through `scripts/release.ts` and the `publish-npm.yml` workflow. A stable release needs its section in `CHANGELOG.md`: rename `## Unreleased` to `## 0.19.0 (2026-12-31)` first, or the release stops before it publishes. A beta takes "Unreleased" as it stands.

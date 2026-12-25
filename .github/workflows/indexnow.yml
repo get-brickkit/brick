@@ -3,7 +3,7 @@ name: IndexNow
 on:
   push:
     branches: [main]
-    paths: ["www/**"]
+    paths: ["www/**", "CHANGELOG.md"]
   workflow_dispatch:
 
 permissions:

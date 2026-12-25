@@ -21,6 +21,15 @@ Apps and typed clients written for 0.16 keep working, so the wire does not chang
 - **Polling loops** use the unref clock and catch defects as well as failures, so one throw never stops them.
 - **The agent skill** is the folder `skills/brick`, and the `@brickkit/core` build copies it into `dist/skills/brick`. `SKILL.md` is the short start, and `references/<topic>.md` holds the facts of one topic. A change to the public API updates the reference file of its topic in the same PR. A new reference file needs a row in the table of `SKILL.md`, which stays under 8 KB.
 
+## Changelog
+
+A pull request that users notice adds its entry to "Unreleased" in `CHANGELOG.md`. The section becomes the notes of the release and a part of brickkit.dev/changelog. Read the last few entries first, and match them:
+
+- **Voice.** One bold opening line with a joke for each release. One `###` heading with an emoji for each change, told to "you": what was annoying or broken, then what happens now, with a few lines of code where they say it best. The joke goes around the fact, never in place of it. Numbers are measured.
+- **Be plain about danger.** No jokes about security, lost data or steps the reader must take. Link a published advisory and add no detail. Do not describe a security problem that is not released yet: tell the maintainer.
+- **Credits.** End each change with the pull request and who did it, as links, and name who reported it or had the idea. Add them to `### Thank you`, with a line of its own for a first-time contributor. Every name comes from a commit, a pull request or an issue. No bots, AI tools, e-mail addresses, private people or companies.
+- **`### Before you upgrade`** says what to do, or "Nothing to prepare." Leave out internal work that a reader cannot notice.
+
 ## Checks
 
 - **`bun run check` must pass from the root before you push.** It runs the tests of every package in one process, which catches cross-package global clashes that per-package runs miss.
