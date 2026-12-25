@@ -62,7 +62,7 @@ An action that fails with `new InternalServerError({ message: "db failed" })` an
 | `message` | `string`           | What the check expected, such as `Unexpected property` or `Expected string`. A custom message of your schema is sent as you wrote it. |
 | `type`    | `number`, optional | A numeric issue kind, on some issues.                                                                                                 |
 
-An output that fails its schema answers status 500 with the message `Validation failed for action '<name>' output` and no `errors` field, since the issues describe server internals. The server's log line names up to five of the fields that failed, and the types they should have. It names a record's key as `<key>`, and it leaves out custom messages.
+An output that fails its schema answers status 500 with the message `Validation failed for action '<name>' output` and no `errors` field, since the issues describe server internals. The server's log line names up to five of the fields that failed. Each comes with its type when that has a plain name, such as `Expected number`. A `Date`, a class or another type without one is `Expected another type`, and a check, such as `Schema.Int` or a minimum, is `Failed a check`. The line names a record's key as `<key>`, and it leaves out custom messages.
 
 ## Standard error classes
 

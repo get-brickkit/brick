@@ -155,7 +155,7 @@ The callback of 'orders.ship' returned a Promise. Write it as function* and yiel
 Validation failed for action 'get' output. /total: Expected number; /items/1/sku: Expected string
 ```
 
-- An output that fails its schema names up to five fields and the types they should have. The log leaves out values, record keys and your custom messages. Your callers still see only the 500.
+- An output that fails its schema names up to five fields, each with its type when that has a plain name, such as `Expected number`. For a `Date` or a class it says `Expected another type`, and for a rule such as a minimum `Failed a check`. The log leaves out values, record keys and your custom messages. Your callers still see only the 500.
 - An `async` callback that rejects gets its reason in the log too.
 - A forgotten `yield*` before a returned Effect says so.
 - An unknown field in `crud()` comes with the columns that your table does have.
