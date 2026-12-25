@@ -24,7 +24,30 @@ const FILES: Record<string, RegExp[]> = {
     /^templates\/postgres\/(docker-compose\.yml|docker\/initdb\.d\/test-database\.sql)$/,
   ],
 };
-const ALWAYS = /^(package\.json|README\.md|LICENSE)$/;
+const ALWAYS = ["package.json", "README.md", "LICENSE"];
+/** The files without which a package is broken: what an app imports or runs first. A build that failed leaves them out. */
+const NEEDS: Record<string, string[]> = {
+  "@brickkit/alchemy": ["dist/cloudflare.js", "dist/cloudflare.d.ts"],
+  "@brickkit/core": [
+    "dist/index.js",
+    "dist/index.d.ts",
+    "dist/client.js",
+    "dist/host.js",
+    "dist/tanstack-query.js",
+    "dist/testing.js",
+    "dist/skills/brick/SKILL.md",
+  ],
+  "@brickkit/cli": [
+    "dist/bin.js",
+    "dist/index.js",
+    "dist/index.d.ts",
+    "dist/vite.js",
+    "dashboard-dist/app.js",
+    "dashboard-dist/app.css",
+    "dashboard-dist/kit.js",
+    "templates/base/src/app.ts",
+  ],
+};
 const TEST = /[._](test|spec|bench)\.[cm]?[jt]sx?(\.map)?$/;
 const HOME = /(?:\/Users|\/home|[A-Za-z]:\\+Users)[/\\]+[\w.-]+/;
 /** All that @brickkit/core may need of an app: see "Rules for packages/core" in CLAUDE.md. */
@@ -63,6 +86,9 @@ async function check(root: string) {
   if (!expected)
     problems.push("package.json: scripts/ci/check-package.ts lists no files");
 
+  for (const path of [...ALWAYS, ...(NEEDS[name] ?? [])])
+    if (!files.includes(path)) problems.push(`${path}: missing`);
+
   for (const script of ["preinstall", "install", "postinstall"])
     if (manifest.scripts?.[script])
       problems.push(`package.json: "${script}" would run at every install`);
@@ -95,7 +121,9 @@ async function check(root: string) {
     if (
       !stat.isFile() ||
       TEST.test(path) ||
-      !(ALWAYS.test(path) || expected?.some((pattern) => pattern.test(path)))
+      !(
+        ALWAYS.includes(path) || expected?.some((pattern) => pattern.test(path))
+      )
     )
       problems.push(`${path}: not a file this package ships`);
     if (path.endsWith(".woff2")) continue;

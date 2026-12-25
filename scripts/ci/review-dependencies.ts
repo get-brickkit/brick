@@ -52,7 +52,18 @@ const EXCEPTIONS: Record<
   installScript: {},
 };
 
+/** The files that say what the checks of supply-chain.yml let through, as git paths. */
+const RULES = [
+  ".github/workflows/supply-chain.yml",
+  ".github/zizmor.yml",
+  ".gitleaks.toml",
+  ".gitleaksignore",
+  "scripts/ci",
+  ":(exclude)scripts/ci/*.test.ts",
+];
+
 type Manifest = {
+  publishConfig?: Record<string, unknown>;
   trustedDependencies?: string[];
   patchedDependencies?: Record<string, string>;
 };
@@ -60,6 +71,8 @@ type Bunfig = {
   install?: {
     minimumReleaseAge?: number;
     minimumReleaseAgeExcludes?: string[];
+    registry?: unknown;
+    scopes?: unknown;
   };
 };
 type Published = {
@@ -70,6 +83,7 @@ type Published = {
         license?: unknown;
         licenses?: unknown;
         scripts?: Record<string, string>;
+        dist?: { integrity?: string };
       }
     | undefined
   >;
@@ -79,12 +93,13 @@ const base = process.argv[2] ?? "HEAD^1";
 const registry = process.env.NPM_REGISTRY ?? "https://registry.npmjs.org";
 
 let failed = false;
-// Text from the registry could hold a line that GitHub reads as a command.
+// Text from the registry, or a file name, could hold a line that GitHub reads as a command.
 const clean = (text: string) =>
   text.replace(/[^\x20-\x7e]/g, " ").replaceAll("%", "%25");
 const report = (level: "error" | "warning", file: string, text: string) => {
   if (level === "error") failed = true;
-  console.log(`::${level} file=${file}::${clean(text)}`);
+  const name = clean(file).replaceAll(":", "%3A").replaceAll(",", "%2C");
+  console.log(`::${level} file=${name}::${clean(text)}`);
 };
 
 /** An SPDX expression fits when one side of an OR does, or every side of an AND. A mix of both needs a person. */
@@ -131,6 +146,18 @@ async function published(name: string): Promise<Published> {
   }
 }
 
+/** A file as it was at the base, or nothing when the base has none. */
+const atBase = (path: string) =>
+  $`git show ${`${base}:${path}`}`.quiet().nothrow().text();
+/** The files under the given git paths that differ from the base. */
+async function changed(...paths: string[]) {
+  const names =
+    await $`git diff --name-only --no-renames -z ${base} HEAD -- ${paths}`
+      .quiet()
+      .text();
+  return names.split("\0").filter(Boolean);
+}
+
 const packagesOf = (lock: Lock) =>
   Object.values(lock.packages ?? {}).filter(([id]) => !isOurs(id));
 const before = parseLock(
@@ -140,6 +167,9 @@ const after = parseLock(await Bun.file("bun.lock").text());
 const manifest = (await Bun.file("package.json").json()) as Manifest;
 const { install = {} } = Bun.TOML.parse(
   await Bun.file("bunfig.toml").text(),
+) as Bunfig;
+const { install: installBefore = {} } = Bun.TOML.parse(
+  await atBase("bunfig.toml"),
 ) as Bunfig;
 const minAge = install.minimumReleaseAge;
 if (!minAge) throw new Error("bunfig.toml sets no minimumReleaseAge");
@@ -194,6 +224,7 @@ for (const entry of packagesOf(after)) {
     );
 }
 
+const locked = Map.groupBy(packagesOf(after), ([id]) => id);
 const added = [...reach.keys()]
   .filter((id) => !checksums.has(id) || promoted(id))
   .sort();
@@ -202,7 +233,13 @@ const rows = await Promise.all(
     const { name, version } = splitId(id);
     const at = reach.get(id)!;
     if (foreign.has(id)) {
-      report("warning", "bun.lock", `${id} is new code from outside npm.`);
+      report(
+        "warning",
+        "bun.lock",
+        checksums.has(id)
+          ? `${name}, from outside npm, was ${reachedBefore(id)} and is now ${at}.`
+          : `${id} is new code from outside npm.`,
+      );
       return `| ${clean(id)} | ${at} | ? | ? | not from npm |`;
     }
     const { time, versions } = await published(name);
@@ -215,6 +252,16 @@ const rows = await Promise.all(
     }
 
     const notes: string[] = [];
+    // The same id can be in the lockfile more than once, each time with a checksum of its own.
+    const checksum = release.dist?.integrity ?? "none";
+    if (locked.get(id)!.some((entry) => entry.at(-1) !== checksum)) {
+      notes.push("checksum");
+      report(
+        "error",
+        "bun.lock",
+        `${id} has another checksum than on the npm registry, so it is other code.`,
+      );
+    }
     const ageSeconds = (Date.now() - releasedAt) / 1000;
     const days = (ageSeconds / 86_400).toFixed(1);
     if (
@@ -266,12 +313,10 @@ const rows = await Promise.all(
 
 // Bun obeys the list of every workspace, and a frozen install does not notice one that bun.lock lacks.
 const manifests = await Promise.all(
-  Object.keys(after.workspaces ?? {}).map((path): Promise<Manifest> =>
-    Bun.file(posix.join(path, "package.json")).json(),
-  ),
-);
-const trusted = new Set(
-  [manifest, ...manifests].flatMap((one) => one.trustedDependencies ?? []),
+  Object.keys(after.workspaces ?? {}).map(async (path) => {
+    const file = posix.join(path, "package.json");
+    return { file, ...((await Bun.file(file).json()) as Manifest) };
+  }),
 );
 if (!manifest.trustedDependencies)
   report(
@@ -279,22 +324,79 @@ if (!manifest.trustedDependencies)
     "package.json",
     "trustedDependencies is missing. Without it Bun runs the install scripts of its own list of packages.",
   );
-for (const name of trusted)
-  if (!Object.hasOwn(EXCEPTIONS.installScript, name))
+for (const { file, trustedDependencies = [] } of manifests)
+  for (const name of trustedDependencies)
+    if (!Object.hasOwn(EXCEPTIONS.installScript, name))
+      report(
+        "error",
+        file,
+        `${name} may run its install script. Give the reason in scripts/ci/review-dependencies.ts.`,
+      );
+
+// Everything comes from npm and goes to npm, so no file has a reason to name a registry.
+for (const path of (
+  await $`git ls-files -z -- ${":(glob)**/.npmrc"}`.quiet().text()
+)
+  .split("\0")
+  .filter(Boolean))
+  report(
+    "error",
+    path,
+    "An .npmrc can send Bun and npm to another registry. Settings of Bun go in bunfig.toml.",
+  );
+if (install.registry !== undefined || install.scopes !== undefined)
+  report(
+    "error",
+    "bunfig.toml",
+    "This names a registry. Packages come from npm.",
+  );
+for (const { file, publishConfig } of manifests)
+  // "registry", or one of a scope: "@brickkit:registry".
+  if (
+    Object.keys(publishConfig ?? {}).some((key) => /(^|:)registry$/.test(key))
+  )
     report(
       "error",
-      "package.json",
-      `${name} may run its install script. Give the reason in scripts/ci/review-dependencies.ts.`,
+      file,
+      "publishConfig names a registry. Packages go to npm.",
     );
 
+// Every rule that this pull request makes weaker for the ones after it.
+if (minAge < (installBefore.minimumReleaseAge ?? 0))
+  report(
+    "warning",
+    "bunfig.toml",
+    `New versions wait ${minAge} seconds now. Before, they waited ${installBefore.minimumReleaseAge}.`,
+  );
+const early = (install.minimumReleaseAgeExcludes ?? []).filter(
+  (name) => !installBefore.minimumReleaseAgeExcludes?.includes(name),
+);
+if (early.length)
+  report(
+    "warning",
+    "bunfig.toml",
+    `New versions no longer wait for: ${early.join(", ")}.`,
+  );
+const AUDIT = "scripts/ci/audit.ts";
+const advisories = (text: string) => new Set(text.match(/GHSA(-\w{4}){3}/g));
+const accepted = advisories(
+  await $`git show ${`HEAD:${AUDIT}`}`.quiet().nothrow().text(),
+).difference(advisories(await atBase(AUDIT)));
+if (accepted.size)
+  report(
+    "warning",
+    AUDIT,
+    `The audit no longer fails on: ${[...accepted].join(", ")}.`,
+  );
+for (const path of await changed(...RULES))
+  report(
+    "warning",
+    path,
+    "This file holds rules of these checks. Look for one that is weaker now.",
+  );
+
 const patched = Object.values(manifest.patchedDependencies ?? {});
-const patches = (
-  await $`git diff --name-only --no-renames ${base} HEAD -- patches ${patched}`
-    .quiet()
-    .text()
-)
-  .split("\n")
-  .filter(Boolean);
+const patches = await changed("patches", ...patched);
 for (const path of patches)
   report(
     "warning",

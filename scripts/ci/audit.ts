@@ -1,6 +1,6 @@
 /**
  * Fails on a known hole of severity high or critical in a package of bun.lock, and says whether the package reaches
- * the users of Brick. A smaller hole that reaches them is a warning.
+ * the users of Brick. A smaller hole that can reach them is a warning.
  */
 import {
   inRange,
@@ -49,7 +49,7 @@ for (const [id, reach] of reaches(lock)) {
     } else if (serious) {
       failed = true;
       console.log(`::error file=bun.lock::${line}`);
-    } else if (reach === "published")
+    } else if (reach !== "tooling")
       console.log(`::warning file=bun.lock::${line}`);
     else console.log(line);
   }

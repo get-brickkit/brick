@@ -19,6 +19,11 @@ const good = {
     'import { Effect } from "effect";\nimport "node:fs";\nexport const pg = () => import("@effect/sql-pg/PgClient");\nexport { Effect };',
   "dist/index.js.map": JSON.stringify({ sources: ["../src/index.ts"] }),
   "dist/skills/brick/SKILL.md": "# Brick",
+  "dist/index.d.ts": "",
+  "dist/client.js": "",
+  "dist/host.js": "",
+  "dist/tanstack-query.js": "",
+  "dist/testing.js": "",
 };
 
 let count = 0;
@@ -33,7 +38,7 @@ async function check(files: Record<string, string>, manifest: object = core) {
 describe.concurrent("the check of a package", () => {
   it("passes a package that ships what it should", async () => {
     const { code, text } = await check({});
-    expect(text).toContain("@brickkit/core: 6 files, 0 problems");
+    expect(text).toContain("@brickkit/core: 11 files, 0 problems");
     expect(code).toBe(0);
   });
 
@@ -46,6 +51,15 @@ describe.concurrent("the check of a package", () => {
   ])("fails on the file %s", async (path, content) => {
     const { code, text } = await check({ [path]: content });
     expect(text).toContain(`${path}: not a file this package ships`);
+    expect(code).toBe(1);
+  });
+
+  it("fails on a package that lacks what an app needs of it", async () => {
+    const dir = join(root, "empty");
+    await Bun.write(join(dir, "package.json"), JSON.stringify(core));
+    const { code, text } = await runScript("check-package.ts", [dir]);
+    for (const file of ["README.md", "dist/index.js", "dist/client.js"])
+      expect(text).toContain(`${file}: missing`);
     expect(code).toBe(1);
   });
 

@@ -24,7 +24,10 @@ const npm = Bun.serve({
     const found = releases[new URL(request.url).pathname.slice(1)];
     if (!found) return new Response("", { status: 404 });
     if (found.unpublished) return Response.json({ time: {} });
-    const { age = 30, ...release } = found;
+    const { age = 30, ...release } = {
+      dist: { integrity: "sha512-b" },
+      ...found,
+    };
     const at = new Date(Date.now() - (age as number) * DAY).toISOString();
     return Response.json({
       time: { "1.0.0": at },
@@ -37,6 +40,9 @@ afterAll(async () => {
   await npm.stop(true);
   rmSync(root, { recursive: true, force: true });
 });
+
+const BUNFIG =
+  '[install]\nminimumReleaseAge = 259200\nminimumReleaseAgeExcludes = ["ours"]\n';
 
 let count = 0;
 /**
@@ -51,17 +57,19 @@ async function review(
     users = [],
     known,
     trusted,
+    own = {},
   }: {
     manifest?: object;
     files?: Record<string, string>;
     users?: string[];
     known?: Record<string, unknown[]>;
     trusted?: string[];
+    own?: object;
   } = {},
 ) {
   const dir = join(root, String(count++));
   const write = async (packages: object, extra: object, needs: string[]) => {
-    const own = {
+    const x = {
       name: "@brickkit/x",
       dependencies: Object.fromEntries(needs.map((name) => [name, "^1.0.0"])),
     };
@@ -69,13 +77,13 @@ async function review(
     await Bun.write(
       join(dir, "bun.lock"),
       JSON.stringify({
-        workspaces: { "": { name: "root" }, "packages/x": own },
+        workspaces: { "": { name: "root" }, "packages/x": x },
         packages: { "@brickkit/x": workspace, ...packages },
       }),
     );
     await Bun.write(
       join(dir, "packages/x/package.json"),
-      JSON.stringify({ ...own, trustedDependencies: trusted }),
+      JSON.stringify({ ...x, ...own, trustedDependencies: trusted }),
     );
     await Bun.write(
       join(dir, "package.json"),
@@ -90,9 +98,10 @@ async function review(
     old: ["old@1.0.0", "", {}, "sha512-a"],
     ...known,
   };
+  await Bun.write(join(dir, "bunfig.toml"), BUNFIG);
   await Bun.write(
-    join(dir, "bunfig.toml"),
-    '[install]\nminimumReleaseAge = 259200\nminimumReleaseAgeExcludes = ["ours"]\n',
+    join(dir, "scripts/ci/audit.ts"),
+    '{ "GHSA-aaaa-bbbb-cccc": "" }',
   );
   await write(old, {}, []);
   await git("init", "-q");
@@ -209,6 +218,14 @@ describe.concurrent("the review of new dependencies", () => {
     const { code, text } = await review({ "@effect/ui": entry });
     expect(text).toContain("is new code from outside npm");
     expect(code).toBe(0);
+    const moved = await review(
+      {},
+      { known: { "@effect/ui": entry }, users: ["@effect/ui"] },
+    );
+    expect(moved.text).toContain(
+      "@effect/ui, from outside npm, was tooling and is now published.",
+    );
+    expect(moved.text).not.toContain("is new code");
   });
 
   it.each([
@@ -236,6 +253,77 @@ describe.concurrent("the review of new dependencies", () => {
     expect(moved.code).toBe(1);
   });
 
+  it("fails when a new package has another checksum than on npm", async () => {
+    const forged = ["good-one@1.0.0", "", {}, "sha512-forged"];
+    const { code, text } = await review({ "good-one": forged });
+    expect(text).toContain(
+      "good-one@1.0.0 has another checksum than on the npm",
+    );
+    expect(code).toBe(1);
+    // Behind an honest entry of the same version, too.
+    const second = await review({
+      ...from("good-one"),
+      "old/good-one": forged,
+    });
+    expect(second.text).toContain("has another checksum than on the npm");
+    expect(second.code).toBe(1);
+  });
+
+  it.each([
+    [".npmrc", { files: { ".npmrc": "registry=https://npm.evil.test/" } }],
+    ["www/.npmrc", { files: { "www/.npmrc": "@x:registry=https://e.test/" } }],
+    [
+      "bunfig.toml",
+      { files: { "bunfig.toml": `${BUNFIG}registry = "https://e.test/"\n` } },
+    ],
+    [
+      "bunfig.toml",
+      {
+        files: {
+          "bunfig.toml": `${BUNFIG}scopes = { x = "https://e.test/" }\n`,
+        },
+      },
+    ],
+    [
+      "packages/x/package.json",
+      { own: { publishConfig: { registry: "https://e.test/" } } },
+    ],
+    [
+      "packages/x/package.json",
+      { own: { publishConfig: { "@brickkit:registry": "https://e.test/" } } },
+    ],
+  ])("fails when %s names a registry", async (file, change) => {
+    const { code, text } = await review({}, change);
+    expect(text).toContain(`::error file=${file}::`);
+    expect(code).toBe(1);
+  });
+
+  it("warns when the change makes a rule weaker", async () => {
+    const { code, text } = await review(
+      {},
+      {
+        files: {
+          "bunfig.toml":
+            '[install]\nminimumReleaseAge = 1\nminimumReleaseAgeExcludes = ["ours", "theirs"]\n',
+          "scripts/ci/changes.sh": "echo www=false",
+          "scripts/ci/x.test.ts": "",
+          "scripts/ci/audit.ts":
+            '{ "GHSA-aaaa-bbbb-cccc": "", "GHSA-dddd-eeee-ffff": "" }',
+        },
+      },
+    );
+    for (const warning of [
+      "bunfig.toml::New versions wait 1 seconds now. Before, they waited 259200.",
+      "bunfig.toml::New versions no longer wait for: theirs.",
+      "scripts/ci/audit.ts::The audit no longer fails on: GHSA-dddd-eeee-ffff.",
+      "scripts/ci/audit.ts::This file holds rules of these checks.",
+      "scripts/ci/changes.sh::This file holds rules of these checks.",
+    ])
+      expect(text).toContain(`::warning file=${warning}`);
+    expect(text).not.toContain("x.test.ts");
+    expect(code).toBe(0);
+  });
+
   it("warns about an install script, and fails when the change lets it run", async () => {
     const quiet = await review(from("runs"));
     expect(quiet.text).toContain(
@@ -250,7 +338,9 @@ describe.concurrent("the review of new dependencies", () => {
     );
     expect(trusted.code).toBe(1);
     const inWorkspace = await review(from("runs"), { trusted: ["runs"] });
-    expect(inWorkspace.text).toContain("runs may run its install script");
+    expect(inWorkspace.text).toContain(
+      "::error file=packages/x/package.json::runs may run its install script",
+    );
     expect(inWorkspace.code).toBe(1);
     const unset = await review(
       {},

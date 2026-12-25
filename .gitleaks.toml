@@ -1,6 +1,6 @@
 # The rules of gitleaks, and the made-up values that tests and docs use. A value is listed, never a file or a commit:
 # a real key in the same test is still found, and a squash merge, which makes a new commit, changes nothing.
-# A real key is revoked, not listed here.
+# A real key is revoked, not listed here: see CONTRIBUTING.md.
 [extend]
 useDefault = true
 

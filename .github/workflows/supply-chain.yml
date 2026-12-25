@@ -50,7 +50,8 @@ jobs:
           bun-version-file: .bun-version
       - run: bun scripts/ci/review-dependencies.ts HEAD^1
 
-  # Keys and passwords in every commit that this one is built on. .gitleaks.toml lists the made-up ones.
+  # Keys and passwords in every commit that this one is built on. .gitleaks.toml lists the made-up ones. CONTRIBUTING.md
+  # says what to do about a real one.
   secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -60,7 +61,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: scripts/ci/install-tool.sh gitleaks
-      - run: gitleaks git --log-opts HEAD --redact --verbose --no-banner
+      # --remerge-diff also shows what a merge commit adds by itself.
+      - run: gitleaks git --log-opts "--remerge-diff HEAD" --redact --verbose --no-banner
 
   # To accept a result, put a comment with the reason and a "codeql[<rule>]" line right above the line it names.
   code:
