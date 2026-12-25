@@ -27,6 +27,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { MANIFEST_FILE } from "../../definitions";
 import { closing, code, coreCall } from "../../source-edit";
+import { returnsResponse } from "../returns-response";
 import { version } from "../../../package.json";
 
 const MANIFEST_STEM = MANIFEST_FILE.replace(/\.ts$/, "");
@@ -346,19 +347,32 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "action-schemas": rule(
-    "Every action, command and tool declares input and output.",
+    "Every action, command and tool declares input and output. An action that returns a Response has no output.",
     (context) => {
       return {
         CallExpression(node: Node) {
           const definition = definitionOf(node);
           if (!definition || !HANDLERS.includes(definition.kind)) return;
+          const execute = getProperty(definition.config, "execute")?.value;
           const missing = ["input", "output"].filter(
-            (key) => !getProperty(definition.config, key),
+            (key) =>
+              !getProperty(definition.config, key) &&
+              !(
+                key === "output" &&
+                definition.kind === "action" &&
+                returnsResponse(execute, programOf(node))
+              ),
           );
+          const hint =
+            missing.includes("output") &&
+            definition.kind === "action" &&
+            /\bResponse\b/.test(context.sourceCode.getText(execute ?? node))
+              ? " An action that only ever returns a Response needs no output: return new Response(...) or a variable of the type Response."
+              : "";
           if (missing.length)
             context.report({
               node: definition.nameNode ?? node,
-              message: `${definition.kind} ${definition.name ? `"${definition.name}" ` : ""}declares no ${missing.join(" or ")}.`,
+              message: `${definition.kind} ${definition.name ? `"${definition.name}" ` : ""}declares no ${missing.join(" or ")}.${hint}`,
             });
         },
       };
