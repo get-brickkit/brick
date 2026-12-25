@@ -15,6 +15,7 @@ import { Effect } from "effect";
 import { sql } from "../../core/node_modules/drizzle-orm";
 import {
   check,
+  customType,
   foreignKey,
   index,
   integer,
@@ -313,108 +314,127 @@ describe("migrate completes a SQLite rebuild", () => {
       await clean(["body", "title"], out, at);
     });
 
-  it("in a folder that adds the column again, as `generate` settled a merge before", async () => {
+  /** Migrating fails, and the database stays as it was. */
+  const refuses = async (out: string, at: string, reason: string) => {
+    const everything = () => [
+      query(at, "SELECT name, sql FROM sqlite_master ORDER BY name"),
+      query(at, "SELECT * FROM notes"),
+      query(at, "SELECT name FROM __drizzle_migrations"),
+    ];
+    const before = everything();
+    await expect(run("migrate", MAIN, out, { at })).rejects.toThrow(reason);
+    expect(everything()).toEqual(before);
+  };
+
+  it("in a folder that adds the column and its index again, as `generate` settled a merge before", async () => {
+    const titled = (body: string) => ({
+      notes: sqliteTable(
+        "notes",
+        {
+          id: text("id").primaryKey(),
+          body: body === "body!" ? text("body").notNull() : text("body"),
+          title: text("title"),
+        },
+        (it) => [index("notes_title").on(it.title)],
+      ),
+    });
     // main, the title, a rebuild without it, and the title again.
-    const { out, a } = await merged([TITLE], [REBUILT, ["body", "title"]]);
-    expect(await readFile(await fileOf(out, "b2"), "utf8")).toBe(
-      "ALTER TABLE `notes` ADD `title` text;",
+    const { out, a, base } = await merged(
+      [titled("body!")],
+      [REBUILT, titled("body")],
     );
-    const kept = newDatabase(out);
-    await run("migrate", TITLE, a, { at: kept });
-    query(kept, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
-    for (const at of [kept, newDatabase(out)]) {
+    const rows = newDatabase(out);
+    await run("migrate", MAIN, base, { at: rows });
+    query(rows, "INSERT INTO notes VALUES ('1', 'b')");
+    const unused = newDatabase(out);
+    await run("migrate", MAIN, a, { at: unused });
+    query(unused, "INSERT INTO notes (id, body) VALUES ('1', 'b')");
+    for (const at of [rows, unused, newDatabase(out)]) {
       await run("migrate", MAIN, out, { at });
-      await clean(["body", "title"], out, at);
+      await clean(titled("body"), out, at);
     }
-    expect(query(kept, "SELECT title FROM notes")).toEqual([{ title: "kept" }]);
+    const kept = newDatabase(out);
+    await run("migrate", MAIN, a, { at: kept });
+    query(kept, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
+    await refuses(out, kept, "duplicate column name: title");
   });
 
-  it("after both branches added, dropped or indexed the same", async () => {
-    const table = (columns: Columns, indexed: boolean) => ({
-      notes: sqliteTable(
-        "notes",
-        {
-          id: text("id").primaryKey(),
-          ...Object.fromEntries(columns.map((name) => [name, text(name)])),
-        },
-        (it: any) => (indexed ? [index("notes_body").on(it.body)] : []),
-      ),
-    });
-    for (const [main, change] of [
-      [table(["body"], false), table(["body", "title"], true)],
-      [table(["body", "title"], true), table(["body"], false)],
-    ] as const) {
-      const { out, a, b } = await merged([change], [change], main);
-      await run("generate", change, out, { merge: true, name: "merge" });
-      for (const ran of [undefined, a, b]) {
+  it("and fails when both branches added a column, also when one drops it again", async () => {
+    // `notes` in the branch of the database, and the steps of the other one.
+    const others: Schema[][] = [
+      [TITLE, MAIN],
+      [TITLE, REBUILT],
+      [["body", "title"], REBUILT],
+      [["body", "title"], ["body!"]],
+    ];
+    for (const other of others)
+      for (const first of [true, false]) {
+        const { out, a, b } = await merged(
+          first ? other : [TITLE],
+          first ? [TITLE] : other,
+        );
         const at = newDatabase(out);
-        if (ran) {
-          await run("migrate", change, ran, { at });
-          query(at, "INSERT INTO notes (id, body) VALUES ('1', 'kept')");
-        }
-        await run("migrate", change, out, { at });
-        await clean(change, out, at);
-        if (ran)
-          expect(query(at, "SELECT id, body FROM notes")).toEqual([
-            { id: "1", body: "kept" },
-          ]);
+        await run("migrate", TITLE, first ? b : a, { at });
+        query(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
+        await refuses(
+          out,
+          at,
+          other[0] === TITLE
+            ? "duplicate column name: title"
+            : "The values that this database has in it would be lost",
+        );
       }
-    }
   });
 
-  it("and drops a column that has an index only in the other branch", async () => {
-    const table = (columns: Columns, indexed: string[] = []) => ({
-      notes: sqliteTable(
-        "notes",
-        {
-          id: text("id").primaryKey(),
-          ...Object.fromEntries(columns.map((name) => [name, text(name)])),
-        },
-        (it: any) => indexed.map((name) => index(`notes_${name}`).on(it[name])),
-      ),
-    });
-    const main = table(["body", "gone"]);
-    const drops = [table(["body"])];
-    const indexes = [table(["body", "gone"], ["gone"])];
-    // Here the other branch drops the column too, after it made the index.
-    const both = [...indexes, table(["body"])];
-    for (const [first, second] of [
-      [drops, indexes],
-      [indexes, drops],
-      [drops, both],
-      [both, drops],
-    ] as const) {
-      const { out, a, b } = await merged([...first], [...second], main);
-      const wanted = table(["body"]);
-      await run("generate", wanted, out, { merge: true, name: "merge" });
-      for (const ran of [undefined, a, b]) {
-        const at = newDatabase(out);
-        if (ran) {
-          await run("migrate", wanted, ran, { at });
-          query(at, "INSERT INTO notes (id, body) VALUES ('1', 'kept')");
-        }
-        await run("migrate", wanted, out, { at });
-        await clean(wanted, out, at);
-        if (ran)
-          expect(query(at, "SELECT * FROM notes")).toEqual([
-            { id: "1", body: "kept" },
-          ]);
-      }
-    }
-  });
-
-  it("with a column that `brick db push` added before the rebuild did", async () => {
+  it("without an index that the migration of the rebuild makes itself", async () => {
     const out = join(await tempProject("db-rebuild"), "drizzle");
+    const indexed = {
+      notes: sqliteTable(
+        "notes",
+        { id: text("id").primaryKey(), body: text("body") },
+        (it) => [index("notes_body").on(it.body)],
+      ),
+    };
     await run("generate", MAIN, out, { name: "main" });
     const at = newDatabase(out);
     await run("migrate", MAIN, out, { at });
-    await run("push", TITLE, out, { at });
-    query(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
-    await run("generate", ["body", "title"], out, { name: "rebuild" });
-    await run("migrate", ["body", "title"], out, { at });
-    expect(query(at, "SELECT * FROM notes")).toEqual([
-      { id: "1", body: "b", title: "kept" },
-    ]);
+    query(at, "CREATE INDEX notes_body ON notes (body)");
+    await run("generate", indexed, out, { name: "rebuild" });
+    for (const each of [at, newDatabase(out)]) {
+      await run("migrate", indexed, out, { at: each });
+      await clean(indexed, out, each);
+    }
+  });
+
+  it("whose columns have a comma, a bracket or a space in their name", async () => {
+    const odd = ["body!", "a,b", "c) d", "from x"];
+    const { out, b, base } = await merged(
+      [["body", ...odd.slice(1)]],
+      [[...odd, "title, too"]],
+      odd,
+    );
+    const at = newDatabase(out);
+    await run("migrate", odd, b, { at });
+    query(at, "INSERT INTO notes VALUES ('1', 'b', 'x', 'y', 'z', 'kept')");
+    const plain = newDatabase(out);
+    await run("migrate", odd, base, { at: plain });
+    query(plain, "INSERT INTO notes VALUES ('1', 'b', 'x', 'y', 'z')");
+    for (const [each, title] of [
+      [at, "kept"],
+      [plain, null],
+    ] as const) {
+      await run("migrate", odd, out, { at: each });
+      expect(query(each, "SELECT * FROM notes")).toEqual([
+        {
+          id: "1",
+          body: "b",
+          "a,b": "x",
+          "c) d": "y",
+          "from x": "z",
+          "title, too": title,
+        },
+      ]);
+    }
   });
 
   it("that makes the column itself and does not copy it", async () => {
@@ -536,6 +556,9 @@ describe("migrate completes a SQLite rebuild", () => {
   });
 
   it("and `generate --merge` brings back what a copy cannot keep", async () => {
+    const noCase = customType<{ data: string }>({
+      dataType: () => "text COLLATE NOCASE",
+    });
     const pairs = sqliteTable("pairs", { a: text("a"), b: text("b") }, (it) => [
       primaryKey({ columns: [it.a, it.b] }),
     ]);
@@ -546,7 +569,7 @@ describe("migrate completes a SQLite rebuild", () => {
         {
           id: text("id").primaryKey(),
           body: body === "body!" ? text("body").notNull() : text("body"),
-          slug: text("slug").unique(),
+          slug: noCase("slug").unique(),
           loud: text("loud").generatedAlwaysAs(sql`upper(slug)`),
         },
         (it) => [
@@ -578,14 +601,14 @@ describe("migrate completes a SQLite rebuild", () => {
       await run("generate", wanted, out, { merge: true, name: "merge" });
       for (const at of [kept, newDatabase(out)]) {
         await run("migrate", wanted, out, { at });
-        await clean(wanted, out, at);
+        // No check with push: it never settles on a type with COLLATE.
         if (at !== kept)
           query(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
         expect(query(at, "SELECT * FROM notes")).toEqual([
           { id: "1", body: "b", slug: "kept", loud: "KEPT" },
         ]);
         expect(() =>
-          query(at, "INSERT INTO notes VALUES ('2', 'b', 'kept')"),
+          query(at, "INSERT INTO notes VALUES ('2', 'b', 'KEPT')"),
         ).toThrow("UNIQUE constraint failed");
         expect(() =>
           query(at, "INSERT INTO notes VALUES ('2', 'b', 'k')"),

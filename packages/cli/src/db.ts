@@ -738,6 +738,10 @@ const REPEATED =
 const CHECK =
   "Then run `brick db migrate` and `brick db push` on an empty database and on a copy of each one you keep. Push must print `no schema changes` on all of them. If it changes the empty one, the new migration.sql lacks that change. If it changes a copy, make that change by hand in the database it was made from, after you migrate it.";
 
+/** What `--merge` cannot settle, and the way on that fits every such pair of branches. */
+const CONTRADICTION =
+  "`--merge` does not help when the branches contradict each other: one drops or renames what the other changes, or both add the same column. `brick db migrate` then fails with the error of the database, and changes nothing. In that case, delete the folders of one branch and of the merge, run `brick db generate` again, and copy the rows of each database that ran a deleted folder into a new one.";
+
 /** What to do about two branches that `previousSchema` cannot combine. */
 function branchConflict(
   folder: string,
@@ -764,6 +768,7 @@ function branchConflict(
         ? "It writes one migration that follows both branches, and gives each table that both changed the columns that the app declares. Do not edit the older migrations."
         : `It writes one migration that follows both branches. ${REPEATED}`
     }`,
+    CONTRADICTION,
     CHECK,
   ].join("\n");
 }

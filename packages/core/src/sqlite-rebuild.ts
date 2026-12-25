@@ -13,8 +13,7 @@ import { Effect } from "effect";
  * runs, from the table as it is at that moment: no SQL written before can fit
  * databases that ran different branches. The snapshot that a migration follows
  * says which columns its rebuild knew, so one it left out on purpose is told
- * from one it never saw. In the same way, a column or an index that two branches
- * both added or both dropped is changed once.
+ * from one it never saw. Every other statement runs as it is.
  */
 
 const dialect = /* @__PURE__ */ new SQLiteDialect();
@@ -26,39 +25,13 @@ const START = "^(?:\\s|--[^\\n]*\\n)*";
 
 /** The statements this file acts on, as drizzle-kit writes them. A rebuild written another way runs as it is. */
 const COPY = new RegExp(
-  `${START}INSERT INTO\\s+[\`"]__new_([^\`"]+)[\`"]\\s*\\(([^)]*)\\)\\s*SELECT\\s+([^]*?)\\s+FROM\\s+${NAME}([^]*)$`,
+  `${START}INSERT INTO\\s+[\`"]__new_([^\`"]+)[\`"]\\s*\\(((?:[\`"][^\`"]+[\`"]|[^)\`"])*)\\)\\s*SELECT\\s+([^]*?)\\s+FROM\\s+${NAME}([^]*)$`,
   "i",
 );
 const RENAME = new RegExp(
   `${START}ALTER TABLE\\s+[\`"]__new_([^\`"]+)[\`"]\\s+RENAME TO\\s+${NAME}\\s*;?\\s*$`,
   "i",
 );
-const INDEX = new RegExp(
-  `${START}CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+${NAME}\\s+ON\\s+${NAME}\\s*\\(([^)]*)\\)`,
-  "i",
-);
-
-/** One change of a column or an index, which two branches can both have made. */
-const CHANGES = (
-  [
-    [
-      "columns",
-      "added",
-      `ALTER TABLE\\s+${NAME}\\s+ADD\\s+(?:COLUMN\\s+)?${NAME}`,
-    ],
-    [
-      "columns",
-      "dropped",
-      `ALTER TABLE\\s+${NAME}\\s+DROP\\s+(?:COLUMN\\s+)?${NAME}`,
-    ],
-    ["indexes", "added", `CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+${NAME}`],
-    ["indexes", "dropped", `DROP INDEX\\s+${NAME}`],
-  ] as const
-).map(
-  ([kind, change, form]) =>
-    [kind, change, new RegExp(`${START}${form}`, "i")] as const,
-);
-
 interface Snapshot {
   id: string;
   /** Missing in the snapshots of drizzle-kit 0.31, whose journal was one list. */
@@ -166,40 +139,41 @@ class Snapshots {
     return history;
   }
 
-  /** Whether the folder has a migration of another branch than that of the one at `index`. */
-  forked(index: number): boolean {
-    const own = this.history(index);
-    return this.migrations.some(
-      (_, it) => !own.has(it) && this.at(it) && !this.history(it).has(index),
-    );
-  }
-
-  /**
-   * Whether another branch than that of the migration at `index` added a column
-   * or an index, or dropped it. A new name counts as both. An index is looked
-   * for in every table.
-   */
-  elsewhere(
+  /** Whether the migration at `index` itself adds or drops a column or an index of a table. */
+  changes(
     index: number,
     change: "added" | "dropped",
     kind: "columns" | "indexes",
+    table: string,
     name: string,
-    table?: string,
   ): boolean {
-    const own = this.history(index);
-    return this.migrations.some((_, it) => {
-      const snapshot = own.has(it) ? undefined : this.at(it);
-      if (!snapshot) return false;
-      const has = (each: string) => {
-        const before = this.known(it, kind, each)?.has(name) ?? false;
-        const after = namesIn(snapshot, kind, each).includes(name);
-        return change === "added" ? !before && after : before && !after;
-      };
-      return (
-        (table ? [table] : tablesIn(snapshot)).some(has) &&
-        !this.history(it).has(index)
-      );
-    });
+    const snapshot = this.at(index);
+    if (!snapshot) return false;
+    const before = this.known(index, kind, table)?.has(name) ?? false;
+    const after = namesIn(snapshot, kind, table).includes(name);
+    return change === "added" ? !before && after : before && !after;
+  }
+
+  /** The migration at `index` and every one that follows it. */
+  line(index: number): number[] {
+    const line = new Set([index]);
+    for (let it = index + 1; it < this.migrations.length; it++)
+      if (this.parents(it)?.some((parent) => line.has(parent))) line.add(it);
+    return [...line];
+  }
+
+  /** Whether another branch than that of the migration at `index` added or dropped a column. */
+  elsewhere(
+    index: number,
+    change: "added" | "dropped",
+    table: string,
+    name: string,
+  ): boolean {
+    const own = this.history(index).union(new Set(this.line(index)));
+    return this.migrations.some(
+      (_, it) =>
+        !own.has(it) && this.changes(it, change, "columns", table, name),
+    );
   }
 }
 
@@ -260,13 +234,13 @@ export function keepingColumns(
       const made = new Map(
         (yield* columnsOf(tx, target)).map((it) => [key(it.name), it]),
       );
-      const names = (list: string) => list.split(",").map((it) => it.trim());
-      const plain = (it: string) => key(it.replace(/^[`"]|[`"]$/g, ""));
-      let pairs = names(into!).map((name) => [name, name]);
+      // A name can hold a comma or a bracket, so a quoted one is read as a whole.
+      let names: string[] = into!.match(/[`"][^`"]+[`"]|[^\s,`"]+/g) ?? [];
+      const plain = (it: string) => key(it.replace(/[`"]/g, ""));
       // A list that somebody changed can hold expressions: what is there stays, and columns are added.
       const same =
-        names(from!).map(plain).join() === names(into!).map(plain).join();
-      const copied = new Set(names(into!).map(plain));
+        plain(from!).replace(/\s/g, "") === plain(into!).replace(/\s/g, "");
+      const copied = new Set(names.map(plain));
 
       const known = snapshots.known(index, "columns", key(old!));
       const merge = (snapshots.parents(index)?.length ?? 0) > 1;
@@ -281,6 +255,32 @@ export function keepingColumns(
             : !known || known.has(name)
         )
           continue;
+        const line = snapshots.line(index);
+        const does = (it: number, change: "added" | "dropped") =>
+          snapshots.changes(it, change, "columns", key(table!), name);
+        const again = !there && line.some((it) => does(it, "added"));
+        const gone =
+          there &&
+          line.some(
+            (it) =>
+              does(it, "dropped") &&
+              snapshots.elsewhere(it, "added", key(table!), name),
+          );
+        if (again || gone) {
+          const [used] = yield* tx.all(
+            sql.raw(
+              `SELECT 1 FROM ${quote(old!)} WHERE ${quote(column.name)} IS NOT ${column.dflt_value === null ? "NULL" : `(${column.dflt_value})`} LIMIT 1`,
+            ),
+          );
+          // Its branch adds the column later, and there is no value to keep until then.
+          if (again && !used) continue;
+          if (gone && used)
+            return yield* Effect.fail(
+              new Error(
+                `${migrations[index]!.name} adds ${table}.${column.name}, which another git branch added too, and a later migration drops it. The values that this database has in it would be lost, so nothing was applied.`,
+              ),
+            );
+        }
         if (!there)
           yield* tx.run(sql.raw(yield* definition(tx, target, old!, column)));
         extra.push(quote(column.name));
@@ -292,21 +292,19 @@ export function keepingColumns(
           if (present.has(name)) continue;
           // Another branch dropped the column or gave it another name. A merge
           // says that the app has it all the same; another rebuild did not know.
-          if (merge) pairs = pairs.filter(([it]) => plain(it!) !== name);
-          else if (
-            snapshots.elsewhere(index, "dropped", "columns", name, key(old!))
-          ) {
-            pairs = pairs.filter(([it]) => plain(it!) !== name);
+          if (!merge && !snapshots.elsewhere(index, "dropped", key(old!), name))
+            continue;
+          names = names.filter((it) => plain(it) !== name);
+          if (!merge)
             yield* tx.run(
               sql.raw(
                 `ALTER TABLE ${quote(target)} DROP COLUMN ${quote(name)}`,
               ),
             );
-          }
         }
       }
 
-      const columns = [...pairs.map(([it]) => it!), ...extra].join(", ");
+      const columns = [...names, ...extra].join(", ");
       const values = same ? columns : [from, ...extra].join(", ");
       yield* tx.run(
         sql.raw(
@@ -315,7 +313,7 @@ export function keepingColumns(
       );
       if (extra.length)
         yield* Effect.log(
-          `${migrations[index]!.name} rebuilds ${table} and did not know ${extra.join(", ")}: kept`,
+          `${migrations[index]!.name} rebuilds ${table} and did not know ${extra.join(", ")}: kept. A UNIQUE, CHECK or COLLATE on them is gone until the migration of \`brick db generate --merge\` runs`,
         );
 
       const knownIndexes = snapshots.known(index, "indexes", key(old!));
@@ -323,12 +321,30 @@ export function keepingColumns(
         sql`select name, sql from sqlite_master where type = 'index' and sql is not null and lower(tbl_name) = ${key(old!)}`,
       )) as { name: string; sql: string }[];
       const unknown: { sql: string; columns: string[] }[] = [];
-      for (const index of found) {
-        if (!knownIndexes || knownIndexes.has(key(index.name))) continue;
+      for (const each of found) {
+        const name = key(each.name);
+        if (!knownIndexes || knownIndexes.has(name)) continue;
         const on = (yield* tx.all(
-          sql`select name from pragma_index_info(${index.name}) where name is not null`,
+          sql`select name from pragma_index_info(${each.name}) where name is not null`,
         )) as { name: string }[];
-        unknown.push({ sql: index.sql, columns: on.map((it) => key(it.name)) });
+        const columns = on.map((it) => key(it.name));
+        // This migration or one that follows makes the index itself, or drops a column of it.
+        const own = snapshots
+          .line(index)
+          .some(
+            (it) =>
+              snapshots.changes(it, "added", "indexes", key(table!), name) ||
+              columns.some((column) =>
+                snapshots.changes(
+                  it,
+                  "dropped",
+                  "columns",
+                  key(table!),
+                  column,
+                ),
+              ),
+          );
+        if (!own) unknown.push({ sql: each.sql, columns });
       }
       indexes.set(key(table!), unknown);
     });
@@ -406,82 +422,14 @@ export function keepingColumns(
       return copy(tx, index, [...copying]);
     const renaming = RENAME.exec(statement);
     if (renaming) return Effect.andThen(run, restoreIndexes(tx, renaming[2]!));
-    const indexing = INDEX.exec(statement);
-    if (indexing) {
-      // A rebuild makes the indexes it knew again, also on a column that another branch dropped.
-      const [, , table, list] = indexing.map((it) => key(it));
-      return Effect.flatMap(columnsOf(tx, table!), (columns) => {
-        const there = new Set(columns.map((it) => key(it.name)));
-        return [...list!.matchAll(new RegExp(NAME, "g"))].some(
-          ([, name]) =>
-            !there.has(name!) &&
-            snapshots.elsewhere(index, "dropped", "columns", name!, table),
-        )
-          ? Effect.void
-          : once(tx, index, statement);
-      });
-    }
-    return once(tx, index, statement);
-  };
-
-  /** Runs a statement, unless another branch did the same and this database ran it. */
-  const once = (tx: Tx, index: number, statement: string) => {
-    const run = tx.run(sql.raw(statement));
-    for (const [kind, change, form] of CHANGES) {
-      const found = form.exec(statement);
-      if (!found) continue;
-      const [table, name] =
-        kind === "columns" ? [found[1]!, found[2]!] : [undefined, found[1]!];
-      return Effect.flatMap(
-        table
-          ? Effect.map(columnsOf(tx, table), (columns) =>
-              columns.some((it) => key(it.name) === key(name)),
-            )
-          : Effect.map(
-              tx.all(
-                sql`select 1 from sqlite_master where type = 'index' and lower(name) = ${key(name)}`,
-              ),
-              (rows) => rows.length > 0,
-            ),
-        (there) =>
-          there === (change === "added") &&
-          // An index can also be gone because a column went, so any other branch explains it.
-          (kind === "indexes" && change === "dropped"
-            ? snapshots.forked(index)
-            : snapshots.elsewhere(
-                index,
-                change,
-                kind,
-                key(name),
-                table && key(table),
-              ))
-            ? Effect.void
-            : kind === "columns" && change === "dropped"
-              ? Effect.andThen(dropIndexes(tx, index, table!, name), run)
-              : run,
-      );
-    }
     return run;
   };
-
-  /** Drops the indexes that another branch made on a column, which SQLite asks for before the column goes. */
-  const dropIndexes = (tx: Tx, index: number, table: string, column: string) =>
-    Effect.gen(function* () {
-      const found = (yield* tx.all(
-        sql`select distinct list.name as name from pragma_index_list(${table}) list, pragma_index_info(list.name) info where lower(info.name) = ${key(column)}`,
-      )) as { name: string }[];
-      for (const { name } of found)
-        if (snapshots.elsewhere(index, "added", "indexes", key(name)))
-          yield* tx.run(sql.raw(`DROP INDEX ${quote(name)}`));
-    });
 
   return {
     migrations: migrations.map((migration, index) => ({
       ...migration,
       sql: migration.sql.map((statement) =>
-        [COPY, RENAME, ...CHANGES.map(([, , form]) => form)].some((it) =>
-          it.test(statement),
-        )
+        [COPY, RENAME].some((it) => it.test(statement))
           ? mark(index, statement)
           : statement,
       ),
