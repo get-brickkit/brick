@@ -1,5 +1,6 @@
 # Lint, typecheck, build and test every package and the docs site.
-# Every job starts at once and none waits on another.
+# Every job starts at once and none waits on another. A pull request that only changes documents or the site runs the same
+# jobs, so a required check always reports, but they skip the steps that its files cannot reach.
 name: CI
 
 on:
@@ -34,11 +35,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2 # changes.sh compares with the first parent.
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - id: changes
+        run: scripts/ci/changes.sh
+      - if: steps.changes.outputs.packages == 'true'
+        uses: ./.github/actions/setup
       # The packages typecheck against each other's built declarations.
-      - run: bun run build
-      - run: bun run typecheck
+      - if: steps.changes.outputs.packages == 'true'
+        run: bun run build
+      - if: steps.changes.outputs.packages == 'true'
+        run: bun run typecheck
 
   test:
     runs-on: ubuntu-24.04
@@ -72,24 +79,30 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2 # changes.sh compares with the first parent.
           persist-credentials: false
-      - uses: ./.github/actions/setup
-      - run: bun run build
+      - id: changes
+        run: scripts/ci/changes.sh
+      - if: steps.changes.outputs.packages == 'true'
+        uses: ./.github/actions/setup
+      - if: steps.changes.outputs.packages == 'true'
+        run: bun run build
       # Runs this shard's share of `bun run test`, and fails unless it ran
       # exactly those files. The shards together hold every file.
-      - run: bun scripts/test-shard.ts ${{ matrix.shard }} 3
+      - if: steps.changes.outputs.packages == 'true'
+        run: bun scripts/test-shard.ts ${{ matrix.shard }} 3
         env:
           TEST_SHARD_TIMINGS: ${{ runner.temp }}/test-timings-${{ matrix.shard }}.json
       # Every run keeps its file times; merge a main or beta run's into
       # scripts/test-timings.json to rebalance the shards.
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && steps.changes.outputs.packages == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-timings-${{ matrix.shard }}
           path: ${{ runner.temp }}/test-timings-${{ matrix.shard }}.json
           if-no-files-found: ignore
       # The rest of `bun run test`: lint, typecheck and test of every example.
-      - if: matrix.shard == 1
+      - if: matrix.shard == 1 && steps.changes.outputs.packages == 'true'
         run: bun scripts/check-examples.ts
 
   www:
@@ -97,8 +110,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2 # changes.sh compares with the first parent.
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - id: changes
+        run: scripts/ci/changes.sh
+      - if: steps.changes.outputs.www == 'true'
+        uses: ./.github/actions/setup
       # Builds the packages first: the docs generate example architecture from
       # the built @brickkit/core.
-      - run: bun run check:www
+      - if: steps.changes.outputs.www == 'true'
+        run: bun run check:www

@@ -1,0 +1,35 @@
+# One pull request a week for each group, into beta, where work lands. A version waits 7 days before it is offered. A
+# security fix does not wait, and GitHub opens it against main.
+# A version that more than one package uses is in "catalog" in the root package.json, and is updated there.
+version: 2
+updates:
+  - package-ecosystem: bun
+    directory: /
+    target-branch: beta
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    groups:
+      # What apps install next to Brick. The ranges in packages/*/package.json are a promise to them, so read each change.
+      framework:
+        patterns:
+          - effect
+          - "@effect/*"
+          - "drizzle-*"
+          - alchemy
+          - "@alchemy.run/*"
+      tooling:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directories: [/, /.github/actions/*]
+    target-branch: beta
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
