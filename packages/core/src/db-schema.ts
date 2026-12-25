@@ -771,9 +771,13 @@ const createMissingPostgresTables = (db: any, tables: PgTable[]) =>
         sql`select n.nspname || '.' || t.typname as name from pg_type t join pg_namespace n on n.oid = t.typnamespace where t.typtype = 'e'`,
       ),
     );
-    const statements = [...schemas].map(
-      (schema) => `CREATE SCHEMA IF NOT EXISTS ${quote(schema)}`,
+    // Postgres checks the right to create a schema before IF NOT EXISTS.
+    const namespaces = names(
+      yield* db.execute(sql`select nspname as name from pg_namespace`),
     );
+    const statements = [...schemas]
+      .filter((schema) => !namespaces.has(schema))
+      .map((schema) => `CREATE SCHEMA IF NOT EXISTS ${quote(schema)}`);
     for (const [name, pgEnum] of enums)
       if (!existing.has(`${pgEnum.schema ?? "public"}.${pgEnum.enumName}`))
         statements.push(

@@ -168,6 +168,82 @@ describe("brick db generate on Postgres schemas", () => {
     }
   });
 
+  /** The type of each of the app's columns `s`, and the enums there are. */
+  const types = async () => {
+    const columns = await db.unsafe(`
+      SELECT udt_schema || '.' || udt_name AS type FROM information_schema.columns
+      WHERE column_name = 's' ORDER BY 1`);
+    return {
+      s: columns.map((row: { type: string }) => row.type),
+      enums: (await present()).filter((each: string) =>
+        /status|next/.test(each),
+      ),
+    };
+  };
+
+  it("changes a column from an enum that another app uses too, and keeps that enum", async () => {
+    const u = () => pgTable("u", { id: id() });
+    const other = app.enum("status", ["open", "done"]);
+    const next = pgEnum("next", ["open", "done"]);
+    for (const [to, type] of [
+      [other, "app.status"],
+      [next, "public.next"],
+    ] as const) {
+      await db.unsafe("DROP SCHEMA IF EXISTS app CASCADE");
+      await db.unsafe("DROP SCHEMA public CASCADE");
+      await db.unsafe("CREATE SCHEMA public");
+      const from = { u: u(), t: app.table("t", { id: id(), s: status("s") }) };
+      await run("push", from);
+      await db.unsafe("CREATE TABLE theirs (x status DEFAULT 'open')");
+      await db.unsafe("INSERT INTO app.t VALUES ('1', 'done')");
+      const tables = { u: u(), t: app.table("t", { id: id(), s: to("s") }) };
+      await run("push", tables);
+      expect(await types()).toEqual({
+        s: [type],
+        enums: [type, "public.status"].sort(),
+      });
+      expect(await db.unsafe("SELECT s FROM app.t")).toEqual([{ s: "done" }]);
+      expect(await run("push", tables)).toContain("no schema changes");
+    }
+  });
+
+  it("drops an enum that the app gave up, in a schema that no table is in", async () => {
+    const t = () => app.table("t", { id: id(), s: status("s") });
+    await run("push", { t: t() });
+    const without = { t: app.table("t", { id: id() }) };
+    await run("push", without, { force: true });
+    expect(await types()).toEqual({ s: [], enums: [] });
+    expect(await run("push", without)).toContain("no schema changes");
+
+    await run("push", { t: t() });
+    await db.unsafe("INSERT INTO app.t VALUES ('1', 'done')");
+    const moved = app.enum("status", ["open", "done"]);
+    const tables = { t: app.table("t", { id: id(), s: moved("s") }) };
+    await run("push", tables);
+    expect(await types()).toEqual({ s: ["app.status"], enums: ["app.status"] });
+    expect(await run("push", tables)).toContain("no schema changes");
+
+    // The other way, `app` keeps no enum or table, and stays.
+    const back = { t: pgTable("v", { id: id(), s: moved("s") }) };
+    await run("push", back);
+    const plain = { t: pgTable("v", { id: id(), s: text("s") }) };
+    await run("push", plain);
+    expect(
+      await db.unsafe("SELECT 1 AS n FROM pg_namespace WHERE nspname = 'app'"),
+    ).toEqual([{ n: 1 }]);
+    expect(await run("push", plain)).toContain("no schema changes");
+  });
+
+  it("migrates a database whose schema was made by hand", async () => {
+    await db.unsafe("CREATE SCHEMA app");
+    const kind = app.enum("kind", ["a"]);
+    const tables = { t: pgTable("t", { id: id(), kind: kind("kind") }) };
+    const out = await tempProject("db-push");
+    await run("generate", tables, { out });
+    expect(await run("migrate", tables, { out })).toContain("applied");
+    expect(await run("push", tables)).toContain("no schema changes");
+  });
+
   it("changes a column to another enum, and drops the old one unless others use it", async () => {
     const next = pgEnum("next", ["open", "done"]);
     const from = {

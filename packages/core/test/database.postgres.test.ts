@@ -399,6 +399,40 @@ suite("syncSchema on Postgres", () => {
     );
   });
 
+  it("works for a role that may not create schemas, when they exist", async () => {
+    const role = `role_${name}`;
+    const namespace = `held_${name}`;
+    const own = pgSchema(namespace);
+    const kind = own.enum("kind", ["a"]);
+    const held = own.table("held", { kind: kind("kind") });
+    cleanupAfterAll(
+      `drop schema if exists "${namespace}" cascade`,
+      `drop role if exists "${role}"`,
+    );
+    await using(database, (db) =>
+      Effect.gen(function* () {
+        for (const statement of [
+          `create role "${role}" login password 'brick'`,
+          `create schema "${namespace}" authorization "${role}"`,
+        ])
+          yield* db.execute(sql.raw(statement));
+      }),
+    );
+    const at = new URL(url!);
+    at.username = role;
+    at.password = "brick";
+    const limited = Brick.Database(`limited_${name}`, {
+      postgres: at.href,
+      tables: { held },
+    });
+    await using(limited, (db) =>
+      Effect.gen(function* () {
+        yield* Brick.syncSchema([held], db);
+        expect(yield* db.select().from(held)).toEqual([]);
+      }),
+    );
+  });
+
   it("writes defaults, arrays, identity, generated columns, keys, indexes and referential actions", async () => {
     const parents = pgTable(`parents_${name}`, {
       id: text("id").primaryKey(),
