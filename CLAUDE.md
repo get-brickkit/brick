@@ -28,6 +28,7 @@ A pull request that users notice adds its entry to "Unreleased" in `CHANGELOG.md
 - **Voice.** One bold opening line with a joke for each release. One `###` heading with an emoji for each change, told to "you": what was annoying or broken, then what happens now, with a few lines of code where they say it best. The joke goes around the fact, never in place of it. Numbers are measured.
 - **Be plain about danger.** No jokes about security, lost data or steps the reader must take. Link a published advisory and add no detail. Do not describe a security problem that is not released yet: tell the maintainer.
 - **Credits.** End each change with the pull request and who did it, as links, and name who reported it or had the idea. Add them to `### Thank you`, with a line of its own for a first-time contributor. Every name comes from a commit, a pull request or an issue. No bots, AI tools, e-mail addresses, private people or companies.
+- **A patch released from `main`** gets its section on `beta` too, in the pull request that brings the fix there.
 - **`### Before you upgrade`** says what to do, or "Nothing to prepare." Leave out internal work that a reader cannot notice.
 
 ## Checks

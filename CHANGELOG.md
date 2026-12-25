@@ -19,13 +19,13 @@ export default Brick.App({
 });
 ```
 
-You get `ETag` and 304 answers, `.br` and `.gz` files when they lie beside the original, and `index.html` for the pages of a single-page app. A missing script still answers 404, and not a cheerful page of HTML. Dotfiles are never served. An endpoint on `/*` works too, and answers what no other route does. [The guide](https://www.brickkit.dev/docs/guides/serve-a-front-end) has the rest. ([#354](https://github.com/get-brickkit/brick/pull/354) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+You get `ETag` and 304 answers, `.br` and `.gz` files when they lie beside the original, and `index.html` for the pages of a single-page app. A missing script still answers 404, and not a cheerful page of HTML. Dotfiles are never served. An endpoint on `/*` works too, and answers what no other route does. Pick one of the two: `static` and a `GET /*` endpoint together stop the app at startup. [The guide](https://www.brickkit.dev/docs/guides/serve-a-front-end) has the rest. ([#354](https://github.com/get-brickkit/brick/pull/354) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🟢 Files work on Node
 
 Mount a Brick app in TanStack Start, Vite or Nitro, and it often runs on Node. There, every file call answered `Bun is not defined`. Correct, and no help at all.
 
-`s3()` and local file storage now work on Node, with the same options and the same signed links. Some parts still need Bun: SQLite, `redis()`, `redisBroker()`, the `static` option, and `app.listen()` with sockets. ([#346](https://github.com/get-brickkit/brick/pull/346) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+`s3()` and local file storage now work on Node 22 or later, with the same options and the same signed links. Some parts still need Bun: SQLite, `redis()`, `redisBroker()`, the `static` option, and `app.listen()` with sockets. ([#346](https://github.com/get-brickkit/brick/pull/346) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🔐 Middleware on raw endpoints
 
@@ -66,9 +66,13 @@ Now `ready` rejects with a `BrickSocketError` that has a `code`, such as `UNAUTH
 Two more from the same visit:
 
 - `brick db generate` on Postgres reads the snapshots that drizzle-kit's own CLI writes. It used to crash on them.
-- A local storage folder gets its own `.gitignore`, so uploads stay out of your commits.
+- When Brick makes the folder for local file storage, it adds a `.gitignore`, so the uploads stay out of your commits. A folder that you made yourself still needs its own.
 
 ([#345](https://github.com/get-brickkit/brick/pull/345) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#336](https://github.com/get-brickkit/brick/issues/336))
+
+### 🚚 A backlog leaves at full speed
+
+A process delivered about 50 waiting events a second, however fast your listener was. It took a batch, and then it took a break. Now a free slot takes the next event at once. With 3,000 events waiting on Postgres and a listener that does nothing, one process went from 60 a second to about 12,000. ([#384](https://github.com/get-brickkit/brick/pull/384) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🧭 Types that tell you sooner
 
@@ -81,13 +85,12 @@ Two more from the same visit:
 
 A Postgres app did not bundle with Vite or `bun build` unless you installed the SQLite driver too, and the other way round. Now you install only the driver you use. ([#356](https://github.com/get-brickkit/brick/pull/356) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
-An app with no database also stops carrying both SQL dialects: a one-action app goes from 601 KB to 515 KB minified. And if two copies of `@brickkit/core` end up in one app, it says so at startup and names the services involved. ([#343](https://github.com/get-brickkit/brick/pull/343) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+An app with no database also stops carrying both SQL dialects: a one-action app goes from 601 KB to 535 KB minified. And if two copies of `@brickkit/core` end up in one app, it says so at startup and names the services involved. ([#343](https://github.com/get-brickkit/brick/pull/343) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🔧 Small repairs
 
 - `syncSchema` on Postgres writes a default of `null`, a `jsonb` default and a literal `$1` correctly. `null` used to become the text `'null'`. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-- `Brick.Database` passes every Postgres option on to the driver. It used to drop the ones it did not know, without a word. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-- `brick lint` no longer refuses transforms such as `Schema.Date` in a socket schema. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- `brick lint` no longer refuses a `format` annotation in a socket schema. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 - The agent skill has a short first page and one file for each topic, so your coding agent finds the right rule sooner. ([#363](https://github.com/get-brickkit/brick/pull/363) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### Before you upgrade
@@ -105,6 +108,7 @@ guard: () =>
   isOwner ? Effect.void : Effect.fail(new Forbidden({ message: "Owners only" })),
 ```
 
+- If a listener calls an email provider or another API, set `concurrency` on it. A backlog used to reach that API at about 50 calls a second, and now it goes as fast as the API answers.
 - If a proxy in front of your sockets drops the `Sec-WebSocket-Protocol` header, let it pass. Without it, a browser client connects on its second try, and one with `reconnect: false` does not connect.
 
 ### Thank you
@@ -113,6 +117,35 @@ Code and bug reports: [@Chandraprakash-Darji](https://github.com/Chandraprakash-
 
 - [drizzle-kit](https://github.com/drizzle-team/drizzle-orm), whose `reconstruct` rebuilds a whole schema from its snapshots. `brick db generate` uses it.
 - [versitygw](https://github.com/versity/versitygw), the local S3 server that we tried the Node file storage against.
+
+## 0.18.4 (2026-12-25)
+
+**Page 5,800 now loads like page one. Somebody must be reading it.**
+
+### 📖 Deep pages without the walk
+
+Our docs said that a cursor page "stays fast deep into the list". It did not. The database read every row before your page, and a list sorted by a Postgres timestamp sorted the whole table even for page one. Now a page starts at its cursor in the index:
+
+| Page of 50 from 300,000 rows on Postgres | Before | After  |
+| :--------------------------------------- | :----- | :----- |
+| Sorted by an integer, 290,000 rows in    | 17 ms  | 0.3 ms |
+| Sorted by a timestamp, first page        | 22 ms  | 0.2 ms |
+| Sorted by a timestamp, 290,000 rows in   | 22 ms  | 0.2 ms |
+
+You need an index on the sort field and then the id, such as `index().on(table.createdAt, table.id)`. A `real` column does not get faster. ([#382](https://github.com/get-brickkit/brick/pull/382) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🔁 `brick dev` stops chasing its own tail
+
+If your SQLite file was in the same folder as your entry, the app wrote to it at startup, `brick dev` saw a change and restarted the app, and the app wrote to it at startup. Now it ignores SQLite files, and dot files such as `.DS_Store`. A change to `.env` still restarts the app. ([#381](https://github.com/get-brickkit/brick/pull/381) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### Before you upgrade
+
+- **Cursors from an older version still work, with one catch.** On a Postgres timestamp, the one page after such a cursor can repeat or miss a row that shares its millisecond. If a job must see each row exactly once, let it finish before you upgrade, or start its list again.
+- In a list sorted by a Postgres timestamp, rows of one millisecond now come in the order of their microseconds. Before, the id decided.
+
+### Thank you
+
+Code: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
 
 ## 0.18.3 (2026-12-25)
 
@@ -198,6 +231,7 @@ export default brick({ services: [orders], events: { listeners: [receipt] } });
 
 // After
 import * as Brick from "@brickkit/core";
+import { Config } from "effect";
 
 const stripeKey = Config.Redacted("STRIPE_KEY");
 const orders = Brick.Service("orders", { database, config: { stripeKey } });
@@ -219,7 +253,7 @@ When we released it, requests, Postgres, config and rate limits had run on real 
 
 `Brick.layer(app)` puts Brick's routes on your own `HttpRouter`, and leaves every other path alone. They share your layers and your connection pool. ([#285](https://github.com/get-brickkit/brick/pull/285) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
-### ⚡ Half the CPU for each request
+### ⚡ Up to half the CPU for each request
 
 Most of the CPU of a request was not Effect. It was our own steps around your handler. We were the slow colleague all along.
 
@@ -228,7 +262,7 @@ Most of the CPU of a request was not Effect. It was our own steps around your ha
 | CPU for each request   | 37.6 µs | 19.9 µs |
 | Requests per second    | 31,000  | 50,900  |
 
-That is the median of 7 rounds on a busy Mac, so trust the ratio more than the numbers. `Bun.serve({ fetch: app.fetch })`, which our docs told you to write, also stops answering 404 to everything. Sorry about that one. ([#294](https://github.com/get-brickkit/brick/pull/294) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+That is our best case, an action that answers plain text. JSON, path parameters and a POST body save 33 to 40% of the CPU. These are medians of 7 rounds on a busy Mac, so trust the ratio more than the numbers. `Bun.serve({ fetch: app.fetch })`, which our docs told you to write, also stops answering 404 to everything. Sorry about that one. ([#294](https://github.com/get-brickkit/brick/pull/294) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 📦 One file, no Bun on the server
 
@@ -254,7 +288,7 @@ A client in more than 32 rooms could not come back after a dropped connection. `
 
 ### 📅 30 February is not a day
 
-`crud()` took 30 February and saved 2 March. Now it answers 400. Paging on Postgres could repeat a page forever or skip rows for some column types, and a malformed uuid or number answered 500. Those are fixed too. ([#328](https://github.com/get-brickkit/brick/pull/328) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#309](https://github.com/get-brickkit/brick/issues/309), [#314](https://github.com/get-brickkit/brick/issues/314), [#315](https://github.com/get-brickkit/brick/issues/315), [#316](https://github.com/get-brickkit/brick/issues/316), [#317](https://github.com/get-brickkit/brick/issues/317), [#321](https://github.com/get-brickkit/brick/issues/321) and [#322](https://github.com/get-brickkit/brick/issues/322))
+`crud()` took 30 February and saved 2 March. Now it answers 400. Paging on Postgres could repeat a page forever or skip rows for some column types, and a malformed uuid or number answered 500. Those are fixed too. A Postgres `interval` now reaches your hooks as text, such as `1 day 02:00:00`. ([#328](https://github.com/get-brickkit/brick/pull/328) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#309](https://github.com/get-brickkit/brick/issues/309), [#314](https://github.com/get-brickkit/brick/issues/314), [#315](https://github.com/get-brickkit/brick/issues/315), [#316](https://github.com/get-brickkit/brick/issues/316), [#317](https://github.com/get-brickkit/brick/issues/317), [#321](https://github.com/get-brickkit/brick/issues/321) and [#322](https://github.com/get-brickkit/brick/issues/322))
 
 ### 🕑 The night the clocks change
 
@@ -281,7 +315,11 @@ This is a breaking release. [Upgrade from 0.17](https://www.brickkit.dev/docs/up
 - **A listener stops after 60 seconds** and is tried again. Set `claimTimeout` on each one that needs longer.
 - **An app can stop starting** when `crud()` has a text filter on a Postgres column that is not text, a sort or an ordered filter on a SQLite `blob` bigint, or a `filter` or `sort` on a field with `scrub`. The error names the field.
 
-The routes, the framework's tables and your clients stay as they are. One exception: a client that sends extra keys to an action without input fields now gets a 400.
+The routes and the framework's tables stay as they are, and so do most clients. Three things can surprise one:
+
+- Extra keys for an action without input fields now answer 400.
+- 30 February, sent to a `crud()` route, now answers 400.
+- A socket client that you wrote by hand sees a new `$join` frame with `assigned: true` on a socket with `replay`. It can ignore it.
 
 ### Thank you
 
@@ -301,7 +339,7 @@ A `crud()` resource with no writable field accepted writes. It refuses them now.
 
 ### 🧬 Effect 4.2
 
-Brick now needs `effect` 4.2.1, so you can use it next to libraries that need 4.2. ([#283](https://github.com/get-brickkit/brick/pull/283) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+Brick now needs `effect` 4.2.1 or a later 4.x, so you can use it next to libraries that need 4.2. ([#283](https://github.com/get-brickkit/brick/pull/283) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🎓 Learn Brick without installing Brick
 
@@ -309,7 +347,7 @@ The [interactive tutorial](https://www.brickkit.dev/tutorial) has twelve lessons
 
 ### Before you upgrade
 
-Update the Effect packages together with Brick: `effect@4.2.1`, and `@effect/sql-pg@4.2.1` or `@effect/sql-sqlite-bun@4.2.1`.
+Update the Effect packages together with Brick: `effect@^4.2.1`, and `@effect/sql-pg@^4.2.1` or `@effect/sql-sqlite-bun@^4.2.1`.
 
 ### Thank you
 
@@ -377,11 +415,11 @@ execute: function* ({ input }) {
 }
 ```
 
-Your clients should not notice. The routes, the JSON and the socket protocol are held to recordings of what 0.16 answered. ([#203](https://github.com/get-brickkit/brick/pull/203), [#184](https://github.com/get-brickkit/brick/pull/184) and [#186](https://github.com/get-brickkit/brick/pull/186) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+The typed client of 0.16 keeps working. The routes, the JSON and the socket protocol are held to recordings of what 0.16 answered, and "Before you upgrade" lists what is different on purpose. ([#203](https://github.com/get-brickkit/brick/pull/203), [#184](https://github.com/get-brickkit/brick/pull/184) and [#186](https://github.com/get-brickkit/brick/pull/186) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🎯 Errors and users with real types
 
-- **Errors are classes.** List them in `errors`, and the compiler checks that your action fails with nothing else. ([#188](https://github.com/get-brickkit/brick/pull/188) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+- **Errors are classes.** List them in `errors`, and the compiler checks that your action fails only with those, or with a standard one such as `NotFound`. ([#188](https://github.com/get-brickkit/brick/pull/188) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 - **Auth is a middleware.** It provides an `Actor`, and your action asks for it with `yield* Actor`. No more `ctx.user` of type "good luck". ([#191](https://github.com/get-brickkit/brick/pull/191) and [#275](https://github.com/get-brickkit/brick/pull/275) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🐣 `brick new` and `brick add`
@@ -405,7 +443,7 @@ Your clients should not notice. The routes, the JSON and the socket protocol are
 
 On SQLite, a migration that rebuilt a table could delete the rows of the tables that refer to it. Brick now keeps them, and rolls back if a reference would break. ([#245](https://github.com/get-brickkit/brick/pull/245) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#243](https://github.com/get-brickkit/brick/issues/243))
 
-Two processes that start together no longer race to create the same tables. ([#242](https://github.com/get-brickkit/brick/pull/242) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#208](https://github.com/get-brickkit/brick/issues/208) and [#209](https://github.com/get-brickkit/brick/issues/209)) And the folder that `brick db generate` writes is now one that your app can read at startup. ([#240](https://github.com/get-brickkit/brick/pull/240) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#206](https://github.com/get-brickkit/brick/issues/206) and [#207](https://github.com/get-brickkit/brick/issues/207))
+Two processes that start together no longer race to create the same tables. ([#242](https://github.com/get-brickkit/brick/pull/242) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#208](https://github.com/get-brickkit/brick/issues/208) and [#209](https://github.com/get-brickkit/brick/issues/209)) And if you came from `@brickkit/effect`, your app can now read the folder that `brick db generate` writes when it starts. ([#240](https://github.com/get-brickkit/brick/pull/240) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#206](https://github.com/get-brickkit/brick/issues/206) and [#207](https://github.com/get-brickkit/brick/issues/207))
 
 ### 🔦 `brick dev` tells you what happened
 
@@ -416,6 +454,8 @@ Log lines from schedules and listeners went nowhere, and a 500 printed no cause.
 This is a breaking release, and one app moves all at once. [Upgrade from 0.16](https://www.brickkit.dev/docs/upgrade-from-0-16) goes through it area by area. Check these before you deploy:
 
 - **Unknown input keys answer 400.** Set `strict: false` on an action whose callers send extra ones.
+- **A missing field is one item in `errors`.** It used to be two. ([#251](https://github.com/get-brickkit/brick/pull/251) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#229](https://github.com/get-brickkit/brick/issues/229))
+- **An MCP endpoint can move.** Mounted as a plugin endpoint, it is under the prefix, at `/api/mcp` and not `/mcp`. Point your MCP clients there.
 - **Two actions on one route stop the app at startup.** The second one used to be ignored. ([#251](https://github.com/get-brickkit/brick/pull/251) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#231](https://github.com/get-brickkit/brick/issues/231))
 - **There is no way back to 0.16 for a database** after 0.17 has migrated it. Make a backup first.
 
