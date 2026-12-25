@@ -68,6 +68,9 @@ const post = (running: Running, roomId: string, text: string) =>
 const createRoom = (running: Running, name: string) =>
   Effect.promise(() => clientFor(running, "alice").chat.room.create({ name }));
 
+const refusal = (call: () => Promise<unknown>) =>
+  Effect.promise(() => call().catch((cause: unknown) => cause));
+
 describe("rooms", () => {
   it("refuses a call that carries no nickname", () =>
     inChat((running) =>
@@ -86,10 +89,8 @@ describe("rooms", () => {
   it("refuses a nickname the socket could not carry", () =>
     inChat((running) =>
       Effect.gen(function* () {
-        const error = yield* Effect.promise(() =>
-          clientFor(running, "Ada Lovelace")
-            .chat.room.list({})
-            .catch((cause: unknown) => cause),
+        const error = yield* refusal(() =>
+          clientFor(running, "Ada Lovelace").chat.room.list({}),
         );
         expect(error).toMatchObject({ code: "UNAUTHORIZED", status: 401 });
       }),
@@ -98,10 +99,8 @@ describe("rooms", () => {
   it("refuses a reserved nickname", () =>
     inChat((running) =>
       Effect.gen(function* () {
-        const error = yield* Effect.promise(() =>
-          clientFor(running, "Admin")
-            .chat.room.create({ name: "lobby" })
-            .catch((cause: unknown) => cause),
+        const error = yield* refusal(() =>
+          clientFor(running, "Admin").chat.room.create({ name: "lobby" }),
         );
         expect(error).toBeInstanceOf(ActionExecutionError);
         expect(error).toMatchObject({ code: "FORBIDDEN", status: 403 });
@@ -143,9 +142,7 @@ describe("postMessage", () => {
     inChat((running) =>
       Effect.gen(function* () {
         const roomId = unknownRoom();
-        const error = yield* Effect.promise(() =>
-          postAs(running, roomId, "hello").catch((cause: unknown) => cause),
-        );
+        const error = yield* refusal(() => postAs(running, roomId, "hello"));
         expect(error).toBeInstanceOf(ActionExecutionError);
         expect(error).toMatchObject({
           code: "ROOM_NOT_FOUND",
@@ -158,9 +155,7 @@ describe("postMessage", () => {
   it("rejects a room id that is not a UUID", () =>
     inChat((running) =>
       Effect.gen(function* () {
-        const error = yield* Effect.promise(() =>
-          postAs(running, "", "hello").catch((cause: unknown) => cause),
-        );
+        const error = yield* refusal(() => postAs(running, "", "hello"));
         expect(error).toBeInstanceOf(ValidationError);
       }),
     ));
@@ -172,10 +167,8 @@ describe("postMessage", () => {
         for (let sent = 0; sent < 20; sent++)
           yield* post(running, lobby.id, `message ${sent}`);
 
-        const error = yield* Effect.promise(() =>
-          postAs(running, lobby.id, "one too many").catch(
-            (cause: unknown) => cause,
-          ),
+        const error = yield* refusal(() =>
+          postAs(running, lobby.id, "one too many"),
         );
         expect(error).toMatchObject({ code: "RATE_LIMITED", status: 429 });
 
@@ -198,9 +191,7 @@ describe("postMessage", () => {
       Effect.gen(function* () {
         const lobby = yield* createRoom(running, "lobby");
         for (const text of ["", "x".repeat(501)]) {
-          const error = yield* Effect.promise(() =>
-            postAs(running, lobby.id, text).catch((cause: unknown) => cause),
-          );
+          const error = yield* refusal(() => postAs(running, lobby.id, text));
           expect(error).toBeInstanceOf(ValidationError);
         }
       }),
@@ -248,10 +239,8 @@ describe("history", () => {
   it("answers a typed error for an unknown room", () =>
     inChat((running) =>
       Effect.gen(function* () {
-        const error = yield* Effect.promise(() =>
-          clientFor(running, "bob")
-            .chat.history({ roomId: unknownRoom() })
-            .catch((cause: unknown) => cause),
+        const error = yield* refusal(() =>
+          clientFor(running, "bob").chat.history({ roomId: unknownRoom() }),
         );
         expect(error).toMatchObject({ code: "ROOM_NOT_FOUND", status: 404 });
       }),

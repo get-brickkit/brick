@@ -36,9 +36,7 @@ describe("the Stripe webhook", () => {
     billingApp().run((app) =>
       Effect.gen(function* () {
         const { url, method, body } = signedRequest(created("evt_1"));
-        const answer = yield* app.send(
-          new Request(url, { method, body, headers: {} }),
-        );
+        const answer = yield* app.send(new Request(url, { method, body }));
         expect(answer.status).toBe(401);
       }),
     ));

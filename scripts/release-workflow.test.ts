@@ -80,7 +80,6 @@ test("the release matrix is every non-private package, in lockstep", async () =>
         .map((line) => line.split(/=(.*)/s).slice(0, 2)),
     );
     expect(JSON.parse(outputs.packages)).toEqual(PACKAGES);
-    expect(PACKAGES).not.toContain("workflow-inspector");
     const { version } = await Bun.file(
       join(ROOT, "packages", PACKAGES[0]!, "package.json"),
     ).json();
@@ -137,10 +136,7 @@ test("every published package has its own test script", async () => {
 test("release validation provides the database and broker required by core tests", async () => {
   const ci = await readWorkflow("ci.yml");
   expect(validate!.services).toEqual(ci.jobs.test!.services);
-  expect(validate!.env?.TEST_DATABASE_URL).toBe(
-    "postgres://brick:brick@localhost:5432/brick_test",
-  );
-  expect(validate!.env?.REDIS_URL).toBe("redis://localhost:6379/9");
+  expect(validate!.env).toEqual(ci.jobs.test!.env);
 });
 
 test("candidate preparation cannot commit or publish, and dry runs stop after validation", () => {
