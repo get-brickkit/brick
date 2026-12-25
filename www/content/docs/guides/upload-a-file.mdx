@@ -195,7 +195,7 @@ A link expires after 5 minutes. Pass `expiresInMs` to `url` to change that, up t
 
 ## Store the files in S3
 
-Remove `local` and name the bucket. The driver uses the S3 client built into Bun, and reads the credentials from the `S3_*` or `AWS_*` environment variables.
+Remove `local` and name the bucket. The driver reads the credentials from the `S3_*` or `AWS_*` environment variables.
 
 ```ts
 import * as Brick from "@brickkit/core";

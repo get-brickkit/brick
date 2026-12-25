@@ -41,6 +41,8 @@ export const handler = (request: Request) => app.fetch(request);
 
 Add `/// <reference types="@brickkit/cli/vite/client" />` to your Vite type declarations so TypeScript knows the module. A browser import of `virtual:brick-app` fails the build with `Brick: virtual:brick-app is server-only; never import the backend app in the browser.` [React and TanStack Start](/docs/client/react-and-tanstack-start) shows the full setup.
 
+The app runs on the runtime that runs Vite. On Node, actions, files, and Postgres work, and SQLite and `redis()` do not. [Mount Brick in TanStack Start](/docs/guides/mount-brick-in-tanstack-start#know-what-needs-bun) lists what needs Bun.
+
 ## The dashboard runs in the Vite process
 
 While `vite dev` runs, the plugin serves the local dashboard at `http://127.0.0.1:9400`, as `brick dev` does. The app records requests with no option: `telemetry` is on by default while the dashboard runs, unless the app sets `telemetry: false`. When your framework runs the app in a worker, as TanStack Start with Nitro does, the plugin adds a reporter that sends the worker's spans to the dashboard over loopback HTTP. The request history stays in the Vite process, so it survives worker restarts.

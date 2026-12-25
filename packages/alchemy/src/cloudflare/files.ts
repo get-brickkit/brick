@@ -1,31 +1,10 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import type { FileDriver } from "@brickkit/core";
-import { abortable, inlineType } from "@brickkit/core/host";
+import { abortable, inlineType, parts } from "@brickkit/core/host";
 import { type Context, Effect } from "effect";
 
 /** R2 takes parts of at least 5 MiB, all of one size but the last, and 10,000 of them. */
 const PART_SIZE = 8 * 1024 * 1024;
-
-/** The chunks as pieces of exactly `PART_SIZE`, and a last one of what is left. */
-async function* parts(
-  chunks: AsyncIterable<Uint8Array>,
-): AsyncGenerator<Uint8Array> {
-  let part = new Uint8Array(PART_SIZE);
-  let filled = 0;
-  for await (let chunk of chunks)
-    while (chunk.byteLength) {
-      const taken = chunk.subarray(0, PART_SIZE - filled);
-      part.set(taken, filled);
-      filled += taken.byteLength;
-      chunk = chunk.subarray(taken.byteLength);
-      if (filled === PART_SIZE) {
-        yield part;
-        part = new Uint8Array(PART_SIZE);
-        filled = 0;
-      }
-    }
-  yield part.subarray(0, filled);
-}
 
 /** What the driver uses of an R2 bucket. */
 export interface R2 {
@@ -70,7 +49,7 @@ export function r2Files(
     writeStream: async (key, chunks, contentType, signal) => {
       const r2 = await bucket();
       const options = { httpMetadata: { contentType } };
-      const pieces = parts(abortable(chunks, signal));
+      const pieces = parts(abortable(chunks, signal), PART_SIZE);
       const first = (await pieces.next()).value as Uint8Array;
       if (first.byteLength < PART_SIZE) {
         await r2.put(key, first, options);

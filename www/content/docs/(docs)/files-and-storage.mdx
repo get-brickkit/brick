@@ -167,7 +167,7 @@ export const saveUpload = (tenant: string, request: Request) =>
   );
 ```
 
-Memory stays bounded however large the body is. With S3, Brick hands the stream to Bun's S3 client, which uploads in parts of 8 MiB, three at a time, and reads the stream only as fast as parts leave, so it holds about 24 MiB; S3 allows 10,000 parts, which makes the largest body about 80 GB. In local mode the bytes go to a draft file next to the target, which is renamed into place when the last byte has arrived, so a reader never sees half a file.
+Memory stays bounded however large the body is. With S3, Brick uploads in parts of 8 MiB, three at a time, and reads the stream only as fast as parts leave, so it holds about 24 MiB on Bun, and more [on Node](#files-work-on-node-too), whose `fetch` copies each part. S3 allows 10,000 parts, which makes the largest body about 80 GB. In local mode the bytes go to a draft file next to the target, which is renamed into place when the last byte has arrived, so a reader never sees half a file.
 
 `maxBytes` is required, because any default would be a guess and an upload with no cap fills a disk or a bucket. A stream that holds more fails with `StorageError` and stores nothing. The count is of the bytes Brick reads, so a chunked body with no `Content-Length` is capped too. An endpoint's `maxBodyBytes` reads the whole body before your code runs, so leave it unset on an endpoint that streams, and let `maxBytes` be the cap.
 
@@ -195,13 +195,21 @@ Bun.serve({
 
 You can also stream from a source that is not a request, such as `Bun.file(path).stream()` or the body of a `fetch`, which the cap does not touch. A crashed process can leave a draft with the suffix `.part` in the local directory, or an unfinished upload in S3; give the bucket a lifecycle rule that aborts incomplete multipart uploads.
 
-## Credentials come from Bun's S3 client
+## Credentials come from the options or the environment
 
-`s3()` takes `bucket`, `prefix`, `local`, `publicUrl`, and the settings of Bun's built-in S3 client: `accessKeyId`, `secretAccessKey`, `sessionToken`, `region`, and `endpoint`. The bucket and Bun's settings each take a string or an Effect [`Config`](/docs/configuration-and-secrets). A setting you leave out comes from Bun's `S3_*` or `AWS_*` environment variables. `endpoint` points the client at R2 or MinIO.
+`s3()` takes `bucket`, `prefix`, `local`, `publicUrl`, `virtualHostedStyle`, and the settings of the S3 client: `accessKeyId`, `secretAccessKey`, `sessionToken`, `region`, and `endpoint`. The bucket and the client's settings each take a string or an Effect [`Config`](/docs/configuration-and-secrets). A setting you leave out comes from the environment, such as `S3_ACCESS_KEY_ID`, or else `AWS_ACCESS_KEY_ID`.
+
+`endpoint` points the client at another store, such as R2, B2 or MinIO. Without a `region`, an endpoint outside AWS gets the region `auto`, which R2 takes. For a store that checks the region, pass its own, such as `us-west-004` for B2.
+
+Brick puts the bucket in the path of the address, as in `https://s3.example.com/acme-uploads/key`. For a store that takes the bucket only in the host, set `virtualHostedStyle: true` and name the bucket in the endpoint: `https://acme-uploads.s3.example.com`.
 
 Nothing connects and no credential is read until the first call, so `brick info` and `brick gen` can import the app without them. Give the credentials `s3:ListBucket` as well as `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject`. Without `ListBucket`, S3 answers a missing file with 403 instead of 404, and `get` fails instead of returning `undefined`.
 
 A signed link is a bearer credential until it expires, so do not log it. Brick's own errors never include one. A local link dates and expires on the Effect `Clock`, so `TestClock.adjust` ends one in a test.
+
+## Files work on Node too
+
+An app that is [mounted in another server](/docs/guides/mount-brick-in-tanstack-start) can run on Node 22 or later, with no change to its file code. There, `s3()` calls S3 through `fetch` instead of Bun's S3 client. It takes the same options and environment variables, uses the same keys, and makes the same links. Local mode writes the same files. An app can move from one runtime to the other and keep its files.
 
 ## Local mode writes to a directory
 

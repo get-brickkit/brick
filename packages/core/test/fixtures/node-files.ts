@@ -1,0 +1,140 @@
+// Run by Node, from `node-files.test.ts`: file storage and `app.fetch` where there is no Bun.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { Effect, Fiber, Schema, Stream } from "effect";
+import * as Brick from "../../src";
+
+const [endpoint, slowEndpoint, failingEndpoint, dir] = process.argv.slice(2);
+assert.equal(typeof Bun, "undefined");
+
+const MiB = 1024 * 1024;
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+const flip = <A, E>(effect: Effect.Effect<A, E>) => run(Effect.flip(effect));
+const digest = (bytes: ArrayBuffer | Uint8Array) =>
+  createHash("sha256").update(new Uint8Array(bytes)).digest("hex");
+const s3 = (endpoint: string | undefined, options = {}) =>
+  Brick.s3({
+    bucket: "crm-uploads",
+    prefix: "files/",
+    endpoint,
+    accessKeyId: "AK",
+    secretAccessKey: "SK",
+    sessionToken: "a/b+c==",
+    ...options,
+  });
+const body = (mib: number) =>
+  Array.from({ length: mib }, (_, i) => new Uint8Array(MiB).fill(i));
+
+for (const driver of [s3(endpoint), Brick.s3({ local: dir })]) {
+  const files = Brick.Storage({ driver }).in("acme corp", { ids: "key" });
+  const id = "docs/a b+c 日本.txt";
+  const put = files.put(new Blob(["hey"], { type: "text/plain" }), { id });
+  assert.deepEqual(await run(put), { id, size: 3, contentType: "text/plain" });
+  const read = await run(files.get(id));
+  assert.equal(await read!.text(), "hey");
+  assert.equal(read!.type, "text/plain");
+
+  const chunks = body(19);
+  const big = files.putStream(Stream.fromIterable(chunks), {
+    maxBytes: 100 * MiB,
+    id: "big",
+  });
+  assert.equal((await run(big)).size, 19 * MiB);
+  const stored = await (await run(files.get("big")))!.arrayBuffer();
+  assert.equal(digest(stored), digest(Buffer.concat(chunks)));
+
+  const replace = (
+    stream: Stream.Stream<Uint8Array, string>,
+    maxBytes: number,
+  ) => flip(files.putStream(stream, { maxBytes, id }));
+  const cut = Stream.concat(Stream.fromIterable(body(9)), Stream.fail("cut"));
+  assert.equal(await replace(cut, 100 * MiB), "cut");
+  const over = await replace(Stream.fromIterable(body(9)), 8 * MiB);
+  assert.match((over as Error).message, /longer than maxBytes/);
+  assert.equal(await (await run(files.get(id)))!.text(), "hey");
+
+  await run(files.delete(id));
+  assert.equal(await run(files.get(id)), undefined);
+}
+
+{
+  const files = Brick.Storage({ driver: s3(endpoint) }).in("acme");
+  const page = await run(files.put(new Blob(["x"], { type: "text/html" })));
+  const pdf = await run(
+    files.put(new Blob(["%PDF"], { type: "application/pdf" })),
+  );
+  const link = async (id: string, options = {}) => {
+    const url = await run(files.url(id, options));
+    assert.equal((await fetch(url)).status, 200);
+    const query = new URL(url).searchParams;
+    return [
+      query.get("response-content-disposition"),
+      query.get("response-content-type"),
+    ];
+  };
+  const inline = { disposition: "inline", download: "é.pdf" };
+  const names = `filename="_.pdf"; filename*=UTF-8''%C3%A9.pdf`;
+  assert.deepEqual(await link(pdf.id), ["attachment", null]);
+  assert.deepEqual(await link(pdf.id, inline), [
+    `inline; ${names}`,
+    "application/pdf",
+  ]);
+  assert.deepEqual(await link(page.id, inline), [`attachment; ${names}`, null]);
+}
+
+{
+  const files = Brick.Storage({ driver: s3(slowEndpoint) }).in("acme");
+  const waiting = Stream.concat(Stream.fromIterable(body(9)), Stream.never);
+  const fiber = Effect.runFork(files.putStream(waiting, { maxBytes: 1e9 }));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await run(Fiber.interrupt(fiber));
+}
+
+const closed = createServer().listen(0);
+await once(closed, "listening");
+const { port } = closed.address() as { port: number };
+await new Promise((resolve) => closed.close(resolve));
+for (const [driver, message] of [
+  [s3(failingEndpoint), /S3 failed writing a file \(InternalError\)$/],
+  [
+    s3(`http://localhost:${port}`),
+    /S3 failed writing a file \(ECONNREFUSED\)$/,
+  ],
+  [s3(endpoint, { secretAccessKey: "no" }), /\(SignatureDoesNotMatch\)$/],
+  [s3(endpoint, { accessKeyId: "" }), /^s3\(\): no credentials/],
+] as const) {
+  const files = Brick.Storage({ driver }).in("acme");
+  const error = await flip(
+    files.putStream(Stream.fromIterable(body(17)), { maxBytes: 1e9 }),
+  );
+  assert.match((error as Error).message, message);
+}
+
+const uploads = Brick.Files("uploads", { driver: Brick.s3({ local: dir }) });
+const crm = Brick.Service("crm", { files: [uploads] });
+crm.action({
+  name: "attach",
+  public: true,
+  input: Schema.Struct({
+    file: Brick.UploadedFile({ maxSize: MiB, accept: ["text/plain"] }),
+  }),
+  output: Schema.String,
+  execute: function* ({ input }) {
+    const mine = uploads.in("acme");
+    return yield* mine.url((yield* mine.put(input.file)).id);
+  },
+});
+const app = Brick.App({ services: [crm] });
+await app.start();
+const form = new FormData();
+form.append("file", new Blob(["hello"], { type: "text/plain" }), "a.txt");
+const answer = await app.fetch(
+  new Request("http://app/api/crm/attach", { method: "POST", body: form }),
+);
+assert.equal(answer.status, 200);
+const file = await app.fetch(new Request(`http://app${await answer.text()}`));
+assert.equal(await file.text(), "hello");
+await app.stop();
+console.log("done");
