@@ -5,10 +5,10 @@ const MISSING = "brick-missing-driver";
 
 /**
  * `@brickkit/core` imports a database driver only for the engine the app uses,
- * and a bundler leaves the import of one that is not installed as it is. A
- * compiled executable can load nothing at run time, and any external import
- * would keep every Bun API in it, so there that driver throws as a missing
- * package does.
+ * and a bundler leaves the import of one that is not installed as it is. Where
+ * there is no `node_modules`, Bun then downloads the latest version of it, with
+ * an `effect` of its own. In a compiled executable, any external import would
+ * keep every Bun API. So such a driver throws, as a missing package does.
  */
 export const missingDriversThrow: BunPlugin = {
   name: "brick:missing-drivers",

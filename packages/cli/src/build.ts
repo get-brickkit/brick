@@ -248,7 +248,7 @@ if (import.meta.main) {
         outdir: staging,
         naming: server,
         sourcemap: "external",
-        plugins: [productionDashboardAtRunTime],
+        plugins: [missingDriversThrow, productionDashboardAtRunTime],
       });
     await Bun.write(
       join(staging, "brick-ir.json"),

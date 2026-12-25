@@ -1,5 +1,6 @@
 import { expect, it } from "bun:test";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -60,6 +61,15 @@ const open = (database: Brick.AnyDatabaseHandle) =>
 console.log("sqlite:", await open(Brick.Database("a", { sqlite: ":memory:", tables: {} })));
 console.log("postgres:", await open(Brick.Database("b", { postgres: "postgres://x", tables: {} })));
 `;
+/** An app on one engine, for `brick build`. */
+const served = (setting: string) => `import * as Brick from "@brickkit/core";
+const database = Brick.Database("main", { ${setting}, tables: {} });
+export default Brick.App({ services: [Brick.Service("a", { database })] });
+`;
+const startServer = `import { app } from "./server.js";
+await app.start().then(() => console.log("started"), (error) => console.log("failed:", Bun.inspect(error)));
+process.exit(0);
+`;
 const vite = `export default {
   ssr: { noExternal: true },
   build: { ssr: "bundled.ts", target: "esnext", outDir: "out-vite" },
@@ -74,6 +84,7 @@ it("runs brick db from the packed @brickkit/core and @brickkit/cli", () => {
     if (!existsSync(join(root, "packages", pkg, "dist/index.js")))
       throw new Error(`Build @brickkit/${pkg} first: bun run build`);
   const dir = mkdtempSync(join(tmpdir(), "brick-consumer-"));
+  const empty = mkdtempSync(join(tmpdir(), "brick-bundles-"));
   try {
     for (const pkg of ["core", "cli"])
       run(
@@ -114,11 +125,47 @@ it("runs brick db from the packed @brickkit/core and @brickkit/cli", () => {
       dir,
     );
     run([join(root, "packages/cli/node_modules/.bin/vite"), "build"], dir);
+    // Away from node_modules, so a driver that was left out of the bundle is missed.
+    const alone = (out: string) => {
+      const folder = join(empty, out);
+      cpSync(join(dir, out), folder, { recursive: true });
+      return folder;
+    };
     for (const out of ["out-bun", "out-vite"]) {
-      const said = run(["bun", join(out, "bundled.js")], dir);
+      const said = run(["bun", "--no-install", "bundled.js"], alone(out));
       expect(said).toContain("sqlite: opened");
       expect(said).toMatch(/postgres: .*install @effect\/sql-pg/);
     }
+    // The same of `brick build`, where Bun may download what the bundle leaves out.
+    const builtServer = (engine: string, setting: string) => {
+      writeFileSync(join(dir, `${engine}.ts`), served(setting));
+      const out = `out-${engine}`;
+      run(
+        [
+          join(dir, "node_modules/.bin/brick"),
+          "build",
+          `${engine}.ts`,
+          "--outdir",
+          out,
+        ],
+        dir,
+      );
+      const folder = alone(out);
+      writeFileSync(join(folder, "start.js"), startServer);
+      return folder;
+    };
+    expect(
+      run(
+        ["bun", "--no-install", "start.js"],
+        builtServer("sqlite", `sqlite: ":memory:"`),
+      ),
+    ).toContain("started");
+    expect(
+      run(
+        ["bun", "start.js"],
+        builtServer("postgres", `postgres: "postgres://x"`),
+      ),
+    ).toContain("install @effect/sql-pg");
     // A CLI installed on its own, as `bunx` or a global install has it, migrates with the app's core.
     const cli = join(dir, "cli");
     mkdirSync(cli);
@@ -137,6 +184,7 @@ it("runs brick db from the packed @brickkit/core and @brickkit/cli", () => {
       ),
     ).toContain("applied");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    for (const made of [dir, empty])
+      rmSync(made, { recursive: true, force: true });
   }
 }, 120_000);
