@@ -4,7 +4,6 @@ import {
   publishedPackages,
   releaseVersion,
   repositoryUrl,
-  workspacePackages,
 } from "./published-packages.ts";
 
 const root = join(import.meta.dir, "..");
@@ -39,20 +38,6 @@ const previous = git(
       ).test(candidate) && candidate !== tag,
   );
 
-// Private workspace packages a package depends on ship inside it.
-const privateDirs = new Map(
-  workspacePackages(root).flatMap((p) =>
-    p.data.private === true ? [[p.data.name as string, p.dir]] : [],
-  ),
-);
-const bundled = (data: Record<string, any>) =>
-  Object.keys({ ...data.dependencies, ...data.devDependencies }).flatMap(
-    (name) => {
-      const dir = privateDirs.get(name);
-      return dir ? [`packages/${dir}`] : [];
-    },
-  );
-
 let hasChanges = false;
 for (const { dir, data } of packages) {
   const commits = git(
@@ -61,7 +46,6 @@ for (const { dir, data } of packages) {
     previous ? `${previous}..HEAD` : "HEAD",
     "--",
     `packages/${dir}`,
-    ...bundled(data),
   )
     .split("\n")
     .flatMap((line) => {

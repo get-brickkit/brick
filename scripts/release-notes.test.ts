@@ -83,7 +83,6 @@ test("beta notes include only changes since the previous beta and omit maintenan
     "old beta feature",
     "formatting",
     "chore(release)",
-    "Other Changes",
     "## @brickkit/cli",
   ]) {
     expect(output).not.toContain(noise);
@@ -111,33 +110,6 @@ test("notes list changes under the package they touch", () => {
   git("commit", "-m", "feat(cli): start a run once");
   const output = notes();
   expect(output).toContain("## @brickkit/cli");
-  expect(output).not.toContain("## @brickkit/core");
-});
-
-test("notes list changes to a private package under the package that ships it", () => {
-  const { root, git, commit, notes } = fixture();
-  commit("chore(release): v0.8.1", "0.8.1");
-  git("tag", "v0.8.1");
-  mkdirSync(join(root, "packages/bundled-ui"), { recursive: true });
-  writeFileSync(
-    join(root, "packages/bundled-ui/package.json"),
-    JSON.stringify({ name: "@brickkit/bundled-ui", private: true }),
-  );
-  const cli = join(root, "packages/cli/package.json");
-  writeFileSync(
-    cli,
-    JSON.stringify({
-      name: "@brickkit/cli",
-      version: "0.8.1",
-      devDependencies: { "@brickkit/bundled-ui": "workspace:*" },
-    }),
-  );
-  git("add", ".");
-  git("commit", "-m", "fix(bundled-ui): show the trace for an unknown tab");
-  const output = notes();
-  expect(output).toContain("## @brickkit/cli");
-  expect(output).toContain("show the trace for an unknown tab");
-  expect(output).not.toContain("## @brickkit/bundled-ui");
   expect(output).not.toContain("## @brickkit/core");
 });
 

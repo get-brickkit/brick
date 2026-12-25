@@ -6,17 +6,19 @@ The code is the companion to [Verify Stripe webhooks](https://www.brickkit.dev/d
 
 ## What it shows
 
-| Part                                                       | File                                                                                                   |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| The signing secret, declared as an Effect `Config`         | `src/secrets.ts`                                                                                       |
-| The webhook, verified with `stripeSignature`               | `src/services/billing/webhooks/stripe.webhook.ts`                                                      |
-| Payloads checked with Effect Schema                        | `src/services/billing/stripe/stripe-event.ts`                                                          |
-| `customer.subscription.created`, `.updated` and `.deleted` | `src/services/billing/stripe/record-subscription.ts` upserts the subscription, and drops a stale event |
-| `invoice.payment_failed`                                   | the webhook emits `billing.paymentFailed`                                                              |
-| The dunning email                                          | `src/services/billing/listeners/send-dunning-email.listener.ts`, through `Email` from `src/email.ts`   |
-| A sign-in with a bearer token                              | `src/auth.ts`                                                                                          |
-| The signed-in customer's plan and status                   | `src/services/billing/actions/get-subscription.action.ts`                                              |
-| Tables                                                     | `src/services/billing/tables/`                                                                         |
+| Part                                                       | File                                                                                                   | Docs                                                                                                                                                         |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The signing secret, declared as an Effect `Config`         | `src/secrets.ts`                                                                                       | [Configuration and secrets](https://www.brickkit.dev/docs/configuration-and-secrets)                                                                         |
+| The webhook, verified with `stripeSignature`               | `src/services/billing/webhooks/stripe.webhook.ts`                                                      | [Webhooks](https://www.brickkit.dev/docs/webhooks), [Verify Stripe webhooks](https://www.brickkit.dev/docs/guides/verify-stripe-webhooks)                    |
+| Payloads checked with Effect Schema                        | `src/services/billing/stripe/stripe-event.ts`                                                          | [Webhooks](https://www.brickkit.dev/docs/webhooks)                                                                                                           |
+| `customer.subscription.created`, `.updated` and `.deleted` | `src/services/billing/stripe/record-subscription.ts` upserts the subscription, and drops a stale event | [Database](https://www.brickkit.dev/docs/database)                                                                                                           |
+| `invoice.payment_failed`                                   | the webhook emits `billing.paymentFailed`                                                              | [Events and listeners](https://www.brickkit.dev/docs/events-and-listeners)                                                                                   |
+| The dunning email                                          | `src/services/billing/listeners/send-dunning-email.listener.ts`, through `Email` from `src/email.ts`   | [Events and listeners](https://www.brickkit.dev/docs/events-and-listeners), [Layers and dependencies](https://www.brickkit.dev/docs/layers-and-dependencies) |
+| A sign-in with a bearer token                              | `src/auth.ts`                                                                                          | [Authentication](https://www.brickkit.dev/docs/authentication)                                                                                               |
+| The signed-in customer's plan and status, rate limited     | `src/services/billing/actions/get-subscription.action.ts`                                              | [Services and actions](https://www.brickkit.dev/docs/services-and-actions), [Rate limits](https://www.brickkit.dev/docs/rate-limits)                         |
+| Tables                                                     | `src/services/billing/tables/`                                                                         | [Database](https://www.brickkit.dev/docs/database)                                                                                                           |
+| One folder per service                                     | `src/services/`                                                                                        | [Project structure](https://www.brickkit.dev/docs/project-structure)                                                                                         |
+| Tests on `TestApp.layer`, with a `TestClock`               | `test/`                                                                                                | [Testing](https://www.brickkit.dev/docs/testing), [Test with a fake clock](https://www.brickkit.dev/docs/guides/test-with-a-fake-clock)                      |
 
 How a delivery moves through the app:
 
@@ -117,17 +119,3 @@ The tests build the app with `TestApp.layer`, swap the console `Email` for a rec
 - **Database.** `syncSchema` creates the tables on start. A real app changes them with [migrations](https://www.brickkit.dev/docs/migrations).
 - **Sign-in.** `src/auth.ts` maps two demo tokens to Stripe customer ids. Resolve a real session or signed token to the customer instead.
 - **Email.** `ConsoleEmail` prints the message. Provide your mail service as `Email` in the app layer.
-
-## Where each part is documented
-
-| Part                                             | Docs                                                                                                                                      |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `billing.webhook`, `stripeSignature`, event ids  | [Webhooks](https://www.brickkit.dev/docs/webhooks), [Verify Stripe webhooks](https://www.brickkit.dev/docs/guides/verify-stripe-webhooks) |
-| Effect's `Config`                                | [Configuration and secrets](https://www.brickkit.dev/docs/configuration-and-secrets)                                                      |
-| Tables, upsert with `onConflictDoUpdate`         | [Database](https://www.brickkit.dev/docs/database)                                                                                        |
-| `billing.events`, `billing.listener`, the outbox | [Events and listeners](https://www.brickkit.dev/docs/events-and-listeners)                                                                |
-| `getSubscription`, `rateLimit`                   | [Services and actions](https://www.brickkit.dev/docs/services-and-actions), [Rate limits](https://www.brickkit.dev/docs/rate-limits)      |
-| `Authenticated` and `Actor`                      | [Authentication](https://www.brickkit.dev/docs/authentication)                                                                            |
-| `Email` and its layers                           | [Layers and dependencies](https://www.brickkit.dev/docs/layers-and-dependencies)                                                          |
-| `src/services/` layout                           | [Project structure](https://www.brickkit.dev/docs/project-structure)                                                                      |
-| `TestApp.layer`, `TestClock`                     | [Testing](https://www.brickkit.dev/docs/testing), [Test with a fake clock](https://www.brickkit.dev/docs/guides/test-with-a-fake-clock)   |

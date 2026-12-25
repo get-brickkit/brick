@@ -102,10 +102,7 @@ export function storageDriver(
   context: Context.Context<never>,
 ): KeyValueDriver {
   const at = (key: string) => keys.getByName(key);
-  const run = <A>(effect: Effect.Effect<A, unknown, any>) =>
-    Effect.runPromise(
-      Effect.provideContext(effect as Effect.Effect<A, unknown>, context),
-    );
+  const run = Effect.runPromiseWith(context as Context.Context<any>);
   return {
     kind: "key-value",
     get: (key) => run(at(key).get()),

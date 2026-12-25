@@ -6,15 +6,9 @@
   "singleQuote": false,
   "sortPackageJson": false,
   "ignorePatterns": [
-    "**/node_modules/**",
-    "**/dist/**",
-    "**/.source/**",
     "**/routeTree.gen.ts",
     "**/_brick/**",
-    "**/.output/**",
-    "**/.tanstack/**",
     "bun.lock",
-    "**/dashboard-dist/**",
     "**/test/fixtures/wire/**"
   ]
 }

@@ -1,6 +1,6 @@
 // The app the proof runs: nothing of Cloudflare in it.
 import * as Brick from "@brickkit/core";
-import { desc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { boolean, integer, pgTable, serial, text } from "drizzle-orm/pg-core";
 import {
   Config,
@@ -46,7 +46,7 @@ const invoices = pgTable("ledger_invoices", {
   booked: boolean().notNull().default(false),
 });
 
-export const receipts = Brick.Files("receipts");
+const receipts = Brick.Files("receipts");
 export const shopDb = Brick.Database("shop", {
   engine: "postgres",
   tables: {
@@ -110,7 +110,7 @@ const place = (
   );
 const kick = (room: string): Effect.Effect<void> =>
   chat.kick(room, { reason: "asked" });
-export const chat = orders.socket({
+const chat = orders.socket({
   name: "live",
   allowMissingOrigin: true,
   replay: { keep: 50, maxAgeMs: 60_000 },
@@ -138,17 +138,6 @@ orders.action({
   input: Order,
   output: Order,
   execute: ({ input, ctx }) => place(ctx.db, input),
-});
-orders.action({
-  name: "list",
-  method: "GET",
-  execute: function* ({ ctx }) {
-    return yield* ctx.db
-      .select()
-      .from(orderTable)
-      .orderBy(desc(orderTable.id))
-      .limit(5);
-  },
 });
 orders.action({
   name: "flood",

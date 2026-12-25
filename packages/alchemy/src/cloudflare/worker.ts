@@ -276,7 +276,7 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
               ...drivers,
             ),
           ) as never,
-        ) as Layer.Layer<Brick.RunningApp | HttpRouter.HttpRouter>,
+        ) as Layer.Layer<Brick.RunningApp | HttpRouter.HttpRouter, unknown>,
       ).pipe(Effect.orDie);
 
     const sockets = needs.sockets
@@ -416,6 +416,6 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
       compatibility: { flags: ["nodejs_compat"] },
       ...(placement && { placement }),
     },
-    program as unknown as Effect.Effect<{ fetch: HttpEffect }>,
+    program as Effect.Effect<{ fetch: HttpEffect }>,
   );
 }

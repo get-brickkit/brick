@@ -143,7 +143,6 @@ jobs:
       - name: Typecheck package
         if: github.event_name != 'pull_request'
         run: bun run --cwd packages/${{ matrix.pkg }} typecheck
-      # Each package's own test script: bun test.
       - name: Test package
         if: github.event_name != 'pull_request'
         run: bun run --cwd packages/${{ matrix.pkg }} test

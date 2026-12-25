@@ -7,7 +7,6 @@ import { eventTypes } from "../resources/event-type/event-type.table";
 import { scheduling } from "../scheduling.service";
 import { HORIZON, isSlot, MINUTE } from "../slots";
 import { bookings } from "../tables/booking.table";
-import { isUniqueViolation } from "../unique-violation";
 
 export const book = scheduling.action({
   name: "book",
@@ -70,10 +69,12 @@ export const book = scheduling.action({
           )
           .limit(1);
         if (clash.length > 0) return yield* taken;
-        yield* tx
+        const inserted = yield* tx
           .insert(bookings)
           .values(booking)
-          .pipe(Effect.catchIf(isUniqueViolation, () => Effect.fail(taken)));
+          .onConflictDoNothing()
+          .returning({ id: bookings.id });
+        if (inserted.length === 0) return yield* taken;
         yield* Brick.emitEvent(scheduling.events.bookingCreated, {
           bookingId: booking.id,
           startsAt: input.startsAt.toISOString(),
