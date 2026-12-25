@@ -47,6 +47,7 @@ test("a heading or a section that a release could not use is refused", () => {
     ["## v1.0.0\n\nText.", "must be"],
     ["## 1.0.0\n\nText.", "must be"],
     ["## unreleased\n\nText.", "must be"],
+    ["## 1.0.0 (2026-13-01)\n\nText.", "must be"],
     ["## Unreleased\n", "is empty"],
     ["## Unreleased\n\nA.\n\n## Unreleased\n\nB.", "two sections"],
   ] as const)

@@ -94,7 +94,7 @@ An app with no database also stops carrying both SQL dialects: a one-action app 
 
 - Upgrade `@brickkit/core` and `@brickkit/cli` together. A new `brick build` cannot build an app on an older core.
 - Run `tsc`. The new types can stop code that compiled before. [Upgrade from 0.17](https://www.brickkit.dev/docs/upgrade-from-0-17#fix-the-crud-hooks-that-no-longer-compile) lists each case with its fix.
-- `guard` goes beside `access`, not inside it. Fix every place that `tsc` reports before you deploy.
+- On a record action or a command, `guard` goes beside `access`, not inside it. Fix every place that `tsc` reports before you deploy. `crud()` still takes its `guard` inside `access`.
 - A guard fails to refuse. It no longer compiles when it returns a value:
 
 ```ts

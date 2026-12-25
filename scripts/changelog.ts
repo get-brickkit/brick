@@ -23,7 +23,7 @@ export function parseChangelog(markdown: string): Release[] {
     .map((section) => {
       const [heading = "", ...lines] = section.split("\n");
       const match = HEADING.exec(heading.trim());
-      if (!match)
+      if (!match || (match[3] && Number.isNaN(Date.parse(match[3]))))
         throw new Error(
           `CHANGELOG.md: "## ${heading}" must be "## Unreleased" or "## 1.2.3 (2026-12-31)"`,
         );
