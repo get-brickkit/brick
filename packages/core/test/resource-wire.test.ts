@@ -1,7 +1,3 @@
-import { Database } from "bun:sqlite";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -9,7 +5,7 @@ import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { recorded } from "./recorded";
 import { json } from "./crud-helpers";
-import { track } from "./helpers";
+import { sqliteFile, track } from "./helpers";
 import {
   crudFields,
   routesOf,
@@ -44,9 +40,7 @@ const DDL = [
 ];
 
 function effectApp() {
-  const file = join(mkdtempSync(join(tmpdir(), "wire-")), "db.sqlite");
-  const sqlite = new Database(file);
-  for (const statement of DDL) sqlite.run(statement);
+  const { file, sqlite } = sqliteFile(DDL);
   const orders = sqliteTable("orders", {
     id: integer("id").primaryKey({ autoIncrement: true }),
     owner: text("owner").notNull(),
@@ -71,7 +65,7 @@ function effectApp() {
     access: { guard: () => Effect.void },
     fields: crudFields,
     routes: { count: { path: "/total" } },
-  } as any);
+  });
   const order: any = service.getResource("order");
   const scope = {
     scope: function* () {

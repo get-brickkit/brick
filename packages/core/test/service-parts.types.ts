@@ -2,12 +2,7 @@
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
-
-type Equal<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
-    ? true
-    : false;
-const assert = <_T extends true>() => {};
+import { assert, type Equal } from "./type-assert";
 
 class Mailer extends Context.Service<
   Mailer,

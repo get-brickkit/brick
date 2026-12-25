@@ -46,26 +46,22 @@ describe("request logging", () => {
   it("emits nothing when requestLogging is false or disabled by its options", async () => {
     const log = spyOn(console, "log").mockImplementation(() => {});
     const lines: string[] = [];
-    try {
-      const quiet = track(
-        Brick.App({ services: [makeService()], requestLogging: false }),
-      );
-      expect((await get(quiet, "/api/items/list-items")).status).toBe(200);
-      const disabled = track(
-        Brick.App({
-          services: [],
-          requestLogging: {
-            enabled: false,
-            logger: (line) => lines.push(line),
-          },
-        }),
-      );
-      expect((await get(disabled, "/_health")).status).toBe(200);
-      expect(log).not.toHaveBeenCalled();
-      expect(lines).toEqual([]);
-    } finally {
-      log.mockRestore();
-    }
+    const quiet = track(
+      Brick.App({ services: [makeService()], requestLogging: false }),
+    );
+    expect((await get(quiet, "/api/items/list-items")).status).toBe(200);
+    const disabled = track(
+      Brick.App({
+        services: [],
+        requestLogging: {
+          enabled: false,
+          logger: (line) => lines.push(line),
+        },
+      }),
+    );
+    expect((await get(disabled, "/_health")).status).toBe(200);
+    expect(log).not.toHaveBeenCalled();
+    expect(lines).toEqual([]);
   });
 
   it("wraps a fetch handler of your own with requestLoggingPlugin", async () => {
@@ -179,34 +175,28 @@ describe("docs routes", () => {
 
   it("adds the documents of reference.documents to the dashboard's list, and skips one that fails", async () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const served = app({
-        title: "Mine",
-        reference: {
-          documents: [
-            { title: "Static", document: { openapi: "3.1.0" } },
-            { title: "Lazy", document: async () => ({ openapi: "3.0.0" }) },
-            {
-              title: "Broken",
-              document: () => {
-                throw new Error("no docs");
-              },
+    const served = app({
+      title: "Mine",
+      reference: {
+        documents: [
+          { title: "Static", document: { openapi: "3.1.0" } },
+          { title: "Lazy", document: async () => ({ openapi: "3.0.0" }) },
+          {
+            title: "Broken",
+            document: () => {
+              throw new Error("no docs");
             },
-          ],
-        },
-      });
-      const documents = await served.referenceDocuments();
-      expect(documents.map(({ title }) => title)).toEqual([
-        "Mine",
-        "Static",
-        "Lazy",
-      ]);
-      expect(warn.mock.calls[0]?.[0]).toContain(
-        '"Broken" API document: no docs',
-      );
-    } finally {
-      warn.mockRestore();
-    }
+          },
+        ],
+      },
+    });
+    const documents = await served.referenceDocuments();
+    expect(documents.map(({ title }) => title)).toEqual([
+      "Mine",
+      "Static",
+      "Lazy",
+    ]);
+    expect(warn.mock.calls[0]?.[0]).toContain('"Broken" API document: no docs');
   });
 
   it("keeps the documentation folder in the definition, and refuses one without a folder", () => {

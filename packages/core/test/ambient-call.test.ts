@@ -30,7 +30,7 @@ function setup(catalog = true) {
     catalog ? { database, events } : { database },
   );
   const migrate = Layer.effectDiscard(
-    Effect.flatMap(database.Database, (db: any) =>
+    Effect.flatMap(database.Database, (db) =>
       Effect.andThen(db.run(OUTBOX_DDL), db.run(SCHEDULES_DDL)),
     ),
   ).pipe(Layer.provide(database.layer)) as Layer.Layer<never, any, never>;
@@ -120,7 +120,7 @@ describe("emitEvent without a ctx", () => {
 
 describe("Effect.log", () => {
   it("carries the request id and trace id of the call, and reaches captured logs", async () => {
-    const lines: string[] = [];
+    const lines: unknown[] = [];
     const { service } = setup();
     service.action({
       name: "hello",
@@ -131,12 +131,7 @@ describe("Effect.log", () => {
     });
     const logs = Logger.layer([
       Logger.make(({ message, fiber }) => {
-        lines.push(
-          JSON.stringify([
-            message,
-            fiber.getRef(References.CurrentLogAnnotations),
-          ]),
-        );
+        lines.push([message, fiber.getRef(References.CurrentLogAnnotations)]);
       }),
     ]);
     const app = track(
@@ -154,7 +149,7 @@ describe("Effect.log", () => {
       { "x-request-id": "req_mine", "x-trace-id": "tr_mine" },
     );
     expect(response.status).toBe(200);
-    expect(lines.map((line) => JSON.parse(line))).toEqual([
+    expect(lines).toEqual([
       [["hello", { id: 7 }], { requestId: "req_mine", traceId: "tr_mine" }],
       [["careful"], { requestId: "req_mine", traceId: "tr_mine" }],
     ]);

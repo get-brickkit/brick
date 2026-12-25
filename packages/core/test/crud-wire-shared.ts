@@ -1,4 +1,5 @@
 // What `crud-wire.test.ts` asks of the app: the inputs the frozen 0.16 answers in `fixtures/wire/crud.json` were recorded with.
+import { inspect } from "node:util";
 import * as Brick from "../src";
 
 export const fields = {
@@ -109,6 +110,13 @@ export const hookErrors = (): Record<string, () => unknown> => ({
       message: "Bad input",
       errors: [{ path: "/a", message: "required" }],
     }),
+  "core-502": () =>
+    new Brick.BrickError({
+      code: "UPSTREAM",
+      message: "down",
+      status: 502,
+      details: { a: 1 },
+    }),
   "core-500-cause": () =>
     Object.assign(new Brick.InternalServerError({ message: "db failed" }), {
       cause: new Error("ROOT CAUSE"),
@@ -122,9 +130,8 @@ export const bulkBody = { items: [{ name: "ok" }, { name: "bad" }] };
 export const bulkAnswer = async (
   response: Response,
   log: { mock: { calls: unknown[][] } },
-  inspect: (value: unknown) => string,
 ) => {
-  const { requestId: _, ...answer } = (await response.json()) as any;
+  const { requestId: _, ...answer } = await response.json();
   const logged = log.mock.calls
     .map((args) => args.map((arg) => inspect(arg)).join(" "))
     .join("\n");
@@ -141,7 +148,7 @@ export const actionAnswer = async (
   response: Response,
   log: { mock: { calls: unknown[][] } },
 ) => {
-  const { requestId: _, ...answer } = (await response.json()) as any;
+  const { requestId: _, ...answer } = await response.json();
   return {
     status: response.status,
     answer,

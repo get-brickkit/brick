@@ -11,6 +11,9 @@ const Credential = Schema.Struct({
   accessToken: Schema.optionalKey(Brick.Sensitive(Schema.String)),
 });
 
+const serve = (service: Brick.AnyService) =>
+  track(Brick.App({ services: [service], requestLogging: false, docs: false }));
+
 function credentials(reveal?: Brick.Reveal<{ readonly id: string }>) {
   const service = Brick.Service("integrations");
   const action = service.action({
@@ -21,9 +24,7 @@ function credentials(reveal?: Brick.Reveal<{ readonly id: string }>) {
     execute: ({ input }) =>
       Effect.succeed({ id: input.id, accessToken: TOKEN }),
   });
-  const app = track(
-    Brick.App({ services: [service], requestLogging: false, docs: false }),
-  );
+  const app = serve(service);
   return { action, app };
 }
 
@@ -64,9 +65,7 @@ it("keeps a required sensitive field when reveal is true", async () => {
     reveal: true,
     execute: () => Effect.succeed({ id: "k1", secret: TOKEN }),
   });
-  const app = track(
-    Brick.App({ services: [service], requestLogging: false, docs: false }),
-  );
+  const app = serve(service);
   const response = await postJson(app, "/api/keys/create-api-key");
   expect(await response.json()).toEqual({ id: "k1", secret: TOKEN });
   expect(await Effect.runPromise(action.run())).toEqual({
@@ -242,9 +241,7 @@ it("keeps a sensitive input value out of logs and the error response", async () 
         );
       }),
   });
-  const app = track(
-    Brick.App({ services: [service], requestLogging: false, docs: false }),
-  );
+  const app = serve(service);
   let response!: Response;
   const output = await lines(async () => {
     response = await postJson(app, "/api/auth/connect", {
@@ -282,9 +279,7 @@ it("redacts a secret registered with redact() before execute logs it or fails wi
         });
       }),
   });
-  const app = track(
-    Brick.App({ services: [service], requestLogging: false, docs: false }),
-  );
+  const app = serve(service);
   let response!: Response;
   const output = await lines(async () => {
     response = await postJson(app, "/api/secrets/load", { password: TOKEN });
@@ -319,9 +314,7 @@ it("logs a declared 5xx error with its cause, with the input's secrets redacted 
         );
       }),
   });
-  const app = track(
-    Brick.App({ services: [service], requestLogging: false, docs: false }),
-  );
+  const app = serve(service);
   let response!: Response;
   const output = await lines(async () => {
     response = await postJson(app, "/api/secrets/load", { password: TOKEN });
@@ -346,9 +339,7 @@ it("redacts a logged object's secret that has a newline, quotes and backslashes,
         yield* Effect.log(`value=${input.secret}!`);
       }),
   });
-  const app = track(
-    Brick.App({ services: [service], requestLogging: false, docs: false }),
-  );
+  const app = serve(service);
   const output = await lines(() =>
     postJson(app, "/api/awkward/log", { secret: awkward }),
   );
@@ -367,9 +358,7 @@ it("leaves booleans and short numbers in logs when redact() takes them", async (
         yield* Effect.log({ flag: true, small: 42, big: 123456789 });
       }),
   });
-  const app = track(
-    Brick.App({ services: [service], requestLogging: false, docs: false }),
-  );
+  const app = serve(service);
   const output = await lines(() =>
     postJson(app, "/api/numbers/log", { secret: TOKEN }),
   );
@@ -389,9 +378,7 @@ it("keeps two concurrent requests' sets apart", async () => {
         yield* Effect.log(`seen ${input.secret}`);
       }),
   });
-  const app = track(
-    Brick.App({ services: [service], requestLogging: false, docs: false }),
-  );
+  const app = serve(service);
   const output = await lines(() =>
     Promise.all([
       postJson(app, "/api/pair/echo", { secret: "alpha-secret-111" }),
@@ -474,9 +461,7 @@ it("follows a Sensitive field into a Schema.Class, for its output and its input"
         });
       }),
   });
-  const app = track(
-    Brick.App({ services: [service], requestLogging: false, docs: false }),
-  );
+  const app = serve(service);
   const response = await postJson(app, "/api/classes/read");
   expect(await response.json()).toEqual({ id: "a" });
   expect(JSON.stringify(await Effect.runPromise(read.run()))).not.toContain(
@@ -573,7 +558,7 @@ it.each([
         id: Schema.String,
         secret: Schema.optionalKey(secret),
       }) as any,
-      execute: () => Effect.succeed({ id: "a", secret: TOKEN }) as any,
+      execute: () => Effect.succeed({ id: "a", secret: TOKEN }),
     });
     service.action({
       name: "set",
@@ -582,9 +567,7 @@ it.each([
       execute: ({ input }: any) =>
         Effect.fail(new Brick.BadRequest({ message: `bad ${input.secret}` })),
     });
-    const app = track(
-      Brick.App({ services: [service], requestLogging: false, docs: false }),
-    );
+    const app = serve(service);
     const got = await postJson(app, "/api/checked/get", {});
     expect(await got.json()).toEqual({ id: "a" });
     const refused = await postJson(app, "/api/checked/set", { secret: TOKEN });

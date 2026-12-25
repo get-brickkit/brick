@@ -140,7 +140,7 @@ it("refuses a body that is not a multipart form", async () => {
   expect(response.status).toBe(400);
 });
 
-it("takes a form from the typed client of core, as FormData", async () => {
+it("takes a form from the typed client, as FormData", async () => {
   const app = filesApp();
   const bodies: unknown[] = [];
   const api = createBrickClient<any>({
@@ -160,7 +160,7 @@ it("takes a form from the typed client of core, as FormData", async () => {
       bodies.push(init.body);
       expect(new Headers(init.headers).has("content-type")).toBe(false);
       return app.handle(new Request(url, init));
-    }) as unknown as typeof fetch,
+    }) as typeof fetch,
   });
   const result = await api.files.upload({
     file: new File(["hi"], "c.txt"),
@@ -229,8 +229,8 @@ it("accepts only the content types listed", async () => {
 
 it("describes file fields as binary multipart in OpenAPI", () => {
   const app = filesApp();
-  const body = (app.openApiDocument() as any).paths["/api/files/upload"].post
-    .requestBody.content;
+  const body =
+    app.openApiDocument().paths["/api/files/upload"].post.requestBody.content;
   expect(Object.keys(body)).toEqual(["multipart/form-data"]);
   const properties = body["multipart/form-data"].schema.properties;
   expect(properties.file).toMatchObject({ type: "string", format: "binary" });
@@ -259,7 +259,7 @@ it("takes a tuple field: it is no file, in routes and in OpenAPI", async () => {
     }),
   );
   expect(await response.json()).toEqual({ sum: 3 });
-  expect((app.openApiDocument() as any).paths["/api/tuples/pin"]).toBeDefined();
+  expect(app.openApiDocument().paths["/api/tuples/pin"]).toBeDefined();
 });
 
 it("keeps file input out of MCP: a tool cannot take files", () => {

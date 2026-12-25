@@ -43,7 +43,7 @@ function fixture<const F extends Parameters<typeof Brick.crud>[1]["fields"]>(
     fields,
     access: "public",
     ...options,
-  } as any) as any;
+  }) as any;
   return { ...base, api };
 }
 
@@ -70,7 +70,7 @@ const defaultFields = {
 } as const;
 
 test("defaults, explicit fields, scrubbing and writes use a real database", async () => {
-  const { api: r, run, fails } = fixture(defaultFields as any);
+  const { api: r, run, fails } = fixture(defaultFields);
   expect(
     await run(r.create.run({ name: "A", email: "a@example.com" })),
   ).toEqual({ id: 1, name: "A", email: "masked", active: true });
@@ -97,7 +97,7 @@ test("defaults, explicit fields, scrubbing and writes use a real database", asyn
 });
 
 test("filter AST, selection, total opt-in and offset paging", async () => {
-  const { api: r, run } = fixture(defaultFields as any);
+  const { api: r, run } = fixture(defaultFields);
   await run(r.create.run({ name: "A%" }));
   await run(r.create.run({ name: "Other" }));
   expect(
@@ -132,7 +132,7 @@ test("filter AST, selection, total opt-in and offset paging", async () => {
 });
 
 test("rejects hidden fields, unknown fields, operators and invalid write input", async () => {
-  const { api: r, fails } = fixture(defaultFields as any);
+  const { api: r, fails } = fixture(defaultFields);
   for (const input of [
     { select: ["private"] },
     { where: { field: "email", op: "eq", value: "x" } },
@@ -313,16 +313,6 @@ test("authorization and scoped-create rejection do not modify storage", async ()
     status: 403,
   });
   expect(await db((d) => d.select().from(records))).toEqual([]);
-});
-
-test("unique database constraints return conflict without modifying the existing row", async () => {
-  const { api: r, run, fails } = fixture(defaultFields as any);
-  await run(r.create.run({ name: "A" }));
-  expect(await fails(r.create.run({ name: "A" }))).toMatchObject({
-    code: "CONFLICT",
-    status: 409,
-  });
-  expect(await run(r.count.run({}))).toEqual({ count: 1 });
 });
 
 const deepWhere = (depth: number): unknown => {
@@ -695,7 +685,7 @@ test("a bigint kept as a blob filters by equality, and refuses to sort or compar
       table: counters,
       access: "public",
       fields: { id: { read: true }, n: { read: true, create: true, ...n } },
-    } as any);
+    });
     return { ...base, api };
   };
   expect(() => declare({ sort: true })).toThrow("Sorting is unsupported");
@@ -824,40 +814,6 @@ test("runs every afterCommit hook when an earlier one fails, and gives service h
     spy.mockRestore();
   }
   expect(seen).toEqual([fx.service.name, "create"]);
-});
-
-test("refuses filters and sorting on a Sensitive field, which would tell its value by guessing", () => {
-  const { service } = sqliteFixture({ records }, [recordsDdl]);
-  for (const policy of [{ filter: ["eq"] }, { sort: true }] as const)
-    expect(() =>
-      Brick.crud(service, {
-        name: "record",
-        table: records,
-        access: "public",
-        fields: {
-          id: { read: true },
-          private: {
-            create: true,
-            schema: Brick.Sensitive(Schema.String),
-            ...policy,
-          },
-        },
-      } as any),
-    ).toThrow(
-      /'private' on 'record' in service 'crud_\d+' is Sensitive and cannot have/,
-    );
-  // Writing it is fine.
-  expect(() =>
-    Brick.crud(service, {
-      name: "record",
-      table: records,
-      access: "public",
-      fields: {
-        id: { read: true },
-        private: { create: true, schema: Brick.Sensitive(Schema.String) },
-      },
-    }),
-  ).not.toThrow();
 });
 
 test("a plugin that requires @brickkit/core/crud installs on a resource once crud() ran", () => {

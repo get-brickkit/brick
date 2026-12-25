@@ -1,12 +1,8 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
+import { assert, type Equal } from "./type-assert";
 
-type Equal<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
-    ? true
-    : false;
-const assert = <_T extends true>() => {};
 /** What a caller of `run` must provide. */
 type Requirement<
   A extends { run(...args: any[]): Effect.Effect<any, any, any> },
@@ -62,3 +58,7 @@ assert<Equal<Requirement<typeof everything>, never>>();
 
 const secret = Brick.Sensitive(Schema.String);
 assert<Equal<typeof secret.Type, string>>();
+
+// @ts-expect-error a promise is not a Response
+export const late: Brick.EndpointDefinition["onRateLimited"] = async () =>
+  new Response("late");

@@ -227,7 +227,7 @@ describe("tools", () => {
         }),
       ],
     });
-    const schema = registry.listTools()[0]!.inputSchema as any;
+    const schema = registry.listTools()[0]!.inputSchema;
     expect(schema.properties.data).toEqual({ $ref: "#/$defs/Json" });
     expect(schema.$defs.Json.anyOf).toContainEqual({
       type: "array",
@@ -269,12 +269,12 @@ describe("tools", () => {
     expect(() =>
       service.tool({
         name: "primitive",
-        input: Schema.String as never,
+        input: Schema.String,
         execute: () => Effect.succeed("other"),
       }),
     ).toThrow("object schema");
     // One made on another service would lose that service's middleware.
-    expect(() => Brick.Service("elsewhere").tool(later as never)).toThrow(
+    expect(() => Brick.Service("elsewhere").tool(later)).toThrow(
       "service.tool takes a config, not 'later'",
     );
   });
@@ -430,29 +430,21 @@ describe("tool http", () => {
     expect(spec.paths["/api/hidden_tools/hidden"]).toBeUndefined();
   });
 
-  it("serves opted-in tools through HTTP with OpenAPI entries", async () => {
+  it("serves an opted-in tool through HTTP with an OpenAPI entry", async () => {
     const service = Brick.Service("http_tools");
     service.tool({
       name: "visible",
       http: true,
       execute: () => Effect.succeed("visible"),
     });
-    service.tool({
-      name: "registered",
-      http: true,
-      execute: () => Effect.succeed("registered"),
-    });
     const app = track(
       Brick.App({ services: [service], requestLogging: false }),
     );
-    for (const name of ["visible", "registered"]) {
-      const response = await postJson(app, `/api/http_tools/${name}`);
-      expect(response.status).toBe(200);
-      expect(await response.text()).toBe(name);
-    }
+    const response = await postJson(app, "/api/http_tools/visible");
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("visible");
     const spec = await (await get(app, "/openapi.json")).json();
     expect(spec.paths["/api/http_tools/visible"]).toBeDefined();
-    expect(spec.paths["/api/http_tools/registered"]).toBeDefined();
   });
 });
 

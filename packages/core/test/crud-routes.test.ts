@@ -63,7 +63,7 @@ test("mounts CRUD routes and read helpers without GET collection or PUT aliases"
   expect((await call("GET", "/one")).status).toBe(404);
 });
 
-test("errors answer as core's do: validation, conflict, not found and denied", async () => {
+test("errors answer in 0.16's shape: validation, conflict, not found and denied", async () => {
   const f = sqliteFixture({ notes }, [
     "create table rest_notes (id text primary key, title text not null)",
   ]);

@@ -81,7 +81,7 @@ describe("needsOf", () => {
       return service;
     };
     const asks = (options: Parameters<typeof Brick.App>[0]) =>
-      needsOf(Brick.App(options as never)).storage;
+      needsOf(Brick.App(options)).storage;
     expect(asks({ services: [limited] })).toBe(true);
     expect(asks({ services: [limited], storage })).toBe(false);
     expect(asks({ services: [own] })).toBe(false);

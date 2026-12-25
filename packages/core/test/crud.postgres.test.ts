@@ -18,7 +18,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { json } from "./crud-helpers";
+import { json, walk } from "./crud-helpers";
 import {
   postgresFixture,
   requireDatabase,
@@ -74,7 +74,7 @@ suite("crud on Postgres", () => {
       },
       operations: { bulkCreate: true, bulkUpdate: true, bulkDelete: true },
       ...options,
-    } as any);
+    });
     return { ...base, api, table };
   }
 
@@ -346,7 +346,7 @@ suite("cursor pagination on Postgres", () => {
       id: events.id,
       access: "public",
       fields: { id: { read: true }, at: { read: true, sort: true } },
-    } as any);
+    });
     const at = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, n, 123));
     await f.db((db) =>
       db.insert(events).values([
@@ -357,20 +357,14 @@ suite("cursor pagination on Postgres", () => {
         { id: "e", at: at(1) },
       ]),
     );
-    const seen: string[][] = [];
-    let cursor: string | null = null;
-    do {
-      const page: any = await f.run(
-        api.list.run({
-          limit: 2,
-          orderBy: [{ field: "at", direction: "desc" }],
-          select: ["id"],
-          cursor,
-        }),
-      );
-      seen.push(page.items.map((item: { id: string }) => item.id));
-      cursor = page.nextCursor;
-    } while (cursor);
+    const seen = await walk(
+      { api, run: f.run },
+      {
+        limit: 2,
+        orderBy: [{ field: "at", direction: "desc" }],
+        select: ["id"],
+      },
+    );
     expect(seen).toEqual([["d", "b"], ["c", "a"], ["e"]]);
   });
 
@@ -387,7 +381,7 @@ suite("cursor pagination on Postgres", () => {
       id: micro.id,
       access: "public",
       fields: { id: { read: true }, at: { read: true, sort: true } },
-    } as any);
+    });
     // a and b share one millisecond; their microseconds sort them b, a.
     await f.db((db) =>
       db.execute(
@@ -400,26 +394,17 @@ suite("cursor pagination on Postgres", () => {
         ),
       ),
     );
-    const walk = async (direction: "asc" | "desc") => {
-      const seen: string[] = [];
-      let cursor: string | null = null;
-      do {
-        const page: any = await f.run(
-          api.list.run({
-            limit: 1,
-            orderBy: [{ field: "at", direction }],
-            select: ["id"],
-            cursor,
-          }),
-        );
-        seen.push(...page.items.map((item: { id: string }) => item.id));
-        cursor = page.nextCursor;
-      } while (cursor && seen.length < 10);
-      return seen;
+    const ids = async (direction: "asc" | "desc") => {
+      const orderBy = [{ field: "at", direction }];
+      const pages = await walk(
+        { api, run: f.run },
+        { limit: 1, orderBy, select: ["id"] },
+      );
+      return pages.flat();
     };
     // The order of a list without a cursor, to the microsecond.
-    expect(await walk("asc")).toEqual(["b", "a", "c"]);
-    expect(await walk("desc")).toEqual(["c", "a", "b"]);
+    expect(await ids("asc")).toEqual(["b", "a", "c"]);
+    expect(await ids("desc")).toEqual(["c", "a", "b"]);
 
     // A cursor of 0.18.3 held milliseconds, and still names a place in the list.
     const cursor = (at: unknown) =>
@@ -538,7 +523,7 @@ suite("cursor pagination on Postgres", () => {
         table: rounded,
         access: "public",
         fields: { id: { read: true }, v: { read: true, sort: true } },
-      } as any);
+      });
       await f.db((db) =>
         db.execute(
           sql.raw(
@@ -546,7 +531,6 @@ suite("cursor pagination on Postgres", () => {
           ),
         ),
       );
-      const ids = (rows: { id: number }[]) => rows.map((row) => row.id);
       for (const direction of ["asc", "desc"]) {
         const orderBy = [{ field: "v", direction }];
         const plain = await f.db((db) =>
@@ -554,16 +538,13 @@ suite("cursor pagination on Postgres", () => {
             sql.raw(`select id from "${name}" order by v ${direction}, id`),
           ),
         );
-        const seen: number[] = [];
-        let cursor: string | null = null;
-        do {
-          const page: any = await f.run(
-            api.list.run({ limit: 1, orderBy, select: ["id"], cursor }),
-          );
-          seen.push(...ids(page.items));
-          cursor = page.nextCursor;
-        } while (cursor && seen.length <= values.length);
-        expect(seen).toEqual(ids(plain.rows ?? plain));
+        const pages = await walk(
+          { api, run: f.run },
+          { limit: 1, orderBy, select: ["id"] },
+        );
+        expect(pages.flat()).toEqual(
+          (plain.rows ?? plain).map((row: { id: number }) => row.id),
+        );
       }
     },
   );
@@ -587,24 +568,23 @@ suite("crud transactions on Postgres", () => {
       access: "public",
       fields: { id: { read: true }, note: { read: true, create: true } },
       hooks: { beforeCreate: () => Effect.void },
-    } as any);
+    });
     const committed: unknown[] = [];
-    const person: any = Brick.crud(base.service, {
+    const person = Brick.crud(base.service, {
       name: "person",
       table: people,
       access: "public",
       fields: { id: { read: true }, name: { read: true, create: true } },
       operations: { bulkCreate: true },
       hooks: {
-        afterCreate: ({ row, ctx }: any) =>
+        afterCreate: ({ row, ctx }) =>
           Effect.gen(function* () {
             yield* note.create.run({ note: `made ${row.name}` }, ctx);
             if (row.name === "bad") return yield* Effect.die("hook failed");
           }),
-        afterCommit: ({ id }: any) =>
-          Effect.sync(() => void committed.push(id)),
+        afterCommit: ({ id }) => Effect.sync(() => void committed.push(id)),
       },
-    } as any);
+    });
     const names = async () =>
       (await base.db((db) => db.select().from(people)))
         .map((row: any) => row.name)
@@ -675,7 +655,7 @@ suite("crud writes are recorded on Postgres", () => {
         name: { read: true, create: true, update: true },
       },
       operations: { bulkCreate: true, bulkUpdate: true, bulkDelete: true },
-    } as any);
+    });
     return {
       ...base,
       api,
@@ -696,7 +676,7 @@ suite("crud writes are recorded on Postgres", () => {
       ["person.create", "person", "u1"],
       ["person.update", "person", "u1"],
       ["person.delete", "person", "u1"],
-      // As core: one row per record of a bulk write.
+      // One row per record of a bulk write.
       ["person.create", "person", "u1"],
       ["person.create", "person", "u1"],
     ]);

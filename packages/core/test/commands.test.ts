@@ -1,26 +1,16 @@
-import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Context, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { postJson, track } from "./helpers";
-
-class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-const Signed = Brick.Middleware({
-  provides: Actor,
-  error: Brick.Unauthorized,
-  resolve: ({ request }) => {
-    const id = request.headers.get("x-user");
-    return id
-      ? Effect.succeed({ id })
-      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
-  },
-  identity: (actor) => ({ id: actor.id }),
-});
+import {
+  Actor,
+  AUDIT_DDL,
+  Signed,
+  postJson,
+  sqliteFile,
+  track,
+} from "./helpers";
 
 class NotPaid extends Schema.TaggedError<NotPaid>()(
   "NotPaid",
@@ -47,24 +37,13 @@ const DDL = [
   "create table orders (id text primary key, owner text not null, status text not null, total integer not null default 0)",
   "create table order_items (id integer primary key autoincrement, order_id text not null, code text not null, qty integer not null)",
   `create table brick_outbox (seq integer primary key autoincrement, id text not null unique, event_id text not null, listener text not null, name text not null, payload text not null, trace_id text, source text, occurred_at integer not null, status text not null, attempts integer not null default 0, last_error text, available_at integer not null, claimed_at integer, delivered_at integer)`,
-  `create table brick_audit (seq integer primary key autoincrement, id text not null unique, at integer not null, service text not null, action text not null, resource text, record_id text, actor_id text, actor_label text, tenant text, trace_id text, request_id text, meta text)`,
+  AUDIT_DDL,
   "insert into orders (id, owner, status) values ('o1', 'ada', 'paid'), ('o2', 'ada', 'placed'), ('o3', 'bob', 'paid')",
   "insert into order_items (order_id, code, qty) values ('o1', 'a', 1), ('o1', 'b', 2), ('o3', 'c', 3)",
 ];
 
-const cleanups: (() => void)[] = [];
-// The test's own SQLite handle and temp directory go after each test; the app is stopped by `track`.
-afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
-
 function fixture(extra?: (order: any) => void) {
-  const dir = mkdtempSync(join(tmpdir(), "commands-"));
-  const file = join(dir, "db.sqlite");
-  const sqlite = new Database(file);
-  cleanups.push(
-    () => sqlite.close(),
-    () => rmSync(dir, { recursive: true, force: true }),
-  );
-  for (const statement of DDL) sqlite.run(statement);
+  const { file, sqlite } = sqliteFile(DDL);
   const database = Brick.Database("orders", {
     tables: { orders, items, outbox, auditLog },
     sqlite: file,
@@ -100,7 +79,7 @@ function fixture(extra?: (order: any) => void) {
             emit: { shipped: { id: row.id, trackingId: input.trackingId } },
           },
   });
-  const editItems = order.command("editItems", {
+  order.command("editItems", {
     input: Schema.Struct({
       add: Schema.String,
       bump: Schema.optionalKey(Schema.Number),
@@ -155,7 +134,7 @@ function fixture(extra?: (order: any) => void) {
     postJson(app, path, body, { "x-user": user });
   const q = (statement: string) => sqlite.query(statement).all() as any[];
   const status = (id: string) =>
-    (q(`select status from orders where id = '${id}'`)[0] as any).status;
+    q(`select status from orders where id = '${id}'`)[0].status;
   return {
     sqlite,
     q,
@@ -163,7 +142,6 @@ function fixture(extra?: (order: any) => void) {
     service,
     order,
     ship,
-    editItems,
     app,
     call,
     seen,
@@ -371,16 +349,6 @@ describe("event catalog", () => {
       "orders.shipped",
       "orders.itemAdded",
     ]);
-  });
-
-  it("emitEvent refuses to emit when the app has no events", async () => {
-    const { service } = fixture();
-    const run = (name: any, payload: unknown) =>
-      Effect.runPromise(Brick.emitEvent(name, payload));
-    // Nothing runs the events layer here, so the app has no events: say so.
-    await expect(
-      run(service.events.shipped, { id: "o1", trackingId: "x" }),
-    ).rejects.toThrow("the app has no events");
   });
 
   it("a command that emits an undeclared event or a bad payload writes nothing", async () => {

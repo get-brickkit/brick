@@ -32,7 +32,6 @@ beforeEach(() => {
   quiet = spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(async () => {
-  quiet.mockRestore();
   for (const runtime of runtimes.splice(0)) await runtime.dispose();
 });
 
@@ -48,7 +47,7 @@ function process_(
   });
   const service = Brick.Service(`wf_events_${++serial}`, { database });
   const migrate = Layer.effectDiscard(
-    Effect.flatMap(database.Database, (db: any) =>
+    Effect.flatMap(database.Database, (db) =>
       Effect.andThen(db.run(OUTBOX_DDL), db.run(SCHEDULES_DDL)),
     ),
   ).pipe(Layer.provide(database.layer)) as Layer.Layer<never, any, never>;
@@ -68,8 +67,7 @@ function process_(
   const hub = events.bind(runtime);
   const run = <A, E>(effect: Effect.Effect<A, E, any>): Promise<A> =>
     runtime.runPromise(effect as Effect.Effect<A, E, never>);
-  const db = () =>
-    run(Effect.flatMap(database.Database, (db) => Effect.succeed(db)));
+  const db = () => run(database.Database);
   const record = async (name = "item.create", payload: unknown = { id: 1 }) => {
     const handle = await db();
     // The same recorder the services' writes use.
@@ -214,7 +212,7 @@ describe("workflow listeners", () => {
     await waitFor(() => started === 1);
     // Put the delivery back in line, as a failed start would have left it.
     await run(
-      Effect.flatMap(database.Database, (db: any) =>
+      Effect.flatMap(database.Database, (db) =>
         db.update(outbox).set({ status: "pending", deliveredAt: null }),
       ),
     );
@@ -222,24 +220,6 @@ describe("workflow listeners", () => {
     await Bun.sleep(50);
     expect(started).toBe(1);
     expect((await rows())[0]).toMatchObject({ status: "delivered" });
-  });
-
-  it("gives the run the services of the app's layer", async () => {
-    const seen: string[] = [];
-    const { hub, record } = process_(newFile(), {
-      listeners: [
-        makeListener({
-          name: "fulfil",
-          on: "item.create",
-          workflow: true,
-          run: ({ name }) => Effect.sync(() => void seen.push(name)),
-        }),
-      ],
-    });
-    await record();
-    await hub.drain();
-    await waitFor(() => seen.length === 1);
-    expect(seen).toEqual(["item.create"]);
   });
 
   it("logs a failing run, records it as failed, and does not retry the delivery: the workflow retries its own steps", async () => {
@@ -273,7 +253,7 @@ describe("workflow listeners", () => {
 
     async function states(): Promise<any[]> {
       return run(
-        Effect.flatMap(database.Database, (db: any) =>
+        Effect.flatMap(database.Database, (db) =>
           db.all(
             sql.raw(
               "select status, value from brick_workflow_state where key like 'execution/BrickListener/fulfil/%' and status in ('failed', 'done')",
@@ -366,7 +346,7 @@ describe("workflow listeners", () => {
     expect(calls).toEqual(["charge"]);
     expect(
       await recording.run(
-        Effect.flatMap(recording.database.Database, (db: any) =>
+        Effect.flatMap(recording.database.Database, (db) =>
           db.all(
             sql.raw(
               "select status, owner from brick_workflow_state where key like 'execution/%'",

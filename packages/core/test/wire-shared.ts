@@ -1,17 +1,13 @@
 // What `wire.test.ts` does to observe an app, kept in one place so the frozen 0.16 answers in `fixtures/wire/wire.json` and the current ones are read the same way.
 import { spyOn } from "bun:test";
 import { inspect } from "node:util";
+import type * as Brick from "../src";
 import { closed, openSocket, waitFor } from "./socket-helpers";
 
-type Handles = { handle(request: Request): Promise<Response> | Response };
 type Fetches = (
   input: string | URL | Request,
   init?: RequestInit,
 ) => Promise<Response>;
-type Listens = {
-  listen(port: number): unknown;
-  server?: { port?: number | undefined } | null | undefined;
-};
 
 // HTTP surface
 
@@ -82,12 +78,7 @@ const next = (ws: WebSocket) =>
   );
 
 /** Everything a client observes of the routes, in order. */
-export async function observeRawSockets(
-  app: Listens & {
-    stop(force?: boolean): unknown;
-    rawSockets(): { draining: boolean };
-  },
-) {
+export async function observeRawSockets(app: Brick.App) {
   app.listen(0);
   const url = `http://localhost:${app.server!.port}/api/calls`;
   const seen: Record<string, unknown> = {};
@@ -158,13 +149,7 @@ export async function observeRawSockets(
 }
 
 /** What of the raw routes a client generated from the app would see: nothing. */
-export async function generatedFrom(
-  app: Handles & {
-    definition: { sockets: unknown };
-    rawSockets(): { routes: readonly { path: string }[] };
-    stop(force?: boolean): unknown;
-  },
-) {
+export async function generatedFrom(app: Brick.App) {
   const leaks: boolean[] = [];
   for (const path of ["/_brick/services", "/openapi.json"])
     leaks.push(
@@ -204,23 +189,17 @@ export const errorKinds = (): Record<string, () => unknown> => ({
   "code-only": () => Object.assign(new Error("x"), { code: "NOT_FOUND" }),
 });
 
-export const postAction = (instance: Handles, name: string) =>
-  instance.handle(
-    new Request(`http://localhost/api/errs/${name}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: "{}",
-    }),
-  );
+const postAction = (instance: Brick.App, name: string) =>
+  instance.handle(new Request(`http://localhost/api/errs/${name}`, post({})));
 
-export const seenError = async (response: Response) => {
-  const { requestId: _, ...body } = (await response.json()) as any;
+const seenError = async (response: Response) => {
+  const { requestId: _, ...body } = await response.json();
   return { status: response.status, body };
 };
 
 /** What one request to an action answered and logged on `console.error`: the answer, how many lines, and whether the root cause is in them. */
 export async function answeredAndLogged(
-  app: Handles,
+  app: Brick.App,
   name: string,
   log: { mock: { calls: unknown[][] }; mockClear(): void },
 ) {
@@ -245,7 +224,7 @@ export const socketFailureOptions = {
 };
 
 /** What a client sees when a handler fails with a declared 503, and how many lines were logged. */
-export const observeSocketFailure = async (app: Listens) => {
+export const observeSocketFailure = async (app: Brick.App) => {
   app.listen(0);
   const log = spyOn(console, "error").mockImplementation(() => {});
   try {
@@ -300,13 +279,7 @@ export async function askProbe(
   return probeAnswer(
     await fetch(
       method ? `/api/probe/go?${query}` : "/api/probe/go",
-      method
-        ? { method }
-        : {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(input),
-          },
+      method ? { method } : post(input),
     ),
   );
 }
@@ -321,11 +294,7 @@ export async function askStrict(
     ? await fetch(
         `/api/probe/go?${new URLSearchParams(input as Record<string, string>)}`,
       )
-    : await fetch("/api/probe/go", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(input),
-      });
+    : await fetch("/api/probe/go", post(input));
   const { requestId: _id, ...body } = await response.json();
   return { status: response.status, body };
 }
@@ -364,7 +333,7 @@ export const bodies: [string, string | undefined, string][] = [
 
 /** `over` "http" sends through a real listener, as a client does: there an empty body reaches the handler as no body. */
 export async function askBody(
-  app: Listens,
+  app: Brick.App,
   fetch: Fetches,
   path: string,
   type: string | undefined,
@@ -386,7 +355,7 @@ export async function askBody(
   return { status: response.status, body: rest };
 }
 
-/** What a form body with a list field answers: core's success body also carries its context, which has nothing to compare. */
+/** What a form body with a list field answers: 0.16's success body also carried its context, which has nothing to compare. */
 export async function askForm(fetch: Fetches, body: string) {
   const response = await fetch("/api/probe/many", {
     method: "POST",
@@ -431,22 +400,16 @@ export const answerOfFetch = async (response: Response) => [
 
 // onResponse and onError
 
-export const HOOKS_ORIGIN = "https://app.example.com";
-
-/** Hooks both versions run: a header or two on every response, and every failure reported to `report`. */
-export const hookOptions = (
-  report: (request: Request, error: any) => void,
-) => ({
-  requestLogging: false as const,
-  cors: { origin: [HOOKS_ORIGIN] },
+/** App options with a hook that sets a header or two on every response. */
+export const hookOptions = {
+  requestLogging: false,
+  cors: { origin: [APP] },
   onResponse: ({ headers, status }: { headers: Headers; status: number }) => {
     headers.set("x-frame-options", "DENY");
     headers.append("vary", "Cookie");
     if (status >= 500) headers.set("cache-control", "no-store");
   },
-  onError: ({ error, request }: { error: unknown; request: Request }) =>
-    void report(request, error),
-});
+};
 
 export const reportLine = (request: Request, error: any) =>
   `${new URL(request.url).pathname} ${error instanceof Error ? error.message : String(error)}`;
@@ -464,12 +427,12 @@ export const hookRequests: [string, string, RequestInit?][] = [
     "OPTIONS /api/hooks/ok",
     {
       headers: {
-        origin: HOOKS_ORIGIN,
+        origin: APP,
         "access-control-request-method": "POST",
       },
     },
   ],
-  ["cors", "POST /api/hooks/ok", { headers: { origin: HOOKS_ORIGIN } }],
+  ["cors", "POST /api/hooks/ok", { headers: { origin: APP } }],
 ];
 
 export const hookRequest = ([, route, init]: (typeof hookRequests)[number]) => {
@@ -501,11 +464,7 @@ export const headersOf = (response: Response) =>
 
 // An output key set to undefined
 
-export const undefinedPost = {
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: "{}",
-};
+export const undefinedPost = post({});
 
 /** What each case's action returns, `undefined` keys included. */
 export const undefinedValues: Record<string, unknown> = {

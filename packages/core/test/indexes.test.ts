@@ -84,19 +84,15 @@ it("creates Postgres indexes one after another, the extension first, and warns o
     },
   };
   const warn = spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    await Effect.runPromise(
-      Brick.ensureResourceIndexes(db, table, {
-        sortFields: ["createdAt"],
-        searchFields: ["title"],
-      }),
-    );
-    expect(ran[0]).toBe("CREATE EXTENSION IF NOT EXISTS pg_trgm;");
-    expect(ran.at(-1)).toContain("gin_trgm_ops");
-    expect(warn).toHaveBeenCalledTimes(1);
-  } finally {
-    warn.mockRestore();
-  }
+  await Effect.runPromise(
+    Brick.ensureResourceIndexes(db, table, {
+      sortFields: ["createdAt"],
+      searchFields: ["title"],
+    }),
+  );
+  expect(ran[0]).toBe("CREATE EXTENSION IF NOT EXISTS pg_trgm;");
+  expect(ran.at(-1)).toContain("gin_trgm_ops");
+  expect(warn).toHaveBeenCalledTimes(1);
 });
 
 it("hasSensitive finds a marked value anywhere in a schema", () => {

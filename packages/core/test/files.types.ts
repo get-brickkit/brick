@@ -1,15 +1,11 @@
 // Compile-time checks for a service's `files`: `bun run typecheck` fails when one regresses.
 import { pgTable, text } from "drizzle-orm/pg-core";
-import { Context, Effect, Layer } from "effect";
+import { Context, Layer } from "effect";
 import type { HttpRouter } from "effect/http";
 import * as Brick from "../src";
 import type { ContextOf, RequirementOf } from "../src/plugin-types";
+import { assert, type Equal } from "./type-assert";
 
-type Equal<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
-    ? true
-    : false;
-const assert = <_T extends true>() => {};
 type Needs<L> = L extends Layer.Layer<any, any, infer R> ? R : never;
 
 class Mailer extends Context.Service<Mailer, { id: string }>()(
@@ -132,4 +128,3 @@ billing.resource({ name: "tagged", table: invoices }).use(tagged)
 assert<Equal<ContextOf<typeof billing>, ContextOf<typeof unfiled>>>();
 assert<Equal<RequirementOf<typeof billing>, RequirementOf<typeof unfiled>>>();
 assert<Equal<[ContextOf<typeof billing>] extends [never] ? 1 : 0, 0>>();
-void Effect.void;

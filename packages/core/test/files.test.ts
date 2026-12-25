@@ -31,7 +31,6 @@ describe("Brick.Files", () => {
           maxBytes: 10,
         });
         return {
-          read: yield* Effect.promise(async () => "ok"),
           a: yield* Effect.flatMap(mine.get("2024/a.txt"), (blob) =>
             Effect.promise(() => blob!.text()),
           ),
@@ -88,8 +87,8 @@ describe("Brick.Files", () => {
     expect(() =>
       Brick.App({
         services: [
-          uses(Brick.Files("same", { driver: local() }) as any),
-          uses(Brick.Files("same", { driver: local() }) as any),
+          uses(Brick.Files("same", { driver: local() })),
+          uses(Brick.Files("same", { driver: local() })),
         ],
       }),
     ).toThrow('two files are named "same"');
@@ -99,7 +98,7 @@ describe("Brick.Files", () => {
           uses(
             Brick.Files("configured", {
               driver: Brick.s3({ bucket: Config.String("NAMED_FILES_BUCKET") }),
-            }) as any,
+            }),
           ),
         ],
       }) as Brick.App,

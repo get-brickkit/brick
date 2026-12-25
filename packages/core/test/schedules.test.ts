@@ -63,11 +63,11 @@ async function setup(configs: Brick.ScheduleConfig[], telemetry = false) {
   const db = await runtime.runPromise(database.Database);
   const schedules = events.bind(runtime).schedules!;
   const row = async (name: string) =>
-    ((await runtime.runPromise(db.select().from(table) as any)) as any[]).find(
+    ((await runtime.runPromise(db.select().from(table))) as any[]).find(
       (r) => r.name === name,
     );
   const setRow = (values: object) =>
-    runtime.runPromise(db.update(table).set(values) as any);
+    runtime.runPromise(db.update(table).set(values));
   /** Another process: a scheduler of its own over the same table. */
   const process = (
     list: Schedule[],
@@ -145,7 +145,7 @@ describe("makeSchedule", () => {
       [{ name: "a", cron: "@daily", timeZone: "Mars/Base", run }, "time zone"],
       [{ name: "a", every: "soon", run }, "not a duration"],
       [{ name: "a", every: "1h", maxAttempts: 0, run }, "maxAttempts"],
-      [{ name: "a", every: "1h", catchUp: "all" as any, run }, "catchUp"],
+      [{ name: "a", every: "1h", catchUp: "all", run }, "catchUp"],
     ];
     for (const [config, message] of bad)
       expect(() => makeSchedule(config as Brick.ScheduleConfig)).toThrow(
@@ -211,30 +211,11 @@ describe("makeSchedule", () => {
 });
 
 describe("schedules", () => {
-  it("runs nothing until the app's events start", async () => {
+  it("writes and runs nothing when it is only declared", async () => {
     const { calls, run } = recorder();
     const { row } = await setup([{ name: "tick", every: "1h", run }]);
-    // Brick.App() and the declarations wrote nothing and ran nothing.
     expect(await row("tick")).toBeUndefined();
     expect(calls).toHaveLength(0);
-    const database = Brick.Database("main", {
-      tables: { schedules: table },
-      sqlite: ":memory:",
-    });
-    const service = Brick.Service(`schedules_test_${++serial}`, { database });
-    service.schedule({ name: "tick", every: "1h", run });
-    const app = Brick.App({
-      services: [service],
-      events: {
-        dispatch: { timer: false },
-      },
-      requestLogging: false,
-      docs: false,
-    });
-    expect(app.definition.events?.schedules).toEqual([
-      { name: "tick", kind: "handler", every: 3_600_000, enabled: true },
-    ]);
-    await app.stop();
   });
 
   it("runs an interval at once, then that long after each success", async () => {
@@ -935,7 +916,7 @@ describe("schedules", () => {
       Effect.flatMap(database.Database, (db) => db.run(SCHEDULES_DDL)),
     ).pipe(Layer.provide(database.layer));
     const service = Brick.Service(`schedules_test_${++serial}`, { database });
-    service.schedule({ name: "tick", every: "1h", run });
+    service.schedule({ name: "tick", every: "10ms", run });
     const app = Brick.App({
       services: [service],
       layer: migrate,
@@ -945,10 +926,20 @@ describe("schedules", () => {
       requestLogging: false,
       docs: false,
     });
+    expect(app.definition.events?.schedules).toEqual([
+      { name: "tick", kind: "handler", every: 10, enabled: true },
+    ]);
+    await app.runPromise(Effect.void);
+    await Bun.sleep(60);
+    expect(calls).toHaveLength(0);
     await app.events!.start();
-    await waitFor(() => calls.length === 1);
+    await waitFor(() => calls.length > 1);
+    // Before app.stop(), whose closing scope would end the polling anyway.
+    await app.events!.stop();
+    const ran = calls.length;
+    await Bun.sleep(60);
+    expect(calls).toHaveLength(ran);
     await app.stop();
-    expect(calls).toHaveLength(1);
   });
 
   it("counts an interval from the end of the last run, when its tries ran out too", async () => {

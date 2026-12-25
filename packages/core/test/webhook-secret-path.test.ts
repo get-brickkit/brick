@@ -43,9 +43,7 @@ function quiet() {
 }
 
 /** A webhook at `/hooks/:tenant` whose secret is the tenant's, read from a service. */
-function tenantApp(
-  options: { telemetry?: boolean; lookups?: string[]; prefix?: string } = {},
-) {
+function tenantApp(options: { telemetry?: boolean; lookups?: string[] } = {}) {
   const seen: { rawBody: string }[] = [];
   const hooks = Brick.Service("hooks");
   hooks.webhook({
@@ -73,8 +71,7 @@ function tenantApp(
       services: [hooks],
       layer: tenants,
       requestLogging: false,
-      ...(options.telemetry && { telemetry: true }),
-      ...(options.prefix && { prefix: options.prefix }),
+      telemetry: options.telemetry,
     }),
   );
   const call = (tenant: string, signature: string | undefined, text = body) =>
@@ -201,14 +198,14 @@ describe("a secret looked up for each delivery", () => {
     const logs = quiet();
     try {
       const { call } = tenantApp({ telemetry: true });
-      const outcomeOf = (name: string) =>
+      const outcome = () =>
         Brick.spanStore
           .spans()
           .find(
             (span) => span.attributes["brick.webhook.outcome"] !== undefined,
-          )?.attributes["brick.webhook.outcome"] ?? name;
+          )?.attributes["brick.webhook.outcome"];
       expect((await call("broken", sign(SECRETS.acme!))).status).toBe(503);
-      expect(outcomeOf("none")).toBe("lookup_failed");
+      expect(outcome()).toBe("lookup_failed");
       const spans = Brick.spanStore.spans();
       const lookup = spans.find((span) => span.name === "webhook.secret");
       expect(lookup).toBeDefined();
@@ -221,10 +218,10 @@ describe("a secret looked up for each delivery", () => {
 
       Brick.spanStore.clear();
       expect((await call("nobody", sign(SECRETS.acme!))).status).toBe(401);
-      expect(outcomeOf("none")).toBe("refused");
+      expect(outcome()).toBe("refused");
       Brick.spanStore.clear();
       expect((await call("acme", sign("wrong"))).status).toBe(401);
-      expect(outcomeOf("none")).toBe("refused");
+      expect(outcome()).toBe("refused");
     } finally {
       logs.restore();
     }
@@ -511,7 +508,7 @@ describe("absolutePath", () => {
       input: Payload,
       execute: () => Effect.void,
       ...config,
-    } as never);
+    });
   const request = (path: string, method = "POST") =>
     new Request(`http://localhost${path}`, {
       method,
@@ -522,9 +519,7 @@ describe("absolutePath", () => {
   it("serves the webhook at that path alone, outside the app prefix and the service", async () => {
     const hooks = Brick.Service("billing");
     hook(hooks, { absolutePath: "/webhooks/stripe" });
-    const app = track(
-      Brick.App({ services: [hooks], requestLogging: false } as never),
-    );
+    const app = track(Brick.App({ services: [hooks], requestLogging: false }));
     expect((await app.handle(request("/webhooks/stripe"))).status).toBe(200);
     expect((await app.handle(request("/api/billing/stripe"))).status).toBe(404);
     expect(
@@ -540,9 +535,7 @@ describe("absolutePath", () => {
   it("leaves a webhook with a service-relative path where it was", async () => {
     const hooks = Brick.Service("billing");
     hook(hooks, { path: "/stripe-events" });
-    const app = track(
-      Brick.App({ services: [hooks], requestLogging: false } as never),
-    );
+    const app = track(Brick.App({ services: [hooks], requestLogging: false }));
     expect(
       (await app.handle(request("/api/billing/stripe-events"))).status,
     ).toBe(200);
@@ -556,9 +549,9 @@ describe("absolutePath", () => {
       name: "Stripe",
       public: true,
       execute: () => Effect.void,
-    } as never);
+    });
     expect(() =>
-      Brick.App({ services: [hooks], requestLogging: false } as never),
+      Brick.App({ services: [hooks], requestLogging: false }),
     ).not.toThrow();
   });
 
@@ -575,7 +568,7 @@ describe("absolutePath", () => {
           services: [hooks],
           requestLogging: false,
           ...options,
-        } as never);
+        });
     };
     expect(
       build((hooks) =>
@@ -588,11 +581,11 @@ describe("absolutePath", () => {
       public: true,
       path: "/y",
       execute: () => Effect.void,
-    } as never);
+    });
     const hooks = Brick.Service("billing");
     hook(hooks, { absolutePath: "/api/api/y" });
     expect(() =>
-      Brick.App({ services: [hooks, other], requestLogging: false } as never),
+      Brick.App({ services: [hooks, other], requestLogging: false }),
     ).toThrow("a webhook cannot share its route");
     expect(
       build(() => {}, {
@@ -620,7 +613,7 @@ describe("absolutePath", () => {
           services: [hooks],
           requestLogging: false,
           ...options,
-        } as never);
+        });
     };
     for (const path of [
       "/_health",
@@ -654,7 +647,7 @@ describe("absolutePath", () => {
       verify: () => Effect.succeed(true),
     });
     expect(() =>
-      Brick.App({ services: [chat], requestLogging: false } as never),
+      Brick.App({ services: [chat], requestLogging: false }),
     ).toThrow("conflicts with a socket");
   });
 
@@ -705,7 +698,7 @@ describe("absolutePath", () => {
         services: [hooks],
         prefix: "/v2",
         requestLogging: false,
-      } as never),
+      }),
     );
     expect((await app.handle(request("/webhooks/stripe"))).status).toBe(200);
     expect((await app.handle(request("/v2/webhooks/stripe"))).status).toBe(404);

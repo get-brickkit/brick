@@ -3,7 +3,7 @@ import { expect, spyOn, test } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import * as Brick from "../src";
-import { sqliteFixture } from "./crud-helpers";
+import { sqliteFixture, walk } from "./crud-helpers";
 
 const posts = sqliteTable("posts", {
   id: integer("id").primaryKey(),
@@ -36,22 +36,8 @@ function fixture(
     table: posts,
     access: "public",
     fields,
-  } as any);
+  });
   return { ...base, api };
-}
-
-async function walk(
-  { api, run }: ReturnType<typeof fixture>,
-  input: Record<string, unknown>,
-) {
-  const pages: number[][] = [];
-  let cursor: string | null = null;
-  do {
-    const page: any = await run(api.list.run({ ...input, cursor }));
-    pages.push(page.items.map((item: { id: number }) => item.id));
-    cursor = page.nextCursor;
-  } while (cursor);
-  return pages;
 }
 
 test("cursor pages walk every row once, ties broken by the id", async () => {

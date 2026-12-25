@@ -8,13 +8,12 @@ import {
   spyOn,
 } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   Clock,
   Context,
-  Duration,
   Effect,
   Layer,
   Logger,
@@ -31,6 +30,7 @@ import { CurrentCall } from "../src/context";
 import { DashboardIdentity } from "../src/dashboard-identity";
 import { createEvents } from "../src/events/hub";
 import { disposeAfter, OUTBOX_DDL, sync, waitFor } from "./events-helpers";
+import { claimSuite, type ListenerConfig } from "./events-suite";
 import { track } from "./helpers";
 
 const items = sqliteTable("items", {
@@ -48,7 +48,7 @@ const migrate = (
   database: Brick.AnyDatabaseHandle,
 ): Layer.Layer<never, any, never> =>
   Layer.effectDiscard(
-    Effect.flatMap(database.Database, (db: any) =>
+    Effect.flatMap(database.Database, (db) =>
       Effect.andThen(
         db.run(
           sql`create table if not exists items (id integer primary key autoincrement, label text not null)`,
@@ -57,17 +57,6 @@ const migrate = (
       ),
     ),
   ).pipe(Layer.provide(database.layer)) as Layer.Layer<never, any, never>;
-
-interface ListenerConfig {
-  name: string;
-  on: string | string[];
-  run: (delivery: Brick.EventDelivery) => Effect.Effect<void, unknown, any>;
-  maxAttempts?: number;
-  concurrency?: number;
-  claimTimeout?: Duration.Input;
-  errors?: Brick.ErrorClasses;
-  retry?: (error: any) => "retry" | "dead";
-}
 
 /** An app's events over a database of their own, built the way `Brick.App` builds them. */
 async function setup(
@@ -82,7 +71,7 @@ async function setup(
   });
   const service = Brick.Service(`events_test_${++serial}`, { database });
   const options: Parameters<typeof createEvents>[0] = {
-    listeners: listeners.map((config) => makeListener(config as any)),
+    listeners: listeners.map((config) => makeListener(config)),
     dispatch: dispatch && { timer: false, maxBackoffMs: 5, ...dispatch },
   };
   const events = createEvents(options, [service]);
@@ -113,7 +102,18 @@ async function setup(
         events.transaction(db, context, (_tx, rec) => rec(name, payload)),
       ),
     );
-  return { database, service, db, events, hub, runtime, run, rows, record };
+  return {
+    database,
+    service,
+    db,
+    events,
+    hub,
+    runtime,
+    run,
+    rows,
+    record,
+    outbox,
+  };
 }
 
 /** Delivers until `done` holds: retries wait out their (short) backoff. */
@@ -133,7 +133,7 @@ async function sqlDuring(body: () => Promise<unknown>): Promise<string[]> {
   ) {
     seen.push(text);
     return (query as any).call(this, text, ...rest);
-  } as any);
+  });
   try {
     await body();
   } finally {
@@ -164,7 +164,7 @@ afterEach(async () => {
 
 const noop = () => Effect.void;
 
-it("delivers an event whose payload is null, and keeps the action's write", async () => {
+it("delivers an event whose payload is null", async () => {
   const seen: unknown[] = [];
   const run = ({ payload }: Brick.EventDelivery) =>
     sync(() => seen.push(payload));
@@ -255,7 +255,7 @@ describe("makeListener", () => {
       listener.run({
         id: "e",
         name: "orders.shipped",
-        payload: { id: "o1", at: "2026-01-01T00:00:00.000Z" } as any,
+        payload: { id: "o1", at: "2026-01-01T00:00:00.000Z" },
         occurredAt: new Date().toISOString(),
         listener: "notify",
         deliveryId: "e:notify",
@@ -269,23 +269,19 @@ describe("makeListener", () => {
 describe("EventsHub", () => {
   it("warns when events are set but no database has an outbox", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const plain = Brick.Service(`events_test_${++serial}`, {
-        database: Brick.Database("plain", {
-          tables: { items },
-          sqlite: ":memory:",
-        }),
-      });
-      createEvents(
-        { listeners: [makeListener({ name: "a", on: "x", run: noop })] },
-        [plain],
-      );
-      expect(warn.mock.calls[0]?.[0]).toContain(
-        "no service database has an outbox table",
-      );
-    } finally {
-      warn.mockRestore();
-    }
+    const plain = Brick.Service(`events_test_${++serial}`, {
+      database: Brick.Database("plain", {
+        tables: { items },
+        sqlite: ":memory:",
+      }),
+    });
+    createEvents(
+      { listeners: [makeListener({ name: "a", on: "x", run: noop })] },
+      [plain],
+    );
+    expect(warn.mock.calls[0]?.[0]).toContain(
+      "no service database has an outbox table",
+    );
   });
 
   it("describes itself as plain data that survives structured clone", async () => {
@@ -416,6 +412,8 @@ describe("recording events", () => {
 });
 
 describe("delivering events", () => {
+  claimSuite(setup, startHub);
+
   it("runs the listener with the delivery, then marks the row delivered", async () => {
     const seen: Brick.EventDelivery[] = [];
     const ctx = await setup([
@@ -665,118 +663,6 @@ describe("delivering events", () => {
     );
   });
 
-  it("takes over a claim that was never finished", async () => {
-    const calls: string[] = [];
-    const ctx = await setup(
-      [
-        {
-          name: "mail",
-          on: "item.create",
-          run: () => sync(() => calls.push("ran")),
-        },
-      ],
-      { claimTimeoutMs: 20 },
-    );
-    await ctx.record();
-    await ctx.run(
-      ctx.db
-        .update(outbox)
-        .set({ status: "claimed", claimedAt: new Date(Date.now() - 1000) }),
-    );
-    await ctx.hub.drain();
-    expect(calls).toEqual(["ran"]);
-    expect(await ctx.hub.counts()).toEqual({
-      pending: 0,
-      claimed: 0,
-      delivered: 1,
-      dead: 0,
-    });
-  });
-
-  it("does not take a claim that is still fresh", async () => {
-    const calls: string[] = [];
-    const ctx = await setup(
-      [
-        {
-          name: "mail",
-          on: "item.create",
-          run: () => sync(() => calls.push("ran")),
-        },
-      ],
-      { claimTimeoutMs: 60_000 },
-    );
-    await ctx.record();
-    await ctx.run(
-      ctx.db.update(outbox).set({ status: "claimed", claimedAt: new Date() }),
-    );
-    await ctx.hub.drain();
-    expect(calls).toEqual([]);
-  });
-
-  it("holds a listener to its concurrency, and leaves the others alone", async () => {
-    let active = 0;
-    let peak = 0;
-    const done: string[] = [];
-    const ctx = await setup([
-      {
-        name: "capped",
-        on: "item.create",
-        concurrency: 2,
-        run: () =>
-          Effect.gen(function* () {
-            peak = Math.max(peak, ++active);
-            yield* Effect.sleep(20);
-            active--;
-            done.push("capped");
-          }),
-      },
-      {
-        name: "free",
-        on: "item.create",
-        run: () => sync(() => done.push("free")),
-      },
-    ]);
-    for (let i = 0; i < 7; i++) await ctx.record();
-    // The first claim takes two of the capped and all of the free deliveries.
-    expect(await ctx.hub.drain()).toBe(14);
-    expect(peak).toBe(2);
-    expect(done.filter((name) => name === "capped")).toHaveLength(7);
-    expect(await ctx.hub.counts()).toMatchObject({ delivered: 14, claimed: 0 });
-  });
-
-  it("leaves a waiting row pending, unclaimed, while the timer ticks at the cap", async () => {
-    const gate = Promise.withResolvers<void>();
-    let active = 0;
-    let peak = 0;
-    const ctx = await setup(
-      [
-        {
-          name: "capped",
-          on: "item.create",
-          concurrency: 1,
-          run: () =>
-            Effect.gen(function* () {
-              peak = Math.max(peak, ++active);
-              yield* Effect.promise(() => gate.promise);
-              active--;
-            }),
-        },
-      ],
-      { timer: true, intervalMs: 5 },
-    );
-    await startHub(ctx.hub);
-    await ctx.record();
-    await ctx.record();
-    await waitFor(async () => (await ctx.hub.counts()).claimed === 1);
-    // Many ticks find the listener full: a claim of the second row would show here.
-    await Bun.sleep(60);
-    expect(await ctx.hub.counts()).toMatchObject({ pending: 1, claimed: 1 });
-    expect(peak).toBe(1);
-    gate.resolve();
-    await waitFor(async () => (await ctx.hub.counts()).delivered === 2);
-    expect(peak).toBe(1);
-  });
-
   it("frees a capped listener's slot when a run fails or dies", async () => {
     let calls = 0;
     let active = 0;
@@ -941,35 +827,6 @@ describe("delivering events", () => {
       attempts: 6,
       lastError: "still down",
     });
-  });
-
-  it("takes over the stale claim of a capped listener, by that listener's own timeout", async () => {
-    const calls: string[] = [];
-    const ctx = await setup([
-      {
-        name: "capped",
-        on: "item.create",
-        concurrency: 1,
-        claimTimeout: "10 minutes",
-        run: () => sync(() => calls.push("capped")),
-      },
-    ]);
-    await ctx.record();
-    const claimedAgo = (minutes: number) =>
-      ctx.run(
-        ctx.db.update(outbox).set({
-          status: "claimed",
-          claimedAt: new Date(Date.now() - minutes * 60_000),
-        }),
-      );
-    // Older than the dispatcher's 60 seconds, newer than the listener's 10 minutes.
-    await claimedAgo(5);
-    await ctx.hub.drain();
-    expect(calls).toEqual([]);
-    await claimedAgo(11);
-    await ctx.hub.drain();
-    expect(calls).toEqual(["capped"]);
-    expect(await ctx.hub.counts()).toMatchObject({ delivered: 1, claimed: 0 });
   });
 
   it("counts a listener's cap across the outboxes of one process", async () => {
@@ -1365,8 +1222,7 @@ describe("delivering events", () => {
 
   it("ignores a start while a stop waits for a delivery", async () => {
     const seen: unknown[] = [];
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     const ctx = await setup(
       [
         {
@@ -1448,8 +1304,7 @@ describe("delivering events", () => {
 
   it("stops every started hub once its deliveries finish", async () => {
     const seen: string[] = [];
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     const ctx = await setup(
       [
         {
@@ -1481,8 +1336,7 @@ describe("delivering events", () => {
   });
 
   it("waits for every hub when one of them fails to stop, then reports the failure", async () => {
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     let running = false;
     const slow = await setup(
       [
@@ -1615,9 +1469,10 @@ describe("Brick.App({ events })", () => {
   });
 
   it("does not open the database to stop an app that never used it", async () => {
+    const file = join(dir, "unused.sqlite");
     const database = Brick.Database("main", {
       tables: { items, outbox },
-      sqlite: ":memory:",
+      sqlite: file,
     });
     const service = Brick.Service(`events_test_${++serial}`, { database });
     const app = Brick.App({
@@ -1626,6 +1481,7 @@ describe("Brick.App({ events })", () => {
       requestLogging: false,
     });
     await app.stop();
+    expect(existsSync(file)).toBe(false);
   });
 });
 
@@ -1699,7 +1555,7 @@ describe("emitEvent", () => {
         traceId: "tr_request",
         requestId: "req_request",
         dashboard: { user: { id: "u_1" } },
-      } as any),
+      }),
     );
     await waitFor(() => seen.length > 0);
 
@@ -1765,7 +1621,6 @@ describe("emitEvent", () => {
     );
     const db: any = await runtime.runPromise(database.Database);
     await runtime.runPromise(db.run(OUTBOX_DDL) as Effect.Effect<unknown>);
-    events.bind(runtime);
     const run = (effect: Effect.Effect<any, any, any>) =>
       runtime.runPromise(effect as Effect.Effect<any>);
     await run(Brick.emitEvent(first.events.done, { id: 1 }));
@@ -1822,7 +1677,7 @@ describe("emitEvent", () => {
   it("joins a transaction already open on the same handle", async () => {
     const { db, run } = await setup([]);
     const labels = async () =>
-      (await run(db.select().from(items))).map((r: any) => r.label);
+      (await run(db.select().from(items))).map((r) => r.label);
     const committed: string[] = [];
     await run(
       Brick.runInTransaction(db, (tx) =>
@@ -1881,8 +1736,7 @@ describe("emitEvent", () => {
   it("still makes separate callers take turns", async () => {
     const { db, run } = await setup([]);
     const order: string[] = [];
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const first = run(
       Brick.runInTransaction(db, () =>
         Effect.gen(function* () {
@@ -1962,8 +1816,8 @@ describe("typed listener errors", () => {
       name: "charge",
       on: "item.create",
       errors,
-      retry: (error: any) => (seen.push(error), retry(error)),
-      run: run as any,
+      retry: (error) => (seen.push(error), retry(error)),
+      run,
       maxAttempts,
     });
     const events = createEvents(
@@ -2041,7 +1895,7 @@ describe("typed listener errors", () => {
     }
   });
 
-  it("retries as before when retry says retry, and for undeclared failures", async () => {
+  it("retries when retry says retry, and for undeclared failures", async () => {
     const { hub, seen } = await runWith(
       () => Effect.fail(new Error("boom")),
       () => "retry",
@@ -2052,25 +1906,21 @@ describe("typed listener errors", () => {
 
   it("retries, and logs, when retry itself throws", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const { hub } = await runWith(
-        () => Effect.fail(new Error("boom")),
-        () => {
-          throw new Error("bad policy");
-        },
-      );
-      expect((await hub.counts()).pending).toBe(1);
-      const logged = log.mock.calls.find((call) =>
-        String(call[0]).includes("its retry() threw"),
-      );
-      expect(logged?.[1]).toMatchObject({ message: "bad policy" });
-    } finally {
-      log.mockRestore();
-    }
+    const { hub } = await runWith(
+      () => Effect.fail(new Error("boom")),
+      () => {
+        throw new Error("bad policy");
+      },
+    );
+    expect((await hub.counts()).pending).toBe(1);
+    const logged = log.mock.calls.find((call) =>
+      String(call[0]).includes("its retry() threw"),
+    );
+    expect(logged?.[1]).toMatchObject({ message: "bad policy" });
   });
 });
 
-describe("review findings", () => {
+describe("event edge cases", () => {
   it("refuses a catalog payload that marks a field Sensitive", () => {
     expect(() =>
       makeEvents("orders", {
@@ -2146,38 +1996,31 @@ describe("review findings", () => {
 
   it("a failing purge does not hide the deliveries a tick started", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const ctx = await setup(
-        [{ name: "mail", on: "item.create", run: noop }],
-        {
-          retainDeliveredMs: 1,
-        },
-      );
-      await ctx.run(
-        ctx.db.insert(outbox).values({
-          id: "old:mail",
-          eventId: "old",
-          listener: "mail",
-          name: "item.create",
-          payload: {},
-          occurredAt: new Date(0),
-          status: "delivered",
-          attempts: 1,
-          availableAt: new Date(0),
-          deliveredAt: new Date(0),
-        }),
-      );
-      await ctx.run(
-        ctx.db.run(
-          sql`create trigger no_purge before delete on brick_outbox begin select raise(abort, 'no purge'); end`,
-        ),
-      );
-      await ctx.record();
-      expect(await ctx.hub.drain()).toBe(1);
-      expect(log).toHaveBeenCalled();
-    } finally {
-      log.mockRestore();
-    }
+    const ctx = await setup([{ name: "mail", on: "item.create", run: noop }], {
+      retainDeliveredMs: 1,
+    });
+    await ctx.run(
+      ctx.db.insert(outbox).values({
+        id: "old:mail",
+        eventId: "old",
+        listener: "mail",
+        name: "item.create",
+        payload: {},
+        occurredAt: new Date(0),
+        status: "delivered",
+        attempts: 1,
+        availableAt: new Date(0),
+        deliveredAt: new Date(0),
+      }),
+    );
+    await ctx.run(
+      ctx.db.run(
+        sql`create trigger no_purge before delete on brick_outbox begin select raise(abort, 'no purge'); end`,
+      ),
+    );
+    await ctx.record();
+    expect(await ctx.hub.drain()).toBe(1);
+    expect(log).toHaveBeenCalled();
   });
 
   it("runs listeners on the app's clock, not the polling clock", async () => {

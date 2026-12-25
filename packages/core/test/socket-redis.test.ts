@@ -372,7 +372,7 @@ it("backs off Redis reconnects exponentially, capped at 30 s", () => {
 });
 
 it("waits out the backoff instead of dialing Redis on every get()", async () => {
-  const bun = Bun as any;
+  const bun = Bun;
   const original = bun.RedisClient;
   const unreachable = "redis://127.0.0.1:1";
   let dialsToUnreachable = 0;
@@ -429,7 +429,7 @@ it("logs a failed publish once, and keeps going", async () => {
   try {
     await broker.head!("room");
     for (let i = 0; i < 2; i++) {
-      broker.publish({ type: "kick", topic: "room" } as any);
+      broker.publish({ type: "kick", topic: "room" });
       // The publish fails asynchronously; one turn lets its rejection land.
       await Bun.sleep(0);
     }
@@ -471,13 +471,13 @@ it.skipIf(!url)(
       expect(String(warn.mock.calls[0]?.[0])).toContain("SUBSCRIBE failed");
       await admin.send("ACL", ["SETUSER", user, "+subscribe"]);
       await waitFor(() => {
-        broker.publish({ type: "kick", topic } as any);
+        broker.publish({ type: "kick", topic });
         return got.length > 0;
       }, 5000);
       // A listener left from the failed attempt would deliver twice.
       await Bun.sleep(100);
       const delivered = got.length;
-      broker.publish({ type: "kick", topic } as any);
+      broker.publish({ type: "kick", topic });
       await waitFor(() => got.length > delivered);
       await Bun.sleep(100);
       expect(got.length - delivered).toBe(1);

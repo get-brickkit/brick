@@ -1,6 +1,10 @@
-import { afterEach } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, onTestFinished } from "bun:test";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
-import type * as Brick from "../src";
+import * as Brick from "../src";
 import { TestApp } from "../src/testing";
 
 const apps: Brick.App[] = [];
@@ -14,6 +18,38 @@ export function track<T extends Brick.App>(app: T): T {
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.stop();
 });
+
+export class Actor extends Context.Service<Actor, { id: string }>()(
+  "test/Actor",
+) {}
+/** Resolves the caller from the `x-user` header, and refuses a call without one. */
+export const Signed = Brick.Middleware({
+  provides: Actor,
+  error: Brick.Unauthorized,
+  resolve: ({ request }) => {
+    const id = request.headers.get("x-user");
+    return id
+      ? Effect.succeed({ id })
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
+  },
+  identity: (actor) => ({ id: actor.id }),
+});
+
+/** Creates the table of `Brick.auditTable("sqlite")`. */
+export const AUDIT_DDL = `create table brick_audit (seq integer primary key autoincrement, id text not null unique, at integer not null, service text not null, action text not null, resource text, record_id text, actor_id text, actor_label text, tenant text, trace_id text, request_id text, meta text)`;
+
+/** A new SQLite file on which `ddl` ran, and a handle to it. Both go once the current test, with its `afterEach` hooks, is done. */
+export function sqliteFile(ddl: readonly string[] = []) {
+  const dir = mkdtempSync(join(tmpdir(), "brick-"));
+  const file = join(dir, "db.sqlite");
+  const sqlite = new Database(file);
+  onTestFinished(() => {
+    sqlite.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  for (const statement of ddl) sqlite.run(statement);
+  return { file, sqlite };
+}
 
 /** POST `body` as JSON to `path` on the app, without a port. */
 export function postJson(

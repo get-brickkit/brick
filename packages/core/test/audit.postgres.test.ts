@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { asc, eq, sql } from "drizzle-orm";
 import { pgTable, text } from "drizzle-orm/pg-core";
-import { Context, Effect, Layer, Logger, ManagedRuntime, Schema } from "effect";
+import { Context, Effect, Logger, ManagedRuntime, Schema } from "effect";
 import * as Brick from "../src";
 import {
   cleanupAfterAll,
   messagesOf,
+  postgresFixture,
   requireDatabase,
   unique,
   useDatabase,
@@ -47,30 +48,11 @@ async function setup() {
     status: text("status").notNull(),
   });
   const auditLog = Brick.auditTable("postgres", { name: auditName });
-  cleanupAfterAll(
-    `drop table if exists "${ordersName}", "${auditName}" cascade`,
+  const { service, run, db } = postgresFixture(
+    url!,
+    { orders, auditLog },
+    { middleware: [Caller], max: 5 },
   );
-  const database = Brick.Database("main", {
-    postgres: url!,
-    tables: { orders, auditLog },
-    max: 5,
-  });
-  const service = Brick.Service(`shop_${suffix}`, {
-    database,
-    middleware: [Caller],
-  });
-  const runtime = ManagedRuntime.make(
-    Layer.merge(
-      database.layer,
-      Layer.effectDiscard(Brick.syncSchema(database)).pipe(
-        Layer.provide(database.layer),
-      ),
-    ),
-  );
-  runtimes.push(runtime);
-  const db: any = await runtime.runPromise(database.Database);
-  const run = (effect: Effect.Effect<any, any, any>): Promise<any> =>
-    runtime.runPromise(effect);
   // The driver prepares a text, so it holds one statement. A script with a
   // function body (`$$`) is split at its blank lines, any other at its `;`.
   const sqlRun = async (text: string): Promise<any[]> => {
@@ -79,7 +61,7 @@ async function setup() {
       ? text.split(/\n\s*\n/)
       : text.split(/;\s*(?:\n|$)/))
       if (statement.trim())
-        rows = (await run(db.execute(sql.raw(statement)))).rows;
+        rows = (await db((d) => d.execute(sql.raw(statement)))).rows;
     return rows;
   };
   await sqlRun(`insert into "${ordersName}" values ('o1', 'paid')`);
@@ -89,11 +71,10 @@ async function setup() {
     orders,
     auditLog,
     auditName,
-    db,
     run,
     sqlRun,
     rows: (): Promise<any[]> =>
-      run(db.select().from(auditLog).orderBy(asc(auditLog.seq))),
+      db((d) => d.select().from(auditLog).orderBy(asc(auditLog.seq))),
     status: async (): Promise<string> =>
       (await sqlRun(`select status from "${ordersName}"`))[0].status,
   };
@@ -200,7 +181,7 @@ suite("audit log on Postgres", () => {
             .transaction(() =>
               Effect.gen(function* () {
                 yield* ctx.db
-                  .transaction((inner: any) =>
+                  .transaction((inner) =>
                     Effect.gen(function* () {
                       yield* Brick.recordAudit(
                         ctx,
