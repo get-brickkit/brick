@@ -63,9 +63,11 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       # package-skill.test.ts packs the built @brickkit/core, and packed-consumer.test.ts
-      # packs core and the CLI, as CI's test jobs do after their build.
-      - run: bun run build
+      # packs core and the CLI, as CI's test jobs do after their build. CI runs both on a pull request.
+      - if: github.event_name != 'pull_request'
+        run: bun run build
       - name: Test release tooling
+        if: github.event_name != 'pull_request'
         # create-app runs in CI's test jobs, which have Postgres.
         run: bun test scripts --path-ignore-patterns='scripts/create-app.test.ts'
       - name: Stage candidate versions without committing
@@ -137,10 +139,13 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Build packages
         run: bun run build
+      # CI typechecks and tests every package on a pull request, so here it only builds and packs.
       - name: Typecheck package
+        if: github.event_name != 'pull_request'
         run: bun run --cwd packages/${{ matrix.pkg }} typecheck
       # Each package's own test script: bun test.
       - name: Test package
+        if: github.event_name != 'pull_request'
         run: bun run --cwd packages/${{ matrix.pkg }} test
       - name: Pack the validated package
         working-directory: packages/${{ matrix.pkg }}
