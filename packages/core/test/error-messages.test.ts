@@ -6,24 +6,33 @@ import { Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { postJson, track } from "./helpers";
 
-/** Calls the action that `config` makes, and gives its answer and what the server logged. */
+/** Calls the action that `config` makes, and gives its answer, what the server logged and what its spans recorded. */
 async function callOf(config: object) {
+  const capture = Symbol.for(Brick.GLOBAL_SYMBOL.logsCapture);
+  Brick.spanStore.clear();
   const service = Brick.Service("shop");
   // `any`: TypeScript refuses these mistakes, and a cast or a JavaScript file does not.
   service.action({ name: "sell", public: true, ...config } as any);
-  const app = track(Brick.App({ services: [service], requestLogging: false }));
+  const app = track(
+    Brick.App({ services: [service], requestLogging: false, telemetry: true }),
+  );
   const lines: string[] = [];
   const log = spyOn(console, "error").mockImplementation((...args) => {
     lines.push(args.map((arg) => Bun.inspect(arg)).join(" "));
   });
+  (globalThis as Record<symbol, unknown>)[capture] = true;
   try {
     const response = await postJson(app, "/api/shop/sell");
+    const body = await response.text();
+    await Bun.sleep(20);
     return {
       status: response.status,
-      body: await response.text(),
+      body,
       log: lines.join("\n"),
+      spans: JSON.stringify(Brick.spanStore.spans()),
     };
   } finally {
+    delete (globalThis as Record<symbol, unknown>)[capture];
     log.mockRestore();
   }
 }
@@ -47,6 +56,114 @@ it("logs which fields of an output are wrong, and tells the caller nothing of th
   expect(log).not.toContain("hunter2");
   expect(body).not.toContain("total");
 });
+
+const Key = Schema.String.pipe(
+  Schema.check(
+    Schema.makeFilter(
+      (value: string) => value.startsWith("sk_") || `${value} is not a key`,
+    ),
+  ),
+);
+const Entries = Schema.Record(
+  Schema.String,
+  Schema.Struct({ key: Schema.optional(Brick.Sensitive(Key)) }),
+);
+
+it.each<[string, Schema.Top, unknown, string]>([
+  [
+    "a custom message",
+    Schema.Struct({ key: Key }),
+    { key: "hunter2" },
+    "/key: Failed a check",
+  ],
+  [
+    "a custom message on a marked field",
+    Schema.Struct({ key: Schema.optional(Brick.Sensitive(Key)) }),
+    { key: "hunter2" },
+    "/key: Failed a check",
+  ],
+  [
+    "a check that names a path of its own",
+    Schema.Struct({ key: Schema.String }).pipe(
+      Schema.check(
+        Schema.makeFilter(({ key }: { key: string }) => ({
+          path: [key],
+          issue: `${key} is wrong`,
+        })),
+      ),
+    ),
+    { key: "hunter2" },
+    "Failed a check",
+  ],
+  [
+    "a message annotation",
+    Schema.Struct({ key: Schema.Number.annotate({ message: "no hunter2" }) }),
+    { key: "hunter2" },
+    "/key: Expected number",
+  ],
+  [
+    "the keys of a record",
+    Schema.Record(Schema.String, Schema.Number),
+    { hunter2: "x", other: "x" },
+    "/<key>: Expected number",
+  ],
+  [
+    "the keys of a record of marked fields",
+    Entries,
+    { hunter2: { key: "hunter2" } },
+    "/<key>/key: Failed a check",
+  ],
+  [
+    "a record key that is escaped",
+    Schema.Record(Schema.String, Schema.Number),
+    { "hunter2/a~b": "x" },
+    "/<key>: Expected number",
+  ],
+  [
+    "a declared name that is escaped",
+    Schema.Struct({ "a/b": Schema.Number }),
+    { "a/b": "hunter2" },
+    "/a~1b: Expected number",
+  ],
+  [
+    "a nested array",
+    Schema.Struct({ rows: Schema.Array(Schema.Array(Entries)) }),
+    { rows: [[], [{}, { hunter2: { key: "hunter2" } }]] },
+    "/rows/1/1/<key>/key: Failed a check",
+  ],
+  [
+    "a union",
+    Schema.Struct({ either: Schema.Union([Key, Schema.Number]) }),
+    { either: "hunter2" },
+    "/either: Expected union value",
+  ],
+  [
+    "a type of its own",
+    Schema.Struct({ at: Schema.Date }),
+    { at: "hunter2" },
+    "/at: Expected another type",
+  ],
+  [
+    "a missing field",
+    Schema.Struct({ key: Key }),
+    { hunter2: 1 },
+    "/key: Expected required property",
+  ],
+])(
+  "names fields and types only, for %s",
+  async (_what, output, result, expected) => {
+    const { status, body, log, spans } = await callOf({
+      output,
+      execute: () => Effect.succeed(result),
+    });
+    const line = `Validation failed for action 'sell' output. ${expected}`;
+    expect(status).toBe(500);
+    expect(log.split(line)[1]).toStartWith('"');
+    expect(spans).toContain(line);
+    for (const text of [log, spans, body])
+      expect(text).not.toContain("hunter2");
+  },
+);
 
 it("logs five issues of an output at most, and how many are left", async () => {
   const { log } = await callOf({
@@ -100,18 +217,28 @@ it("survives an async callback that rejects", async () => {
   const note = (reason: unknown) => void unhandled.push(reason);
   process.on("unhandledRejection", note);
   try {
-    const { status, log } = await callOf({
+    const { status, body, log } = await callOf({
       execute: async () => {
         throw new Error("no stock");
       },
     });
-    await Bun.sleep(5);
+    expect(log).toContain("The Promise of 'shop.sell' rejected");
+    expect(log).toContain("no stock");
+    expect(body).not.toContain("no stock");
     expect(status).toBe(500);
     expect(log).toContain("returned a Promise");
     expect(unhandled).toEqual([]);
   } finally {
     process.off("unhandledRejection", note);
   }
+});
+
+it("does not wait for the Promise of an async callback", async () => {
+  const { status, log } = await callOf({
+    execute: () => new Promise(() => {}),
+  });
+  expect(status).toBe(500);
+  expect(log).toContain("returned a Promise");
 });
 
 it("does not run a lazy query that a callback returned", async () => {

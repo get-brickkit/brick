@@ -77,7 +77,7 @@ export class InternalServerError extends Schema.TaggedError<InternalServerError>
   { httpApiStatus: 500 },
 ) {}
 
-/** One reason an input or output failed its schema: a JSON pointer to the field, and a message that never carries the rejected value. */
+/** One reason an input or output failed its schema: a JSON pointer to the field, and a message that says what was expected. */
 export interface ValidationIssue {
   readonly path: string;
   readonly message: string;
@@ -355,6 +355,15 @@ const logged = new WeakSet<object>();
 /** The failures that stand for an outage the app was warned of once: answered, but neither logged nor handed to `onError`. */
 const quiet = new WeakSet<object>();
 
+/** What the log line of a failure says after its message. The failure itself does not hold it, so no response does. */
+const logNotes = new WeakMap<object, string>();
+
+/** Adds `note` to the log line of `failure`. Write no value in it: the line is printed as it is. */
+export function withLogNote<F extends Failure>(failure: F, note: string): F {
+  logNotes.set(failure, note);
+  return failure;
+}
+
 /** Marks `failure` as one the app was already told of: it is answered, but not logged and not given to `onError`. */
 export function quietFailure<F extends Failure>(failure: F): F {
   quiet.add(failure);
@@ -406,6 +415,8 @@ export function redactedCopy<F extends Failure>(
   }
   if (built.has(failure)) built.add(copy);
   if (logged.has(failure)) logged.add(copy);
+  const note = logNotes.get(failure);
+  if (note !== undefined) logNotes.set(copy, note);
   if (quiet.has(failure)) quiet.add(copy);
   return copy as F;
 }
@@ -422,17 +433,6 @@ export function prefixedFailure<F extends Failure>(
   if (logged.has(failure) && !built.has(failure)) logged.add(prefixed);
   if (quiet.has(failure)) quiet.add(prefixed);
   return prefixed;
-}
-
-/** What a failed check found, for the log: at most five issues, each with the path of its field. The response leaves them out. */
-function issuesText(failure: Failure): string {
-  if (!(failure instanceof ValidationError) || !failure.errors.length)
-    return "";
-  const shown = failure.errors
-    .slice(0, 5)
-    .map(({ path, message }) => (path ? `${path}: ${message}` : message));
-  const more = failure.errors.length - shown.length;
-  return `. ${shown.join("; ")}${more ? `; and ${more} more` : ""}`;
 }
 
 /** Logs a recognised failure with status 500 or more, once. */
@@ -456,10 +456,11 @@ function logServerFailure(
       Cause.pretty(cause),
     );
   const trail = causeOf(failure);
+  const note = logNotes.get(failure);
   logger.error(
     "Server action error",
     { requestId },
-    `${codeOf(failure)} (${statusOf(failure)}): ${failure.message}${issuesText(failure)}`,
+    `${codeOf(failure)} (${statusOf(failure)}): ${failure.message}${note === undefined ? "" : `. ${note}`}`,
     ...(trail === undefined ? [] : [trail]),
   );
 }

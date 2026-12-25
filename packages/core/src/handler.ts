@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { inCall } from "./context";
 
 /** What a generator handler may `yield*`. */
@@ -44,6 +44,20 @@ function notHandled(name: string, result: any): TypeError {
   );
 }
 
+/** Logs why `promise` rejects, when it does, with the loggers of the call. */
+const logRejection = (name: string, promise: Promise<unknown>) => {
+  const reason = promise.then(() => undefined, Cause.die);
+  return Effect.forkDetach(
+    Effect.flatMap(
+      Effect.promise(() => reason),
+      (cause) =>
+        cause
+          ? Effect.logError(`The Promise of '${name}' rejected`, cause)
+          : Effect.void,
+    ),
+  );
+};
+
 const isGenerator = (result: any): boolean =>
   typeof result?.next === "function" &&
   typeof result[Symbol.asyncIterator] !== "function";
@@ -65,11 +79,15 @@ export function handler<F extends (...args: any[]) => unknown>(
     const ctx = args[0]?.ctx ?? args[0];
     if (Effect.isEffect(result)) return inCall(ctx, result) as never;
     if (!isGenerator(result)) {
-      // Nothing waits for the Promise, and one that rejects unseen ends the process.
+      const refused = Effect.die(notHandled(name, result));
+      // One that rejects unseen ends the process, so its reason is logged; the call does not wait for it.
       // Only a plain one: a lazy query, such as Bun's (a subclass), runs when it is called.
-      if ((result as any)?.constructor === Promise)
-        (result as Promise<unknown>).catch(() => {});
-      return inCall(ctx, Effect.die(notHandled(name, result))) as never;
+      return inCall(
+        ctx,
+        (result as any)?.constructor === Promise
+          ? Effect.andThen(logRejection(name, result as any), refused)
+          : refused,
+      ) as never;
     }
     // `Effect.fn` runs any iterator its body returns, as it does a generator's.
     // The place of the call is this line every time, so it is not captured.

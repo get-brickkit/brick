@@ -128,6 +128,23 @@ The `docker-compose.yml` that it wrote mounted the volume where the Postgres 19 
 
 ([#389](https://github.com/get-brickkit/brick/pull/389) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#337](https://github.com/get-brickkit/brick/issues/337), [#357](https://github.com/get-brickkit/brick/issues/357) and [#364](https://github.com/get-brickkit/brick/issues/364))
 
+### 💬 Errors that finish their sentence
+
+`iter.next is not a function` is what you got for writing `async` out of habit. True, and about as useful as a smoke alarm that says "hm". Now the log tells you what went wrong and what to write:
+
+```txt
+The callback of 'orders.ship' returned a Promise. Write it as function* and yield* each step ...
+Validation failed for action 'orders.get' output. /total: Expected number; /items/1/sku: Expected string
+```
+
+- An output that fails its schema names up to five fields and the types they should have. The log leaves out values, record keys and your custom messages. Your callers still see only the 500.
+- An `async` callback that rejects gets its reason in the log too.
+- A forgotten `yield*` before a returned Effect says so.
+- An unknown field in `crud()` comes with the columns that your table does have.
+- A port in use tells you to set `PORT` or pass `--port`.
+
+The README's first app also runs now, together with the two commands after it. And the [Docker guide](https://www.brickkit.dev/docs/guides/deploy-with-docker) ships a 1.7 MB bundle, and leaves over 100 MB of `node_modules` at home. ([#400](https://github.com/get-brickkit/brick/pull/400) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#338](https://github.com/get-brickkit/brick/issues/338))
+
 ### 🔧 Small repairs
 
 - A handler that returns `Response.error()` gets a 500 with the usual JSON body, and a line in the log. The request used to hang. ([#396](https://github.com/get-brickkit/brick/pull/396) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
