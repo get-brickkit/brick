@@ -48,26 +48,30 @@ With that file, the package scripts need no arguments:
 
 Every key is optional. Paths are relative to the folder that holds `brick.config.ts`.
 
-| Key                    | Default            | Flag it replaces                                       | Read by                                                                            |
-| :--------------------- | :----------------- | :----------------------------------------------------- | :--------------------------------------------------------------------------------- |
-| `entry`                | `src/app.ts`       | the `[entry]` argument                                 | every command                                                                      |
-| `services`             | `src/services`     | none                                                   | the services manifest, `brick dev` file watching, the layout lint rules            |
-| `generated`            | `_brick`           | none                                                   | `services.gen.ts` and the default client contract                                  |
-| `client.output`        | none               | `dev --client`, `gen client --output`                  | `brick dev`, `brick gen client`, bare `brick gen`                                  |
-| `openapi.output`       | none (stdout)      | `gen openapi --output`                                 | `brick gen openapi`, bare `brick gen`                                              |
-| `dev.port`             | `4000`             | `dev --port`                                           | `brick dev`                                                                        |
-| `dev.frontend`         | none               | `dev --frontend`                                       | `brick dev`. Needs `client.output`.                                                |
-| `dev.dashboard`        | on, port `9400`    | `--dashboard-port`, `--history-days`, `--no-dashboard` | `brick dev`. `{ port, historyDays }` (`90`, or `0` for none), or `false` for off.  |
-| `build.outdir`         | `dist/brick`       | `build --outdir`                                       | `brick build`                                                                      |
-| `build.compile`        | `false`            | `build --compile`, `build --no-compile`                | `brick build`. Writes one executable in place of `server.js`.                      |
-| `build.trim`           | none               | none                                                   | `brick build --compile`. `{ allow, remove, locales }`, by Bun's feature names.     |
-| `build.requestLogging` | `true`             | none                                                   | `brick build`. Only `true` is accepted. Set `requestLogging` in `Brick.App()`.     |
-| `dashboard.extension`  | none               | `--dashboard-extension`                                | `brick dev`, `brick start`, `brick build`                                          |
-| `dashboard.theme`      | the built-in theme | none                                                   | the dashboard: `light` and `dark` token maps, `radius`, `fonts.sans`, `fonts.mono` |
-| `lint.presets`         | `["recommended"]`  | none                                                   | `brick lint` and the ESLint and oxlint plugins                                     |
-| `lint.rules`           | `{}`               | none                                                   | the same. Maps a rule to `"error"`, `"warn"`, or `"off"`.                          |
-| `lint.ignore`          | `[]`               | none                                                   | the same. Glob patterns that no rule checks.                                       |
-| `lint.verbs`           | `[]`               | none                                                   | the same. Words that `brick/naming` accepts at the start of an action name.        |
+| Key                    | Default            | Flag it replaces                                       | Read by                                                                                   |
+| :--------------------- | :----------------- | :----------------------------------------------------- | :---------------------------------------------------------------------------------------- |
+| `entry`                | `src/app.ts`       | the `[entry]` argument                                 | every command                                                                             |
+| `services`             | `src/services`     | none                                                   | the services manifest, `brick dev` file watching, the layout lint rules                   |
+| `generated`            | `_brick`           | none                                                   | `services.gen.ts` and the default client contract                                         |
+| `client.output`        | none               | `dev --client`, `gen client --output`                  | `brick dev`, `brick gen client`, bare `brick gen`                                         |
+| `openapi.output`       | none (stdout)      | `gen openapi --output`                                 | `brick gen openapi`, bare `brick gen`                                                     |
+| `dev.port`             | `4000`             | `dev --port`                                           | `brick dev`                                                                               |
+| `dev.frontend`         | none               | `dev --frontend`                                       | `brick dev`. Needs `client.output`.                                                       |
+| `dev.dashboard`        | on, port `9400`    | `--dashboard-port`, `--history-days`, `--no-dashboard` | `brick dev`. `{ port, historyDays }` (`90`, or `0` for none), or `false` for off.         |
+| `build.outdir`         | `dist/brick`       | `build --outdir`                                       | `brick build`                                                                             |
+| `build.compile`        | `false`            | `build --compile`, `build --no-compile`                | `brick build`. Writes one executable in place of `server.js`.                             |
+| `build.trim`           | none               | none                                                   | `brick build --compile`. `{ allow, remove, locales }`, by Bun's names and `brick:<name>`. |
+| `build.bundle`         | `false`            | none                                                   | `brick build --compile`. Compiles one bundle, which is smaller.                           |
+| `build.plugins`        | `[]`               | none                                                   | `brick build --compile`. Bun plugins for the compiled app.                                |
+| `build.order`          | none               | none                                                   | `brick build --compile`. A start profile to lay the executable out by.                    |
+| `build.recordOrder`    | `false`            | none                                                   | `brick build --compile`. Builds an executable that writes a start profile.                |
+| `build.requestLogging` | `true`             | none                                                   | `brick build`. Only `true` is accepted. Set `requestLogging` in `Brick.App()`.            |
+| `dashboard.extension`  | none               | `--dashboard-extension`                                | `brick dev`, `brick start`, `brick build`                                                 |
+| `dashboard.theme`      | the built-in theme | none                                                   | the dashboard: `light` and `dark` token maps, `radius`, `fonts.sans`, `fonts.mono`        |
+| `lint.presets`         | `["recommended"]`  | none                                                   | `brick lint` and the ESLint and oxlint plugins                                            |
+| `lint.rules`           | `{}`               | none                                                   | the same. Maps a rule to `"error"`, `"warn"`, or `"off"`.                                 |
+| `lint.ignore`          | `[]`               | none                                                   | the same. Glob patterns that no rule checks.                                              |
+| `lint.verbs`           | `[]`               | none                                                   | the same. Words that `brick/naming` accepts at the start of an action name.               |
 
 The services manifest is `<generated>/services.gen.ts`. It imports every definition file under `services`, so each one registers itself. See [Project structure](/docs/project-structure) for the file names it looks for.
 

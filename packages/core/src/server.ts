@@ -152,6 +152,7 @@ import {
   type PluginEndpoint,
 } from "./plugin";
 import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
+import { useFeature } from "./features";
 import { refuseIgnored, refuseIgnoredIn, rejectRemoved } from "./guard";
 import { checkRecordAccess } from "./resource";
 import type { AnyDatabaseHandle, HostedDatabase } from "./db";
@@ -185,7 +186,11 @@ import {
   type SocketMount,
   type SocketsOptions,
 } from "./socket-server";
-import { mountRawSockets, type RawSocketStats } from "./raw-socket";
+import {
+  mountRawSockets,
+  noRawSockets,
+  type RawSocketStats,
+} from "./raw-socket";
 import { workflowRuns, type WorkflowRuns } from "./workflow-runs";
 import { BackgroundScope } from "./background";
 import { ProcessRole, resolveRole, type Role } from "./role";
@@ -1007,15 +1012,22 @@ export function createApp(
   const telemetry =
     Boolean(options.telemetry ?? cliListeners()?.size) ||
     dashboard !== undefined;
-  if (telemetry) instrumentFetch();
+  if (telemetry) {
+    useFeature("telemetry");
+    if (typeof BRICK_WITHOUT_TELEMETRY === "undefined") instrumentFetch();
+  }
   const cors = options.cors ? corsHook(options.cors) : undefined;
   const documentation = normalizeDocumentation(options.documentation);
   for (const service of services) checkRecordAccess(service);
   const described = describeRoutes(services, prefix);
-  const plugins = setupAppPlugins(
-    services.flatMap((service) => installedPlugins(service)),
-    options.plugins ?? [],
-  );
+  if (options.plugins?.length) useFeature("plugins");
+  const plugins: ReturnType<typeof setupAppPlugins> =
+    typeof BRICK_WITHOUT_PLUGINS !== "undefined"
+      ? { plugins: [], configs: [], lifecycles: [], middleware: [] }
+      : setupAppPlugins(
+          services.flatMap((service) => installedPlugins(service)),
+          options.plugins ?? [],
+        );
   const files = new Map<string, AnyFiles>();
   for (const service of services)
     for (const named of service.files) {
@@ -1027,7 +1039,12 @@ export function createApp(
       files.set(named.name, named);
     }
   const placed = [...files.values()].filter(({ driver }) => driver);
-  const localDirs = localFileDirs([...(options.files ?? []), ...placed]);
+  if (options.files?.length) useFeature("files");
+  if (options.sockets) useFeature("sockets");
+  const localDirs =
+    typeof BRICK_WITHOUT_FILES !== "undefined"
+      ? new Set<string>()
+      : localFileDirs([...(options.files ?? []), ...placed]);
 
   // Routes the app serves, by key; `true` marks a plugin's. Built-ins first, so nothing shadows them.
   const claimed = new Map<string, boolean>();
@@ -1069,6 +1086,7 @@ export function createApp(
     typeof reference === "object" ? reference : {};
   const referencePath =
     reference === true ? "/reference" : referenceOptions.path;
+  if (docs || referencePath !== undefined) useFeature("openapi");
   if (referencePath !== undefined) builtIn(referencePath);
   if (docs)
     for (const path of [openApiPath, docsPath, swaggerPath]) builtIn(path);
@@ -1167,13 +1185,17 @@ export function createApp(
     return architecture;
   };
   const openApiDocument = () => {
-    const spec = generateOpenApiSpec({
-      title,
-      version,
-      description: options.description,
-      prefix,
-      services,
-    });
+    useFeature("openapi");
+    const spec =
+      typeof BRICK_WITHOUT_OPENAPI !== "undefined"
+        ? (undefined as never)
+        : generateOpenApiSpec({
+            title,
+            version,
+            description: options.description,
+            prefix,
+            services,
+          });
     const paths: Record<string, any> = { ...spec.paths };
     const defs = [...served];
     for (const [path, operations] of Object.entries(endpointPaths(defs)))
@@ -1248,7 +1270,7 @@ export function createApp(
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
     ...placed.map(({ Driver, driver }) => Layer.succeed(Driver)(driver!)),
-    ...(telemetry
+    ...(typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry
       ? [
           telemetryLayerOf(
             typeof options.telemetry === "object"
@@ -1542,7 +1564,7 @@ export function createApp(
       markDashboardArrival(web);
       const started = Date.now();
       const response =
-        trace && telemetry
+        typeof BRICK_WITHOUT_TELEMETRY === "undefined" && trace && telemetry
           ? yield* inApp(
               traceRequest(web, trace.method, trace.path, (span) =>
                 exchange(web, respond, toAnswer, span),
@@ -1793,7 +1815,8 @@ export function createApp(
         timestamp: Date.now(),
       }),
     ),
-    ...(referencePath !== undefined
+    ...(typeof BRICK_WITHOUT_OPENAPI === "undefined" &&
+    referencePath !== undefined
       ? [
           page(
             referencePath,
@@ -1804,7 +1827,7 @@ export function createApp(
           ),
         ]
       : []),
-    ...(docs
+    ...(typeof BRICK_WITHOUT_OPENAPI === "undefined" && docs
       ? [
           get(openApiPath as `/${string}`, () =>
             HttpServerResponse.text(specJson(), {
@@ -1837,7 +1860,7 @@ export function createApp(
         identity,
       ),
     ),
-    ...(localDirs.size
+    ...(typeof BRICK_WITHOUT_FILES === "undefined" && localDirs.size
       ? [
           HttpRouter.route(
             "GET",
@@ -2031,11 +2054,12 @@ export function createApp(
         text: () => bodyText(web, request),
       });
     const toAnswer = answerOf(found.handler);
-    const answered = telemetry
-      ? traceRequest(web, route.method, route.path, (span) =>
-          exchange(web, respond, toAnswer, span),
-        )
-      : exchange(web, respond, toAnswer);
+    const answered =
+      typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry
+        ? traceRequest(web, route.method, route.path, (span) =>
+            exchange(web, respond, toAnswer, span),
+          )
+        : exchange(web, respond, toAnswer);
     const fiber = Effect.runForkWith(context)(
       Effect.flatMap(answered, (answer) =>
         state.preResponseHandler
@@ -2289,22 +2313,28 @@ export function createApp(
     runtime.runPromiseExit(
       (host ? Effect.scoped(effect) : effect) as Effect.Effect<any, any, never>,
     );
-  const raw = mountRawSockets({
-    services,
-    prefix,
-    run,
-    telemetry,
-    drainTimeoutMs: options.drainTimeoutMs ?? 30_000,
-  });
-  const sockets = mountSockets({
-    services,
-    prefix,
-    routes: [...routes, ...endpointDefs],
-    sockets: options.sockets,
-    broker,
-    raw,
-    run,
-  });
+  const raw =
+    typeof BRICK_WITHOUT_SOCKETS !== "undefined"
+      ? noRawSockets()
+      : mountRawSockets({
+          services,
+          prefix,
+          run,
+          telemetry,
+          drainTimeoutMs: options.drainTimeoutMs ?? 30_000,
+        });
+  const sockets =
+    typeof BRICK_WITHOUT_SOCKETS !== "undefined"
+      ? undefined
+      : mountSockets({
+          services,
+          prefix,
+          routes: [...routes, ...endpointDefs],
+          sockets: options.sockets,
+          broker,
+          raw,
+          run,
+        });
   const plugged = pluginLifecycle(plugins.lifecycles, (effect) =>
     runtime.runPromise(effect as Effect.Effect<void, unknown>),
   );
@@ -2475,14 +2505,18 @@ export function createApp(
     openApiDocument,
     architecture: () => JSON.parse(architectureJson()) as ArchitectureSchema,
     clientContract: () => describeClientContract(services, routes, prefix),
-    workflowRuns: async () => {
-      const state = Option.getOrUndefined(
-        await runtime.runPromise(Effect.serviceOption(WorkflowState)),
-      );
-      return (
-        state && workflowRuns(state, (effect) => runtime.runPromise(effect))
-      );
-    },
+    workflowRuns:
+      typeof BRICK_WITHOUT_WORKFLOWS !== "undefined"
+        ? async () => undefined
+        : async () => {
+            const state = Option.getOrUndefined(
+              await runtime.runPromise(Effect.serviceOption(WorkflowState)),
+            );
+            return (
+              state &&
+              workflowRuns(state, (effect) => runtime.runPromise(effect))
+            );
+          },
     referenceDocuments: async () => {
       const documents: ApiDocument[] = docs
         ? [{ title, document: openApiDocument() as OpenApiDocument }]

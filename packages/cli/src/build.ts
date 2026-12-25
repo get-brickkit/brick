@@ -1,10 +1,10 @@
 import { pathToFileURL } from "node:url";
 import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type * as Brick from "@brickkit/core";
 import type { BunPlugin } from "bun";
 import { loadBrickApp } from "./app-entry";
-import { missingDriversThrow } from "./optional-drivers";
+import { missingDriversThrow, sqliteOutside } from "./optional-drivers";
 import { ownModule } from "./own-module";
 import {
   ConfigError,
@@ -37,6 +37,13 @@ export interface BuildApplicationOptions {
    */
   compile?: boolean;
   trim?: CompileTrim;
+  /** Compile one bundle of the app: smaller, but every module is then in one file. */
+  bundle?: boolean;
+  /** Bun plugins for `compile`, before Brick's own. */
+  plugins?: Bun.BunPlugin[];
+  /** A profile that an executable built with `recordOrder` wrote. */
+  order?: string;
+  recordOrder?: boolean;
 }
 
 /**
@@ -93,23 +100,83 @@ const dashboardInside = (wanted: boolean): BunPlugin => ({
   },
 });
 
+/** What of Brick an executable leaves out when the app does not use it. In `build.trim` each is `brick:<name>`. */
+const UNUSED = [
+  "files",
+  "plugins",
+  "sockets",
+  "telemetry",
+  "webhooks",
+  "workflows",
+];
+const BRICK_NAME = "brick:";
+/** `openapi` is only left out by name: `app.openApiDocument()` may be called at any time. */
+const BRICK_FEATURES = [...UNUSED, "openapi"];
+
+/**
+ * Defines `BRICK_WITHOUT_<FEATURE>` for what the app did not use while it
+ * loaded and `trim.allow` does not keep, and for what `trim.remove` names, such
+ * as `brick:openapi`: that code is not compiled in, and using it throws.
+ */
+function withoutUnused({ allow = [], remove = [] }: CompileTrim) {
+  for (const name of [...allow, ...remove])
+    if (
+      name.startsWith(BRICK_NAME) &&
+      !BRICK_FEATURES.includes(name.slice(BRICK_NAME.length))
+    )
+      throw new ConfigError(
+        `Brick build: build.trim names "${name}", which is no part of Brick. The parts are ${BRICK_FEATURES.map((feature) => BRICK_NAME + feature).join(", ")}.`,
+      );
+  // The set of `@brickkit/core`'s features.ts. An older core has none, and keeps everything.
+  const used = (globalThis as Record<symbol, unknown>)[
+    Symbol.for("brickkit.core.features")
+  ] as Set<string> | undefined;
+  const without = [
+    ...UNUSED.filter(
+      (feature) =>
+        used && !used.has(feature) && !allow.includes(BRICK_NAME + feature),
+    ),
+    ...remove
+      .filter((name) => name.startsWith(BRICK_NAME))
+      .map((name) => name.slice(BRICK_NAME.length)),
+  ];
+  return Object.fromEntries(
+    without.map((feature) => [
+      `BRICK_WITHOUT_${feature.toUpperCase()}`,
+      "true",
+    ]),
+  );
+}
+
 /** Bun's `compile` options for the smallest and fastest server. */
-function compileOptions(outfile: string, assets: string[], trim: CompileTrim) {
-  const allow = trim.allow ?? [];
+function compileOptions(
+  outfile: string,
+  assets: string[],
+  { trim = {}, order, recordOrder }: BuildApplicationOptions,
+) {
+  const bunNames = (names: string[] = []) =>
+    names.filter((name) => !name.startsWith(BRICK_NAME));
+  const allow = bunNames(trim.allow);
   return {
     outfile,
     assets,
     aot: true,
     trim: {
       ...trim,
+      allow,
       remove: [
         ...TRIMMED.filter((feature) => !allow.includes(feature)),
-        ...(trim.remove ?? []),
+        ...bunNames(trim.remove),
       ],
     },
     // Without the interpreter there is nothing to run a string with.
     disallowCodeGenerationFromStrings: !allow.includes("interpreter"),
     functionSource: false,
+    ...(recordOrder
+      ? { aotRecordOrder: true }
+      : order
+        ? { aotOrder: resolve(order) }
+        : {}),
     // As `bun server.js` does.
     autoloadDotenv: true,
   } as Bun.CompileBuildOptions;
@@ -131,6 +198,86 @@ async function bundle(config: Bun.BuildConfig) {
     );
   throw new ConfigError(
     ["Brick build: bundling failed", ...messages].join("\n  "),
+  );
+}
+
+/**
+ * The app as one JavaScript file, for the compiler to read. The compiler works
+ * on whole modules and compiles functions that nothing calls; the bundler drops
+ * them first. A worker is bundled into a file beside it, where the compiler
+ * finds it.
+ */
+async function bundleForCompiler(
+  main: string,
+  staging: string,
+  options: { plugins: BunPlugin[] } & Partial<Bun.BuildConfig>,
+) {
+  const workers = new Map<string, string>();
+  const besideTheBundle: BunPlugin = {
+    name: "brick:workers",
+    setup(build) {
+      build.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, async ({ path, loader }) => {
+        const source = await Bun.file(path).text();
+        if (!source.includes("new Worker(")) return undefined;
+        const contents = source.replace(
+          /(new Worker\(\s*new URL\(\s*)(["'])(\.{1,2}\/[^"']+)\2(\s*,\s*import\.meta\.url)/g,
+          (_, before, _quote, file, after) => {
+            const worker = resolve(dirname(path), file);
+            if (!workers.has(worker))
+              workers.set(worker, `worker-${workers.size}.js`);
+            return `${before}"./${workers.get(worker)}"${after}`;
+          },
+        );
+        return { contents, loader };
+      });
+    },
+  };
+  const toFile = async (entry: string, naming: string) => {
+    const { outputs } = await bundle({
+      ...options,
+      entrypoints: [entry],
+      outdir: staging,
+      naming,
+      format: "esm",
+      // The compiler does not follow it: it is written beside the executable, to read a stack trace with.
+      sourcemap: "external",
+      // Bun takes the first answer for a file, and the app's own plugins come first.
+      plugins: [...options.plugins, besideTheBundle],
+    });
+    // It would be left behind with the staging folder, and the executable would open a file that is not there.
+    const asset = outputs.find(({ kind }) => kind === "asset");
+    if (asset)
+      throw new ConfigError(
+        `Brick build: build.bundle cannot put a file that the app imports into the executable (${basename(asset.path)}). Build without build.bundle, or read the file from disk.`,
+      );
+  };
+  await toFile(main, "server.js");
+  // A worker may start another, which adds it to the map this walks.
+  for (const [worker, name] of workers) await toFile(worker, name);
+  return join(staging, "server.js");
+}
+
+/**
+ * The type check of Bun's compiler, on the app's own source: the bundle that is
+ * compiled is JavaScript, with no types left to check. It runs beside the
+ * compiler, as it takes about as long.
+ */
+async function checkTypes(entry: string) {
+  const check = Bun.spawn(
+    [process.execPath, "check", "--aot", "--no-pretty", entry],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(check.stdout).text(),
+    new Response(check.stderr).text(),
+    check.exited,
+  ]);
+  if (code === 0) return;
+  const errors = `${stdout}\n${stderr}`
+    .split("\n")
+    .filter((line) => /\berror\b/.test(line));
+  throw new ConfigError(
+    ["Brick build: the types have errors", ...errors].join("\n  "),
   );
 }
 
@@ -163,7 +310,7 @@ export async function buildApplication(options: BuildApplicationOptions) {
   // The server last, so a build that stops halfway leaves the old one in place.
   const outputs = [
     "brick-ir.json",
-    ...(options.compile ? [] : ["server.js.map"]),
+    ...(options.compile && !options.bundle ? [] : ["server.js.map"]),
     server,
   ];
   if (outputs.some((name) => entry === join(outdir, name)))
@@ -224,22 +371,51 @@ if (import.meta.main) {
     await Bun.write(main, source);
     if (options.compile) {
       const inside = app.definition.dashboard !== undefined;
+      if (inside && options.bundle)
+        throw new ConfigError(
+          "Brick build: build.bundle does not work for an app with a dashboard, which finds its files beside its own module. Take one of them out.",
+        );
       const pages = inside ? assetsDirectory() : undefined;
-      await bundle({
-        entrypoints: [main],
-        target: "bun",
-        compile: compileOptions(
-          join(staging, server),
-          [
-            ...(pages ? [pages] : []),
-            ...(dashboard ? [join(staging, "dashboard")] : []),
-          ],
-          options.trim ?? {},
-        ),
+      const shared = {
+        target: "bun" as const,
         // Read when the server runs, as the bundle does; Bun would write "production" here.
-        define: { "process.env.NODE_ENV": "process.env.NODE_ENV" },
-        plugins: [missingDriversThrow, dashboardInside(inside)],
-      });
+        define: {
+          "process.env.NODE_ENV": "process.env.NODE_ENV",
+          // The CLI's dashboard reads what core shares on `globalThis`.
+          ...(inside ? {} : { BRICK_COMPILED: "true" }),
+          ...withoutUnused(options.trim ?? {}),
+        },
+        plugins: [
+          ...(options.plugins ?? []),
+          missingDriversThrow,
+          sqliteOutside,
+          dashboardInside(inside),
+        ],
+      };
+      const compile = async () =>
+        bundle({
+          ...shared,
+          entrypoints: [
+            options.bundle
+              ? await bundleForCompiler(main, staging, shared)
+              : main,
+          ],
+          compile: compileOptions(
+            join(staging, server),
+            [
+              ...(pages ? [pages] : []),
+              ...(dashboard ? [join(staging, "dashboard")] : []),
+            ],
+            options,
+          ),
+        });
+      // Both to their end, as the staging folder goes when this throws. The types say more than what the compiler made of them.
+      const [types, compiled] = await Promise.allSettled([
+        options.bundle && checkTypes(entry),
+        compile(),
+      ]);
+      if (types.status === "rejected") throw types.reason;
+      if (compiled.status === "rejected") throw compiled.reason;
     } else
       await bundle({
         entrypoints: [main],

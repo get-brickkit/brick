@@ -53,6 +53,7 @@ import type { RateLimits } from "./rate-limit";
 import { kebabCase } from "./routes";
 import type { Reveal } from "./sensitive";
 import type { AnyService, Service } from "./service";
+import { useFeature } from "./features";
 
 /** A child table: rows that belong to one row of their resource. */
 export interface ResourceChild<TTable = any> {
@@ -900,8 +901,12 @@ export function makeResource<
     id,
     idField,
     config: Object.freeze({ ...config, id }),
-    use: (plugin: ResourcePlugin<any, any, any>) =>
-      installPlugin(service, resource as never, plugin),
+    use: (plugin: ResourcePlugin<any, any, any>) => {
+      useFeature("plugins");
+      return typeof BRICK_WITHOUT_PLUGINS !== "undefined"
+        ? undefined
+        : installPlugin(service, resource as never, plugin);
+    },
     action: (actionConfig: unknown) =>
       defineResourceAction(service, resource as never, actionConfig),
     command: (name: string, commandConfig: unknown) =>

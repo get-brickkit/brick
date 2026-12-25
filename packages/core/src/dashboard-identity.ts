@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Context } from "effect";
 import { GLOBAL_SYMBOL } from "./client/telemetry-names";
+import { shared } from "./shared";
 
 /** The person `dashboard.auth.authorize` let in. */
 export interface DashboardUser {
@@ -32,7 +33,7 @@ export const DASHBOARD_IDENTITY_HEADER = "x-brick-dashboard";
 export const DASHBOARD_KEY_ENV = "BRICK_DASHBOARD_KEY";
 const SIGNATURE_TTL_MS = 60_000;
 const KEY = Symbol.for(GLOBAL_SYMBOL.dashboardKey);
-const global = globalThis as Record<symbol, string | undefined>;
+const global = shared as Record<symbol, string | undefined>;
 function hideKeyFromChildProcesses(): void {
   const handedOver = process.env[DASHBOARD_KEY_ENV];
   if (!handedOver) return;

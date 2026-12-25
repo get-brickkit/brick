@@ -24,6 +24,7 @@ import {
   type CallContext,
 } from "./context";
 import { checkRecord, readRecord, type ConfigRecord } from "./config";
+import { useFeature } from "./features";
 import { refuseIgnored, rejectRemoved } from "./guard";
 import type { DatabaseHandle, DatabaseService } from "./db";
 import { carryClientRequest, type RateLimits } from "./rate-limit";
@@ -802,7 +803,12 @@ export function Service<
       refuseMade("action", config);
       return keep(createAction(service, config));
     },
-    webhook: (config: any) => keep(createWebhook(service, config)),
+    webhook: (config: any) => {
+      useFeature("webhooks");
+      return typeof BRICK_WITHOUT_WEBHOOKS !== "undefined"
+        ? (undefined as never)
+        : keep(createWebhook(service, config));
+    },
     listener: (config: any) =>
       attach("listener", listeners, listenerSites, makeListener(config)),
     listListeners: () => [...listeners.values()],
@@ -812,23 +818,27 @@ export function Service<
     getAction: (actionName: string) => actions.get(actionName),
     listActions: () => [...actions.values()],
     socket(config: SocketConfig<any, any, any, any>) {
-      const socket = defineServiceSocket(
-        name,
-        config,
-        admitSocket("socket", config),
-        !config.public && middleware.length > 0,
-      );
+      useFeature("sockets");
+      const socket =
+        typeof BRICK_WITHOUT_SOCKETS !== "undefined"
+          ? (undefined as never)
+          : defineServiceSocket(
+              name,
+              config,
+              admitSocket("socket", config),
+              !config.public && middleware.length > 0,
+            );
       sockets.set(config.name, socket);
       touch();
       return socket.handle;
     },
     listSockets: () => [...sockets.values()],
     rawSocket(config: RawSocketConfig<any, any, any, any, any>) {
-      const socket: RegisteredRawSocket = defineRawSocket(
-        name,
-        config,
-        admitSocket("rawSocket", config),
-      );
+      useFeature("sockets");
+      const socket: RegisteredRawSocket =
+        typeof BRICK_WITHOUT_SOCKETS !== "undefined"
+          ? (undefined as never)
+          : defineRawSocket(name, config, admitSocket("rawSocket", config));
       rawSockets.set(config.name, socket);
       touch();
       return socket.handle;
@@ -860,8 +870,12 @@ export function Service<
     },
     getResource: (resourceName: string) => resources.get(resourceName),
     listResources: () => [...resources.values()],
-    use: (plugin: ServicePlugin<any, any>) =>
-      installPlugin(service, undefined, plugin),
+    use: (plugin: ServicePlugin<any, any>) => {
+      useFeature("plugins");
+      return typeof BRICK_WITHOUT_PLUGINS !== "undefined"
+        ? (undefined as never)
+        : installPlugin(service, undefined, plugin);
+    },
     resolveContext,
     resolveRequest,
   };

@@ -108,6 +108,14 @@ const BrickConfigSpec: Spec = {
       requestLogging: flag,
       compile: flag,
       trim: shape({ allow: names, remove: names, locales: names }),
+      bundle: flag,
+      plugins: {
+        kind: "list",
+        message: "must list Bun plugins",
+        item: (v) => typeof (v as Bun.BunPlugin | null)?.setup === "function",
+      },
+      order: path("must be a file path"),
+      recordOrder: flag,
     }),
     dashboard: shape({
       extension: path("must be a file path"),
@@ -146,7 +154,10 @@ const BrickConfigSpec: Spec = {
   },
 };
 
-/** Which Bun features a compiled executable holds, by the names of Bun's `compile.trim`. */
+/**
+ * What a compiled executable holds: Bun's features by the names of its
+ * `compile.trim`, and Brick's as `brick:<name>`.
+ */
 export interface CompileTrim {
   /** Kept though nothing seems to use them, or though Brick leaves them out: `interpreter` (for `eval`), `bundler`, `inspector`. */
   allow?: string[];
@@ -178,6 +189,17 @@ export interface BrickConfig {
     /** Compile the app to machine code, in one executable (`--compile`). */
     compile?: boolean;
     trim?: CompileTrim;
+    /**
+     * Compile one bundle in place of the app's modules, so functions that nothing calls are left out.
+     * `import.meta.url` is then the bundle's, and stack traces name its lines.
+     */
+    bundle?: boolean;
+    /** Bun plugins for `--compile`, before Brick's own. */
+    plugins?: Bun.BunPlugin[];
+    /** A profile that an executable built with `recordOrder` wrote: what a start needs is laid out together. */
+    order?: string;
+    /** Build an executable that writes such a profile to `BUN_AOT_ORDER_OUT` when it stops (Linux). */
+    recordOrder?: boolean;
   };
   dashboard?: DashboardExtensionOptions;
   lint?: {
