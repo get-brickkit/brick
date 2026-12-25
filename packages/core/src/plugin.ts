@@ -220,8 +220,6 @@ export interface PluginEndpoint {
   summary?: string | undefined;
   description?: string | undefined;
   tags?: string[] | undefined;
-  /** Whether it runs behind the service's middleware. */
-  guarded: boolean;
   /** Resolves the service's context (from `call`), then runs the plugin's handler. */
   handler(
     context: Omit<PluginEndpointContext, "ctx">,
@@ -251,7 +249,6 @@ export function getPluginEndpoints(
       summary: binding.summary,
       description: binding.description,
       tags: binding.tags,
-      guarded: !binding.public && service.hasContext,
       handler: (context, call) =>
         Effect.flatMap(
           // A public endpoint skips the middleware: it has no actor, and its handler decides who may call.

@@ -120,7 +120,7 @@ export default Brick.App({
 
 The middleware runs after the rate limit and before the body is read, so a caller that it refuses cannot make the app read a large upload. Its failures answer the same error JSON as an action's. A `resolve` that needs the body, such as a signature check, must read `request.clone()`.
 
-`yield* Actor` in an endpoint that lists no middleware for it is a type error. OpenAPI and `/_brick/services` show which endpoints have middleware.
+A handler that reads `Actor` with no middleware that provides it compiles, and every request to it answers 500. In OpenAPI, an endpoint with middleware shows that it needs authentication.
 
 ## HTTP options apply to every response
 

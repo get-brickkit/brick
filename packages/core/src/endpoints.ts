@@ -61,12 +61,7 @@ export type EndpointRateLimit = Omit<
  * `app.endpoint()`. Its handler returns an Effect, or a generator that yields them, which may need the services
  * of the app's `layer`; a failure becomes the same error JSON as an action's.
  */
-export interface EndpointDefinition<
-  E = any,
-  R = any,
-  G extends Yielded = any,
-  TMiddleware extends readonly AnyMiddleware[] = readonly AnyMiddleware[],
-> {
+export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
   method: EndpointMethod;
   /** Path with `:name` parameters, such as `/p/:slug`. */
   path: string;
@@ -82,8 +77,11 @@ export interface EndpointDefinition<
    * JSON an action behind them would. Without it anyone may call the endpoint:
    * the middleware of `service` does not apply. A `resolve` that reads the body
    * must read `request.clone()`, or the handler's `body` cannot be read.
+   *
+   * The compiler does not check that the list provides what the handler reads.
+   * A handler that reads `Actor` where nothing provides it answers 500.
    */
-  middleware?: TMiddleware;
+  middleware?: readonly AnyMiddleware[];
   /** Where `ctx.db` comes from: a service, or its name. Defaults to the first service with a database. */
   service?: AnyService | string;
   /** An explicit database, independent of a service. */
@@ -141,6 +139,19 @@ export function resolveEndpointDatabase(
 /** Whether middleware checks the caller of an endpoint. */
 export const isGuarded = (def: EndpointDefinition): boolean =>
   Boolean(def.middleware?.length);
+
+/** Refuses a `middleware` that would not run, such as one outside a list: the endpoint would be open to anyone. */
+export function checkEndpointMiddleware(def: EndpointDefinition): void {
+  const list: unknown = def.middleware;
+  if (list === undefined) return;
+  if (
+    !Array.isArray(list) ||
+    !Array.from(list).every((item) => typeof item?.resolve === "function")
+  )
+    throw new Error(
+      `Endpoint '${def.method} ${def.path}': middleware must be a list of what Brick.Middleware() returns: middleware: [Authenticated].`,
+    );
+}
 
 const errorContent = (code: string, status: number) => ({
   "application/json": {

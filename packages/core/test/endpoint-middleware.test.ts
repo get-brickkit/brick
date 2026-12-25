@@ -212,48 +212,81 @@ describe("an endpoint's middleware", () => {
     expect(await response.json()).toBe(false);
   });
 
-  it("shows in OpenAPI and the architecture, as an action's does", async () => {
-    const app = track(Brick.App({ ...quiet, services: [members] }));
-    const open = { method: "GET", path: "/open" } as const;
+  it("answers 500 when nothing provides what the handler reads", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const app = track(
+      Brick.App({
+        ...quiet,
+        services: [],
+        endpoints: [
+          {
+            method: "GET",
+            path: "/me",
+            handler: () => Effect.map(Actor, String),
+          },
+        ],
+      }),
+    );
+    const response = await get(app, "/me", as("good"));
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toContain("epmw/Actor");
+    log.mockRestore();
+  });
+
+  it("refuses a middleware that would not run, which would leave the endpoint open", () => {
+    const app = track(Brick.App({ ...quiet, services: [] }));
+    for (const middleware of [
+      Authenticated,
+      {},
+      null,
+      "Authenticated",
+      new Set([Authenticated]),
+      [undefined],
+      [Authenticated, {}],
+      Array(1),
+    ]) {
+      const def = {
+        method: "GET",
+        path: "/me",
+        middleware: middleware as never,
+        handler: () => Effect.succeed("open"),
+      } as const;
+      const refusal =
+        "Endpoint 'GET /me': middleware must be a list of what Brick.Middleware() returns";
+      expect(() => Brick.App({ ...quiet, endpoints: [def] })).toThrow(refusal);
+      expect(() => app.endpoint(def)).toThrow(refusal);
+    }
+  });
+
+  it("shows in OpenAPI as an action's does, and not to who may read /_brick/services", async () => {
     const handler = () => Effect.succeed("ok");
-    app.endpoint({ ...open, handler });
-    const plain = app.openApiDocument().paths["/open"].get;
-    expect(plain).toEqual({
-      responses: { 200: { description: "Successful response" } },
-    });
-    // After the first read, which is cached.
-    expect(await (await get(app, "/_brick/services")).json()).toMatchObject({
-      endpoints: [{ ...open, hasAuthorize: false, accessPolicy: "public" }],
-    });
-    app.endpoint({
-      method: "GET",
-      path: "/closed",
-      middleware: [Authenticated],
-      handler,
-    });
-    const alone = track(Brick.App({ ...quiet, services: [] }));
-    alone.endpoint({
-      method: "GET",
-      path: "/closed",
-      middleware: [Authenticated],
-      handler,
-    });
-    for (const document of [app.openApiDocument(), alone.openApiDocument()]) {
+    for (const services of [[members], []]) {
+      const app = track(
+        Brick.App({
+          ...quiet,
+          services,
+          endpoints: [{ method: "GET", path: "/open", handler }],
+        }),
+      );
+      app.endpoint({
+        method: "GET",
+        path: "/closed",
+        middleware: [Authenticated],
+        handler,
+      });
+      const document = app.openApiDocument();
+      expect(document.paths["/open"].get).toEqual({
+        responses: { 200: { description: "Successful response" } },
+      });
       const { get: operation } = document.paths["/closed"];
       expect(operation.security).toEqual([{ bearerAuth: [] }]);
       expect(Object.keys(operation.responses)).toEqual(["200", "401", "403"]);
       expect(document.components.securitySchemes.bearerAuth.scheme).toBe(
         "bearer",
       );
+      expect(await (await get(app, "/_brick/services")).text()).not.toContain(
+        "/closed",
+      );
     }
-    const { endpoints } = (await (
-      await get(app, "/_brick/services")
-    ).json()) as { endpoints: unknown[] };
-    expect(endpoints[1]).toEqual({
-      method: "GET",
-      path: "/closed",
-      hasAuthorize: true,
-      accessPolicy: "authorized",
-    });
   });
 });

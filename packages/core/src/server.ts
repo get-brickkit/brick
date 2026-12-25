@@ -26,21 +26,18 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
-import { handler, type Yielded } from "./handler";
-import { resolveAll, type AnyMiddleware } from "./middleware";
+import { handler } from "./handler";
+import { resolveAll } from "./middleware";
 import type {
   AppCheck,
-  EndpointCheck,
   Infrastructure,
   LayerOut,
   StillNeeded,
 } from "./app-requirements";
 import {
-  describeEndpoint,
   exportArchitecture,
   type AppSocket,
   type ArchitectureSchema,
-  type EndpointSchema,
 } from "./architecture";
 import { describeClientContract, type ClientContractSource } from "./contract";
 import { baseContext, defaultLogger, inCall, requestIds } from "./context";
@@ -80,6 +77,7 @@ import {
   readCapped,
 } from "./body-limit";
 import {
+  checkEndpointMiddleware,
   endpointPaths,
   isGuarded,
   resolveEndpointDatabase,
@@ -193,8 +191,6 @@ export interface AppOptions<
     never
   >,
   TServices extends readonly AnyService[] = readonly AnyService[],
-  TEndpoints extends readonly EndpointDefinition[] =
-    readonly EndpointDefinition[],
 > {
   /**
    * The services to serve, with their listeners and schedules. Default: every
@@ -274,14 +270,8 @@ export interface AppOptions<
    * `app.definition` for the dashboard to read.
    */
   documentation?: string | DocumentationOptions;
-  /**
-   * Raw endpoints (plain routes, not actions), mounted at startup.
-   * `app.endpoint()` adds more later. The compiler checks each one in a literal
-   * array: a service its handler needs that neither its `middleware` nor
-   * `layer` provides is a type error. A list typed `EndpointDefinition[]` is
-   * not checked.
-   */
-  endpoints?: TEndpoints;
+  /** Raw endpoints (plain routes, not actions), mounted at startup. `app.endpoint()` adds more later. */
+  endpoints?: readonly EndpointDefinition[];
   /**
    * CORS for browser callers on other origins. `true` allows the app's own
    * origin; a string, list or predicate names the allowed origins, compared
@@ -472,15 +462,7 @@ export interface App<ROut = any, TNeeds = never> {
   /** The OpenAPI documents the dashboard's APIs view shows: the app's own, when `docs` is on, and `reference.documents`. */
   referenceDocuments(): Promise<ApiDocument[]>;
   /** Register a raw endpoint (a plain route, not an action). One that a built-in route, an action or an earlier endpoint already holds is listed but not served. */
-  endpoint<
-    E = never,
-    R = never,
-    G extends Yielded = never,
-    const TMiddleware extends readonly AnyMiddleware[] = readonly [],
-  >(
-    def: EndpointDefinition<E, R, G, TMiddleware> &
-      EndpointCheck<R | Effect.Services<G>, TMiddleware, ROut | TNeeds>,
-  ): void;
+  endpoint(def: EndpointDefinition): void;
   /** Every endpoint registered, plugins' first, in declaration order. */
   listEndpoints(): EndpointDefinition[];
   /** The architecture `/_brick/services` serves: what the CLI's dashboard and `brick info` read. */
@@ -497,8 +479,6 @@ export interface App<ROut = any, TNeeds = never> {
     readonly services: readonly AnyService[];
     readonly prefix: string;
     readonly routes: readonly RouteIR[];
-    /** The raw endpoints it serves, those `app.endpoint()` added included. */
-    readonly endpoints: readonly EndpointSchema[];
     readonly documentation?: DocumentationOptions;
     /** The sockets the services declare, each at the path `listen` serves it on. */
     readonly sockets: readonly AppSocket[];
@@ -886,11 +866,10 @@ export function App<
   const TActions extends readonly AnyAction[] = readonly AnyAction[],
   TLayer extends Layer.Layer<never, any, never> | undefined = undefined,
   const TServices extends readonly AnyService[] = readonly AnyService[],
-  const TEndpoints extends readonly EndpointDefinition[] = readonly [],
 >(
-  options: AppOptions<TActions, TLayer, TServices, TEndpoints> &
-    AppCheck<TServices, TActions, TLayer, TEndpoints> = {} as never,
-): App<LayerOut<TLayer>, StillNeeded<TServices, TActions, TLayer, TEndpoints>> {
+  options: AppOptions<TActions, TLayer, TServices> &
+    AppCheck<TServices, TActions, TLayer> = {} as never,
+): App<LayerOut<TLayer>, StillNeeded<TServices, TActions, TLayer>> {
   return createApp(options as AppOptions).app as never;
 }
 
@@ -1035,8 +1014,6 @@ export function createApp(
   const endpointDefs: EndpointDefinition[] = [];
   /** The endpoints a route serves: a refused one is not described in OpenAPI. */
   const served = new Set<EndpointDefinition>();
-  /** Those endpoints, as the architecture shows them. */
-  const endpointSchemas: EndpointSchema[] = [];
   let endpointRevision = 0;
   const logger = defaultLogger;
   const pluginEndpoint = (endpoint: PluginEndpoint): EndpointDefinition => ({
@@ -1055,11 +1032,8 @@ export function createApp(
   });
   // Endpoints beat actions to a route, as in core: they are claimed first.
   const mountedEndpoints: EndpointDefinition[] = [];
-  const mountEndpoint = (
-    def: EndpointDefinition,
-    plugin = false,
-    guarded = isGuarded(def),
-  ) => {
+  const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
+    checkEndpointMiddleware(def);
     checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
     endpointRateLimit(def, undefined);
     if (def.onRateLimited && !def.rateLimit)
@@ -1068,18 +1042,14 @@ export function createApp(
       );
     const mounted = claim(def.method, def.path, plugin);
     endpointDefs.push(def);
-    if (mounted) {
-      served.add(def);
-      endpointSchemas.push(describeEndpoint(def, guarded));
-    }
+    if (mounted) served.add(def);
     endpointRevision++;
     return mounted;
   };
   for (const service of services)
     for (const endpoint of getPluginEndpoints(service, prefix)) {
       const def = pluginEndpoint(endpoint);
-      if (mountEndpoint(def, true, endpoint.guarded))
-        mountedEndpoints.push(def);
+      if (mountEndpoint(def, true)) mountedEndpoints.push(def);
     }
   for (const def of options.endpoints ?? [])
     if (mountEndpoint(def)) mountedEndpoints.push(def);
@@ -1121,17 +1091,16 @@ export function createApp(
     }
 
   let architecture: string | undefined;
-  let architectureAt: readonly [unknown, number, number] | undefined;
+  let architectureAt: readonly [unknown, number] | undefined;
   const architectureJson = () => {
     const registry = getGlobalRegistry();
     if (
       !architecture ||
       architectureAt?.[0] !== registry ||
-      architectureAt[1] !== registry.revision ||
-      architectureAt[2] !== endpointRevision
+      architectureAt[1] !== registry.revision
     ) {
       architecture = JSON.stringify(exportArchitecture(definition));
-      architectureAt = [registry, registry.revision, endpointRevision];
+      architectureAt = [registry, registry.revision];
     }
     return architecture;
   };
@@ -1326,7 +1295,6 @@ export function createApp(
     services: Object.freeze([...services]),
     prefix,
     routes: Object.freeze(routes),
-    endpoints: endpointSchemas,
     ...(documentation ? { documentation } : {}),
     sockets: Object.freeze(
       services.flatMap((service) =>
