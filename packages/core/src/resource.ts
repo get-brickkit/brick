@@ -96,6 +96,8 @@ export type ResourceActionAccess<TCtx = any> =
   | "public"
   | {
       scope: (args: { ctx: TCtx }) => AnyHandled<SQL | undefined>;
+      /** Never set: the compiler prints this sentence when a `guard` is here, as `crud` takes it. */
+      guard?: "`guard` goes beside `access`, not inside it";
     };
 
 /** A record action's input: its own fields and the `id` from the path. */

@@ -107,3 +107,14 @@ order.command("badLoad", {
   load: { children: ["nothing"] },
   decide: () => ({}),
 });
+
+order.command("guarded", {
+  // @ts-expect-error `guard` goes beside `access`, not inside it, as the message says.
+  access: { guard: () => Effect.void },
+  decide: () => ({}),
+});
+order.command("guardedBeside", {
+  access: "public",
+  guard: () => Effect.void,
+  decide: () => ({}),
+});
