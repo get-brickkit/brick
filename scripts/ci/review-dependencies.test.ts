@@ -14,6 +14,8 @@ const releases: Record<string, Record<string, unknown>> = {
   images: { license: "LGPL-3.0-or-later" },
   "both-sides": { license: "MIT AND GPL-3.0" },
   nameless: {},
+  khroma: { license: "GPL-3.0" },
+  "@effect/wa-sqlite": {},
   runs: { license: "MIT", scripts: { postinstall: "node x.js" } },
   "taken-back": { unpublished: true },
   sneaky: { license: "MIT\n::add-mask::x" },
@@ -21,7 +23,8 @@ const releases: Record<string, Record<string, unknown>> = {
 const npm = Bun.serve({
   port: 0,
   fetch(request) {
-    const found = releases[new URL(request.url).pathname.slice(1)];
+    const found =
+      releases[decodeURIComponent(new URL(request.url).pathname.slice(1))];
     if (!found) return new Response("", { status: 404 });
     if (found.unpublished) return Response.json({ time: {} });
     const { age = 30, ...release } = {
@@ -112,9 +115,8 @@ async function review(
     await Bun.write(join(dir, path), text);
   await git("add", ".");
   await git("commit", "-qm", "change", "--allow-empty");
-  return runScript("review-dependencies.ts", [], {
+  return runScript("review-dependencies.ts", ["HEAD^1", npm.url.origin], {
     cwd: dir,
-    env: { NPM_REGISTRY: npm.url.origin },
   });
 }
 const from = (name: string) => ({
@@ -149,6 +151,8 @@ describe.concurrent("the review of new dependencies", () => {
     ["copyleft", '(tooling) has the licence "AGPL-3.0"'],
     ["both-sides", '(tooling) has the licence "MIT AND GPL-3.0"'],
     ["nameless", '(tooling) has the licence "none"'],
+    // An exception holds only for what the package said when it was made.
+    ["khroma", '(tooling) has the licence "GPL-3.0"'],
   ])("fails on %s", async (name, reason) => {
     const { code, text } = await review(from(name));
     expect(text).toContain(`::error file=bun.lock::${name}@1.0.0 ${reason}`);
@@ -192,6 +196,10 @@ describe.concurrent("the review of new dependencies", () => {
     });
     expect(updated.text).toContain("good-one was tooling and is now published");
     expect(updated.code).toBe(0);
+  });
+
+  it("knows a package whose licence is only in its LICENSE file", async () => {
+    expect((await review(from("@effect/wa-sqlite"))).code).toBe(0);
   });
 
   it("lets a package named in bunfig.toml in early", async () => {
@@ -270,6 +278,7 @@ describe.concurrent("the review of new dependencies", () => {
   });
 
   it.each([
+    [".env", { files: { ".env": "BUN_CONFIG_REGISTRY=https://e.test/" } }],
     [".npmrc", { files: { ".npmrc": "registry=https://npm.evil.test/" } }],
     ["www/.npmrc", { files: { "www/.npmrc": "@x:registry=https://e.test/" } }],
     [
@@ -281,6 +290,14 @@ describe.concurrent("the review of new dependencies", () => {
       {
         files: {
           "bunfig.toml": `${BUNFIG}scopes = { x = "https://e.test/" }\n`,
+        },
+      },
+    ],
+    [
+      "packages/x/bunfig.toml",
+      {
+        files: {
+          "packages/x/bunfig.toml": '[install]\nregistry = "https://e.test/"\n',
         },
       },
     ],

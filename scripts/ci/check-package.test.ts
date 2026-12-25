@@ -19,11 +19,7 @@ const good = {
     'import { Effect } from "effect";\nimport "node:fs";\nexport const pg = () => import("@effect/sql-pg/PgClient");\nexport { Effect };',
   "dist/index.js.map": JSON.stringify({ sources: ["../src/index.ts"] }),
   "dist/skills/brick/SKILL.md": "# Brick",
-  "dist/index.d.ts": "",
   "dist/client.js": "",
-  "dist/host.js": "",
-  "dist/tanstack-query.js": "",
-  "dist/testing.js": "",
 };
 
 let count = 0;
@@ -38,7 +34,7 @@ async function check(files: Record<string, string>, manifest: object = core) {
 describe.concurrent("the check of a package", () => {
   it("passes a package that ships what it should", async () => {
     const { code, text } = await check({});
-    expect(text).toContain("@brickkit/core: 11 files, 0 problems");
+    expect(text).toContain("@brickkit/core: 7 files, 0 problems");
     expect(code).toBe(0);
   });
 
@@ -61,6 +57,10 @@ describe.concurrent("the check of a package", () => {
     for (const file of ["README.md", "dist/index.js", "dist/client.js"])
       expect(text).toContain(`${file}: missing`);
     expect(code).toBe(1);
+    const exports = { "./host": { import: "./dist/host.js" } };
+    const partial = await check({}, { ...core, exports });
+    expect(partial.text).toContain("dist/host.js: missing");
+    expect(partial.code).toBe(1);
   });
 
   it("fails on a script that runs at install", async () => {

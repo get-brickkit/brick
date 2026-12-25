@@ -92,7 +92,7 @@ The secret scan reads every commit, so a key that is on `beta` or `main` fails e
 
 ## Release
 
-For maintainers. `scripts/release.ts` starts `publish-npm.yml`, which publishes every package from one commit and then pushes the release commit and its tag.
+For maintainers. `scripts/release.ts` starts `publish-npm.yml`, which publishes every package from one commit and then pushes the release commit and its tag. Start it when CI is green. It waits for CI, but it stops before it publishes when the branch gets a new commit in the meantime. Then start it again.
 
 When `@brickkit/core` is published and `@brickkit/cli` or `@brickkit/alchemy` fails, open the failed run and choose **Re-run failed jobs**. It publishes the tarballs that this run already checked, and then makes the commit and the tag.
 

@@ -25,26 +25,23 @@ const FILES: Record<string, RegExp[]> = {
   ],
 };
 const ALWAYS = ["package.json", "README.md", "LICENSE"];
-/** The files without which a package is broken: what an app imports or runs first. A build that failed leaves them out. */
+/** The files without which a package is broken, besides those that its "exports" name. */
 const NEEDS: Record<string, string[]> = {
-  "@brickkit/alchemy": ["dist/cloudflare.js", "dist/cloudflare.d.ts"],
+  "@brickkit/alchemy": ["dist/cloudflare.js"],
   "@brickkit/core": [
     "dist/index.js",
-    "dist/index.d.ts",
     "dist/client.js",
-    "dist/host.js",
-    "dist/tanstack-query.js",
-    "dist/testing.js",
     "dist/skills/brick/SKILL.md",
   ],
   "@brickkit/cli": [
-    "dist/bin.js",
     "dist/index.js",
-    "dist/index.d.ts",
-    "dist/vite.js",
+    "dist/bin.js",
+    // The CLI loads these by their path.
+    "dist/serve.js",
+    "dist/app-guard.js",
+    "dist/dev-worker.js",
     "dashboard-dist/app.js",
     "dashboard-dist/app.css",
-    "dashboard-dist/kit.js",
     "templates/base/src/app.ts",
   ],
 };
@@ -60,6 +57,7 @@ type Manifest = {
   optionalDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+  exports?: Record<string, Record<string, string>>;
 };
 
 const packageOf = (specifier: string) =>
@@ -86,7 +84,10 @@ async function check(root: string) {
   if (!expected)
     problems.push("package.json: scripts/ci/check-package.ts lists no files");
 
-  for (const path of [...ALWAYS, ...(NEEDS[name] ?? [])])
+  const named = Object.values(manifest.exports ?? {})
+    .flatMap((entry) => Object.values(entry))
+    .map((path) => path.replace("./", ""));
+  for (const path of new Set([...ALWAYS, ...(NEEDS[name] ?? []), ...named]))
     if (!files.includes(path)) problems.push(`${path}: missing`);
 
   for (const script of ["preinstall", "install", "postinstall"])

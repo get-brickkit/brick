@@ -34,16 +34,14 @@ const LICENCES = new Set([
 ]);
 /** Fit only for what never leaves the repository: the image library, the diagrams and the browser data of the site. */
 const TOOLING_LICENCES = new Set(["CC-BY-4.0", "EPL-2.0", "LGPL-3.0-or-later"]);
-/** Packages allowed in spite of a rule, by name, each with the reason. */
-const EXCEPTIONS: Record<
-  "licence" | "source" | "installScript",
-  Record<string, string>
-> = {
-  licence: {
-    "@effect/wa-sqlite": "MIT in its LICENSE file, not in its package.json",
-    geist: "OFL-1.1, written out in full in its package.json",
-    khroma: "MIT in its license file, not in its package.json",
-  },
+/** Packages whose package.json does not name their licence as SPDX does: what it says, and what the licence is. */
+const LICENCE_EXCEPTIONS: Record<string, { says: string; is: string }> = {
+  "@effect/wa-sqlite": { says: "none", is: "MIT" },
+  geist: { says: "SIL OPEN FONT LICENSE", is: "OFL-1.1" },
+  khroma: { says: "none", is: "MIT" },
+};
+/** Packages allowed in spite of a rule, by name: the address of the one, the reason of the other. */
+const EXCEPTIONS: Record<"source" | "installScript", Record<string, string>> = {
   // Previews by the Effect team, which are not on npm yet.
   source: {
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@",
@@ -58,6 +56,7 @@ const RULES = [
   ".github/zizmor.yml",
   ".gitleaks.toml",
   ".gitleaksignore",
+  "bunfig.toml",
   "scripts/ci",
   ":(exclude)scripts/ci/*.test.ts",
 ];
@@ -90,7 +89,8 @@ type Published = {
 };
 
 const base = process.argv[2] ?? "HEAD^1";
-const registry = process.env.NPM_REGISTRY ?? "https://registry.npmjs.org";
+// Only the tests give another one. Not from the environment: a pull request can set that in an .env file.
+const registry = process.argv[3] ?? "https://registry.npmjs.org";
 
 let failed = false;
 // Text from the registry, or a file name, could hold a line that GitHub reads as a command.
@@ -155,6 +155,13 @@ async function changed(...paths: string[]) {
     await $`git diff --name-only --no-renames -z ${base} HEAD -- ${paths}`
       .quiet()
       .text();
+  return names.split("\0").filter(Boolean);
+}
+/** Every file of this name in the repository. */
+async function tracked(name: string) {
+  const names = await $`git ls-files -z -- ${`:(glob)**/${name}`}`
+    .quiet()
+    .text();
   return names.split("\0").filter(Boolean);
 }
 
@@ -275,8 +282,10 @@ const rows = await Promise.all(
         `${id} was published ${days} days ago. Versions wait ${minAge / 86_400} days: use an older one, or add the package to minimumReleaseAgeExcludes in bunfig.toml with a reason.`,
       );
     }
-    const licence = licenceOf(release);
-    if (!licenceFits(licence, at) && !Object.hasOwn(EXCEPTIONS.licence, name)) {
+    const declared = licenceOf(release);
+    const known = LICENCE_EXCEPTIONS[name];
+    const licence = known?.says === declared ? known.is : declared;
+    if (!licenceFits(licence, at)) {
       notes.push("licence");
       report(
         "error",
@@ -334,22 +343,29 @@ for (const { file, trustedDependencies = [] } of manifests)
       );
 
 // Everything comes from npm and goes to npm, so no file has a reason to name a registry.
+for (const path of await tracked(".npmrc"))
+  report(
+    "error",
+    path,
+    "An .npmrc can send Bun and npm to another registry. Settings of Bun go in bunfig.toml.",
+  );
 for (const path of (
-  await $`git ls-files -z -- ${":(glob)**/.npmrc"}`.quiet().text()
+  await $`git ls-files -z -- ${":(glob).env*"}`.quiet().text()
 )
   .split("\0")
   .filter(Boolean))
   report(
     "error",
     path,
-    "An .npmrc can send Bun and npm to another registry. Settings of Bun go in bunfig.toml.",
+    "Bun reads this file before every command, and it can name another registry.",
   );
-if (install.registry !== undefined || install.scopes !== undefined)
-  report(
-    "error",
-    "bunfig.toml",
-    "This names a registry. Packages come from npm.",
-  );
+for (const path of await tracked("bunfig.toml")) {
+  const { install: own } = Bun.TOML.parse(
+    await Bun.file(path).text(),
+  ) as Bunfig;
+  if (own?.registry !== undefined || own?.scopes !== undefined)
+    report("error", path, "This names a registry. Packages come from npm.");
+}
 for (const { file, publishConfig } of manifests)
   // "registry", or one of a scope: "@brickkit:registry".
   if (
