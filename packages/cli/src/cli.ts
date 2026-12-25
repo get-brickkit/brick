@@ -643,6 +643,7 @@ interface DbFlags {
   readonly out?: Option.Option<string>;
   readonly name?: Option.Option<string>;
   readonly force?: boolean;
+  readonly merge?: boolean;
 }
 
 const runDb = Effect.fn(function* (
@@ -663,6 +664,7 @@ const runDb = Effect.fn(function* (
         fromRoot(project, "drizzle")!,
       name: Option.getOrUndefined(flags.name ?? Option.none()),
       force: flags.force,
+      merge: flags.merge,
     }),
   );
 });
@@ -674,6 +676,10 @@ const dbGenerate = Command.make(
   {
     out: optionalValue("out", "dir", OUT_HELP),
     name: optionalValue("name", "name", "Migration name (default migration)"),
+    merge: toggle(
+      "merge",
+      "Follow every merged git branch, also when they changed the same table",
+    ),
     entry: dbEntry,
   },
   (opts) => runDb("generate", opts.entry, opts),

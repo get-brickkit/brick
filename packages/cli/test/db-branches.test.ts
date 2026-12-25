@@ -9,7 +9,7 @@ import {
   spyOn,
 } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { cp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SQL } from "bun";
 import * as Brick from "@brickkit/core";
@@ -101,7 +101,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
     command: "generate" | "migrate" | "push",
     schema: Schema,
     out: string,
-    options: { name?: string; at?: string } = {},
+    options: { name?: string; at?: string; merge?: boolean } = {},
   ) {
     const lines: string[] = [];
     const log = spyOn(console, "log").mockImplementation(
@@ -112,7 +112,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const database = databaseOf(schema, options.at) as any;
       const service = Brick.Service("notes", { database });
       const app = Brick.App({ services: [service], requestLogging: false });
-      await runDbCommand(command, app, { entry, out, name: options.name });
+      const { name, merge } = options;
+      await runDbCommand(command, app, { entry, out, name, merge });
       return lines.join("\n");
     } finally {
       log.mockRestore();
@@ -271,28 +272,49 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await reaches(wanted, out);
     });
 
-    it("goes on after both ids are in prevIds, for databases that ran both branches", async () => {
+    it("follows both branches with --merge, for databases that ran both, or one of them", async () => {
       const out = await merged({ a: [title], b: [pinned] });
-      const kept = applies ? await newDatabase(out) : undefined;
-      if (kept) await run("migrate", both, out, { at: kept });
       const message = await run("generate", both, out).catch(String);
-      const id = (await snapshotOf(out, "a1")).id;
-      const file = await fileOf(out, "b1", "snapshot.json");
-      expect(message).toContain(
-        `add ${JSON.stringify(id)} to \`prevIds\` in ${file}`,
+      expect(message).toContain("run `brick db generate --merge`");
+      const ids = await Promise.all(
+        ["a1", "b1"].map(async (name) => (await snapshotOf(out, name)).id),
       );
-
-      const snapshot = await snapshotOf(out, "b1");
-      snapshot.prevIds.push(id);
-      await writeFile(file, JSON.stringify(snapshot));
-      await run("generate", both, out, { name: "merge" });
-      expect(await sqlOf(out, "merge")).toMatch(
-        /^ALTER TABLE .notes. ADD (COLUMN )?.title. text;$/,
-      );
-      await writeFile(await fileOf(out, "merge", "migration.sql"), "SELECT 1;");
+      const older = await folders(out);
+      await run("generate", both, out, { merge: true, name: "merge" });
+      expect((await folders(out)).slice(0, -1)).toEqual(older);
+      expect((await snapshotOf(out, "merge")).prevIds).toEqual(ids);
+      if (postgres) {
+        // It repeats what the first branch did, and the message says to delete that.
+        expect(await sqlOf(out, "merge")).toBe(
+          'ALTER TABLE "notes" ADD COLUMN "title" text;',
+        );
+        expect(message).toContain("delete it there");
+        const file = await fileOf(out, "merge", "migration.sql");
+        await writeFile(file, "SELECT 1;");
+      } else expect(message).not.toContain("delete it there");
       expect(await run("generate", both, out)).toContain("no schema changes");
-      if (kept) await reaches(both, out, kept);
+      if (applies)
+        for (const [ran, schema] of [
+          [out, both],
+          [join(out, "..", "a"), title],
+          [join(out, "..", "b"), pinned],
+        ] as const) {
+          const kept = await newDatabase(out);
+          await run("migrate", schema, ran, { at: kept });
+          await reaches(both, out, kept);
+        }
       await reaches(both, out);
+    });
+
+    it("writes a merge without a change of its own, and none without branches", async () => {
+      const out = await merged({ a: [title], b: [{ ...MAIN, tags: ["x"] }] });
+      const all = { ...title, tags: ["x"] };
+      await run("generate", all, out, { merge: true, name: "merge" });
+      expect(await sqlOf(out, "merge")).toBe("SELECT 1;");
+      await reaches(all, out);
+      expect(await run("generate", all, out, { merge: true })).toContain(
+        "no schema changes",
+      );
     });
 
     it("stops when both made the same change, and one of them is enough", async () => {
@@ -335,7 +357,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(message).toContain(`${a2} follows a snapshot that is missing`);
       expect(message).toContain(`Without a snapshot.json: ${a1}.`);
       expect(message).not.toContain("two git branches");
-      expect(message).not.toContain(main!);
+      expect(message).toContain(`That is the id of ${main}.`);
       expect(message).toContain(`delete ${a1}, ${a2} and run`);
       await rm(join(out, "notes", a2!, "snapshot.json"));
       expect(await run("generate", both, out).catch(String)).toContain(
@@ -345,6 +367,61 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await rm(join(out, "notes", folder), { recursive: true });
       await run("generate", both, out, { name: "again" });
       await reaches(both, out);
+    });
+
+    it("goes on without a lost snapshot, when a kept database ran the folders", async () => {
+      const all = { ...both, tags: ["color"] };
+      const out = await merged({ a: [title, both, all] });
+      const kept = applies ? await newDatabase(out) : undefined;
+      if (kept) await run("migrate", all, out, { at: kept });
+      const [main, a1, a2] = await folders(out);
+      const file = await fileOf(out, "a2", "snapshot.json");
+      const follow = async (prevIds: string[]) => {
+        const snapshot = await snapshotOf(out, "a2");
+        await writeFile(file, JSON.stringify({ ...snapshot, prevIds }));
+      };
+      // A snapshot in the middle: the next one follows the one before it.
+      await rm(join(out, "notes", a1!, "snapshot.json"));
+      const { id } = await snapshotOf(out, "main");
+      const middle = await run("generate", all, out).catch(String);
+      expect(middle).toContain(`set \`prevIds\` to ["${id}"] in ${file}`);
+      await follow([id]);
+      expect(await run("generate", all, out)).toContain("no schema changes");
+      if (kept) await reaches(all, out, kept);
+      await reaches(all, out);
+
+      // A squashed history, and a branch from before it: the oldest one follows none.
+      await follow([randomUUID()]);
+      for (const folder of [main!, a1!])
+        await rm(join(out, "notes", folder), { recursive: true });
+      const late = join(out, "notes", "29990101000000_late");
+      await cp(join(out, "notes", a2!), late, { recursive: true });
+      const snapshot = await snapshotOf(out, "a2");
+      await writeFile(
+        join(late, "snapshot.json"),
+        JSON.stringify({ ...snapshot, id: randomUUID(), prevIds: [id] }),
+      );
+      expect(await run("generate", all, out).catch(String)).toContain(
+        `set \`prevIds\` to [] in ${file}`,
+      );
+    });
+
+    it("does not take another branch's snapshot for the lost one's, when its folder sorts between", async () => {
+      const b = { ...MAIN, tags: ["color"] };
+      const out = await merged({ a: [title, both], b: [b] });
+      const [, a1] = await folders(out);
+      // main, a1 (lost), b1, a2
+      const [b1, a2] = ["b1", "a2"].map((name, index) =>
+        join(out, "notes", `2999010100000${index}_${name}`),
+      );
+      await rename(join(await fileOf(out, "b1", "migration.sql"), ".."), b1!);
+      await rename(join(await fileOf(out, "a2", "migration.sql"), ".."), a2!);
+      await rm(join(out, "notes", a1!, "snapshot.json"));
+      const { id } = await snapshotOf(out, "main");
+      const all = { ...both, tags: ["color"] };
+      const message = await run("generate", all, out).catch(String);
+      expect(message).toContain(`set \`prevIds\` to ["${id}"]`);
+      expect(message).toContain("where the branches parted");
     });
 
     it("names two snapshots with one id", async () => {
@@ -638,6 +715,57 @@ for (const engine of ["sqlite", "postgres"] as const) {
             expect(await folders(out)).toEqual(before);
           });
 
+      it("combines an enum that only gained values with changes to the tables that use it", async () => {
+        const base = pgEnum("status", ["b", "d"]);
+        const notes = (type: typeof base, more = {}) =>
+          pgTable("notes", { id: id(), s: type("s"), ...more });
+        const make =
+          (values: [string, ...string[]], other: number): Schema =>
+          () => {
+            const type = pgEnum("status", values) as typeof base;
+            const tags = (more = {}) => pgTable("tags", { id: id(), ...more });
+            return [
+              { notes: notes(type), tags: tags() },
+              { notes: notes(type), tags: tags({ s: type("s").default("d") }) },
+              { notes: notes(type, { t: type("t").array() }), tags: tags() },
+              {
+                notes: notes(type),
+                tags: tags(),
+                more: pgTable("more", { s: type("s") }),
+              },
+              {
+                notes: pgTable("notes", {
+                  id: id(),
+                  s: type("s").notNull().default("b"),
+                }),
+                tags: tags(),
+              },
+            ][other]!;
+          };
+        for (const values of [
+          ["b", "d", "e"],
+          ["a", "b", "c", "d"],
+        ] as [string, ...string[]][])
+          for (const other of [1, 2, 3, 4])
+            for (const branches of [
+              { a: [make(values, 0)], b: [make(["b", "d"], other)] },
+              { a: [make(["b", "d"], other)], b: [make(values, 0)] },
+            ]) {
+              const out = await merged(branches, (at) =>
+                run("generate", make(["b", "d"], 0), at, { name: "main" }),
+              );
+              const all = make(values, other);
+              expect(await run("generate", all, out)).toContain(
+                "no schema changes",
+              );
+              if (!applies) continue;
+              const kept = await newDatabase(out);
+              await run("migrate", all, join(out, "..", "b"), { at: kept });
+              await reaches(all, out, kept);
+              await reaches(all, out);
+            }
+      });
+
       it("combines a new enum, a new schema and a table that uses an old one", async () => {
         const old = () => status("x")("s");
         const notes = () => pgTable("notes", { id: id(), s: old() });
@@ -664,70 +792,5 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(await run("generate", all, out)).toContain("no schema changes");
         await reaches(all, out);
       });
-    });
-
-  if (!postgres)
-    it("ends right for new and kept databases that ran a rebuild and the other branch in another order", async () => {
-      const a = { ...MAIN, notes: ["body!", "title"] };
-      const b = { ...MAIN, notes: ["body"] };
-      const wanted = { ...MAIN, notes: ["body", "title"] };
-      const out = await merged({ a: [a], b: [b] });
-      const kept = await newDatabase(out);
-      await run("migrate", b, join(out, "..", "b"), { at: kept });
-      await run("migrate", wanted, out, { at: kept });
-      const message = await run("generate", wanted, out).catch(String);
-      expect(message).toContain(
-        "an empty database and on a copy of one you keep",
-      );
-      const snapshot = await snapshotOf(out, "b1");
-      snapshot.prevIds.push((await snapshotOf(out, "a1")).id);
-      await writeFile(
-        await fileOf(out, "b1", "snapshot.json"),
-        JSON.stringify(snapshot),
-      );
-      await run("generate", wanted, out, { name: "merge" });
-      // The kept database has the title.
-      await writeFile(await fileOf(out, "merge", "migration.sql"), "SELECT 1;");
-      await reaches(wanted, out, kept);
-      // The check it asks for finds that an empty one does not.
-      const empty = await newDatabase(out);
-      await run("migrate", wanted, out, { at: empty });
-      expect(await run("push", wanted, out, { at: empty })).toContain(
-        "applied 1 change",
-      );
-      // So the rebuild keeps the title: the kept database does not run it again.
-      const file = await fileOf(out, "b1", "migration.sql");
-      const sql = await readFile(file, "utf8");
-      await writeFile(
-        file,
-        sql
-          .replace("`body` text", "`body` text,\n\t`title` text")
-          .replaceAll("`id`, `body`", "`id`, `body`, `title`"),
-      );
-      await reaches(wanted, out, kept);
-      await reaches(wanted, out);
-    });
-
-  if (!postgres)
-    it("writes the column back that the other branch's SQLite rebuild dropped", async () => {
-      const a = { ...MAIN, notes: ["body!", "title"] };
-      const b = { ...MAIN, notes: ["body"] };
-      const wanted = { ...MAIN, notes: ["body", "title"] };
-      const out = await merged({ a: [a], b: [b] });
-      const kept = await newDatabase(out);
-      await run("migrate", wanted, out, { at: kept });
-      expect(await run("generate", wanted, out).catch(String)).toContain(
-        "did to notes cannot",
-      );
-      const snapshot = await snapshotOf(out, "b1");
-      snapshot.prevIds.push((await snapshotOf(out, "a1")).id);
-      await writeFile(
-        await fileOf(out, "b1", "snapshot.json"),
-        JSON.stringify(snapshot),
-      );
-      // The rebuild lost the column, so this time the change is not a repeat.
-      await run("generate", wanted, out, { name: "merge" });
-      await reaches(wanted, out, kept);
-      await reaches(wanted, out);
     });
 }

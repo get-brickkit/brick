@@ -140,6 +140,8 @@ export interface DbCommandOptions {
   out: string;
   /** `generate`: the migration's name. */
   name?: string;
+  /** `generate`: follow every merged git branch, also when their changes touch. */
+  merge?: boolean;
   /** `push`: apply changes that drop data. */
   force?: boolean;
 }
@@ -174,7 +176,7 @@ export async function runDbCommand(
     const folder = join(options.out, entry.name);
     const label = `${entry.name} (${entry.engine})`;
     if (command === "generate") {
-      const write = await planMigration(entry, folder, options.name, label);
+      const write = await planMigration(entry, folder, options, label);
       writes.push(() =>
         console.log(
           write ? `${label}: wrote ${write()}` : `${label}: no schema changes`,
@@ -399,6 +401,8 @@ interface Entity {
   /** Set on a Postgres column of an enum type, whose name is `type`. */
   typeSchema?: string | null;
   type?: string;
+  /** Set on an enum. */
+  values?: string[];
   /** Set on a foreign key. */
   schemaTo?: string;
   tableTo?: string;
@@ -532,6 +536,16 @@ interface Changes {
 const byOwner = (ddl: readonly Entity[]) =>
   Map.groupBy(ddl, (entity) => ownerOf(entity));
 
+/** Whether an enum has its values still, in their order, and more: every table that uses it works as before. */
+const onlyGainedValues = ([before]: Entity[], [after]: Entity[]) => {
+  if (before?.entityType !== "enums" || !after) return false;
+  const old = new Set(before.values);
+  return isDeepStrictEqual(
+    after.values?.filter((value) => old.has(value)),
+    before.values,
+  );
+};
+
 /** An owner's entities, each as text that is equal when the entity is. */
 const textsOf = (entities: readonly Entity[] = []) =>
   new Set(
@@ -555,7 +569,13 @@ const textsOf = (entities: readonly Entity[] = []) =>
 async function previousSchema(
   folder: string,
   upgrade: (snapshot: Snapshot) => WholeSnapshot,
-): Promise<{ snapshot?: WholeSnapshot; ids: string[] }> {
+  merge: boolean,
+): Promise<{
+  snapshot?: WholeSnapshot;
+  ids: string[];
+  /** With `merge`: the owners that several branches changed, each with its entities in every branch. */
+  shared?: Map<string, Entity[]>;
+}> {
   const byId = readSnapshots(folder);
   const followed = new Set([...byId.values()].flatMap((it) => it.parents));
   const ids = [...byId.keys()].filter((id) => !followed.has(id));
@@ -586,15 +606,34 @@ async function previousSchema(
     parents.some((parent) => !NO_SNAPSHOT.has(parent) && !byId.has(parent)),
   );
   if (orphan) {
-    const [id, { name }] = orphan;
+    const [id, { name, snapshot, parents }] = orphan;
     const without = migrationFolders(folder).filter(
       (each) => each < name && !existsSync(join(folder, each, "snapshot.json")),
     );
     const after = [...byId.keys()]
       .filter((each) => historyOf(byId, each).has(id))
       .map((each) => byId.get(each)!.name);
+    const found = parents.filter((parent) => byId.has(parent));
+    // The one before the folder that lost its snapshot, when that is still there.
+    const lost = without.at(-1) ?? name;
+    const before = [...byId].findLast(([, it]) => it.name < lost);
+    const follow = found.length ? found : before ? [before[0]] : [];
+    const doubt =
+      !found.length && before
+        ? ` That is the id of ${before[1].name}. If ${before[1].name} is from another git branch, take the id of the last migration before the point where the branches parted.`
+        : "";
     throw new ConfigError(
-      `Brick: cannot read the snapshots in ${folder}: ${name} follows a snapshot that is missing. ${without.length ? `Without a snapshot.json: ${without.join(", ")}. ` : ""}Restore it from git. When it is lost and no database you keep ran them, delete ${[...without, ...after].join(", ")} and run \`brick db generate\` again. Copy out SQL you wrote by hand first.`,
+      [
+        `Brick: cannot read the snapshots in ${folder}: ${name} follows a snapshot that is missing. ${without.length ? `Without a snapshot.json: ${without.join(", ")}. ` : ""}Restore it from git.`,
+        `When it is lost and no database you keep ran them, delete ${[...without, ...after].join(", ")} and run \`brick db generate\` again. Copy out SQL you wrote by hand first.`,
+        // A diff says nothing without the snapshot it follows.
+        ...(isDiff(snapshot)
+          ? []
+          : [
+              `When it is lost and a database you keep ran them, set \`prevIds\` to ${JSON.stringify(follow)} in ${join(folder, name, "snapshot.json")} and run \`brick db generate\` again.${doubt} ${REPEATED}`,
+              CHECK,
+            ]),
+      ].join("\n"),
     );
   }
 
@@ -639,8 +678,10 @@ async function previousSchema(
           if (inherited) continue;
           changed.add(owner);
           const had = parent.before.get(owner) ?? [];
-          if (!textsOf(had).isSubsetOf(now)) altered.add(owner);
-          for (const entity of [...had, ...(after.get(owner) ?? [])])
+          const has = after.get(owner) ?? [];
+          if (!textsOf(had).isSubsetOf(now) && !onlyGainedValues(had, has))
+            altered.add(owner);
+          for (const entity of [...had, ...has])
             for (const need of needsOf(entity)) needed.add(need);
         }
       }
@@ -649,6 +690,7 @@ async function previousSchema(
   };
 
   const combined = new Map<string, Entity[]>();
+  const shared = new Set<string>();
   let known = new Set<string>();
   for (const [index, id] of ids.entries()) {
     const schema = (await schemaOf(id))!;
@@ -661,8 +703,10 @@ async function previousSchema(
         .intersection(theirs.changed)
         .union(ours.altered.intersection(theirs.needed))
         .union(theirs.altered.intersection(ours.needed));
-      if (clash.size)
+      if (clash.size && !merge)
         throw new ConfigError(branchConflict(folder, clash, byId, [other, id]));
+      for (const owner of ours.changed.intersection(theirs.changed))
+        shared.add(owner);
     }
     const own = byOwner(schema.ddl);
     for (const owner of (await changedIn(history, known)).changed) {
@@ -673,8 +717,35 @@ async function previousSchema(
     known = known.union(history);
   }
   const last = (await schemaOf(ids.at(-1)!))!;
-  return { snapshot: { ...last, ddl: [...combined.values()].flat() }, ids };
+  const leaves = await Promise.all(ids.map(schemaOf));
+  return {
+    snapshot: { ...last, ddl: [...combined.values()].flat() },
+    ids,
+    shared: new Map(
+      [...shared].map((owner) => [
+        owner,
+        leaves.flatMap((leaf) => byOwner(leaf!.ddl).get(owner) ?? []),
+      ]),
+    ),
+  };
 }
+
+/** What to do with a migration written after snapshots that do not hold every change of their folders. */
+const REPEATED =
+  "If the new migration.sql repeats a change that those databases have, or get from a folder they have not run, delete it there, and leave `SELECT 1;` when none remains.";
+
+/** How to tell that a folder settled by hand is right, and what to do when it is not. */
+const CHECK =
+  "Then run `brick db migrate` and `brick db push` on an empty database and on a copy of each one you keep. Push must print `no schema changes` on all of them. If it changes the empty one, the new migration.sql lacks that change. If it changes a copy, make that change by hand in the database it was made from, after you migrate it.";
+
+/** What to do before the folders of a branch go: `generate` cannot know a rename. */
+const BY_HAND =
+  "Before you delete a folder, copy out the SQL you wrote by hand in it. A rename that you wrote comes back as a drop and an add, or as a new table and a `DROP TABLE`, which loses the rows: put your `RENAME` in their place before you migrate.";
+
+/** What `--merge` cannot settle, and the way on that fits every such pair of branches. */
+const CONTRADICTION =
+  "`--merge` does not help when the branches contradict each other: one drops or renames what the other changes, or both add or both drop the same column. `brick db migrate` can then fail with the error of the database, and it changes nothing when it does. In that case, delete the folders of one branch and of the merge, run `brick db generate` again, and copy the rows of each database that ran a deleted folder into a new one. " +
+  BY_HAND;
 
 /** What to do about two branches that `previousSchema` cannot combine. */
 function branchConflict(
@@ -684,6 +755,8 @@ function branchConflict(
   [first, second]: [string, string],
 ): string {
   const nameOf = (id: string) => byId.get(id)!.name;
+  const sqlite =
+    (byId.get(first)!.snapshot as { dialect?: string }).dialect === "sqlite";
   /** The folders of `id`'s branch, with those that follow them. */
   const branch = (id: string, other: string) => {
     const own = historyOf(byId, id).difference(historyOf(byId, other));
@@ -694,9 +767,14 @@ function branchConflict(
   };
   return [
     `Brick: two git branches with migrations were merged in ${folder}, and what they did to ${[...owners].sort().join(", ")} cannot be combined safely. Their last migrations are ${nameOf(first)} and ${nameOf(second)}. No migration was written.`,
-    `First choice: delete the folders of a branch that no database you keep ran, either ${branch(first, second)}, or ${branch(second, first)}. Copy out SQL you wrote by hand, and run \`brick db generate\` again. It writes that change again, after the other branch.`,
-    `If databases you keep ran both: add ${JSON.stringify(first)} to \`prevIds\` in ${join(folder, nameOf(second), "snapshot.json")} and run \`brick db generate\` again. If the new migration.sql repeats a change that those databases have, delete it there, and leave \`SELECT 1;\` when none remains.`,
-    `Then run \`brick db migrate\` and \`brick db push\` on an empty database and on a copy of one you keep. Push must print \`no schema changes\` on both. If it changes the empty one, a migration above lost something, such as a SQLite rebuild without a column of the other branch: add it to that migration.sql, which databases that ran it do not run again. If it changes only the copy, make that change by hand in the databases you keep.`,
+    `First choice: delete the folders of a branch that no database you keep ran, either ${branch(first, second)}, or ${branch(second, first)}. Run \`brick db generate\` again. It writes that change again, after the other branch. ${BY_HAND}`,
+    `If databases you keep ran both, or one ran each: keep every folder as it is, and run \`brick db generate --merge\`. ${
+      sqlite
+        ? "It writes one migration that follows both branches, and gives each table that both changed the columns that the app declares. Do not edit the older migrations."
+        : `It writes one migration that follows both branches. ${REPEATED}`
+    }`,
+    CONTRADICTION,
+    CHECK,
   ].join("\n");
 }
 
@@ -744,6 +822,45 @@ function drizzleSchema(tables: readonly Table[]): Record<string, unknown> {
 }
 
 /**
+ * The schema to compare a SQLite merge with, so that drizzle-kit rebuilds each
+ * table that several branches changed. The databases ran the branches in
+ * different orders, and a rebuild brings a table to one shape from any of them.
+ * `migrate` keeps what a branch's own rebuild did not know, so every column of
+ * every branch is there to copy.
+ */
+function rebuildShared(
+  from: Entity[],
+  to: Entity[],
+  shared: Map<string, Entity[]>,
+): Entity[] {
+  const wanted = byOwner(to);
+  return [
+    ...from.filter((entity) => !shared.has(ownerOf(entity))),
+    ...[...shared].flatMap(([owner, branches]) => {
+      const now = wanted.get(owner);
+      // The app has no such table: drop it.
+      if (!now) return from.filter((entity) => ownerOf(entity) === owner);
+      const there = new Set(
+        branches
+          .filter((it) => it.entityType === "columns")
+          .map((it) => it.name),
+      );
+      // Another type is what makes drizzle-kit rebuild the table.
+      return now
+        .filter(
+          (it) =>
+            it.entityType === "tables" ||
+            it.entityType === "pks" ||
+            (it.entityType === "columns" && there.has(it.name)),
+        )
+        .map((it) =>
+          it.entityType === "columns" ? { ...it, type: `${it.type}_` } : it,
+        );
+    }),
+  ];
+}
+
+/**
  * Diff the tables against the schema of the folder's snapshots with drizzle-kit and write
  * the SQL and snapshot in drizzle-kit 1.0's layout, which `migrateDatabase`
  * reads: `<YYYYMMDDHHMMSS>_<name>/migration.sql` and `snapshot.json`. A folder
@@ -753,7 +870,7 @@ function drizzleSchema(tables: readonly Table[]): Record<string, unknown> {
 async function planMigration(
   entry: AppDatabase,
   folder: string,
-  name = "migration",
+  { name = "migration", merge = false }: DbCommandOptions,
   label: string,
 ): Promise<(() => string) | undefined> {
   const postgres = entry.engine === "postgres";
@@ -762,23 +879,40 @@ async function planMigration(
   const kit = postgres
     ? await import("drizzle-kit/api-postgres")
     : await import("drizzle-kit/payload/sqlite");
-  const { snapshot: prev, ids } = await previousSchema(folder, (snapshot) =>
-    postgres
-      ? (kit as typeof import("drizzle-kit/api-postgres")).up(snapshot).snapshot
-      : ((snapshot.version === "6"
-          ? (kit as typeof import("drizzle-kit/payload/sqlite")).up(
-              snapshot as never,
-            )
-          : snapshot) as WholeSnapshot),
+  const {
+    snapshot: prev,
+    ids,
+    shared,
+  } = await previousSchema(
+    folder,
+    (snapshot) =>
+      postgres
+        ? (kit as typeof import("drizzle-kit/api-postgres")).up(snapshot)
+            .snapshot
+        : ((snapshot.version === "6"
+            ? (kit as typeof import("drizzle-kit/payload/sqlite")).up(
+                snapshot as never,
+              )
+            : snapshot) as WholeSnapshot),
+    merge,
   );
   const cur: Snapshot = await kit.generateDrizzleJson(
     drizzleSchema(entry.tables),
   );
   if (ids.length) cur.prevIds = ids;
   const from = prev ?? (await kit.generateDrizzleJson({}));
+  if (shared && !postgres)
+    (from as WholeSnapshot).ddl = rebuildShared(
+      (from as WholeSnapshot).ddl,
+      (cur as WholeSnapshot).ddl,
+      shared,
+    );
   const statements = await answering((hints) =>
     kit.generateMigration(from as never, cur as never, { hints }),
   );
+  // A merge without a change of its own still follows the branches.
+  if (!statements.length && merge && ids.length > 1)
+    statements.push("SELECT 1;");
   if (!statements.length) return undefined;
   return () => {
     // A second after the last, as drizzle-kit does, so two made in one second keep their order.
@@ -807,7 +941,7 @@ function rawText(query: unknown): string {
 /** The Postgres enums, each with its labels and the tables with a column of it, or of an array of it. */
 const ENUMS = `
   SELECT nspname AS "schema", typname AS "name",
-    (SELECT json_agg(enumlabel ORDER BY enumsortorder) FROM pg_catalog.pg_enum WHERE enumtypid = pg_type.oid) AS "values",
+    (SELECT coalesce(json_agg(enumlabel ORDER BY enumsortorder), '[]') FROM pg_catalog.pg_enum WHERE enumtypid = pg_type.oid) AS "values",
     (
       SELECT coalesce(json_agg(homes.nspname || '.' || relname), '[]')
       FROM pg_catalog.pg_attribute
@@ -879,6 +1013,8 @@ async function push(
         !named.has(row.name),
     );
     for (const { schema: home, name, values } of givenUp) {
+      // drizzle-kit does not see an enum without labels, and would create it again.
+      if (!values.length) continue;
       if (!namespaces.has(home) && home !== "public")
         schema[`schema:${home}`] = new PgSchema(home);
       namespaces.add(home);

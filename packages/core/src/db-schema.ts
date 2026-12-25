@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { Cause, Effect } from "effect";
 import { BeforeSchemaChange } from "./config";
+import { keepingColumns } from "./sqlite-rebuild";
 import {
   getTableColumns,
   getTableName,
@@ -285,6 +286,18 @@ const readMigrations = (
  * before the commit: a row left pointing at nothing fails the migrations and
  * rolls them back. Foreign keys are on again after, either way.
  *
+ * Such a rebuild copies only the columns that its git branch knew. So the copy
+ * is completed from the table as it is when the migration runs: a column from
+ * another branch, or one that somebody added by hand, stays with its values, its
+ * index and its reference. A `UNIQUE`, a `CHECK`, a `COLLATE`, a foreign key
+ * over several columns or a generated column of another branch goes, and comes
+ * back with the migration of `brick db generate --merge`. A column that the
+ * rebuild drops on purpose goes. Branches that contradict each other, as when
+ * both add or both drop the same column, can fail, which changes nothing. This reads the
+ * `snapshot.json` files beside the migrations:
+ * without them, only a column that the rebuild itself creates is kept. A rebuild
+ * written by hand in another form than drizzle-kit's runs as it is.
+ *
  * Processes that start together take turns: the second waits for the first to
  * finish, then finds the migrations applied. On Postgres an advisory lock holds
  * the turn, with no time limit; on SQLite the database's write lock does, for up
@@ -319,6 +332,17 @@ export const migrateDatabase = <TDb>(
       try: () => readMigrations(migrationsFolder, readMigrationFiles),
       catch: (cause) => cause as Error,
     });
+    // A SQLite rebuild from one git branch keeps the columns of the others.
+    const own = postgres
+      ? { migrations, session: db.session }
+      : keepingColumns(
+          migrationsFolder,
+          migrations.map((migration) => ({
+            ...migration,
+            sql: migration.sql.flatMap(sqliteCommands),
+          })),
+          db.session,
+        );
     // Either engine's: they differ only in the session they take.
     const migrating = (
       migrate as (
@@ -337,11 +361,8 @@ export const migrateDatabase = <TDb>(
               ...migration.sql.map(runnable),
             ],
           }))
-        : migrations.map((migration) => ({
-            ...migration,
-            sql: migration.sql.flatMap(sqliteCommands),
-          })),
-      db.session,
+        : own.migrations,
+      own.session,
       { migrationsFolder },
     );
     // Drizzle runs a migration whose name the table lacks; no table, or 0.16's
