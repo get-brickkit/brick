@@ -306,6 +306,15 @@ describe("migrate before a SQLite rebuild that would lose a column", () => {
     });
   });
 
+  it("names the rebuild that loses the column, not a later one that copies it", async () => {
+    const { out } = await merged([TITLE, ["body", "title"]], [REBUILT]);
+    const [, , b1, a2] = await folders(out);
+    expect(a2).toContain("_a2");
+    expect(
+      await run("migrate", MAIN, out, { at: newDatabase(out) }).catch(String),
+    ).toContain(`the migration ${b1} rebuilds the table notes`);
+  });
+
   it("names a column that only this database has", async () => {
     const { out } = await merged([REBUILT], [REBUILT]);
     await rm(join(await fileOf(out, "b1"), ".."), { recursive: true });

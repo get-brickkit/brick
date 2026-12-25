@@ -26,17 +26,6 @@ export const columnsNamed = (names: readonly string[]): Columns =>
 const sqlOf = (migration: MigrationMeta) =>
   migration.sql.join("\n").replace(/^\s*--.*$/gm, "");
 
-/** Whether a migration adds a column to a table: with `ADD`, or in the new table of a rebuild. */
-function adds(migration: MigrationMeta, table: string, column: string) {
-  const name = (text: string) =>
-    `[\`"]?${text.replace(/[^\w\s]/g, "\\$&")}(?![\\w$])[\`"]?`;
-  return new RegExp(
-    `\\bALTER TABLE\\s+${name(table)}\\s+ADD\\s+(COLUMN\\s+)?${name(column)}|` +
-      `\\bCREATE TABLE\\s+${name(`__new_${table}`)}\\s*\\((?:(?!\\bINSERT INTO\\b)[^])*[\`"]${name(column)}`,
-    "i",
-  ).test(sqlOf(migration));
-}
-
 /** The tables a migration rebuilds, each with the columns it copies. */
 function copiesIn(migration: MigrationMeta): Map<string, Columns> {
   const copies = new Map<string, Columns>();
@@ -49,6 +38,27 @@ function copiesIn(migration: MigrationMeta): Map<string, Columns> {
       ),
     );
   return copies;
+}
+
+/**
+ * Whether a migration adds a column to a table that lacks it: with `ADD`, or in
+ * the new table of a rebuild. One that copies the column needs it to be there.
+ */
+function adds(migration: MigrationMeta, table: string, column: string) {
+  const name = (text: string) =>
+    `[\`"]?${text.replace(/[^\w\s]/g, "\\$&")}(?![\\w$])[\`"]?`;
+  const sql = sqlOf(migration);
+  const copied = copiesIn(migration).get(table);
+  return copied
+    ? !copied.has(column) &&
+        new RegExp(
+          `\\bCREATE TABLE\\s+${name(`__new_${table}`)}\\s*\\((?:(?!\\bINSERT INTO\\b)[^])*[\`"]${name(column)}`,
+          "i",
+        ).test(sql)
+    : new RegExp(
+        `\\bALTER TABLE\\s+${name(table)}\\s+ADD\\s+(COLUMN\\s+)?${name(column)}`,
+        "i",
+      ).test(sql);
 }
 
 /** The tables that pending migrations rebuild. */
