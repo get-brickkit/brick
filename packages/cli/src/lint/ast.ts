@@ -1,11 +1,7 @@
 import { basename, dirname, relative, resolve, sep } from "node:path";
 import { kebabCase } from "@brickkit/core/client";
 import { PROJECT_DEFAULTS } from "../config";
-import {
-  DEFINITION_FILE,
-  TEST_FILE,
-  type DefinitionKind,
-} from "../definitions";
+import { DEFINITION_FILE, isTest, type DefinitionKind } from "../definitions";
 
 // ESTree nodes as ESLint and oxlint hand them to rules. Kept loose on purpose:
 // the rules read a handful of fields and run under both linters.
@@ -65,12 +61,12 @@ export function defineRule(
 export interface BrickSettings {
   root: string;
   services: string;
-  /** `lint.verbs`, for `naming`. */
-  verbs?: string[];
   entry: string;
   generated: string;
   /** The variables Brick checks at startup, for `declared-config`, which `brick lint` runs on the bundled app. */
   listedConfig?: string[];
+  /** `lint.verbs`, for `naming`. */
+  verbs?: string[];
 }
 
 /** Browser code folder, which may import only the client and the contract. */
@@ -84,11 +80,11 @@ export function brickSettings(context: RuleContext): BrickSettings {
   const root = given.root ?? context.cwd ?? process.cwd();
   const from = (path: string) => posix(relative(root, resolve(root, path)));
   return {
-    verbs: given.verbs,
     root,
     services: from(given.services ?? PROJECT_DEFAULTS.services),
     entry: from(given.entry ?? PROJECT_DEFAULTS.entry),
     generated: from(given.generated ?? PROJECT_DEFAULTS.generated),
+    verbs: given.verbs,
   };
 }
 
@@ -123,10 +119,7 @@ export function fileInfo(context: RuleContext): FileInfo {
   const match = DEFINITION_FILE.exec(base);
   const segments = rel.split("/");
   const ignored =
-    TEST_FILE.test(base) ||
-    segments.includes("test") ||
-    segments.includes("tests") ||
-    segments.includes("__tests__") ||
+    isTest(rel) ||
     segments.includes("node_modules") ||
     rel.startsWith(`${generated}/`);
   return {

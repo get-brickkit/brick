@@ -170,6 +170,30 @@ export default invoice.command("refund", {
   expect(result.code).toBe(1);
 });
 
+it("runs no app rule on a test file or in a test folder", async () => {
+  const table = "../../src/services/orders/tables/orders.table";
+  const importing = (path: string) =>
+    `import { ordersTable } from "${path}";\n\nexport const seed = ordersTable;\n`;
+  const root = await project({
+    ...BASE,
+    "brick.config.ts": `export default { lint: { presets: ["recommended", "layout"] } };\n`,
+    "test/helpers.ts": `import * as Brick from "@brickkit/core";\n\nexport const make = () => Brick.App({});\n`,
+    "tests/setup.ts": `import * as Brick from "@brickkit/core";\n\nexport const make = () => Brick.App({});\n`,
+    "src/app.test.ts": `import * as Brick from "@brickkit/core";\n\nexport const make = () => Brick.App({});\n`,
+    "test/seed/orders.ts": importing(table),
+    [`${S}/billing/test/seed.ts`]: importing(
+      "../../orders/tables/orders.table",
+    ),
+    [`${S}/billing/__tests__/seed.ts`]: importing(
+      "../../orders/tables/orders.table",
+    ),
+  });
+  const result = await lint(root);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toContain("✔ No lint problems");
+  expect(result.code).toBe(0);
+});
+
 it("refuses to turn off no-cross-service-tables", async () => {
   const root = await project({
     ...BASE,

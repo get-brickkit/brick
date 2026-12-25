@@ -20,6 +20,7 @@ import {
   DEFINITION_EXTENSIONS,
   DEFINITION_FILE,
   TEST_FILE,
+  isTest,
 } from "./definitions";
 import { writeServiceManifest } from "./manifest";
 import { code, coreCall } from "./source-edit";
@@ -102,9 +103,7 @@ function sourceFiles(check: AppCheck, under = check.root): string[] {
     .map((file) => resolve(under, file))
     .filter((file) => {
       const rel = posix(relative(check.root, file));
-      return (
-        !check.ignored(rel) && !TEST_FILE.test(rel) && !rel.startsWith("dist/")
-      );
+      return !check.ignored(rel) && !isTest(rel) && !rel.startsWith("dist/");
     });
 }
 
