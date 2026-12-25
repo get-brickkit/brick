@@ -17,7 +17,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { Clock, Config, Effect, Stream } from "effect";
-import { abortable } from "./byte-stream";
+import { abortable, releasedLate } from "./byte-stream";
 import { NotFound } from "./errors";
 import { holdConfigs, configsOf, readSetting, type Setting } from "./config";
 import { fetchS3Client, type S3Client, type S3Settings } from "./s3-client";
@@ -370,7 +370,7 @@ export function scoped(
                   key,
                   // Runs in the caller's fiber context: its spans, log annotations and `Clock`.
                   Stream.toAsyncIterableWith(
-                    stream.pipe(
+                    releasedLate(stream).pipe(
                       Stream.mapError((cause) => new SourceFailure(cause)),
                       Stream.mapEffect((chunk) =>
                         (received += chunk.byteLength) > maxBytes

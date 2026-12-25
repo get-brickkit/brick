@@ -182,8 +182,8 @@ export function fetchS3Client(settings: S3Settings): S3Client {
       : `https://${endpoint}`
     : `https://${virtual ? `${settings.bucket}.` : ""}s3.${region}.amazonaws.com`;
   const url = URL.canParse(address) ? new URL(address) : undefined;
-  // The value stays out of the error: it may hold a password.
-  if (url?.protocol !== "http:" && url?.protocol !== "https:")
+  // The value stays out of the error: it may hold a password. With a slash missing, that is in the path, which traces show.
+  if (!url || !/^https?:$/.test(url.protocol) || url.pathname.includes("@"))
     throw new Error("s3(): endpoint must be an http or https URL");
   // Node's fetch quotes a header it refuses in its error, which traces record.
   for (const [name, value] of Object.entries({

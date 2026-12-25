@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:net";
+import { Readable } from "node:stream";
 import { Effect, Fiber, Schema, Stream } from "effect";
 import * as Brick from "../../src";
 
@@ -150,6 +151,14 @@ crm.action({
     return failures;
   },
 });
+crm.webhook({
+  name: "hook",
+  verify: Brick.hmacSignature({ header: "x-signature", secret: "s" }),
+  maxBodyBytes: 1000,
+  input: Schema.Any,
+  eventId: () => Effect.succeed("1"),
+  execute: () => Effect.void,
+});
 const app = Brick.App({ services: [crm], telemetry: true });
 await app.start();
 const form = new FormData();
@@ -171,5 +180,38 @@ assert.doesNotMatch(
   JSON.stringify([failures, spans]),
   /s3cret|a\/b\+c==|a%2Fb%2Bc|Signature=/,
 );
+// A request's body as Node servers make it, with more waiting than the web stream takes. Cancelled in the turn of a
+// read, it throws where nothing catches it, and ends this process.
+const received = async () => {
+  const source = new Readable({ read() {} });
+  for (let i = 0; i < 8; i++) source.push(Buffer.alloc(64 * 1024));
+  const stream = Readable.toWeb(
+    source,
+  ) as unknown as ReadableStream<Uint8Array>;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  return stream;
+};
+for (const driver of [s3(endpoint), Brick.s3({ local: dir })])
+  for (const change of [
+    (chunks: Stream.Stream<Uint8Array, unknown>) => chunks,
+    Stream.mapEffect(() => Effect.fail("the caller's own check")),
+  ]) {
+    const stream = await received();
+    const chunks = Stream.fromReadableStream({
+      evaluate: () => stream,
+      onError: (error) => error,
+    });
+    const files = Brick.Storage({ driver }).in("acme");
+    await flip(files.putStream(change(chunks), { maxBytes: 1000 }));
+  }
+const refused = await app.fetch(
+  new Request("http://app/api/crm/hook", {
+    method: "POST",
+    body: await received(),
+    duplex: "half",
+  } as RequestInit),
+);
+assert.equal(refused.status, 413);
+await new Promise((resolve) => setTimeout(resolve, 50));
 await app.stop();
 console.log("done");

@@ -1560,6 +1560,8 @@ describe("streaming writes", () => {
         Effect.flip(acme.putStream(failing, { maxBytes: BIG, id: "cut" })),
       );
       expect(error).toBeInstanceOf(Boom);
+      // Bun's client starts and aborts the upload on its own time: either may come after the effect has ended.
+      await until(() => fake.uploads.aborted === 1);
       expect(fake.uploads.open.size).toBe(0);
       expect(await run(acme.get("cut"))).toBeUndefined();
       // The failure came before the first part went out: nothing was left.

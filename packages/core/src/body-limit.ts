@@ -1,3 +1,4 @@
+import { turnEnd } from "./byte-stream";
 import { BrickError } from "./errors";
 
 /** The 413 every body cap answers with: the `PAYLOAD_TOO_LARGE` JSON. */
@@ -32,7 +33,9 @@ export async function readCapped(
       if (done) break;
       size += value.byteLength;
       if (size > limit) {
-        void reader.cancel().catch(() => {});
+        void turnEnd()
+          .then(() => reader.cancel())
+          .catch(() => {});
         return undefined;
       }
       chunks.push(value);

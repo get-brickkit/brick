@@ -1,3 +1,28 @@
+import { Channel, Effect, Scope, Stream } from "effect";
+
+/**
+ * Ends after the current turn of the event loop. Wait for it before you cancel a request's body: on Node, the body
+ * delivers the chunk after a read in the same turn, and throws where nothing can catch it when the body is cancelled.
+ */
+export const turnEnd = () =>
+  new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/** The stream, whose resources are released only after `turnEnd`, however it ends: it may read a request's body. */
+export const releasedLate = <A, E, R>(
+  stream: Stream.Stream<A, E, R>,
+): Stream.Stream<A, E, R> =>
+  Stream.fromChannel(
+    Channel.fromTransform((_, scope) =>
+      Effect.gen(function* () {
+        const inner = yield* Scope.make();
+        yield* Scope.addFinalizerExit(scope, (exit) =>
+          Effect.andThen(Effect.promise(turnEnd), Scope.close(inner, exit)),
+        );
+        return yield* Channel.toPullScoped(Stream.toChannel(stream), inner);
+      }),
+    ),
+  );
+
 /** Stops iterating `source` when `signal` aborts, even while it waits for the next chunk. */
 export async function* abortable(
   source: AsyncIterable<Uint8Array>,

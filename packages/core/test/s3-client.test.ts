@@ -374,6 +374,8 @@ describe("the requests", () => {
       { ...keys, sessionToken: "s3cret\r\nx: y" },
       { ...keys, region: "s3cret é" },
       { ...keys, endpoint: "ftp://user:s3cret@host" },
+      { ...keys, endpoint: "http:/user:s3cret@host" },
+      { ...keys, endpoint: "https//user:s3cret@host" },
     ]) {
       const env = { ...process.env };
       for (const name of Object.keys(env))
