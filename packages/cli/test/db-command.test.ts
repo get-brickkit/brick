@@ -715,6 +715,82 @@ describe("brick db on a migrations folder Brick 0.16 wrote", () => {
   });
 });
 
+// fixtures/db-diff holds what drizzle-kit 1.0.0-rc.6's own CLI generated on
+// Postgres for the v1 fixture, then with BRICK_DB_V2, then also with
+// BRICK_DB_REBUILD: a base snapshot and two diffs. On SQLite it writes no diffs.
+describe("brick db generate after a diff snapshot of drizzle-kit's CLI", () => {
+  const diffs = join(import.meta.dir, "fixtures/db-diff/notes");
+  const [, addTitle, optionalBody] = [
+    "20261225033218_migration",
+    "20261225033221_add_title",
+    "20261225033225_optional_body",
+  ] as const;
+  // generate reads no database.
+  const v1 = { BRICK_DB_URL: "postgres://localhost/unused" };
+  const v2 = { ...v1, BRICK_DB_V2: "1" };
+  const v3 = { ...v2, BRICK_DB_REBUILD: "1" };
+  const snapshotOf = async (folder: string, name: string) =>
+    JSON.parse(await readFile(join(folder, name, "snapshot.json"), "utf8"));
+
+  it("generates only the change, and nothing when there is none", async () => {
+    const out = join(await tempRoot(), "drizzle");
+    const notes = join(out, "notes");
+    await cp(diffs, notes, { recursive: true });
+    expect((await runDb("generate", v3, { out })).out).toContain(
+      "no schema changes",
+    );
+    // Without the title column and with the optional body, which only the diffs hold.
+    const noTitle = { ...v1, BRICK_DB_REBUILD: "1" };
+    expect(await runDb("generate", noTitle, { out })).toMatchObject({
+      code: 0,
+    });
+    expect(await migrationSql(notes, 3)).toBe(
+      'ALTER TABLE "notes" DROP COLUMN "title";',
+    );
+    expect((await runDb("generate", noTitle, { out })).out).toContain(
+      "no schema changes",
+    );
+  });
+
+  it("reads diffs that follow the whole-schema snapshots Brick wrote", async () => {
+    const out = join(await tempRoot(), "drizzle");
+    const notes = join(out, "notes");
+    await cp(join(import.meta.dir, "fixtures/db-0.16/postgres"), out, {
+      recursive: true,
+    });
+    // Moves the 0.16 folder, whose snapshot has an older format, then adds Brick's own.
+    expect((await runDb("generate", v2, { out })).code).toBe(0);
+    const brick = (await readdir(notes)).sort().at(-1)!;
+    const diff = {
+      ...(await snapshotOf(diffs, optionalBody)),
+      prevIds: [(await snapshotOf(notes, brick)).id],
+    };
+    const folder = join(notes, "29990101000000_optional_body");
+    await mkdir(folder);
+    await writeFile(join(folder, "migration.sql"), "SELECT 1;");
+    await writeFile(join(folder, "snapshot.json"), JSON.stringify(diff));
+    expect((await runDb("generate", v3, { out })).out).toContain(
+      "no schema changes",
+    );
+    expect((await runDb("generate", v2, { out })).code).toBe(0);
+    expect(await migrationSql(notes, 3)).toBe(
+      'ALTER TABLE "notes" ALTER COLUMN "body" SET NOT NULL;',
+    );
+  });
+
+  it("names the migration whose parent is missing", async () => {
+    const out = join(await tempRoot(), "drizzle");
+    const notes = join(out, "notes");
+    await cp(diffs, notes, { recursive: true });
+    await rm(join(notes, addTitle), { recursive: true });
+    const { code, out: printed } = await runDb("generate", v3, { out });
+    expect(code).toBe(1);
+    expect(printed).toContain(`Brick: cannot read the snapshots in ${notes}`);
+    expect(printed).toContain(optionalBody);
+    expect((await readdir(notes)).length).toBe(2);
+  });
+});
+
 const url = process.env.TEST_DATABASE_URL;
 // describe.skip still runs this body, so it must not connect without a URL.
 (runsIf(Boolean(url), "set TEST_DATABASE_URL to run brick db on Postgres")
