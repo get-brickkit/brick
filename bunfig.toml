@@ -1,3 +1,8 @@
 [test]
 # Empties @brickkit/core's global service registry after each test, so tests can define the same service names again.
 preload = ["./packages/core/test/setup.ts"]
+
+[install]
+# A bad release is usually found within days: a new version waits 3 days (in seconds) before it can enter bun.lock. To
+# take an urgent fix early, add its package to minimumReleaseAgeExcludes here with the advisory it fixes.
+minimumReleaseAge = 259200

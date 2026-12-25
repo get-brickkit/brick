@@ -76,14 +76,23 @@ On Postgres, `drizzle-kit generate` writes snapshots that hold only the change o
 Two branches that each ran `brick db generate` both follow the same earlier snapshot. After the merge, `generate` compares the app's tables with the result of both:
 
 - **The branches changed different tables.** `generate` combines the snapshots. The next migration holds only its own change, and its snapshot names both branches in `prevIds`.
-- **Both branches changed the same table.** `generate` stops, names the table and the folders, and writes nothing. It also stops when both made the same change, or when one branch references a column that the other removed. The snapshots alone cannot say what the SQL of both branches leaves. For example, a SQLite rebuild from one branch drops a column that the other branch added.
+- **The changes touch.** `generate` stops, names the tables and the folders, and writes no migration for any database. This happens when both branches changed the same table, even in the same way. It also happens when one branch altered or removed something that a table the other branch changed needs: its Postgres schema, an enum it uses, or a table it references.
 
-To go on after it stops, use one of these ways:
+`generate` stops there because the snapshots do not say what the SQL of both branches leaves. For example, a SQLite rebuild from one branch drops a column that the other branch added.
 
-- **Only databases you can recreate ran the later branch's migrations.** Copy any SQL you wrote by hand, delete the folders that the message names, and run `brick db generate` again. It writes the change again, after the other branch. Recreate the databases that ran the deleted folders.
-- **A database you keep ran both.** Add the id that the message prints to `prevIds` in the `snapshot.json` it names, and run `brick db generate` again. The new migration can repeat a change that your databases already have. Delete that change from its `migration.sql`, and leave `SELECT 1;` when nothing remains.
+To go on, use the first of these ways that fits:
 
-Then apply the whole folder to an empty database with `brick db migrate`, and run `brick db push` on it. `no schema changes` means that the migrations and the app's tables agree.
+1. **No database you keep ran the migrations of one of the branches.** Delete the folders of that branch, which the message names, and run `brick db generate` again. Copy out any SQL you wrote by hand first. `generate` writes the change again, after the other branch. Recreate the databases that ran the deleted folders.
+2. **Databases you keep ran both.** Add the id that the message prints to `prevIds` in the `snapshot.json` it names, and run `brick db generate` again. If the new `migration.sql` repeats a change that those databases have, delete it there. Leave `SELECT 1;` when nothing remains.
+
+Then check the result. Run `brick db migrate` and `brick db push` on an empty database and on a copy of one you keep. Push must print `no schema changes` on both.
+
+- **Push changes the empty database.** A migration lost something, such as a SQLite rebuild without a column of the other branch. Add it to the `migration.sql` that lost it. Databases that ran that migration do not run it again.
+- **Push changes only the copy.** Make that change by hand in the databases you keep.
+
+`generate` stops once for each pair of branches that touch, so a folder with several old merges can stop several times. A merge that you settled does not stop it again.
+
+`generate` also stops when a snapshot that another one follows is missing, and when two different snapshots have the same id. The message names the folders.
 
 ## migrate applies what has not run yet
 
@@ -165,7 +174,7 @@ Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no
 
 ## Exit codes
 
-| Code | When                                                                                                                                                                                                      |
-| :--- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`  | The command wrote, applied, or pushed the changes, or found none.                                                                                                                                         |
-| `1`  | The app has no database with tables, two databases share a name, a folder has no migrations, two merged branches changed the same table, a statement failed, or `push` would lose data without `--force`. |
+| Code | When                                                                                                                                                                                                         |
+| :--- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | The command wrote, applied, or pushed the changes, or found none.                                                                                                                                            |
+| `1`  | The app has no database with tables, two databases share a name, a folder has no migrations, `generate` cannot combine two merged branches, a statement failed, or `push` would lose data without `--force`. |

@@ -15,6 +15,9 @@ import { SQL } from "bun";
 import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 import {
+  integer,
+  pgEnum,
+  pgSchema,
   pgTable,
   text as pgText,
 } from "../../core/node_modules/drizzle-orm/pg-core";
@@ -51,14 +54,17 @@ afterAll(async () => {
 });
 
 /** The schema of a branch: columns by table. A `x>notes.id` column references it. */
-type Schema = Record<string, string[]>;
+type Columns = Record<string, string[]>;
+/** Those, or a function that makes drizzle tables. */
+type Schema = Columns | (() => Record<string, unknown>);
 
-const MAIN: Schema = { notes: ["body!"], tags: [] };
+const MAIN = { notes: ["body!"], tags: [] };
 
 for (const engine of ["sqlite", "postgres"] as const) {
   const postgres = engine === "postgres";
 
   function tablesOf(schema: Schema) {
+    if (typeof schema === "function") return schema();
     const table = (postgres ? pgTable : sqliteTable) as typeof sqliteTable;
     const text = (postgres ? pgText : sqliteText) as typeof sqliteText;
     const tables: Record<string, any> = {};
@@ -161,6 +167,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
     if (!postgres) return join(out, "..", `${randomUUID()}.db`);
     const db = new SQL(target.href, { max: 1 });
     await db.unsafe("DROP SCHEMA IF EXISTS drizzle CASCADE");
+    await db.unsafe("DROP SCHEMA IF EXISTS app CASCADE");
     await db.unsafe("DROP SCHEMA public CASCADE");
     await db.unsafe("CREATE SCHEMA public");
     await db.close();
@@ -228,7 +235,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
     });
 
     it("combines a table one branch dropped with a table the other changed", async () => {
-      const a = { notes: MAIN.notes! };
+      const a = { notes: MAIN.notes };
       const b = { ...MAIN, notes: ["body!", "title"] };
       const out = await merged({ a: [a], b: [b] });
       const both = { notes: b.notes };
@@ -248,8 +255,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const [, a1, b1, b2] = before as [string, string, string, string];
       const message = await run("generate", wanted, out).catch(String);
       expect(message).toContain(`${a1} and ${b2}`);
-      expect(message).toMatch(/changes to (public\.)?notes cannot/);
-      expect(message).toContain(`ran ${b1}, ${b2}: delete those folders`);
+      expect(message).toMatch(/did to (public\.)?notes cannot/);
+      expect(message).toContain(
+        `delete the folders of a branch that no database you keep ran, either ${a1}, or ${b1}, ${b2}`,
+      );
       expect(await folders(out)).toEqual(before);
 
       for (const folder of [b1, b2])
@@ -289,7 +298,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
     it("stops when both made the same change, and one of them is enough", async () => {
       const out = await merged({ a: [title], b: [title] });
       const message = await run("generate", title, out).catch(String);
-      expect(message).toMatch(/changes to (public\.)?notes cannot/);
+      expect(message).toMatch(/did to (public\.)?notes cannot/);
       const [, , b1] = await folders(out);
       await rm(join(out, "notes", b1!), { recursive: true });
       expect(await run("generate", title, out)).toContain("no schema changes");
@@ -299,8 +308,80 @@ for (const engine of ["sqlite", "postgres"] as const) {
     it("stops when a branch changed a table and changed it back", async () => {
       const out = await merged({ a: [title], b: [pinned, MAIN] });
       expect(await run("generate", title, out).catch(String)).toMatch(
-        /changes to (public\.)?notes cannot/,
+        /did to (public\.)?notes cannot/,
       );
+    });
+
+    it("generates the older branch again for a kept database that ran only the later one", async () => {
+      const out = await merged({ a: [title], b: [pinned] });
+      const kept = applies ? await newDatabase(out) : undefined;
+      if (kept)
+        await run("migrate", pinned, join(out, "..", "b"), { at: kept });
+      const [, a1] = await folders(out);
+      await rm(join(out, "notes", a1!), { recursive: true });
+      await run("generate", both, out, { name: "again" });
+      expect(await sqlOf(out, "again")).toMatch(
+        /^ALTER TABLE .notes. ADD (COLUMN )?.title. text;$/,
+      );
+      if (kept) await reaches(both, out, kept);
+      await reaches(both, out);
+    });
+
+    it("names a snapshot that is missing, not two branches", async () => {
+      const out = await merged({ a: [title, both] });
+      const [main, a1, a2] = await folders(out);
+      await rm(join(out, "notes", a1!, "snapshot.json"));
+      const message = await run("generate", both, out).catch(String);
+      expect(message).toContain(`${a2} follows a snapshot that is missing`);
+      expect(message).toContain(`Without a snapshot.json: ${a1}.`);
+      expect(message).not.toContain("two git branches");
+      expect(message).not.toContain(main!);
+      expect(message).toContain(`delete ${a1}, ${a2} and run`);
+      await rm(join(out, "notes", a2!, "snapshot.json"));
+      expect(await run("generate", both, out).catch(String)).toContain(
+        `${join(a2!, "snapshot.json")} is missing; restore it from git.`,
+      );
+      for (const folder of [a1!, a2!])
+        await rm(join(out, "notes", folder), { recursive: true });
+      await run("generate", both, out, { name: "again" });
+      await reaches(both, out);
+    });
+
+    it("names two snapshots with one id", async () => {
+      const color = { ...MAIN, tags: ["color"] };
+      const out = await merged({ a: [title], b: [color] });
+      const [, a1, b1] = await folders(out);
+      const file = await fileOf(out, "b1", "snapshot.json");
+      const snapshot = await snapshotOf(out, "b1");
+      const { id } = await snapshotOf(out, "a1");
+      await writeFile(file, JSON.stringify({ ...snapshot, id }));
+      const wanted = { ...title, tags: ["color"] };
+      const message = await run("generate", wanted, out).catch(String);
+      expect(message).toContain(`${a1} and ${b1} have the same id`);
+      // What it says to do.
+      await writeFile(file, JSON.stringify({ ...snapshot, id: randomUUID() }));
+      expect(await run("generate", wanted, out)).toContain("no schema changes");
+    });
+
+    it("writes for no database when another cannot go on", async () => {
+      const out = await merged({ a: [title], b: [pinned] });
+      const database = databaseOf(both) as any;
+      const first = Brick.Database("first", {
+        sqlite: ":memory:",
+        tables: { rooms: sqliteTable("rooms", { id: sqliteText("id") }) },
+      });
+      Brick.resetGlobalRegistry();
+      const app = Brick.App({
+        services: [
+          Brick.Service("first", { database: first }),
+          Brick.Service("notes", { database }),
+        ],
+        requestLogging: false,
+      });
+      expect(
+        await runDbCommand("generate", app, { entry, out }).catch(String),
+      ).toContain("No migration was written");
+      expect(await readdir(out)).toEqual(["notes"]);
     });
 
     it("stops when a branch references a column the other removed", async () => {
@@ -317,7 +398,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
             { ...key, comments: ["note>notes.key"] },
             out,
           ).catch(String),
-        ).toMatch(/changes to (public\.)?comments cannot/);
+        ).toMatch(/did to (public\.)?notes cannot/);
       }
     });
 
@@ -331,7 +412,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await reaches({ ...a, ...b }, apart);
       const same = await merged({ a: [a], b: [a] }, nothing);
       expect(await run("generate", a, same).catch(String)).toMatch(
-        /changes to (public\.)?notes cannot/,
+        /did to (public\.)?notes cannot/,
       );
     });
 
@@ -440,6 +521,193 @@ for (const engine of ["sqlite", "postgres"] as const) {
     });
   });
 
+  if (postgres)
+    describe("a change that the other branch's table depends on, on postgres", () => {
+      const status = (...values: [string, ...string[]]) =>
+        pgEnum("status", values);
+      const id = () => pgText("id").primaryKey();
+      const app = pgSchema("app");
+      const cases: Record<
+        string,
+        Record<"main" | "a" | "b" | "both", Schema>
+      > = {
+        "an enum goes with its last column": {
+          main: () => ({
+            notes: pgTable("notes", { id: id(), s: status("x")("s") }),
+            tags: pgTable("tags", { id: id() }),
+          }),
+          a: () => ({
+            notes: pgTable("notes", { id: id() }),
+            tags: pgTable("tags", { id: id() }),
+          }),
+          b: () => ({
+            notes: pgTable("notes", { id: id(), s: status("x")("s") }),
+            tags: pgTable("tags", { id: id(), s: status("x")("s") }),
+          }),
+          both: () => ({
+            notes: pgTable("notes", { id: id() }),
+            tags: pgTable("tags", { id: id(), s: status("x")("s") }),
+          }),
+        },
+        "an enum loses a value": {
+          main: () => ({
+            notes: pgTable("notes", { id: id(), s: status("x", "y")("s") }),
+            tags: pgTable("tags", { id: id() }),
+          }),
+          a: () => ({
+            notes: pgTable("notes", { id: id(), s: status("x")("s") }),
+            tags: pgTable("tags", { id: id() }),
+          }),
+          b: () => ({
+            notes: pgTable("notes", { id: id(), s: status("x", "y")("s") }),
+            tags: pgTable("tags", { id: id(), s: status("x", "y")("s") }),
+          }),
+          both: () => ({
+            notes: pgTable("notes", { id: id(), s: status("x")("s") }),
+            tags: pgTable("tags", { id: id(), s: status("x")("s") }),
+          }),
+        },
+        "a schema goes with its last table": {
+          main: () => ({
+            notes: pgTable("notes", { id: id() }),
+            rooms: app.table("rooms", { id: id() }),
+          }),
+          a: () => ({ notes: pgTable("notes", { id: id() }) }),
+          b: () => ({
+            notes: pgTable("notes", { id: id() }),
+            rooms: app.table("rooms", { id: id() }),
+            seats: app.table("seats", { id: id() }),
+          }),
+          both: () => ({
+            notes: pgTable("notes", { id: id() }),
+            seats: app.table("seats", { id: id() }),
+          }),
+        },
+        "a referenced column changes its type": (() => {
+          const text = () => pgTable("notes", { id: id() });
+          const int = () =>
+            pgTable("notes", { id: integer("id").primaryKey() });
+          return {
+            main: () => ({ notes: text() }),
+            a: () => ({ notes: int() }),
+            b: () => {
+              const notes = text();
+              const note = pgText("note").references(() => notes.id);
+              return { notes, tags: pgTable("tags", { id: id(), note }) };
+            },
+            both: () => {
+              const notes = int();
+              const note = integer("note").references(() => notes.id);
+              return { notes, tags: pgTable("tags", { id: id(), note }) };
+            },
+          };
+        })(),
+        "a referenced column is no longer unique": (() => {
+          const unique = () =>
+            pgTable("notes", { id: id(), slug: pgText("slug").unique() });
+          const tags = () => {
+            const notes = unique();
+            const slug = pgText("slug").references(() => notes.slug);
+            return { notes, tags: pgTable("tags", { id: id(), slug }) };
+          };
+          return {
+            main: () => ({ notes: unique() }),
+            a: () => ({
+              notes: pgTable("notes", { id: id(), slug: pgText("slug") }),
+            }),
+            b: tags,
+            both: tags,
+          };
+        })(),
+      };
+      for (const [name, { main, a, b, both }] of Object.entries(cases))
+        for (const [order, branches] of Object.entries<
+          Record<string, Schema[]>
+        >({
+          first: { a: [a], b: [b] },
+          last: { c: [b], d: [a] },
+        }))
+          it(`stops when ${name}, in the ${order} migration`, async () => {
+            const out = await merged(branches, (at) =>
+              run("generate", main, at, { name: "main" }),
+            );
+            const before = await folders(out);
+            expect(await run("generate", both, out).catch(String)).toContain(
+              "cannot be combined safely",
+            );
+            expect(await folders(out)).toEqual(before);
+          });
+
+      it("combines a new enum, a new schema and a table that uses an old one", async () => {
+        const old = () => status("x")("s");
+        const notes = () => pgTable("notes", { id: id(), s: old() });
+        const kind = () => pgEnum("kind", ["k"])("kind");
+        const seats = () => app.table("seats", { id: id() });
+        const out = await merged(
+          {
+            a: [() => ({ notes: notes(), seats: seats() })],
+            b: [
+              () => ({
+                notes: notes(),
+                tags: pgTable("tags", { id: id(), s: old(), kind: kind() }),
+              }),
+            ],
+          },
+          (at) =>
+            run("generate", () => ({ notes: notes() }), at, { name: "main" }),
+        );
+        const all = () => ({
+          notes: notes(),
+          seats: seats(),
+          tags: pgTable("tags", { id: id(), s: old(), kind: kind() }),
+        });
+        expect(await run("generate", all, out)).toContain("no schema changes");
+        await reaches(all, out);
+      });
+    });
+
+  if (!postgres)
+    it("ends right for new and kept databases that ran a rebuild and the other branch in another order", async () => {
+      const a = { ...MAIN, notes: ["body!", "title"] };
+      const b = { ...MAIN, notes: ["body"] };
+      const wanted = { ...MAIN, notes: ["body", "title"] };
+      const out = await merged({ a: [a], b: [b] });
+      const kept = await newDatabase(out);
+      await run("migrate", b, join(out, "..", "b"), { at: kept });
+      await run("migrate", wanted, out, { at: kept });
+      const message = await run("generate", wanted, out).catch(String);
+      expect(message).toContain(
+        "an empty database and on a copy of one you keep",
+      );
+      const snapshot = await snapshotOf(out, "b1");
+      snapshot.prevIds.push((await snapshotOf(out, "a1")).id);
+      await writeFile(
+        await fileOf(out, "b1", "snapshot.json"),
+        JSON.stringify(snapshot),
+      );
+      await run("generate", wanted, out, { name: "merge" });
+      // The kept database has the title.
+      await writeFile(await fileOf(out, "merge", "migration.sql"), "SELECT 1;");
+      await reaches(wanted, out, kept);
+      // The check it asks for finds that an empty one does not.
+      const empty = await newDatabase(out);
+      await run("migrate", wanted, out, { at: empty });
+      expect(await run("push", wanted, out, { at: empty })).toContain(
+        "applied 1 change",
+      );
+      // So the rebuild keeps the title: the kept database does not run it again.
+      const file = await fileOf(out, "b1", "migration.sql");
+      const sql = await readFile(file, "utf8");
+      await writeFile(
+        file,
+        sql
+          .replace("`body` text", "`body` text,\n\t`title` text")
+          .replaceAll("`id`, `body`", "`id`, `body`, `title`"),
+      );
+      await reaches(wanted, out, kept);
+      await reaches(wanted, out);
+    });
+
   if (!postgres)
     it("writes the column back that the other branch's SQLite rebuild dropped", async () => {
       const a = { ...MAIN, notes: ["body!", "title"] };
@@ -449,7 +717,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const kept = await newDatabase(out);
       await run("migrate", wanted, out, { at: kept });
       expect(await run("generate", wanted, out).catch(String)).toContain(
-        "changes to notes cannot",
+        "did to notes cannot",
       );
       const snapshot = await snapshotOf(out, "b1");
       snapshot.prevIds.push((await snapshotOf(out, "a1")).id);

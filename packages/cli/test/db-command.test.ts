@@ -802,7 +802,7 @@ describe("brick db generate after a diff snapshot of drizzle-kit's CLI", () => {
     const { out, first, second, save } = await branches(() => {});
     const stopped = await runDb("generate", v3, { out });
     expect(stopped.code).toBe(1);
-    expect(stopped.out).toContain("changes to public.notes cannot");
+    expect(stopped.out).toContain("did to public.notes cannot");
     expect(stopped.out).toContain(`add "${first.id}" to \`prevIds\``);
     second.prevIds.push(first.id);
     await save();
