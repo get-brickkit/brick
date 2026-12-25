@@ -798,15 +798,16 @@ describe("brick db generate after a diff snapshot of drizzle-kit's CLI", () => {
     return { out, notes, first, second, save };
   }
 
-  it("stops on two diffs of one table from merged branches, and goes on when one follows both", async () => {
-    const { out, first, second, save } = await branches(() => {});
+  it("stops on two diffs of one table from merged branches, and follows both with --merge", async () => {
+    const { out, notes } = await branches(() => {});
     const stopped = await runDb("generate", v3, { out });
     expect(stopped.code).toBe(1);
     expect(stopped.out).toContain("did to public.notes cannot");
-    expect(stopped.out).toContain(`add "${first.id}" to \`prevIds\``);
-    second.prevIds.push(first.id);
-    await save();
-    // drizzle-kit applies both diffs.
+    await runDb("generate", v3, { out, merge: true });
+    // drizzle-kit applied the second diff to the base: the merge adds the title of the first.
+    expect(await migrationSql(notes, 3)).toBe(
+      'ALTER TABLE "notes" ADD COLUMN "title" text;',
+    );
     expect((await runDb("generate", v3, { out })).out).toContain(
       "no schema changes",
     );

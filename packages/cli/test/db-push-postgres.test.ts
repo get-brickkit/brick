@@ -307,6 +307,16 @@ describe("brick db generate on Postgres schemas", () => {
       }
   });
 
+  it("drops a column of an enum without labels", async () => {
+    await db.unsafe("CREATE SCHEMA app");
+    await db.unsafe("CREATE TYPE nil AS ENUM ()");
+    await db.unsafe("CREATE TABLE app.t (id text PRIMARY KEY, s nil)");
+    const tables = { t: app.table("t", { id: id() }) };
+    expect(await run("push", tables)).toContain("applied 1 change");
+    expect(await present()).toEqual(["app.t"]);
+    expect(await run("push", tables)).toContain("no schema changes");
+  });
+
   it("migrates a database whose schema was made by hand", async () => {
     await db.unsafe("CREATE SCHEMA app");
     const kind = app.enum("kind", ["a"]);

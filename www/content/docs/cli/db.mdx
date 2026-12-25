@@ -76,23 +76,31 @@ On Postgres, `drizzle-kit generate` writes snapshots that hold only the change o
 Two branches that each ran `brick db generate` both follow the same earlier snapshot. After the merge, `generate` compares the app's tables with the result of both:
 
 - **The branches changed different tables.** `generate` combines the snapshots. The next migration holds only its own change, and its snapshot names both branches in `prevIds`.
-- **The changes touch.** `generate` stops, names the tables and the folders, and writes no migration for any database. This happens when both branches changed the same table, even in the same way. It also happens when one branch altered or removed something that a table the other branch changed needs: its Postgres schema, an enum it uses, or a table it references.
+- **The changes touch.** `generate` stops, names the tables and the folders, and writes no migration for any database. This happens when both branches changed the same table, even in the same way. It also happens when one branch altered or removed something that a table the other branch changed needs: its Postgres schema, an enum it uses, or a table it references. An enum that only gained values does not count.
 
-`generate` stops there because the snapshots do not say what the SQL of both branches leaves. For example, a SQLite rebuild from one branch drops a column that the other branch added.
+`generate` stops there because the snapshots do not say what the SQL of both branches leaves. For example, both can rebuild the same SQLite table, each into its own shape.
 
 To go on, use the first of these ways that fits:
 
-1. **No database you keep ran the migrations of one of the branches.** Delete the folders of that branch, which the message names, and run `brick db generate` again. Copy out any SQL you wrote by hand first. `generate` writes the change again, after the other branch. Recreate the databases that ran the deleted folders.
-2. **Databases you keep ran both.** Add the id that the message prints to `prevIds` in the `snapshot.json` it names, and run `brick db generate` again. If the new `migration.sql` repeats a change that those databases have, delete it there. Leave `SELECT 1;` when nothing remains.
+1. **No database you keep ran the migrations of one of the branches.** Copy out any SQL you wrote by hand first. Delete the folders of that branch, which the message names, and run `brick db generate` again. `generate` writes the change again, after the other branch. Recreate the databases that ran the deleted folders.
+2. **Databases you keep ran both, or one ran each.** Keep every folder as it is, and run `brick db generate --merge`. It writes one migration that follows both branches:
+   - **On SQLite**, it gives each table that both branches changed the columns that the app declares. When nothing is left to change, it holds `SELECT 1;`. Do not edit the older migrations: `migrate` [keeps the columns that a rebuild did not know](/docs/migrations#each-migration-runs-once-per-database).
+   - **On Postgres**, it can repeat a change that those databases have, or get from a folder they have not run. Delete that change in the new `migration.sql`, and leave `SELECT 1;` when nothing remains.
 
-Then check the result. Run `brick db migrate` and `brick db push` on an empty database and on a copy of one you keep. Push must print `no schema changes` on both.
+`--merge` does not help when the branches contradict each other: one drops or renames what the other changes, or both add or both drop the same column. `brick db migrate` can then fail with the error of the database, such as `duplicate column name` or `no such column`, and it changes nothing when it does. In that case, delete the folders of one branch and of the merge, and run `brick db generate` again. Copy the rows of each database that ran a deleted folder into a new one. On Postgres, copy them with `pg_dump --data-only --exclude-schema=drizzle`, which leaves out the record of the migrations. Plain `INSERT` statements leave the counter of a `serial` column behind.
 
-- **Push changes the empty database.** A migration lost something, such as a SQLite rebuild without a column of the other branch. Add it to the `migration.sql` that lost it. Databases that ran that migration do not run it again.
-- **Push changes only the copy.** Make that change by hand in the databases you keep.
+When you delete the folders of a branch, `generate` does not know what you wrote by hand. A rename that you wrote comes back as a drop and an add, or as a new table and a `DROP TABLE`, which loses the rows. So copy out your SQL before you delete a folder, and put your `RENAME` in their place before you migrate.
+
+Then check the result. Run `brick db migrate` and `brick db push` on an empty database and on a copy of each one you keep. Push must print `no schema changes` on all of them.
+
+- **Push changes the empty database.** The new `migration.sql` lacks that change. Add it there.
+- **Push changes a copy.** Make that change by hand in the database that the copy was made from, after you migrate it.
 
 `generate` stops once for each pair of branches that touch, so a folder with several old merges can stop several times. A merge that you settled does not stop it again.
 
-`generate` also stops when a snapshot that another one follows is missing, and when two different snapshots have the same id. The message names the folders.
+`generate` also stops when a snapshot that another one follows is missing, and when two different snapshots have the same id. The message names the folders and what to do.
+
+`generate` cannot see one case: the last migration of a merged branch has no `snapshot.json`, and a folder of the other branch sorts after it. It then writes that change again, so keep every `snapshot.json` in git.
 
 ## migrate applies what has not run yet
 
@@ -145,12 +153,13 @@ Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no
 
 `brick db generate`:
 
-| Flag              | Default                   | Description                                                 |
-| :---------------- | :------------------------ | :---------------------------------------------------------- |
-| `[entry]`         | `entry` from the config   | The module that exports the app.                            |
-| `--out <dir>`     | `drizzle`                 | The migrations folder. Each database writes to a subfolder. |
-| `--name <name>`   | `migration`               | The name part of the migration file.                        |
-| `--config <path>` | nearest `brick.config.ts` | The config file to read.                                    |
+| Flag              | Default                   | Description                                                            |
+| :---------------- | :------------------------ | :--------------------------------------------------------------------- |
+| `[entry]`         | `entry` from the config   | The module that exports the app.                                       |
+| `--out <dir>`     | `drizzle`                 | The migrations folder. Each database writes to a subfolder.            |
+| `--name <name>`   | `migration`               | The name part of the migration file.                                   |
+| `--merge`         | off                       | Follow every merged git branch, also when they changed the same table. |
+| `--config <path>` | nearest `brick.config.ts` | The config file to read.                                               |
 
 `brick db migrate`:
 

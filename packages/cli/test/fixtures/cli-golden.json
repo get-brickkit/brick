@@ -81,7 +81,7 @@
   },
   "db generate --help": {
     "code": 0,
-    "stdout": "Usage: brick db generate [options] [entry]\n\nWrite a SQL migration for the schema changes since the last one\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --out <dir>      Migrations folder (default drizzle, beside brick.config.ts);\n                   each database gets a subfolder named after it\n  --name <name>    Migration name (default migration)\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
+    "stdout": "Usage: brick db generate [options] [entry]\n\nWrite a SQL migration for the schema changes since the last one\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --out <dir>      Migrations folder (default drizzle, beside brick.config.ts);\n                   each database gets a subfolder named after it\n  --name <name>    Migration name (default migration)\n  --merge          Follow every merged git branch, also when they changed the\n                   same table\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
   },
   "db migrate --help": {
@@ -237,7 +237,7 @@
   "db generate --wat": {
     "code": 1,
     "stdout": "",
-    "stderr": "error: unknown option '--wat'\n\nUsage: brick db generate [options] [entry]\n\nWrite a SQL migration for the schema changes since the last one\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --out <dir>      Migrations folder (default drizzle, beside brick.config.ts);\n                   each database gets a subfolder named after it\n  --name <name>    Migration name (default migration)\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n"
+    "stderr": "error: unknown option '--wat'\n\nUsage: brick db generate [options] [entry]\n\nWrite a SQL migration for the schema changes since the last one\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --out <dir>      Migrations folder (default drizzle, beside brick.config.ts);\n                   each database gets a subfolder named after it\n  --name <name>    Migration name (default migration)\n  --merge          Follow every merged git branch, also when they changed the\n                   same table\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n"
   },
   "db push --force --wat": {
     "code": 1,
@@ -407,7 +407,7 @@
   "db generate": {
     "code": 1,
     "stdout": "",
-    "stderr": "error: missing required argument 'entry'\n\nUsage: brick db generate [options] [entry]\n\nWrite a SQL migration for the schema changes since the last one\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --out <dir>      Migrations folder (default drizzle, beside brick.config.ts);\n                   each database gets a subfolder named after it\n  --name <name>    Migration name (default migration)\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n"
+    "stderr": "error: missing required argument 'entry'\n\nUsage: brick db generate [options] [entry]\n\nWrite a SQL migration for the schema changes since the last one\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --out <dir>      Migrations folder (default drizzle, beside brick.config.ts);\n                   each database gets a subfolder named after it\n  --name <name>    Migration name (default migration)\n  --merge          Follow every merged git branch, also when they changed the\n                   same table\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n"
   },
   "db migrate": {
     "code": 1,
