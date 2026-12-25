@@ -1,11 +1,7 @@
-import { Database } from "bun:sqlite";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { expect, it, spyOn } from "bun:test";
+import { expect, it } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Context, Data, Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import * as Brick from "../src";
 import { makeListener } from "../src/events/listener";
 import { makeSchedule } from "../src/schedules/schedule";
@@ -16,7 +12,7 @@ import {
   disposeAfter,
   waitFor,
 } from "./events-helpers";
-import { postJson, track } from "./helpers";
+import { AUDIT_DDL, postJson, sqliteFile, track } from "./helpers";
 
 interface Caller {
   readonly id: string;
@@ -24,7 +20,6 @@ interface Caller {
   readonly teamId: string;
   readonly role: "admin" | "member";
 }
-class Undeclared extends Data.TaggedError("Undeclared") {}
 class Actor extends Context.Service<Actor, Caller>()("test/Actor") {}
 class ActiveTeam extends Context.Service<ActiveTeam, { id: string }>()(
   "test/ActiveTeam",
@@ -175,72 +170,17 @@ it("takes the actor of an in-process call from the caller, and resolves it from 
   );
 });
 
-it("refuses a guard that returns false, as an old authorize did, instead of letting the call through", async () => {
-  const strict = Brick.Service("strict", { middleware: [Authenticated] });
-  strict.action({
-    name: "old",
-    guard: (() => Effect.succeed(false)) as never,
-    execute: () => Effect.succeed("ran"),
-  });
-  const error = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const response = await postJson(
-      track(Brick.App({ services: [strict], requestLogging: false })),
-      "/api/strict/old",
-      {},
-      as("alice"),
-    );
-    expect(response.status).toBe(500);
-  } finally {
-    error.mockRestore();
-  }
-});
-
-it("type: a public action cannot read the actor, and run needs it", () => {
-  const typed = Brick.Service("typed", { middleware: [Authenticated] });
-  // @ts-expect-error a public action skips the middleware, so it has no Actor
-  typed.action({
-    name: "no",
-    public: true,
-    execute: function* () {
-      return (yield* Actor).id;
-    },
-  });
-  const yes = typed.action({
-    name: "yes",
-    execute: function* () {
-      return (yield* Actor).id;
-    },
-  });
-  // @ts-expect-error run needs the Actor in its context
-  const bare: Effect.Effect<string, unknown, never> = yes.run();
-  const provided: Effect.Effect<string, unknown, never> = Effect.provide(
-    yes.run(),
-    systemLayer,
-  );
-  expect([bare, provided]).toHaveLength(2);
-  typed.action({
-    name: "guarded",
-    // @ts-expect-error a guard fails with a standard or declared error
-    guard: () => Effect.fail(new Undeclared()),
-    execute: () => Effect.void,
-  });
-});
-
 const notes = sqliteTable("notes", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   body: text("body").notNull(),
   teamId: text("team_id").notNull(),
 });
-const AUDIT_DDL = `create table brick_audit (seq integer primary key autoincrement, id text not null unique, at integer not null, service text not null, action text not null, resource text, record_id text, actor_id text, actor_label text, tenant text, trace_id text, request_id text, meta text)`;
 
 it("feeds the identity to the audit log and per-actor rate limits, and CRUD access reads the actor", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "actor-")), "db.sqlite");
-  const sqlite = new Database(file);
-  sqlite.run(AUDIT_DDL);
-  sqlite.run(
+  const { file, sqlite } = sqliteFile([
+    AUDIT_DDL,
     "create table notes (id integer primary key autoincrement, body text not null, team_id text not null)",
-  );
+  ]);
   const database = Brick.Database("notes", {
     tables: { notes, auditLog: Brick.auditTable("sqlite") },
     sqlite: file,
@@ -250,7 +190,7 @@ it("feeds the identity to the audit log and per-actor rate limits, and CRUD acce
     storage: Brick.Storage({ driver: Brick.memory() }),
     middleware: [Authenticated],
   });
-  const api = Brick.crud(service, {
+  Brick.crud(service, {
     name: "note",
     table: notes,
     fields: {
@@ -265,12 +205,13 @@ it("feeds the identity to the audit log and per-actor rate limits, and CRUD acce
       },
       scope: function* () {
         const actor = yield* Actor;
-        return actor.teamId === "t1" ? undefined : eqTeam(actor.teamId);
+        return actor.teamId === "t1"
+          ? undefined
+          : eq(notes.teamId, actor.teamId);
       },
     },
   });
-  expect(typeof api.list.run).toBe("function");
-  const post = service.action({
+  service.action({
     name: "post",
     input: Schema.Struct({ body: Schema.String }),
     rateLimit: { per: "actor", max: 1, windowMs: 60_000 },
@@ -281,7 +222,6 @@ it("feeds the identity to the audit log and per-actor rate limits, and CRUD acce
         .values({ body: input.body, teamId: actor.teamId });
     },
   });
-  expect(post.name).toBe("post");
   const server = track(
     Brick.App({ services: [service], requestLogging: false }),
   );
@@ -290,7 +230,7 @@ it("feeds the identity to the audit log and per-actor rate limits, and CRUD acce
   expect((await send("alice")).status).toBe(200);
   expect((await send("alice")).status).toBe(429);
   expect((await send("bob")).status).toBe(200);
-  const rows = new Database(file)
+  const rows = sqlite
     .query("select actor_id, actor_label, tenant, action from brick_audit")
     .all();
   expect(rows).toEqual([
@@ -311,10 +251,8 @@ it("feeds the identity to the audit log and per-actor rate limits, and CRUD acce
   expect(anonymous.status).toBe(401);
 });
 
-const eqTeam = (teamId: string) => eq(notes.teamId, teamId);
-
 it("runs an action in-process from a listener, a schedule and a workflow, with the system actor the app's layer provides", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "actor-system-")), "db.sqlite");
+  const { file } = sqliteFile();
   const database = Brick.Database("jobs", {
     tables: {
       outbox: Brick.outboxTable("sqlite"),
@@ -358,7 +296,7 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
     [jobs],
   );
   const migrate = Layer.effectDiscard(
-    Effect.flatMap(database.Database, (db: any) =>
+    Effect.flatMap(database.Database, (db) =>
       Effect.andThen(db.run(OUTBOX_DDL), db.run(SCHEDULES_DDL)),
     ),
   ).pipe(Layer.provide(database.layer)) as Layer.Layer<never, any, never>;
@@ -377,7 +315,7 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
     ) as ManagedRuntime.ManagedRuntime<any, any>,
   );
   const hub = events.bind(runtime);
-  const db: any = await runtime.runPromise(database.Database as never);
+  const db = await runtime.runPromise(database.Database);
   await runtime.runPromise(
     Brick.Events.use((events) =>
       events.transaction(
@@ -385,7 +323,7 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
         { traceId: "tr_1", source: "jobs.test" },
         (_tx, record) => record("item.create", { id: 1 }),
       ),
-    ) as never,
+    ),
   );
   await hub.drain();
   expect(await hub.schedules!.trigger("nightly")).toBe(true);

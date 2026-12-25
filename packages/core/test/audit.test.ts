@@ -1,7 +1,3 @@
-import { Database } from "bun:sqlite";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { createHmac } from "node:crypto";
 import { describe, expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
@@ -9,7 +5,7 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Logger, Schema } from "effect";
 import * as Brick from "../src";
 import { isInlineAudit } from "../src/audit";
-import { get, postJson, track } from "./helpers";
+import { AUDIT_DDL, postJson, sqliteFile, track } from "./helpers";
 
 const notes = sqliteTable("notes", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -18,7 +14,6 @@ const notes = sqliteTable("notes", {
 });
 const auditLog = Brick.auditTable("sqlite");
 
-const AUDIT_DDL = `create table brick_audit (seq integer primary key autoincrement, id text not null unique, at integer not null, service text not null, action text not null, resource text, record_id text, actor_id text, actor_label text, tenant text, trace_id text, request_id text, meta text)`;
 const NOTES_DDL = `create table notes (id integer primary key autoincrement, body text not null, status text not null default 'open')`;
 
 /** The caller named by `x-session`; none is an anonymous caller, who reaches the action and is recorded with no actor. */
@@ -35,10 +30,9 @@ const Caller = Brick.Middleware({
 
 function fixture(options: { table?: boolean; identity?: boolean } = {}) {
   const { table = true, identity = true } = options;
-  const file = join(mkdtempSync(join(tmpdir(), "audit-")), "db.sqlite");
-  const sqlite = new Database(file);
-  sqlite.run(NOTES_DDL);
-  if (table) sqlite.run(AUDIT_DDL);
+  const { file, sqlite } = sqliteFile(
+    table ? [NOTES_DDL, AUDIT_DDL] : [NOTES_DDL],
+  );
   const database = Brick.Database("notes", {
     tables: table ? { notes, auditLog } : { notes },
     sqlite: file,
@@ -48,7 +42,7 @@ function fixture(options: { table?: boolean; identity?: boolean } = {}) {
     ...(identity && { middleware: [Caller] }),
   });
   const rows = (): any[] =>
-    new Database(file)
+    sqlite
       .query("select * from brick_audit order by seq")
       .all()
       .map((row: any) => ({
@@ -212,45 +206,41 @@ describe("a plain action is recorded", () => {
 
   it("records nothing for an action that fails, is refused or is invalid", async () => {
     const made = fixture();
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      made.service.action({
-        name: "boom",
-        execute: () => Effect.die(new Error("boom")),
-      });
-      made.service.action({
-        name: "refused",
-        guard: () => Effect.fail(new Brick.Forbidden({ message: "Refused" })),
-        execute: () => Effect.succeed(1),
-      });
-      made.service.action({
-        name: "invalid",
-        input: Schema.Struct({ n: Schema.Number }),
-        execute: () => Effect.succeed(1),
-      });
-      made.service.action({
-        name: "badOutput",
-        output: Schema.Struct({ n: Schema.Number }),
-        execute: () => Effect.succeed({ n: "x" as unknown as number }),
-      });
-      const app = serve(made.service);
-      const headers = { "x-session": "u1" };
-      expect((await postJson(app, "/api/notes/boom", {}, headers)).status).toBe(
-        500,
-      );
-      expect(
-        (await postJson(app, "/api/notes/refused", {}, headers)).status,
-      ).toBe(403);
-      expect(
-        (await postJson(app, "/api/notes/invalid", { n: "x" }, headers)).status,
-      ).toBe(400);
-      expect(
-        (await postJson(app, "/api/notes/bad-output", {}, headers)).status,
-      ).toBe(500);
-      expect(made.rows()).toEqual([]);
-    } finally {
-      log.mockRestore();
-    }
+    spyOn(console, "error").mockImplementation(() => {});
+    made.service.action({
+      name: "boom",
+      execute: () => Effect.die(new Error("boom")),
+    });
+    made.service.action({
+      name: "refused",
+      guard: () => Effect.fail(new Brick.Forbidden({ message: "Refused" })),
+      execute: () => Effect.succeed(1),
+    });
+    made.service.action({
+      name: "invalid",
+      input: Schema.Struct({ n: Schema.Number }),
+      execute: () => Effect.succeed(1),
+    });
+    made.service.action({
+      name: "badOutput",
+      output: Schema.Struct({ n: Schema.Number }),
+      execute: () => Effect.succeed({ n: "x" as unknown as number }),
+    });
+    const app = serve(made.service);
+    const headers = { "x-session": "u1" };
+    expect((await postJson(app, "/api/notes/boom", {}, headers)).status).toBe(
+      500,
+    );
+    expect(
+      (await postJson(app, "/api/notes/refused", {}, headers)).status,
+    ).toBe(403);
+    expect(
+      (await postJson(app, "/api/notes/invalid", { n: "x" }, headers)).status,
+    ).toBe(400);
+    expect(
+      (await postJson(app, "/api/notes/bad-output", {}, headers)).status,
+    ).toBe(500);
+    expect(made.rows()).toEqual([]);
   });
 
   it("keeps the result and logs the complete row when the audit insert fails", async () => {
@@ -342,17 +332,10 @@ describe("a plain action is recorded", () => {
           ran = true;
         }),
     });
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const failure = await run(
-        made,
-        Effect.flip(act.run(undefined, as("u1"))),
-      );
-      expect(failure).toMatchObject({ _tag: "InternalServerError" });
-      expect(ran).toBe(false);
-    } finally {
-      log.mockRestore();
-    }
+    spyOn(console, "error").mockImplementation(() => {});
+    const failure = await run(made, Effect.flip(act.run(undefined, as("u1"))));
+    expect(failure).toMatchObject({ _tag: "InternalServerError" });
+    expect(ran).toBe(false);
   });
 
   it("gives each nested call its own row, with one trace id", async () => {
@@ -531,17 +514,6 @@ describe("recordAudit", () => {
           Effect.orDie,
         ),
     });
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      expect(
-        await run(made, Effect.flip(read.run(undefined, as("u1")))),
-      ).toMatchObject({ _tag: "InternalServerError" });
-      await run(made, named.run(undefined, as("u1")));
-    } finally {
-      log.mockRestore();
-    }
-    expect(made.rows().map((row) => row.action)).toEqual(["export"]);
-
     const plain = fixture({ table: false, identity: false });
     const act = plain.service.action({
       name: "act",
@@ -551,14 +523,15 @@ describe("recordAudit", () => {
           Effect.orDie,
         ),
     });
-    const log2 = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      expect(await run(plain, Effect.flip(act.run()))).toMatchObject({
-        _tag: "InternalServerError",
-      });
-    } finally {
-      log2.mockRestore();
-    }
+    spyOn(console, "error").mockImplementation(() => {});
+    expect(
+      await run(made, Effect.flip(read.run(undefined, as("u1")))),
+    ).toMatchObject({ _tag: "InternalServerError" });
+    await run(made, named.run(undefined, as("u1")));
+    expect(await run(plain, Effect.flip(act.run()))).toMatchObject({
+      _tag: "InternalServerError",
+    });
+    expect(made.rows().map((row) => row.action)).toEqual(["export"]);
   });
 
   it("cannot take the outer action's name in a nested action that is not recorded", async () => {
@@ -606,7 +579,7 @@ describe("when a service records, and what it costs", () => {
     expect(await run(made, act.run())).toBe("ok");
   });
 
-  it("has the columns of core's table", () => {
+  it("keeps the columns 0.16 had", () => {
     expect(Object.keys(auditLog).sort()).toEqual(
       [
         "seq",
@@ -679,27 +652,9 @@ describe("webhooks", () => {
   });
 });
 
-void get;
-
 describe("crud and the audit log", () => {
-  const crudFixture = () => {
-    const file = join(mkdtempSync(join(tmpdir(), "crud-audit-")), "db.sqlite");
-    const sqlite = new Database(file);
-    sqlite.run(NOTES_DDL);
-    sqlite.run(AUDIT_DDL);
-    const database = Brick.Database("crudnotes", {
-      tables: { notes, auditLog },
-      sqlite: file,
-    });
-    const service = Brick.Service("crudnotes", {
-      database,
-      middleware: [Caller],
-    });
-    return { sqlite, service };
-  };
-
-  it("refuses writes over the audit table, as core does, but allows reading it", () => {
-    const { service } = crudFixture();
+  it("refuses writes over the audit table, but allows reading it", () => {
+    const { service } = fixture();
     const options = {
       name: "entry",
       table: auditLog,
@@ -724,7 +679,7 @@ describe("crud and the audit log", () => {
   });
 
   it("records a write with its resource and record, and a read not at all", async () => {
-    const { sqlite, service } = crudFixture();
+    const { sqlite, service } = fixture();
     Brick.crud(service, {
       name: "note",
       table: notes,
@@ -735,7 +690,8 @@ describe("crud and the audit log", () => {
       },
     });
     const app = serve(service);
-    const base = "/api/crudnotes/note";
+    // The fixture seeds row 1, so the row created here is 2.
+    const base = "/api/notes/note";
     const audited = () =>
       sqlite.query("select action, resource, record_id from brick_audit").all();
     for (const path of ["query", "count", "exists", "find-one"])
@@ -743,7 +699,7 @@ describe("crud and the audit log", () => {
     expect(audited()).toEqual([]);
     expect((await postJson(app, base, { body: "x" })).status).toBe(200);
     const patch = await app.handle(
-      new Request(`http://localhost${base}/1`, {
+      new Request(`http://localhost${base}/2`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ data: { body: "y" } }),
@@ -751,8 +707,8 @@ describe("crud and the audit log", () => {
     );
     expect(patch.status).toBe(200);
     expect(audited()).toEqual([
-      { action: "note.create", resource: "note", record_id: "1" },
-      { action: "note.update", resource: "note", record_id: "1" },
+      { action: "note.create", resource: "note", record_id: "2" },
+      { action: "note.update", resource: "note", record_id: "2" },
     ]);
   });
 });
@@ -879,7 +835,7 @@ describe("the committed-row check", () => {
           );
           // From here on, reads of the audit table fail.
           const real = ctx.db;
-          (ctx as any).db = new Proxy(real, {
+          ctx.db = new Proxy(real, {
             get: (target, key) =>
               key === "select"
                 ? () => ({

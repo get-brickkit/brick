@@ -89,7 +89,7 @@ it("decodes input and encodes output through their Schemas", async () => {
   expect(await reply).toEqual({ event: "message", data: "true:5" });
 });
 
-it("sends a declared handler error to the client and keeps the connection open", async () => {
+it("sends a declared handler error, failed or thrown, to the client and keeps the connection open", async () => {
   const service = Brick.Service("chat");
   service.socket({
     name: "live",
@@ -98,19 +98,17 @@ it("sends a declared handler error to the client and keeps the connection open",
     allowMissingOrigin: true,
     errors: [TooLong],
     handlers: {
-      say: ({ input, socket }) =>
-        input === "crash"
-          ? Effect.fail(new Error("private failure"))
-          : input.length > 3
-            ? Effect.fail(
-                new TooLong({ message: "Too long", details: { max: 3 } }),
-              )
-            : socket.send("message", input),
+      say: ({ input, socket }) => {
+        if (input === "crash") return Effect.fail(new Error("private failure"));
+        if (input === "ok") return socket.send("message", input);
+        const error = new TooLong({ message: "Too long", details: { max: 3 } });
+        return input === "die" ? Effect.die(error) : Effect.fail(error);
+      },
     },
   });
   const api = createBrickClient({
     baseUrl: startOne(service),
-    contract: contract as unknown as {
+    contract: contract as {
       chat: {
         live: BrickClientSocket<
           { say: string },
@@ -121,65 +119,12 @@ it("sends a declared handler error to the client and keeps the connection open",
     },
   });
   const live = api.chat.live.connect({ reconnect: false });
-  const failed = new Promise<any>((resolve) => live.onHandlerError(resolve));
+  const failures: any[] = [];
+  live.onHandlerError((error) => failures.push(error));
   const received = new Promise((resolve) => live.on("message", resolve));
   const closed = new Promise((resolve) =>
     live.onClose(({ code }) => resolve(code)),
   );
-  await live.ready;
-  live.send("say", "too long");
-  expect(await failed).toMatchObject({
-    name: "ActionExecutionError",
-    event: "say",
-    code: "TOO_LONG",
-    message: "Too long",
-    status: 422,
-    details: { max: 3 },
-  });
-  live.send("say", "ok");
-  expect(await received).toBe("ok");
-  expect(live.status).toBe("open");
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    live.send("say", "crash");
-    expect(await closed).toBe(1011);
-  } finally {
-    log.mockRestore();
-  }
-});
-
-it("answers a declared error, failed or thrown", async () => {
-  const service = Brick.Service("chat");
-  service.socket({
-    name: "live",
-    input: { say: Schema.String },
-    output: { message: Schema.String },
-    allowMissingOrigin: true,
-    errors: [TooLong],
-    handlers: {
-      say: ({ input }) => {
-        const error = new TooLong({
-          message: "Core says no",
-          details: { max: 3 },
-        });
-        return input === "die" ? Effect.die(error) : Effect.fail(error);
-      },
-    },
-  });
-  const live = createBrickClient({
-    baseUrl: startOne(service),
-    contract: contract as unknown as {
-      chat: {
-        live: BrickClientSocket<
-          { say: string },
-          { message: string },
-          Record<"TOO_LONG", { message: string }>
-        >;
-      };
-    },
-  }).chat.live.connect({ reconnect: false });
-  const failures: any[] = [];
-  live.onHandlerError((error) => failures.push(error));
   await live.ready;
   live.send("say", "fail");
   live.send("say", "die");
@@ -189,10 +134,16 @@ it("answers a declared error, failed or thrown", async () => {
       name: "ActionExecutionError",
       event: "say",
       code: "TOO_LONG",
-      message: "Core says no",
+      message: "Too long",
       status: 422,
       details: { max: 3 },
     });
+  live.send("say", "ok");
+  expect(await received).toBe("ok");
+  expect(live.status).toBe("open");
+  spyOn(console, "error").mockImplementation(() => {});
+  live.send("say", "crash");
+  expect(await closed).toBe(1011);
 });
 
 it("closes on an error code the socket does not declare, and logs it", async () => {
@@ -229,13 +180,9 @@ it("closes on an error code the socket does not declare, and logs it", async () 
   live.send("say", "standard");
   expect(await failed).toMatchObject({ event: "say", code: "FORBIDDEN" });
   const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    live.send("say", "other");
-    expect(await closed).toBe(1011);
-    expect(JSON.stringify(log.mock.calls)).toContain("Upstream failed");
-  } finally {
-    log.mockRestore();
-  }
+  live.send("say", "other");
+  expect(await closed).toBe(1011);
+  expect(JSON.stringify(log.mock.calls)).toContain("Upstream failed");
 });
 
 it("closes on a defect in a handler, and keeps it out of the client", async () => {
@@ -256,14 +203,10 @@ it("closes on a defect in a handler, and keeps it out of the client", async () =
   );
   await live.ready;
   const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    live.send("say", "x");
-    const info = await closed;
-    expect(info).toEqual({ code: 1011, reason: "Socket handler failed" });
-    expect(JSON.stringify(log.mock.calls)).toContain("private defect");
-  } finally {
-    log.mockRestore();
-  }
+  live.send("say", "x");
+  const info = await closed;
+  expect(info).toEqual({ code: 1011, reason: "Socket handler failed" });
+  expect(JSON.stringify(log.mock.calls)).toContain("private defect");
 });
 
 it("rejects the client's join when deciding it fails with an error", async () => {
@@ -288,12 +231,8 @@ it("rejects the client's join when deciding it fails with an error", async () =>
     contract,
   }).chat.live.connect({ reconnect: false });
   await live.ready;
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    await expect(live.join("doc:1")).rejects.toBeInstanceOf(BrickSocketError);
-  } finally {
-    log.mockRestore();
-  }
+  spyOn(console, "error").mockImplementation(() => {});
+  await expect(live.join("doc:1")).rejects.toBeInstanceOf(BrickSocketError);
 });
 
 it("lets handlers use the services of the app's layer", async () => {
@@ -408,12 +347,8 @@ it("answers 500 when the middleware dies, and logs it", async () => {
     handlers: {},
   });
   const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    expect(await upgradeStatus(startOne(service) + "/v2/chat/live")).toBe(500);
-    expect(JSON.stringify(log.mock.calls)).toContain("broken context");
-  } finally {
-    log.mockRestore();
-  }
+  expect(await upgradeStatus(startOne(service) + "/v2/chat/live")).toBe(500);
+  expect(JSON.stringify(log.mock.calls)).toContain("broken context");
 });
 
 it("checks same-origin, configured origins, and missing origins separately", async () => {
@@ -1217,24 +1152,18 @@ it("doesn't replay a room's messages from before the client could join it", asyn
 });
 
 it("signs replay sequences, and refuses an empty secret", async () => {
-  const build = () => {
-    const service = Brick.Service("chat");
-    const live = service.socket({
-      name: "live",
-      input: {},
-      output: { message: Schema.String },
-      allowMissingOrigin: true,
-      replay: { keep: 10, maxAgeMs: 60_000 },
-      join: () => Effect.succeed(true),
-      handlers: {},
-    });
-    return {
-      live,
-      url: start({ services: [service], sockets: { secret: "s" } }),
-    };
-  };
-  const first = build();
-  const ws = await open(first.url + "/v2/chat/live");
+  const service = Brick.Service("chat");
+  service.socket({
+    name: "live",
+    input: {},
+    output: { message: Schema.String },
+    allowMissingOrigin: true,
+    replay: { keep: 10, maxAgeMs: 60_000 },
+    join: () => Effect.succeed(true),
+    handlers: {},
+  });
+  const url = start({ services: [service], sockets: { secret: "s" } });
+  const ws = await open(url + "/v2/chat/live");
   const ack = next(ws, "$join");
   ws.send(JSON.stringify({ event: "$join", data: { room: "doc:1" } }));
   const { seq } = (await ack) as { seq: string };
@@ -1322,25 +1251,19 @@ class SessionExpired extends Schema.TaggedError<SessionExpired>()(
 ) {}
 
 it("denies a guard that succeeds with a verdict, as an old authorize returned one", async () => {
-  const error = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    for (const verdict of [false, true, null, 0, ""]) {
-      const service = Brick.Service("chat");
-      service.socket({
-        name: "live",
-        input: {},
-        output: { message: Schema.String },
-        allowMissingOrigin: true,
-        guard: (() => Effect.succeed(verdict)) as never,
-        handlers: {},
-      });
-      // A defect, never the connection: a guard returning false must not let it open.
-      expect(await upgradeStatus(startOne(service) + "/v2/chat/live")).toBe(
-        500,
-      );
-    }
-  } finally {
-    error.mockRestore();
+  spyOn(console, "error").mockImplementation(() => {});
+  for (const verdict of [false, true, null, 0, ""]) {
+    const service = Brick.Service("chat");
+    service.socket({
+      name: "live",
+      input: {},
+      output: { message: Schema.String },
+      allowMissingOrigin: true,
+      guard: (() => Effect.succeed(verdict)) as never,
+      handlers: {},
+    });
+    // A defect, never the connection: a guard returning false must not let it open.
+    expect(await upgradeStatus(startOne(service) + "/v2/chat/live")).toBe(500);
   }
 });
 

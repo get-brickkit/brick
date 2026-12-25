@@ -51,7 +51,7 @@ export async function recorded<T = any>(
 }
 
 /** A response as the fixtures keep it. */
-export type Captured = {
+type Captured = {
   status: number;
   headers: [string, string][];
   body: string;

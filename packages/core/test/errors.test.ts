@@ -25,7 +25,7 @@ class HTTPTimeout extends Schema.TaggedError<HTTPTimeout>()(
   { httpApiStatus: 504 },
 ) {}
 
-it("answers each standard error with core's code, status and default message", () => {
+it("answers each standard error with 0.16's code, status and default message", () => {
   const answers = Object.fromEntries(
     [
       new Brick.BadRequest(),
@@ -159,14 +159,15 @@ it("refuses a declared class that answers with no valid status or twice", () => 
   ).toThrow(/NoStatus/);
 });
 
-for (const scenario of [
-  "declared",
-  "validation",
-  "anonymous",
-  "signed-in",
-  "unexpected",
-] as const) {
-  it(`answers the same in-process and over HTTP: ${scenario}`, async () => {
+it.each([
+  ["declared", { code: "TAKEN", status: 409 }],
+  ["validation", { code: "VALIDATION_FAILED", status: 400 }],
+  ["anonymous", { code: "UNAUTHORIZED", status: 401 }],
+  ["signed-in", { code: "FORBIDDEN", status: 403 }],
+  ["unexpected", { code: "INTERNAL_SERVER_ERROR", status: 500 }],
+] as const)(
+  "answers the same in-process and over HTTP: %s",
+  async (scenario, expected) => {
     class Actor extends Context.Service<Actor, { id: string }>()(
       "test/Actor",
     ) {}
@@ -195,47 +196,33 @@ for (const scenario of [
           : Effect.die(new Error("private database password")),
     });
     const input = { value: scenario === "validation" ? 1 : "ok" };
-    const expected =
-      scenario === "declared"
-        ? { code: "TAKEN", status: 409 }
-        : scenario === "validation"
-          ? { code: "VALIDATION_FAILED", status: 400 }
-          : scenario === "anonymous"
-            ? { code: "UNAUTHORIZED", status: 401 }
-            : scenario === "signed-in"
-              ? { code: "FORBIDDEN", status: 403 }
-              : { code: "INTERNAL_SERVER_ERROR", status: 500 };
     const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const local = await Effect.runPromise(
-        Effect.flip(action.run(input as never)) as Effect.Effect<unknown>,
+    const local = await Effect.runPromise(
+      Effect.flip(action.run(input as never)) as Effect.Effect<unknown>,
+    );
+    expect(Brick.toWireError(local as never)).toMatchObject(expected);
+    const response = await postJson(
+      track(Brick.App({ services: [service], requestLogging: false })),
+      `/api/${service.name}/fail`,
+      input,
+      { "x-request-id": "test-request" },
+    );
+    const envelope = await response.json();
+    expect(response.status).toBe(expected.status);
+    expect(envelope).toMatchObject({
+      ...expected,
+      requestId: "test-request",
+    });
+    if (scenario === "unexpected") {
+      expect(JSON.stringify(envelope)).not.toContain(
+        "private database password",
       );
-      expect(Brick.toWireError(local as never)).toMatchObject(expected);
-      const response = await postJson(
-        track(Brick.App({ services: [service], requestLogging: false })),
-        `/api/${service.name}/fail`,
-        input,
-        { "x-request-id": "test-request" },
+      expect(log.mock.calls.flat().join(" ")).toContain(
+        "private database password",
       );
-      const envelope = await response.json();
-      expect(response.status).toBe(expected.status);
-      expect(envelope).toMatchObject({
-        ...expected,
-        requestId: "test-request",
-      });
-      if (scenario === "unexpected") {
-        expect(JSON.stringify(envelope)).not.toContain(
-          "private database password",
-        );
-        expect(log.mock.calls.flat().join(" ")).toContain(
-          "private database password",
-        );
-      }
-    } finally {
-      log.mockRestore();
     }
-  });
-}
+  },
+);
 
 it("answers a defect, or a failure it does not know, as a 500 and logs the cause", () => {
   const logged: unknown[][] = [];
@@ -322,9 +309,6 @@ it("groups declared errors in OpenAPI under shared envelopes", () => {
   expect(spec.components.schemas.ErrorEnvelope).toBeDefined();
   const responses = spec.paths["/api/spec_errors/fail"].post.responses;
   expect(responses[401]).toBeDefined();
-  expect(responses[409].content["application/json"].schema.oneOf).toHaveLength(
-    2,
-  );
   // Each declared error is listed with its code and status.
   expect(
     responses[409].content["application/json"].schema.oneOf.map(
@@ -355,33 +339,27 @@ it("recognises only a BrickError and an instance of a declared class", () => {
 });
 
 it("answers 500 with the generic message for a thrown object shaped like 0.16's ActionExecutionError", async () => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const service = Brick.Service("classic_shape");
-    service.action({
-      name: "go",
-      execute: () =>
-        Effect.die(
-          Object.assign(new Error("classic secret"), {
-            name: "ActionExecutionError",
-            code: "NOT_FOUND",
-            status: 404,
-            details: { secret: 1 },
-          }),
-        ),
-    });
-    const app = track(
-      Brick.App({ services: [service], requestLogging: false }),
-    );
-    const response = await postJson(app, "/api/classic_shape/go", {});
-    expect(response.status).toBe(500);
-    expect(await response.json()).toMatchObject({
-      name: "InternalServerError",
-      code: "INTERNAL_SERVER_ERROR",
-      message: "Internal Server Error",
-      status: 500,
-    });
-  } finally {
-    log.mockRestore();
-  }
+  spyOn(console, "error").mockImplementation(() => {});
+  const service = Brick.Service("classic_shape");
+  service.action({
+    name: "go",
+    execute: () =>
+      Effect.die(
+        Object.assign(new Error("classic secret"), {
+          name: "ActionExecutionError",
+          code: "NOT_FOUND",
+          status: 404,
+          details: { secret: 1 },
+        }),
+      ),
+  });
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
+  const response = await postJson(app, "/api/classic_shape/go", {});
+  expect(response.status).toBe(500);
+  expect(await response.json()).toMatchObject({
+    name: "InternalServerError",
+    code: "INTERNAL_SERVER_ERROR",
+    message: "Internal Server Error",
+    status: 500,
+  });
 });

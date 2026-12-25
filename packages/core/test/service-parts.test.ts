@@ -285,7 +285,7 @@ describe("a service's parts in an app", () => {
         name: "ship",
         run: () => Effect.void,
         ...(kind === "listener" ? { on: "x" } : { every: "1h" }),
-      } as any;
+      };
       // An action of the same name is another thing.
       service.action({ name: "ship", execute: () => Effect.void });
       const list = () =>

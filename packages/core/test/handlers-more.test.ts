@@ -47,7 +47,7 @@ describe("CRUD and resource actions", () => {
       sqlite: ":memory:",
     });
     const migrate = Layer.effectDiscard(
-      Effect.flatMap(handle.Database, (db: any) =>
+      Effect.flatMap(handle.Database, (db) =>
         Effect.forEach(ddl, (statement) => db.run(sql.raw(statement))),
       ),
     ).pipe(Layer.provide(handle.layer)) as Layer.Layer<never, any, never>;

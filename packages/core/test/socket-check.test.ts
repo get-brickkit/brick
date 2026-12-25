@@ -2,8 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { socketChecker } from "../src/client/socket-check";
 
 // The browser client checks what a socket sends with `socketChecker`. Each case
-// lists values TypeBox's `Check` accepts and rejects for the same schema, as the
-// classic suite held it to.
+// lists values TypeBox's `Check` accepts and rejects for the same schema.
 const S = (kind: string, rest: Record<string, unknown> = {}) => ({
   __brick_kind: kind,
   ...rest,

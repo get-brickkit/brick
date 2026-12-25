@@ -44,7 +44,7 @@ function deals() {
   return service;
 }
 
-it("serves POST and GET actions with the success body and error JSON of core", async () => {
+it("serves POST and GET actions with their success body and error JSON", async () => {
   const app = track(Brick.App({ services: [deals()], requestLogging: false }));
 
   const health = await get(app, "/_health");
@@ -204,7 +204,7 @@ it("serves the OpenAPI document and the Scalar page, or neither with docs off", 
   expect((await get(off, "/docs")).status).toBe(404);
 });
 
-it("describes itself like core's app: services, prefix and routes", () => {
+it("describes its services, prefix and routes", () => {
   const app = track(
     Brick.App({ services: [deals()], prefix: "/v1", requestLogging: false }),
   );

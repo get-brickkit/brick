@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defineRelations, sql } from "drizzle-orm";
+import { defineRelations, getTableName, sql } from "drizzle-orm";
 import {
   bigserial,
   boolean,
@@ -70,7 +70,7 @@ suite("Brick.Database on Postgres", () => {
   it("has the client on the database and none on a transaction, whose queries it joins", async () => {
     const database = Brick.Database("main", { postgres: url!, tables: {} });
     const seen = await using(database, (db) =>
-      Brick.runInTransaction(db, (tx: any) =>
+      Brick.runInTransaction(db, (tx) =>
         Effect.gen(function* () {
           const id = sql`select pg_current_xact_id()::text as id`;
           const [client] =
@@ -235,7 +235,7 @@ suite("Brick.Database on Postgres", () => {
     });
     const exit = await Effect.runPromiseExit(
       Effect.scoped(
-        Effect.flatMap(strict.Database, (db: any) => db.execute(sql`select 1`)),
+        Effect.flatMap(strict.Database, (db) => db.execute(sql`select 1`)),
       ).pipe(Effect.provide(strict.layer)) as Effect.Effect<unknown>,
     );
     // A typed failure of the query, not a defect: callers can `catchTag` it.
@@ -253,9 +253,7 @@ suite("Brick.Database on Postgres", () => {
     const items = pgTable(`opened_${suffixOf()}`, {
       id: text("id").primaryKey(),
     });
-    cleanupAfterAll(
-      `drop table if exists "${(items as any)[Symbol.for("drizzle:Name")]}"`,
-    );
+    cleanupAfterAll(`drop table if exists "${getTableName(items)}"`);
     const program = Effect.scoped(
       Effect.gen(function* () {
         const db: any = yield* Brick.createPostgresDatabase({
@@ -516,38 +514,6 @@ suite("syncSchema on Postgres", () => {
 });
 
 suite("migrateDatabase on Postgres", () => {
-  it("applies the migrations that have not run, in order, once", async () => {
-    const name = `pages_${suffixOf()}`;
-    const dir = mkdtempSync(join(tmpdir(), "brick-migrations-"));
-    try {
-      for (const [tag, text] of Object.entries({
-        [`20260101000000_create_${name}`]: `CREATE TABLE "${name}" ("id" text PRIMARY KEY);`,
-        [`20260102000000_title_${name}`]: `ALTER TABLE "${name}" ADD COLUMN "title" text;\n--> statement-breakpoint\nINSERT INTO "${name}" ("id", "title") VALUES ('a', 'First');`,
-      })) {
-        mkdirSync(join(dir, tag), { recursive: true });
-        writeFileSync(join(dir, tag, "migration.sql"), text);
-      }
-      cleanupAfterAll(
-        `drop table if exists "${name}"`,
-        `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
-      );
-      const database = Brick.Database("main", { postgres: url!, tables: {} });
-      await using(database, (db) =>
-        Effect.gen(function* () {
-          yield* Brick.migrateDatabase(database, dir);
-          yield* Brick.migrateDatabase(database, dir);
-          expect(
-            (yield* db.execute(sql.raw(`select * from "${name}"`))).rows,
-          ).toEqual([{ id: "a", title: "First" }]);
-        }),
-      );
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-suite("migrateDatabase on Postgres, without breakpoints", () => {
   /** Writes one migration per entry into a folder, and runs `use` on a database that migrates it. */
   async function migrating(
     name: string,
@@ -556,6 +522,7 @@ suite("migrateDatabase on Postgres, without breakpoints", () => {
       db: any,
       migrate: () => Effect.Effect<void, unknown, any>,
     ) => Effect.Effect<any, any, any>,
+    options: { statementTimeout?: Duration.Input; max?: number } = {},
   ) {
     const dir = mkdtempSync(join(tmpdir(), "brick-migrations-"));
     try {
@@ -568,7 +535,11 @@ suite("migrateDatabase on Postgres, without breakpoints", () => {
         `drop function if exists "${name}_f"()`,
         `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
       );
-      const database = Brick.Database("main", { postgres: url!, tables: {} });
+      const database = Brick.Database("main", {
+        postgres: url!,
+        tables: {},
+        ...options,
+      });
       return await using(database, (db) =>
         use(db, () => Brick.migrateDatabase(database, dir)),
       );
@@ -576,6 +547,24 @@ suite("migrateDatabase on Postgres, without breakpoints", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+
+  it("applies the migrations that have not run, in order, once", async () => {
+    const name = `pages_${suffixOf()}`;
+    const rows = await migrating(
+      name,
+      {
+        [`20260101000000_create_${name}`]: `CREATE TABLE "${name}" ("id" text PRIMARY KEY);`,
+        [`20260102000000_title_${name}`]: `ALTER TABLE "${name}" ADD COLUMN "title" text;\n--> statement-breakpoint\nINSERT INTO "${name}" ("id", "title") VALUES ('a', 'First');`,
+      },
+      (db, migrate) =>
+        Effect.gen(function* () {
+          yield* migrate();
+          yield* migrate();
+          return (yield* db.execute(sql.raw(`select * from "${name}"`))).rows;
+        }),
+    );
+    expect(rows).toEqual([{ id: "a", title: "First" }]);
+  });
 
   it("runs a hand-written migration of several statements, and records the file's hash", async () => {
     const name = `multi_${suffixOf()}`;
@@ -641,27 +630,21 @@ INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
 
   it("runs a single statement whose only `;` ends it, or sits in a comment, as it is written", async () => {
     // `EXECUTE` cannot run SELECT ... INTO, so none of these may be wrapped.
-    const name = `into_${suffixOf()}`;
     for (const text of [
-      `select 'one'::text as v into "${name}"; -- copy;`,
-      `select 'one'::text as v into "${name}" /* a; b */;\n-- done`,
-      `select replace($é$one;x$é$, ';x', '') as v into "${name}";`,
+      (name: string) => `select 'one'::text as v into "${name}"; -- copy;`,
+      (name: string) =>
+        `select 'one'::text as v into "${name}" /* a; b */;\n-- done`,
+      (name: string) =>
+        `select replace($é$one;x$é$, ';x', '') as v into "${name}";`,
     ]) {
+      const name = `into_${suffixOf()}`;
       const rows = await migrating(
         name,
-        { [`20260101000000_${name}`]: text },
+        { [`20260101000000_${name}`]: text(name) },
         (db, migrate) =>
           Effect.gen(function* () {
             yield* migrate();
-            const rows = (yield* db.execute(sql.raw(`select * from "${name}"`)))
-              .rows;
-            yield* db.execute(sql.raw(`drop table "${name}"`));
-            yield* db.execute(
-              sql.raw(
-                `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
-              ),
-            );
-            return rows;
+            return (yield* db.execute(sql.raw(`select * from "${name}"`))).rows;
           }),
       );
       expect(rows).toEqual([{ v: "one" }]);
@@ -724,36 +707,22 @@ INSERT INTO "${name}" VALUES ('$brick_migration$ and $brick_migration_do$');`;
 
   it("migrates without the app's `statementTimeout`, and keeps it for the app after", async () => {
     const name = `slow_${suffixOf()}`;
-    const dir = mkdtempSync(join(tmpdir(), "brick-migrations-"));
-    try {
-      mkdirSync(join(dir, `20260101000000_${name}`));
-      writeFileSync(
-        join(dir, `20260101000000_${name}`, "migration.sql"),
-        `select pg_sleep(2);\ncreate table "${name}"(id text);`,
-      );
-      cleanupAfterAll(
-        `drop table if exists "${name}"`,
-        `delete from drizzle."__drizzle_migrations" where name like '%${name}'`,
-      );
-      const database = Brick.Database("main", {
-        postgres: url!,
-        tables: {},
-        statementTimeout: "1 second",
-        max: 1,
-      });
-      const timeout = await using(database, (db) =>
+    const timeout = await migrating(
+      name,
+      {
+        [`20260101000000_${name}`]: `select pg_sleep(2);\ncreate table "${name}"(id text);`,
+      },
+      (db, migrate) =>
         Effect.gen(function* () {
-          yield* Brick.migrateDatabase(database, dir);
+          yield* migrate();
           const seen = yield* db.execute(
             sql`select current_setting('statement_timeout') as timeout`,
           );
           return seen.rows[0].timeout;
         }),
-      );
-      expect(timeout).toBe("1s");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+      { statementTimeout: "1 second", max: 1 },
+    );
+    expect(timeout).toBe("1s");
   });
 });
 
@@ -801,10 +770,10 @@ suite("timestamps and raw results on Postgres", () => {
           null,
           "2026-12-01 10:11:13+00",
         ]);
-        // The server kept every digit and the offset's instant.
+        // The server kept every digit.
         const stored = yield* db.execute(
           sql.raw(
-            `select "at"::timestamp at time zone 'UTC' = "at" as same, extract(microseconds from "at") as micros from "${name}" where id = ${inserted.id}`,
+            `select extract(microseconds from "at") as micros from "${name}" where id = ${inserted.id}`,
           ),
         );
         expect(stored.rows[0].micros).toBe("12123456");

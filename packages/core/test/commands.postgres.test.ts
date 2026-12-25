@@ -36,7 +36,7 @@ suite("commands on Postgres", () => {
           row.status === "paid"
             ? { set: { status: "shipped" } }
             : new NotPaid({ message: "Only paid orders can ship" }),
-      } as any);
+      });
     await db((db) => db.insert(orders).values({ id: "1", status: "paid" }));
     for (let round = 0; round < 5; round++) {
       await db((db) =>

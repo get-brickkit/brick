@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
-import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { sql } from "drizzle-orm";
-import { Context, Effect, Fiber, ManagedRuntime, Scope } from "effect";
+import { Context, Effect, ManagedRuntime, Scope } from "effect";
 import * as Brick from "../src";
 import { makeSchedule } from "../src/schedules/schedule";
 import { makeScheduler } from "../src/schedules/scheduler";
 import { waitFor } from "./events-helpers";
-import { cleanupAfterAll, requireDatabase, useDatabase } from "./postgres";
+import {
+  cleanupAfterAll,
+  requireDatabase,
+  unique,
+  useDatabase,
+} from "./postgres";
 
 const url = requireDatabase("schedules.postgres");
 useDatabase();
@@ -17,68 +20,9 @@ afterEach(() => {
 });
 
 describe.skipIf(!url)("schedules on Postgres", () => {
-  it("reports a run by the database's clock, not the host's", async () => {
-    const name = `schedules_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-    const table = Brick.scheduleTable("postgres", { name });
-    const database = Brick.Database("main", {
-      postgres: url!,
-      tables: { schedules: table },
-    });
-    const scope = Effect.runSync(Scope.make());
-    const program = Effect.gen(function* () {
-      const db: any = yield* database.Database;
-      yield* db.execute(
-        sql.raw(`create table "${name}" (
-          name text primary key, spec text not null, slot timestamptz not null,
-          next_at timestamptz not null, attempts integer not null default 0,
-          "trigger" text not null, run_id text, started_at timestamptz,
-          lease_until timestamptz, last_success_at timestamptz, runs jsonb not null
-        )`),
-      );
-      let release!: () => void;
-      let running = false;
-      const scheduler = makeScheduler({
-        db,
-        table,
-        schedules: [
-          makeSchedule({ name: "job", every: "1h", run: () => Effect.void }),
-        ],
-        runner: () => {
-          running = true;
-          return Effect.promise(
-            () => new Promise<void>((resolve) => (release = resolve)),
-          );
-        },
-        options: { timer: false, intervalMs: 1000, claimTimeoutMs: 60_000 },
-        context: Context.empty(),
-        scope,
-      });
-      const drained = yield* Effect.forkChild(scheduler.drain);
-      yield* Effect.promise(() => waitFor(() => running));
-      // A generator's finally does not run when an Effect in it fails; ensuring does.
-      return yield* Effect.suspend(() => {
-        // This host's clock runs two hours ahead of the database's.
-        setSystemTime(new Date(Date.now() + 2 * 3_600_000));
-        return scheduler.list;
-      }).pipe(
-        Effect.map(([state]) => state),
-        Effect.ensuring(
-          Effect.gen(function* () {
-            setSystemTime();
-            release();
-            yield* Fiber.await(drained);
-            yield* db.execute(sql.raw(`drop table "${name}"`));
-          }).pipe(Effect.orDie),
-        ),
-      );
-    }).pipe(Effect.provide(database.layer));
-    const state = await Effect.runPromise(program as Effect.Effect<any>);
-    expect(state.running).toBe(true);
-  });
-
   /** A schedule table of its own, and a database connection per "process". */
   async function setup(processes: number) {
-    const name = `schedules_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`;
+    const name = `schedules_${unique()}`;
     const table = Brick.scheduleTable("postgres", { name });
     cleanupAfterAll(`drop table if exists "${name}"`);
     const dbs = [];
@@ -92,7 +36,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
       cleanup.push(() => runtime.dispose());
       dbs.push(await runtime.runPromise(database.Database));
     }
-    const first = dbs[0] as any;
+    const first = dbs[0];
     await Effect.runPromise(
       Brick.syncSchema([table], first) as Effect.Effect<void>,
     );
@@ -108,6 +52,35 @@ describe.skipIf(!url)("schedules on Postgres", () => {
     name: "job",
     every: "1h",
     run: () => Effect.void,
+  });
+
+  it("reports a run by the database's clock, not the host's", async () => {
+    const { table, dbs } = await setup(1);
+    let release!: () => void;
+    const scheduler = makeScheduler({
+      db: dbs[0],
+      table,
+      schedules: [every],
+      runner: () =>
+        Effect.promise(
+          () => new Promise<void>((resolve) => (release = resolve)),
+        ),
+      options: { ...options, claimTimeoutMs: 60_000 },
+      context: Context.empty(),
+      scope: Effect.runSync(Scope.make()),
+    });
+    const drained = Effect.runPromise(scheduler.drain);
+    await waitFor(() => release !== undefined);
+    // This host's clock runs two hours ahead of the database's.
+    setSystemTime(new Date(Date.now() + 2 * 3_600_000));
+    try {
+      const [state] = await Effect.runPromise(scheduler.list);
+      expect(state!.running).toBe(true);
+    } finally {
+      setSystemTime();
+      release();
+      await drained;
+    }
   });
 
   it("runs each due time in one of many processes", async () => {

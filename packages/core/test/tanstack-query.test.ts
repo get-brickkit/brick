@@ -29,6 +29,21 @@ const contract = {
   },
 };
 
+/** A `fetch` that answers only when its signal aborts, by failing with the signal's reason, and that signal. */
+function hangingFetch() {
+  const hanging = {
+    signal: undefined as AbortSignal | null | undefined,
+    fetch: (_url: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = (hanging.signal = init?.signal);
+        signal?.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      }),
+  };
+  return hanging;
+}
+
 test("query and mutation options preserve all HTTP methods and encoded routes", async () => {
   const requests: Request[] = [];
   const api = createBrickQueryClient({
@@ -111,19 +126,11 @@ test("keys are stable across object ordering, isolate actions and inputs, and in
 });
 
 test("QueryClient cancellation reaches fetch and combines per-request cancellation", async () => {
-  let received: AbortSignal | null | undefined;
+  const hanging = hangingFetch();
   const api = createBrickQueryClient({
     baseUrl: "https://example.test",
     contract,
-    fetch: (_url, init) =>
-      new Promise((_resolve, reject) => {
-        received = init?.signal;
-        received?.addEventListener(
-          "abort",
-          () => reject(new DOMException("Cancelled", "AbortError")),
-          { once: true },
-        );
-      }),
+    fetch: hanging.fetch,
   });
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -134,14 +141,14 @@ test("QueryClient cancellation reaches fetch and combines per-request cancellati
     request: { signal: request.signal },
   });
   const pending = client.fetchQuery(options).catch((error: unknown) => error);
-  await waitFor(() => received !== undefined);
+  await waitFor(() => hanging.signal !== undefined);
   await client.cancelQueries({ queryKey: options.queryKey });
   await pending;
-  expect(received?.aborted).toBe(true);
+  expect(hanging.signal?.aborted).toBe(true);
   client.clear();
 });
 
-// Checked by tsconfig.types.json. This function is never run.
+// Checked by `bun run typecheck`. This function is never run.
 export async function checkQueryTypes() {
   const api = createBrickQueryClient({
     baseUrl: "https://example.test",
@@ -189,20 +196,12 @@ export async function checkQueryTypes() {
 test("request and client signals remain active alongside Query cancellation", async () => {
   for (const useDefault of [false, true]) {
     const controller = new AbortController();
-    let received: AbortSignal | null | undefined;
+    const hanging = hangingFetch();
     const api = createBrickQueryClient({
       baseUrl: "https://example.test",
       contract,
       signal: useDefault ? controller.signal : undefined,
-      fetch: (_url, init) =>
-        new Promise((_resolve, reject) => {
-          received = init?.signal;
-          received?.addEventListener(
-            "abort",
-            () => reject(new DOMException("Cancelled", "AbortError")),
-            { once: true },
-          );
-        }),
+      fetch: hanging.fetch,
     });
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -216,10 +215,10 @@ test("request and client signals remain active alongside Query cancellation", as
           }),
         )
         .catch((error: unknown) => error);
-      await waitFor(() => received !== undefined);
+      await waitFor(() => hanging.signal !== undefined);
       controller.abort();
       expect(await pending).toBeInstanceOf(DOMException);
-      expect(received?.aborted).toBe(true);
+      expect(hanging.signal?.aborted).toBe(true);
     } finally {
       client.clear();
     }
@@ -227,17 +226,11 @@ test("request and client signals remain active alongside Query cancellation", as
 });
 
 test("query signals do not disable request timeouts", async () => {
-  let received: AbortSignal | null | undefined;
+  const hanging = hangingFetch();
   const api = createBrickQueryClient({
     baseUrl: "https://example.test",
     contract,
-    fetch: (_url, init) =>
-      new Promise((_resolve, reject) => {
-        received = init?.signal;
-        received?.addEventListener("abort", () => reject(received?.reason), {
-          once: true,
-        });
-      }),
+    fetch: hanging.fetch,
   });
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -251,8 +244,8 @@ test("query signals do not disable request timeouts", async () => {
         }),
       )
       .catch(() => {});
-    expect(received?.aborted).toBe(true);
-    expect(received?.reason.name).toBe("TimeoutError");
+    expect(hanging.signal?.aborted).toBe(true);
+    expect(hanging.signal?.reason.name).toBe("TimeoutError");
   } finally {
     client.clear();
   }

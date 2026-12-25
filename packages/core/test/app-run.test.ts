@@ -29,7 +29,7 @@ function setup(stops = track) {
     Brick.App({
       services: [service],
       layer: Layer.effectDiscard(
-        Effect.flatMap(database.Database, (db: any) =>
+        Effect.flatMap(database.Database, (db) =>
           Effect.andThen(
             db.run(
               sql`create table if not exists items (id integer primary key autoincrement, label text not null)`,
@@ -54,7 +54,7 @@ describe("app.runPromise and app.runFork", () => {
   it("is what a bare Effect.runPromise lacks: the app's events", async () => {
     const { emit } = setup();
     await expect(
-      Effect.runPromise(emit("mail.queued", { to: "a@x.test" }) as any),
+      Effect.runPromise(emit("mail.queued", { to: "a@x.test" })),
     ).rejects.toThrow("the app has no events");
   });
 
@@ -107,11 +107,8 @@ describe("app.runPromise and app.runFork", () => {
     await expect(write("undone", true)).rejects.toThrow("boom");
     await app.events!.drain();
     expect(heard.map((d) => (d.payload as any).label)).toEqual(["kept"]);
-    const rows: any[] = await app.runPromise<any, unknown>(
-      Effect.flatMap(
-        database.Database,
-        (db: any) => db.select().from(items) as Effect.Effect<any>,
-      ),
+    const rows = await app.runPromise(
+      Effect.flatMap(database.Database, (db) => db.select().from(items)),
     );
     expect(rows.map((row) => row.label)).toEqual(["kept"]);
   });

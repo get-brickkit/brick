@@ -4,19 +4,14 @@ import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as Brick from "../src";
 import { asFailure } from "../src/errors";
+import { requireService } from "./helpers";
 
 /**
  * The URL of the Postgres a suite needs, or `undefined` to skip it. A skip is
  * announced, and under CI (which provides the database) a missing one fails.
  */
-export function requireDatabase(suite: string): string | undefined {
-  const url = process.env.TEST_DATABASE_URL;
-  if (url) return url;
-  const reason = `${suite}: skipped, TEST_DATABASE_URL is not set`;
-  if (process.env.CI) throw new Error(`${reason} (CI must provide it)`);
-  console.warn(`[skip] ${reason}`);
-  return undefined;
-}
+export const requireDatabase = (suite: string) =>
+  requireService("TEST_DATABASE_URL", suite);
 
 let serial = 0;
 /** A short name that no other test, run or process has used, for tables and types. */

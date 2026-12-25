@@ -41,7 +41,6 @@ export function sqliteFixture<const TTables extends Record<string, unknown>>(
   return {
     database,
     service,
-    runtime,
     run,
     fails: (effect: Effect.Effect<any, any, any>): Promise<any> =>
       run(Effect.flip(effect)).then((failure) =>
@@ -80,3 +79,18 @@ export const json = (
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     }),
   );
+
+/** The ids of each page of `api.list`, following `nextCursor`. It stops at 20 pages, so a cursor that never ends fails the test and does not hang it. */
+export async function walk(
+  { api, run }: { api: any; run(effect: any): Promise<any> },
+  input: Record<string, unknown>,
+): Promise<any[][]> {
+  const pages: any[][] = [];
+  let cursor: string | null = null;
+  do {
+    const page: any = await run(api.list.run({ ...input, cursor }));
+    pages.push(page.items.map((item: { id: unknown }) => item.id));
+    cursor = page.nextCursor;
+  } while (cursor && pages.length < 20);
+  return pages;
+}

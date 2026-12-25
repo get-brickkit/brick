@@ -8,10 +8,8 @@ import { chatContract, run, start, waitFor } from "./socket-helpers";
  * Shared by the in-process and Redis broker tests. Redis trims with
  * `MAXLEN ~`, which keeps short streams whole.
  */
-export async function replayScenario(
-  broker?: Brick.SocketBroker,
-  exactTrim = !broker,
-) {
+export async function replayScenario(broker?: Brick.SocketBroker) {
+  const exactTrim = !broker;
   // Unique rooms: another suite replays on the same Redis at the same time.
   const id = crypto.randomUUID();
   const user = `user:${id}`;

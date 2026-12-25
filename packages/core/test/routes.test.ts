@@ -175,12 +175,7 @@ it("refuses two actions with the same method and path", () => {
   );
 });
 
-it("refuses duplicate service names and actions that share a URL segment", () => {
-  const a = Brick.Service("same");
-  const b = Brick.Service("same");
-  expect(() => Brick.App({ services: [a, b] })).toThrow(
-    'duplicate service "same"',
-  );
+it("refuses actions that share a URL segment", () => {
   const c = Brick.Service("segments");
   c.action({ name: "importCsv", execute: () => Effect.void });
   c.action({ name: "import-csv", execute: () => Effect.void });

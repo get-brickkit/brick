@@ -34,31 +34,25 @@ function shared() {
 it("answers 499, not a logged 500, when a shared run the request waited on was interrupted", async () => {
   const { service, started } = shared();
   const errors = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const app = track(
-      Brick.App({ services: [service], requestLogging: false }),
-    );
-    const url = `http://localhost:${app.listen(0).port}/api/shared`;
-    const left = new AbortController();
-    const leader = fetch(`${url}/leader`, { signal: left.signal }).catch(
-      (error) => error,
-    );
-    await started;
-    const follower = fetch(`${url}/follower`);
-    await Bun.sleep(20);
-    left.abort();
-    await leader;
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
+  const url = `http://localhost:${app.listen(0).port}/api/shared`;
+  const left = new AbortController();
+  const leader = fetch(`${url}/leader`, { signal: left.signal }).catch(
+    (error) => error,
+  );
+  await started;
+  const follower = fetch(`${url}/follower`);
+  await Bun.sleep(20);
+  left.abort();
+  await leader;
 
-    const response = await follower;
-    expect(response.status).toBe(499);
-    expect(await response.json()).toMatchObject({
-      code: "CLIENT_CLOSED_REQUEST",
-      status: 499,
-    });
-    expect(errors).not.toHaveBeenCalled();
-  } finally {
-    errors.mockRestore();
-  }
+  const response = await follower;
+  expect(response.status).toBe(499);
+  expect(await response.json()).toMatchObject({
+    code: "CLIENT_CLOSED_REQUEST",
+    status: 499,
+  });
+  expect(errors).not.toHaveBeenCalled();
 });
 
 it("still reports an interrupt that comes with a failure or a defect", () => {

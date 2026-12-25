@@ -24,7 +24,7 @@ const request = (path: string) => new Request(`http://host${path}`);
 describe("an app without a layer whose services use one", () => {
   const app = Brick.App({ ...quiet, services: [mail] });
   // What a call past the compiler, such as the CLI's, meets.
-  const forced = app as unknown as Brick.App;
+  const forced = app as Brick.App;
   const missing =
     "nothing provides app-value/Mailer (in the `uses` of mail). Give Brick.App a `layer` that does";
 
@@ -57,7 +57,7 @@ describe("an app without a layer whose services use one", () => {
         { disableLogger: true },
       );
       const text = async (path: string) =>
-        (await handler(request(path), Context.empty() as never)).text();
+        (await handler(request(path), Context.empty())).text();
       expect(await text("/api/mail/send")).toBe(`${from}:ada`);
       expect(await text("/late")).toBe(`${from}:late`);
       await dispose();
@@ -103,10 +103,7 @@ describe("an app with a layer", () => {
     const { handler, dispose } = HttpRouter.toWebHandler(Brick.layer(app), {
       disableLogger: true,
     });
-    const answer = await handler(
-      request("/api/mail/send"),
-      Context.empty() as never,
-    );
+    const answer = await handler(request("/api/mail/send"), Context.empty());
     expect(await answer.text()).toBe("own:ada");
     await dispose();
   });

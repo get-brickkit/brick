@@ -2,12 +2,9 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { Config, Effect } from "effect";
 import * as Brick from "../src";
-import { track } from "./helpers";
+import { requireService, track } from "./helpers";
 
-const url = process.env.REDIS_URL;
-if (!url && process.env.CI)
-  throw new Error("redis storage: REDIS_URL is not set (CI must provide it)");
-if (!url) console.warn("[skip] redis storage: skipped, REDIS_URL is not set");
+const url = requireService("REDIS_URL", "redis storage");
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 const fails = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -250,7 +247,7 @@ describe("redis driver", () => {
   it("does not connect when defined, only on first use", async () => {
     const original = Bun.RedisClient;
     let made = 0;
-    (Bun as any).RedisClient = class extends original {
+    Bun.RedisClient = class extends original {
       constructor(...args: ConstructorParameters<typeof original>) {
         super(...args);
         made++;
@@ -265,7 +262,7 @@ describe("redis driver", () => {
       expect(made).toBeGreaterThan(0);
       await run(storage.close());
     } finally {
-      (Bun as any).RedisClient = original;
+      Bun.RedisClient = original;
     }
   });
 

@@ -223,7 +223,7 @@ test("filter fields colliding with branch names fail fast", () => {
           id: { read: true },
           [branch]: { read: true, filter: ["eq"] },
         },
-      } as any),
+      }),
     ).toThrow(`collides with the '${branch}' branch`);
   }
 });
@@ -305,7 +305,7 @@ test("text filters need a type the database has LIKE for", async () => {
     table: prices,
     access: "public",
     fields: { id: { read: true }, price: { filter: ["contains"] } },
-  } as any);
+  });
   expect(
     (
       await run(
