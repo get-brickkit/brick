@@ -4,6 +4,13 @@ import { isAbsolute, join } from "node:path";
 import { Cause, Effect } from "effect";
 import { BeforeSchemaChange } from "./config";
 import {
+  type Columns,
+  columnsNamed,
+  findLostColumns,
+  lostColumnsMessage,
+  rebuiltTables,
+} from "./sqlite-rebuild";
+import {
   getTableColumns,
   getTableName,
   is,
@@ -181,6 +188,49 @@ const checkForeignKeys = (db: any) =>
   );
 
 /**
+ * Fails before a pending rebuild drops a SQLite column that came from another
+ * git branch. Runs in the transaction of the migrations, so a second process
+ * that waited its turn sees what the first one applied.
+ */
+const checkRebuilds = (
+  db: any,
+  folder: string,
+  migrations: readonly MigrationMeta[],
+) =>
+  Effect.gen(function* () {
+    const columnsOf = (table: string) =>
+      Effect.map(
+        rows(db, false, sql`select name from pragma_table_info(${table})`),
+        (found) => found.map((row) => String(row.name)),
+      );
+    const record = yield* columnsOf("__drizzle_migrations");
+    // 0.16's record has no names, and which migrations ran cannot be told by it.
+    if (record.length && !record.includes("name")) return;
+    const applied = new Set(
+      record.length
+        ? (yield* rows(
+            db,
+            false,
+            sql`select name from __drizzle_migrations`,
+          )).map((row) => row.name)
+        : [],
+    );
+    const pending = migrations.filter(({ name }) => !applied.has(name));
+    const live = new Map<string, Columns>();
+    for (const table of rebuiltTables(pending))
+      live.set(table, columnsNamed(yield* columnsOf(table)));
+    if (!live.size) return;
+    const lost = findLostColumns(
+      folder,
+      migrations,
+      new Set(pending.map(({ name }) => name!)),
+      live,
+    );
+    if (lost.length)
+      yield* Effect.fail(new Error(lost.map(lostColumnsMessage).join("\n")));
+  });
+
+/**
  * The entries of a Brick 0.16 (drizzle-kit 0.31) `meta/_journal.json`, each with
  * the folder name drizzle-kit 1.0's layout gives it: `<YYYYMMDDHHMMSS of
  * when>_<name>`, as `drizzle-kit up` names it, and `when` floored to that
@@ -285,6 +335,12 @@ const readMigrations = (
  * before the commit: a row left pointing at nothing fails the migrations and
  * rolls them back. Foreign keys are on again after, either way.
  *
+ * Such a rebuild copies the columns that its git branch knew. When the table has
+ * a column from another branch, the migrations fail before any is applied, with
+ * the migration, the table and the column. A rebuild that drops a column its
+ * branch knew runs. This reads the `snapshot.json` files beside the migrations:
+ * without them, or for a rebuild written by hand, nothing is checked.
+ *
  * Processes that start together take turns: the second waits for the first to
  * finish, then finds the migrations applied. On Postgres an advisory lock holds
  * the turn, with no time limit; on SQLite the database's write lock does, for up
@@ -374,13 +430,17 @@ export const migrateDatabase = <TDb>(
         migration.sql.some((statement) => FOREIGN_KEYS_OFF.test(statement)),
       ) &&
       (yield* rows(db, false, sql`PRAGMA foreign_keys`))[0]?.foreign_keys === 1;
+    const checked = postgres
+      ? migrating
+      : Effect.andThen(
+          checkRebuilds(db, migrationsFolder, migrations),
+          migrating,
+        );
     const applying = exclusively(
       db,
       postgres,
       Effect.succeed(unapplied.length > 0),
-      foreignKeysOff
-        ? Effect.andThen(migrating, checkForeignKeys(db))
-        : migrating,
+      foreignKeysOff ? Effect.andThen(checked, checkForeignKeys(db)) : checked,
     );
     yield* (
       foreignKeysOff

@@ -64,6 +64,14 @@ The folder is relative to the working folder of the process, and `brick build` d
 
 On SQLite, Drizzle Kit writes some changes as a rebuild of the table, such as a column that drops `NOT NULL` or changes type. The rebuild creates a new table, copies the rows, drops the old table, and renames the new one. When a pending migration holds `PRAGMA foreign_keys=OFF`, as a rebuild does, Brick turns foreign keys off for the migrations. So dropping the old table does not delete or change the rows that reference it. Before the migrations commit, Brick runs `PRAGMA foreign_key_check`. If a row then references a row that does not exist, the migrations roll back and `migrateDatabase` fails with the table and the row.
 
+A rebuild copies only the columns that its git branch knew. After you merge two branches, one can rebuild a table that the other gave a new column, and the column would be lost with its values. `brick db migrate` and `migrateDatabase` stop before that. They apply no migration, and name the migration, the table and the column:
+
+- **The rebuild sorts after the new column.** Add the column to the `CREATE TABLE`, `INSERT` and `SELECT` of the rebuild. Databases that ran that migration do not run it again.
+- **The rebuild sorts before the new column.** Move the rebuild to the end of a later migration that the database has not run, and add the column there in the same way. Leave `SELECT 1;` in the old file when nothing remains. `brick db generate` makes the later migration when the [branches are not settled yet](/docs/cli/db#after-two-git-branches-are-merged).
+- **No migration adds the column.** Somebody added it to this database by hand. Drop it, and save its values first if you need them.
+
+A rebuild that drops a column its own branch knew runs, as you asked for it. Brick tells the two apart by the `snapshot.json` files, so commit and deploy them with the SQL. Without the snapshot of a rebuild or of the migration it follows, the rebuild runs without this check. So does a rebuild that you wrote by hand in another form than Drizzle Kit's.
+
 ## A database without a URL migrates from a script
 
 A database declared with `engine: "postgres"` [has no URL](/docs/database#run-on-a-postgres-client-you-already-have), so `brick db migrate` cannot connect to it. `brick db generate` still writes its migrations. Apply them from a script that opens a client and gives it to the database:
