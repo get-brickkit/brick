@@ -89,7 +89,7 @@ describe("brick new: the generated tree", () => {
   it("keeps the folder of local file storage, which holds a secret, out of git", async () => {
     const { dir } = await generate();
     const ignored = readFileSync(join(dir, ".gitignore"), "utf8").split("\n");
-    expect(ignored).toContain("uploads/");
+    expect(ignored).toContain("/uploads/");
   });
 
   it("adds a compose file for Postgres and drops the agent files on request", async () => {
