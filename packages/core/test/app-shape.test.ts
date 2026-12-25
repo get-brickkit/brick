@@ -124,7 +124,7 @@ describe("sockets and the client contract", () => {
     );
   }
 
-  it("lists sockets in the definition and in /_brick/services, as core does", async () => {
+  it("lists sockets in the definition and in /_brick/services", async () => {
     const app = chatApp();
     const socket = {
       name: "live",

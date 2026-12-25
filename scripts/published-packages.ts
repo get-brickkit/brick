@@ -4,19 +4,15 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** Every package.json under packages/, private or not, by directory name. */
-export function workspacePackages(root = join(import.meta.dir, "..")) {
+export function publishedPackages(root = join(import.meta.dir, "..")) {
   return readdirSync(join(root, "packages"))
     .sort()
     .flatMap((dir) => {
       const file = join(root, "packages", dir, "package.json");
       if (!existsSync(file)) return [];
       return [{ dir, file, data: JSON.parse(readFileSync(file, "utf8")) }];
-    });
-}
-
-export function publishedPackages(root = join(import.meta.dir, "..")) {
-  return workspacePackages(root).filter((p) => p.data.private !== true);
+    })
+    .filter((p) => p.data.private !== true);
 }
 
 /** The repository's web address, from the root package.json: https://github.com/<owner>/<name>. */

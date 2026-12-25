@@ -86,7 +86,7 @@ describe("plugin events", () => {
       [service],
     );
     const migrate = Layer.effectDiscard(
-      Effect.flatMap(database.Database, (db: any) => db.run(OUTBOX_DDL)),
+      Effect.flatMap(database.Database, (db) => db.run(OUTBOX_DDL)),
     ).pipe(Layer.provide(database.layer)) as Layer.Layer<never, any, never>;
     const runtime = ManagedRuntime.make(
       events.layer.pipe(

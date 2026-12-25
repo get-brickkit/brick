@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ConnectionOptions } from "node:tls";
-import { Context, Effect, Layer, Option, Redacted } from "effect";
+import { Context, Effect, Layer, Option, Predicate, Redacted } from "effect";
 import { Duration } from "effect";
 import type { Scope } from "effect";
 import { SqlClient } from "effect/sql/SqlClient";
@@ -88,18 +88,10 @@ export interface HostedDatabase<
 /** Any database, whatever its engine. */
 export type AnyDatabaseHandle = DatabaseHandle<any, any>;
 
-/**
- * Whether a value is a database handle made by `Brick.Database`.
- *
- * @param value - Anything.
- * @returns `true` for a handle, narrowing its type.
- */
+/** Whether a value is a database handle made by `Brick.Database`. */
 export function isDatabaseHandle(value: unknown): value is AnyDatabaseHandle {
   return (
-    typeof value === "object" &&
-    value !== null &&
-    "kind" in value &&
-    value.kind === "brick-database"
+    Predicate.hasProperty(value, "kind") && value.kind === "brick-database"
   );
 }
 
@@ -292,18 +284,14 @@ export function createPostgresDatabase<
     const context = yield* Layer.build(
       client.layer({
         url: Redacted.make(config.url),
-        ...(config.ssl !== undefined && { ssl: config.ssl }),
-        ...(config.max !== undefined && { maxConnections: config.max }),
-        ...(config.min !== undefined && { minConnections: config.min }),
-        ...(config.idleTimeout !== undefined && {
-          idleTimeout: config.idleTimeout,
-        }),
-        ...(config.maxLifetime !== undefined && {
-          connectionTTL: config.maxLifetime,
-        }),
-        ...(config.connectTimeout !== undefined && {
-          connectTimeout: config.connectTimeout,
-        }),
+        ssl: config.ssl,
+        maxConnections: config.max,
+        minConnections: config.min,
+        idleTimeout: config.idleTimeout,
+        connectionTTL: config.maxLifetime,
+        connectTimeout: config.connectTimeout,
+        applicationName: config.applicationName,
+        prepare: config.prepare,
         ...(config.statementTimeout !== undefined && {
           startupParameters: {
             // Postgres rejects "Infinity" and whole milliseconds only: 0 turns the
@@ -322,10 +310,6 @@ export function createPostgresDatabase<
             ),
           },
         }),
-        ...(config.applicationName !== undefined && {
-          applicationName: config.applicationName,
-        }),
-        ...(config.prepare !== undefined && { prepare: config.prepare }),
       }),
     );
     return yield* drizzleOver(
@@ -334,21 +318,6 @@ export function createPostgresDatabase<
     );
   });
 }
-
-const postgresOptionKeys = [
-  "ssl",
-  "max",
-  "min",
-  "idleTimeout",
-  "maxLifetime",
-  "connectTimeout",
-  "statementTimeout",
-  "applicationName",
-  "prepare",
-] as const satisfies readonly (keyof PostgresOptions)[];
-
-const postgresOptionsOf = (config: PostgresOptions): PostgresOptions =>
-  Object.fromEntries(postgresOptionKeys.map((key) => [key, config[key]]));
 
 /** The key of the client that the host provides for the database `name`. */
 const clientOf = <TName extends string>(name: TName) =>
@@ -468,15 +437,17 @@ export function Database(
   // A `Config` that cannot be read is a mistake in the setup, not an error of the database.
   const connection = Effect.map(
     Effect.orDie(readSetting(given)),
-    (text): DatabaseConnection =>
-      "sqlite" in config
-        ? {
-            engine: "sqlite",
-            filename: text,
-            foreignKeys: config.foreignKeys,
-            wal: config.wal,
-          }
-        : { engine: "postgres", url: text, ...postgresOptionsOf(config) },
+    (text): DatabaseConnection => {
+      if ("sqlite" in config)
+        return {
+          engine: "sqlite",
+          filename: text,
+          foreignKeys: config.foreignKeys,
+          wal: config.wal,
+        };
+      const { tables: _tables, postgres: _postgres, ...options } = config;
+      return { ...options, engine: "postgres", url: text };
+    },
   );
   const open = Effect.flatMap(
     connection,
@@ -503,7 +474,7 @@ export function Database(
     ),
     "connection",
     { value: connection },
-  ) as unknown as DatabaseHandle<any, any>;
+  ) as DatabaseHandle<any, any>;
 }
 
 const utcText = /* @__PURE__ */ pgTimestampTextFromUtcDate(true);

@@ -12,7 +12,7 @@ import { Html } from "@effect/ui/html";
 import { Effect, Schema } from "effect";
 import { DashboardApi, ProxyRequest, ProxyResponse } from "../api";
 import { Button, Input, Panel, PanelTitle, Select, Textarea } from "../ui";
-import { statusColor } from "./api-detail";
+import { CodeBlock, statusColor } from "./api-detail";
 import { CODE_LANGUAGES, codeSample } from "./api-codegen";
 import {
   loadDraft,
@@ -30,7 +30,6 @@ import {
 } from "./api-samples";
 import { OperationDetailSchema, type OperationDetail } from "./api-schema";
 import { ApiTrace } from "./api-trace";
-import { CodeBlock } from "./api-detail";
 
 export const ApiPlaygroundMessage = UiSchema.TaggedEnum({
   UpdatedServer: { server: Schema.Number },

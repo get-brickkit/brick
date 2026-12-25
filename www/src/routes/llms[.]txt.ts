@@ -16,7 +16,7 @@ export const Route = createFileRoute("/llms.txt")({
             `## ${section.title}\n\n${section.pages
               .map(
                 (page) =>
-                  `- [${page.data.title}](${origin}${slugsToMarkdownPath(page.slugs).url}): ${page.data.description ?? page.data.title}`,
+                  `- [${page.data.title}](${origin}${slugsToMarkdownPath(page.slugs)}): ${page.data.description ?? page.data.title}`,
               )
               .join("\n")}`,
         );

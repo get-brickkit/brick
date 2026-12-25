@@ -3,13 +3,12 @@ import {
   sqliteTable,
   text,
 } from "../../core/node_modules/drizzle-orm/sqlite-core";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "../../core/node_modules/drizzle-orm";
 import { Effect, Schema } from "effect";
 import * as Brick from "@brickkit/core";
 import { generateClientContract } from "../src/client-contract";
+import { tempDir } from "./helpers";
 
 beforeEach(Brick.resetGlobalRegistry);
 
@@ -160,7 +159,7 @@ it("rejects plugin routes that collide with ordinary actions or endpoints", () =
 it("puts independently configured resource plugins in their browser namespaces", async () => {
   const pages = sqliteTable("plugin_pages", { id: text("id").primaryKey() });
   const posts = sqliteTable("plugin_posts", { id: text("id").primaryKey() });
-  const dir = mkdtempSync(join(tmpdir(), "brick-plugins-"));
+  const dir = tempDir("brick-plugins");
   const database = Brick.Database("content", {
     tables: { pages, posts },
     sqlite: join(dir, "app.db"),
@@ -199,14 +198,17 @@ it("puts independently configured resource plugins in their browser namespaces",
   const serialized = generated.match(
     /export const contract: AppContract = JSON.parse\((.+)\);/,
   )![1]!;
-  const module = { contract: JSON.parse(JSON.parse(serialized)) };
-  expect(module.contract.content.page.comments.count.config.path).toBe(
-    "/api/content/page/comments/count",
-  );
-  expect(module.contract.content.post.comments.count.config.path).toBe(
+  const contract = JSON.parse(JSON.parse(serialized));
+  expect(contract.content.page.comments.count).toMatchObject({
+    name: "page.count",
+    plugin: "example/comments",
+    resource: "page",
+    config: { path: "/api/content/page/comments/count" },
+  });
+  expect(contract.content.post.comments.count.config.path).toBe(
     "/api/content/post/comments/count",
   );
-  expect(module.contract.content.comments).toBeUndefined();
+  expect(contract.content.comments).toBeUndefined();
   const tables = await run(
     Effect.gen(function* () {
       const db: any = yield* database.Database;
@@ -217,7 +219,6 @@ it("puts independently configured resource plugins in their browser namespaces",
   );
   expect(tables).toEqual([]);
   await app.stop();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 it("rejects raw plugin endpoint collisions during startup and later registration", () => {

@@ -176,7 +176,7 @@ const program = Effect.gen(function* () {
 });
 ```
 
-`getBook.run(input)` is an Effect. Its error type is the action's declared errors plus the standard ones, so a caller can handle each one with `Effect.catchTag`. Its requirements include what the service's middleware provides, so a test or a schedule must provide the caller. [Layers and dependencies](/docs/layers-and-dependencies) shows how.
+`getBook.run(input)` is an Effect. Its error type is the action's declared errors plus the standard ones, so a caller can handle each one with `Effect.catchTag`. Its requirements include what the service's middleware provides, so a test or a schedule must provide the caller. [Authentication](/docs/authentication#a-call-without-a-request-needs-an-actor) shows how.
 
 To call a service without importing its action modules, use `useService(service)`. Each action is a method that returns an Effect: `useService(library).getBook({ id: "1" })`.
 

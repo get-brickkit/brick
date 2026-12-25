@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { cn } from "@/lib/utils";
+import { cn } from "cn";
 
 type Point = [number, number];
 type Box = [
@@ -56,12 +56,10 @@ function IsoBrick({
   id,
   box: [x0, x1, y0, y1, z0, z1],
   s,
-  label,
 }: {
   id: string;
   box: Box;
   s: number;
-  label?: string;
 }) {
   const face = (corners: [number, number, number][], hatch: string) => {
     const p = points(
@@ -85,7 +83,6 @@ function IsoBrick({
     [x1, y1, z1],
     [x1, y0, z1],
   ];
-  const [tx, ty] = iso(x0 + 0.3, y1, (z0 + z1) / 2);
   return (
     <>
       {face(
@@ -114,21 +111,6 @@ function IsoBrick({
         )}
         fill={`url(#${id}x)`}
       />
-      {label && (
-        <g
-          transform={`matrix(0.866,0.5,0,1,${(tx * s).toFixed(1)},${(ty * s).toFixed(1)})`}
-        >
-          <rect
-            y={-11}
-            width={label.length * 8.2 + 16}
-            height={20}
-            className="brick-paper brick-plaque"
-          />
-          <text x={8} y={3.5} className="brick-label">
-            {label}
-          </text>
-        </g>
-      )}
     </>
   );
 }

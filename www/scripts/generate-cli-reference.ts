@@ -7,6 +7,7 @@
 import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { table } from "./api-reference/render";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const wwwRoot = resolve(here, "..");
@@ -97,14 +98,6 @@ const ITEM_SECTIONS = new Set([
 const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/</g, "&lt;");
 // codeql[js/incomplete-sanitization]
 const code = (text: string) => `\`${text.replace(/\|/g, "\\|")}\``;
-
-function table(headers: string[], rows: string[][]): string {
-  return [
-    `| ${headers.join(" | ")} |`,
-    `| ${headers.map(() => "---").join(" | ")} |`,
-    ...rows.map((row) => `| ${row.join(" | ")} |`),
-  ].join("\n");
-}
 
 interface Command {
   path: string[];

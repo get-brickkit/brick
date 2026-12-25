@@ -18,7 +18,6 @@ export const subscriptionEvent = (
     readonly status?: string;
     readonly lookupKey?: string | null;
     readonly periodEnd?: number;
-    readonly customer?: string;
   } = {},
   created = 1_790_000_000,
 ) => ({
@@ -30,7 +29,7 @@ export const subscriptionEvent = (
     object: {
       id: "sub_1",
       object: "subscription",
-      customer: subscription.customer ?? "cus_ada",
+      customer: "cus_ada",
       status: subscription.status ?? "active",
       created: 1_789_000_000,
       items: {

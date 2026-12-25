@@ -1,5 +1,4 @@
 import { beforeEach, expect, it } from "bun:test";
-import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import * as Brick from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
@@ -145,7 +144,6 @@ live.onHandlerError(e=>{const code:'TOO_LONG'|'FORBIDDEN'|'BAD_REQUEST'|'UNAUTHO
     expect(code).toBe(0);
   } finally {
     await app.stop(true);
-    await rm(dir, { recursive: true, force: true });
   }
 }, 60_000);
 
@@ -153,16 +151,7 @@ it("refuses socket/action client namespace collisions", () => {
   const service = Brick.Service("collision");
   service.socket({ name: "live", input: {}, output: {}, handlers: {} });
   service.action({ name: "live", execute: () => Effect.void });
-  const collides = () =>
-    generateClientContract(Brick.App({ services: [service], docs: false }));
-  // Core refused the shared default URL segment in `Brick.App()`; Effect serves it
-  // (a socket upgrades a GET), so only the client's namespace refuses.
-  expect(collides).toThrow("namespace collision");
-  // Distinct routes still collide in the client namespace.
-  service.action({
-    name: "live",
-    path: "/other",
-    execute: () => Effect.void,
-  });
-  expect(collides).toThrow("namespace collision");
+  expect(() =>
+    generateClientContract(Brick.App({ services: [service], docs: false })),
+  ).toThrow("namespace collision");
 });

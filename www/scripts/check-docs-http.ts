@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import { assertRendered } from "./check-docs-markdown";
 
 const base = process.argv[2] ?? "http://localhost:3000";
-async function get(path: string, accept?: string) {
+async function get(path: string) {
   const response = await fetch(new URL(path, base), {
-    headers: accept ? { Accept: accept } : {},
     redirect: "manual",
   });
   assert.equal(response.status, 200, `${path}: expected a direct 200 response`);

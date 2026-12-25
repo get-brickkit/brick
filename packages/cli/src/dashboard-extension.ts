@@ -286,17 +286,10 @@ async function extensionCss(
 /** Bundle the extension and its styles for the dashboard page. */
 export async function buildDashboardExtension(
   entry: string,
-  options: { warn?: (message: string) => void } = {},
+  warn: (message: string) => void,
 ): Promise<BuiltExtension> {
   const js = await bundleComponents(entry);
-  return {
-    js,
-    css: await extensionCss(
-      entry,
-      js,
-      options.warn ?? ((message) => console.warn(message)),
-    ),
-  };
+  return { js, css: await extensionCss(entry, js, warn) };
 }
 
 /**
@@ -322,7 +315,7 @@ export async function writeDashboardExtension(
   const warn = (message: string) => console.warn(message);
   const built = await Promise.all(
     parts.map((part) =>
-      buildDashboardExtension(part.path, { warn }).catch((error: unknown) => {
+      buildDashboardExtension(part.path, warn).catch((error: unknown) => {
         if (!part.plugin) throw error;
         throw new Error(
           `Brick compiler: the dashboard extension of plugin ${part.name} failed to build: ${error instanceof Error ? error.message : String(error)}`,
@@ -409,20 +402,24 @@ function layoutParts(
  * rebuilt as its folder changes when watching; from a `brick build` folder it
  * is read as it is. A failed build keeps the error to show on the page.
  */
-export class DashboardExtensionHost {
+class DashboardExtensionHost {
   readonly #path: string;
   readonly #warn: (message: string) => void;
-  readonly #listeners = new Set<() => void>();
+  #onChange: () => void;
   #watcher: FSWatcher | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #pending: Promise<void> = Promise.resolve();
-  revision = 0;
   built: BuiltExtension | undefined;
   error: string | undefined;
 
-  constructor(path: string, warn: (message: string) => void) {
+  constructor(
+    path: string,
+    warn: (message: string) => void,
+    onChange: () => void,
+  ) {
     this.#path = resolve(path);
     this.#warn = warn;
+    this.#onChange = onChange;
   }
 
   load(): Promise<void> {
@@ -436,9 +433,7 @@ export class DashboardExtensionHost {
             throw new Error(
               `Brick: the dashboard extension ${this.#path} does not exist.`,
             );
-          this.built = await buildDashboardExtension(this.#path, {
-            warn: this.#warn,
-          });
+          this.built = await buildDashboardExtension(this.#path, this.#warn);
         }
         this.error = undefined;
       } catch (error) {
@@ -447,9 +442,7 @@ export class DashboardExtensionHost {
         this.#warn(`[Brick-TS] Dashboard extension: ${this.error}`);
       }
       // The folder may hold the app too; its changes leave the bundle as it was.
-      if (JSON.stringify([this.built, this.error]) === before) return;
-      this.revision++;
-      for (const listener of this.#listeners) listener();
+      if (JSON.stringify([this.built, this.error]) !== before) this.#onChange();
     });
     return this.#pending;
   }
@@ -470,17 +463,11 @@ export class DashboardExtensionHost {
     }
   }
 
-  onChange(listener: () => void): () => void {
-    this.#listeners.add(listener);
-    return () => {
-      this.#listeners.delete(listener);
-    };
-  }
-
   close(): void {
     clearTimeout(this.#timer);
     this.#watcher?.close();
-    this.#listeners.clear();
+    // A build still running must not report a change after this.
+    this.#onChange = () => {};
   }
 }
 
@@ -532,8 +519,9 @@ export class DashboardExtensions {
   }
 
   #add(name: string, path: string, plugin: boolean) {
-    const host = new DashboardExtensionHost(path, this.#warn);
-    host.onChange(() => this.#changed());
+    const host = new DashboardExtensionHost(path, this.#warn, () =>
+      this.#changed(),
+    );
     this.#parts.push({ name, path: resolve(path), plugin, host });
     return host;
   }

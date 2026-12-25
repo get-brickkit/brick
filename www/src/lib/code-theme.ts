@@ -57,12 +57,7 @@ export const brickPalette = {
   },
 };
 
-export const brickLight = brickTheme(
-  "brick-light",
-  "light",
-  brickPalette.light,
-);
-
-export const brickDark = brickTheme("brick-dark", "dark", brickPalette.dark);
-
-export const codeThemes = { light: brickLight, dark: brickDark };
+export const codeThemes = {
+  light: brickTheme("brick-light", "light", brickPalette.light),
+  dark: brickTheme("brick-dark", "dark", brickPalette.dark),
+};

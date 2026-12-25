@@ -7,6 +7,7 @@ import {
   inArray,
   type Column,
   type SQL,
+  type Table,
 } from "drizzle-orm";
 import { Effect, Option, Schema } from "effect";
 import {
@@ -14,6 +15,8 @@ import {
   type AnyAction,
   type AnySchema,
   type HttpMethod,
+  type InputOf,
+  type ResultOf,
 } from "./action";
 import { actionMeta } from "./action-meta";
 import {
@@ -32,6 +35,7 @@ import type { AuditOptions } from "./audit";
 import { encodePayload, type EventRef } from "./events/catalog";
 import { crudEventSource } from "./events/catalog";
 import { Events } from "./events/hub";
+import type { PayloadOf } from "./events/listener";
 import { runInTransaction } from "./events/transaction";
 import { columnValue, idSchema as columnIdSchema } from "./crud/codec";
 import { DuplicateNameError, NotFound } from "./errors";
@@ -82,8 +86,6 @@ export type ResourceIdentity<T, O> = O & {
   id: O extends { id: infer I extends Column } ? I : PrimaryColumn<T>;
 };
 
-type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
-type ResultOf<S, A> = S extends AnySchema ? S["Type"] : A;
 type RowOf<T> = T extends { $inferSelect: infer S } ? S : any;
 type InsertOf<T> = T extends { $inferInsert: infer S } ? S : any;
 
@@ -221,8 +223,6 @@ export interface ChildChanges<TChild = any> {
   delete?: (string | number)[];
 }
 
-type PayloadOf<T> = T extends EventRef<infer P> ? P : never;
-
 /** What `decide` returns when the command goes ahead. */
 export interface CommandDecision<
   TRow = any,
@@ -327,7 +327,7 @@ export type Command<
 };
 
 /**
- * A plugin host over a table. Plugins such as `crud` add actions to it, and
+ * A plugin host over a table. Plugins add actions to it, and
  * `action` and `command` declare its own.
  */
 export interface Resource<
@@ -508,17 +508,17 @@ export function checkRecordAccess(service: AnyService): void {
   }
 }
 
-function primaryColumn(table: unknown): [string, Column] | undefined {
-  const primary = Object.entries(
-    getTableColumns(table as Parameters<typeof getTableColumns>[0]),
-  ).filter(([, column]) => column.primary);
+export function primaryColumn(table: unknown): Column | undefined {
+  const primary = Object.values(getTableColumns(table as Table)).filter(
+    (column) => column.primary,
+  );
   return primary.length === 1 ? primary[0] : undefined;
 }
 
-function fieldOf(table: unknown, column: Column): string | undefined {
-  return Object.entries(
-    getTableColumns(table as Parameters<typeof getTableColumns>[0]),
-  ).find(([, own]) => own === column)?.[0];
+export function fieldOf(table: unknown, column: Column): string | undefined {
+  return Object.entries(getTableColumns(table as Table)).find(
+    ([, own]) => own === column,
+  )?.[0];
 }
 
 interface ChildInfo {
@@ -544,7 +544,7 @@ function childInfo(
       `${where}: resource '${resource.name}' has no child table '${name}'`,
     );
   const parentField = fieldOf(child.table, child.parent);
-  const id = child.id ?? primaryColumn(child.table)?.[1];
+  const id = child.id ?? primaryColumn(child.table);
   const idField = id && fieldOf(child.table, id);
   if (!parentField || !id || !idField)
     throw new Error(
@@ -612,7 +612,7 @@ function defineResourceAction(
     input = Schema.Struct({
       ...(input as Schema.Struct<Schema.Struct.Fields> | undefined)?.fields,
       id: columnIdSchema(resource.id, true),
-    }) as unknown as AnySchema;
+    }) as AnySchema;
   }
   // The audit row says which resource and, for a record action, which record.
   const audit =
@@ -623,7 +623,7 @@ function defineResourceAction(
           ...(record && { record: ({ input }: any) => input.id }),
           ...config.audit,
         };
-  const action = (service as any).action({
+  const action = service.action({
     ...rest,
     name,
     input,
@@ -637,9 +637,9 @@ function defineResourceAction(
               : undefined;
             if (record && row === undefined)
               return yield* notFound(resource, input.id);
-            return yield* execute!({ input, ctx, row });
+            return yield* execute({ input, ctx, row });
           }),
-  } as any) as AnyAction;
+  });
   actionMeta(action).resourceAction = {
     resource: resource.name,
     name: config.name,
@@ -667,9 +667,7 @@ function defineCommand(
     name: child,
     ...childInfo(resource, child, where),
   }));
-  const columns = getTableColumns(
-    resource.table as Parameters<typeof getTableColumns>[0],
-  );
+  const columns = getTableColumns(resource.table);
   for (const { name: child } of loaded)
     if (Object.hasOwn(columns, child))
       throw new Error(
@@ -841,17 +839,11 @@ function defineCommand(
       ...(config.public ? { public: true } : {}),
       ...(config.rateLimit ? { rateLimit: config.rateLimit } : {}),
       audit:
-        config.audit === false
-          ? false
-          : inlineAuditOptions({
-              ...config.audit,
-              resource: config.audit?.resource ?? resource.name,
-            }),
-      execute: () => Effect.void,
+        config.audit === false ? false : inlineAuditOptions(config.audit ?? {}),
     },
     run,
   );
-  return Object.assign(action, { decide }) as AnyAction;
+  return Object.assign(action, { decide });
 }
 
 /** Makes the resource that `service.resource` keeps. */
@@ -863,12 +855,9 @@ export function makeResource<
   service: AnyService,
   config: ResourceConfig<TTable> & O,
 ): Resource<TTable, TCtx, ResourceIdentity<TTable, O>> {
-  const columns = getTableColumns(
-    config.table as Parameters<typeof getTableColumns>[0],
-  );
-  const id: Column | undefined = config.id ?? primaryColumn(config.table)?.[1];
-  const entry = Object.entries(columns).find(([, column]) => column === id);
-  if (!entry || !id)
+  const id: Column | undefined = config.id ?? primaryColumn(config.table);
+  const idField = id && fieldOf(config.table, id);
+  if (!id || !idField)
     throw new Error(
       `Resource '${config.name}' requires an id column belonging to its table`,
     );
@@ -883,7 +872,7 @@ export function makeResource<
     serviceName: service.name,
     table: config.table,
     id,
-    idField: entry[0],
+    idField,
     config: Object.freeze({ ...config, id }),
     use: (plugin: ResourcePlugin<any, any, any>) =>
       installPlugin(service, resource as never, plugin),

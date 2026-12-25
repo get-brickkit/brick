@@ -7,7 +7,7 @@
  */
 import { Schema } from "effect";
 import type * as Protocol from "../src/dashboard-protocol";
-import type { ArchitectureSchema } from "../src/dashboard-protocol";
+import type { ArchitectureSchema, Mutable } from "../src/dashboard-protocol";
 import { VIEW_NAMES } from "../src/dashboard-protocol";
 
 const optional = Schema.optionalKey;
@@ -311,12 +311,6 @@ export const DocsSearchHit = Schema.Struct({
 // ---------------------------------------------------------------------------
 // The protocol's own types
 
-type DeepMutable<T> =
-  T extends ReadonlyArray<infer U>
-    ? DeepMutable<U>[]
-    : T extends object
-      ? { -readonly [K in keyof T]: DeepMutable<T[K]> }
-      : T;
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 
 /**
@@ -325,20 +319,14 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
  * once readonly is removed: a field added to one side and not the other fails
  * to compile here.
  */
-const typed =
+export const typed =
   <P>() =>
   <S extends Schema.Constraint>(
-    schema: S &
-      (Same<DeepMutable<S["Type"]>, P> extends true ? unknown : never),
+    schema: S & (Same<Mutable<S["Type"]>, P> extends true ? unknown : never),
   ): Schema.Codec<P> =>
     schema as unknown as Schema.Codec<P>;
 
 export const TraceSummaryCodec = typed<Protocol.TraceSummary>()(TraceSummary);
-export const FailureSummaryCodec =
-  typed<Protocol.FailureSummary>()(FailureSummary);
-export const ReloadSummaryCodec =
-  typed<Protocol.ReloadSummary>()(ReloadSummary);
-export const ApiSnapshotCodec = typed<Protocol.ApiSnapshot>()(ApiSnapshot);
 export const ExtensionBuildCodec =
   typed<Protocol.ExtensionBuild>()(ExtensionBuild);
 export const DashboardSnapshotCodec =

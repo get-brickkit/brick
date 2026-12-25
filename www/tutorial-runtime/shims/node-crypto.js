@@ -4,7 +4,6 @@ import { unsupported } from "./unsupported.js";
 export const createHash = unsupported("node:crypto createHash");
 export const createHmac = unsupported("node:crypto createHmac");
 export const timingSafeEqual = unsupported("node:crypto timingSafeEqual");
-export const createReadStream = unsupported("node:crypto createReadStream");
 export const randomUUID = () => crypto.randomUUID();
 export const randomBytes = (n) => {
   const bytes = crypto.getRandomValues(new Uint8Array(n));

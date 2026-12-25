@@ -29,17 +29,7 @@
     "stdout": "Usage: brick dev [options] [entry]\n\nStart development server with live reload\n\nArguments:\n  entry                         Application entry file\n\nOptions:\n  --client <file>               Generate and watch a browser contract before\n                                startup\n  --frontend <command>          Start frontend after contract generation;\n                                requires --client\n  --dashboard-port <number>     Port for the local dashboard (default 9400)\n  --history-days <number>       Days of requests the dashboard keeps on disk, 0\n                                for none (default 90)\n  --no-dashboard                Do not start the local dashboard\n  --dashboard-extension <file>  Dashboard extension module (default export\n                                defineDashboard(...)), or the dashboard folder\n                                brick build wrote\n  --port <number>               Port to listen on (CLI --port overrides PORT\n                                env, default 4000)\n  -h, --help                    display help for command\n\nGlobal Options:\n  -V, --version                 output the version number\n  --config <path>               Path to brick.config.ts (default: the nearest\n                                one in this folder or its parents)\n\nPort Resolution (dev/start commands):\n  - CLI --port flag takes precedence\n  - Falls back to PORT environment variable\n  - Then dev.port in brick.config.ts (brick dev only)\n  - Defaults to 4000 if none is set\n  - Valid range: 1-65535\n\nExamples:\n  brick dev app.ts                        # port 4000 (default)\n  brick dev app.ts --port 5000            # port 5000 (explicit)\n  PORT=3000 brick dev app.ts              # port 3000 (from env)\n  brick dev app.ts --port 6000            # port 6000 (CLI overrides PORT=3000)\n\n",
     "stderr": ""
   },
-  "dev -h": {
-    "code": 0,
-    "stdout": "Usage: brick dev [options] [entry]\n\nStart development server with live reload\n\nArguments:\n  entry                         Application entry file\n\nOptions:\n  --client <file>               Generate and watch a browser contract before\n                                startup\n  --frontend <command>          Start frontend after contract generation;\n                                requires --client\n  --dashboard-port <number>     Port for the local dashboard (default 9400)\n  --history-days <number>       Days of requests the dashboard keeps on disk, 0\n                                for none (default 90)\n  --no-dashboard                Do not start the local dashboard\n  --dashboard-extension <file>  Dashboard extension module (default export\n                                defineDashboard(...)), or the dashboard folder\n                                brick build wrote\n  --port <number>               Port to listen on (CLI --port overrides PORT\n                                env, default 4000)\n  -h, --help                    display help for command\n\nGlobal Options:\n  -V, --version                 output the version number\n  --config <path>               Path to brick.config.ts (default: the nearest\n                                one in this folder or its parents)\n\nPort Resolution (dev/start commands):\n  - CLI --port flag takes precedence\n  - Falls back to PORT environment variable\n  - Then dev.port in brick.config.ts (brick dev only)\n  - Defaults to 4000 if none is set\n  - Valid range: 1-65535\n\nExamples:\n  brick dev app.ts                        # port 4000 (default)\n  brick dev app.ts --port 5000            # port 5000 (explicit)\n  PORT=3000 brick dev app.ts              # port 3000 (from env)\n  brick dev app.ts --port 6000            # port 6000 (CLI overrides PORT=3000)\n\n",
-    "stderr": ""
-  },
   "start --help": {
-    "code": 0,
-    "stdout": "Usage: brick start [options] [entry]\n\nStart production server\n\nArguments:\n  entry                         Application entry file\n\nOptions:\n  --port <number>               Port to listen on (CLI --port overrides PORT\n                                env, default 4000)\n  --role <api|worker|all>       What this process does: api (HTTP, records\n                                events), worker (background work, no HTTP) or\n                                all (default). Sets BRICK_ROLE\n  --dashboard-extension <file>  Dashboard extension module (default export\n                                defineDashboard(...)), or the dashboard folder\n                                brick build wrote\n  -h, --help                    display help for command\n\nGlobal Options:\n  -V, --version                 output the version number\n  --config <path>               Path to brick.config.ts (default: the nearest\n                                one in this folder or its parents)\n\nPort Resolution (dev/start commands):\n  - CLI --port flag takes precedence\n  - Falls back to PORT environment variable\n  - Then dev.port in brick.config.ts (brick dev only)\n  - Defaults to 4000 if none is set\n  - Valid range: 1-65535\n\nExamples:\n  brick dev app.ts                        # port 4000 (default)\n  brick dev app.ts --port 5000            # port 5000 (explicit)\n  PORT=3000 brick dev app.ts              # port 3000 (from env)\n  brick dev app.ts --port 6000            # port 6000 (CLI overrides PORT=3000)\n\n",
-    "stderr": ""
-  },
-  "start -h": {
     "code": 0,
     "stdout": "Usage: brick start [options] [entry]\n\nStart production server\n\nArguments:\n  entry                         Application entry file\n\nOptions:\n  --port <number>               Port to listen on (CLI --port overrides PORT\n                                env, default 4000)\n  --role <api|worker|all>       What this process does: api (HTTP, records\n                                events), worker (background work, no HTTP) or\n                                all (default). Sets BRICK_ROLE\n  --dashboard-extension <file>  Dashboard extension module (default export\n                                defineDashboard(...)), or the dashboard folder\n                                brick build wrote\n  -h, --help                    display help for command\n\nGlobal Options:\n  -V, --version                 output the version number\n  --config <path>               Path to brick.config.ts (default: the nearest\n                                one in this folder or its parents)\n\nPort Resolution (dev/start commands):\n  - CLI --port flag takes precedence\n  - Falls back to PORT environment variable\n  - Then dev.port in brick.config.ts (brick dev only)\n  - Defaults to 4000 if none is set\n  - Valid range: 1-65535\n\nExamples:\n  brick dev app.ts                        # port 4000 (default)\n  brick dev app.ts --port 5000            # port 5000 (explicit)\n  PORT=3000 brick dev app.ts              # port 3000 (from env)\n  brick dev app.ts --port 6000            # port 6000 (CLI overrides PORT=3000)\n\n",
     "stderr": ""
@@ -49,17 +39,7 @@
     "stdout": "Usage: brick build [options] [entry]\n\nCompile the app an entry exports into a Bun server\n\nArguments:\n  entry                         Application entry file (exports the app, as\n                                default or as app)\n\nOptions:\n  --outdir <dir>                Output directory\n  --port <number>               Default listening port\n  --compile                     Compile to machine code: one executable that\n                                needs no Bun (Bun 1.5+). --no-compile writes\n                                server.js when the config compiles\n  --dashboard-extension <file>  Dashboard extension module to build into\n                                <outdir>/dashboard\n  -h, --help                    display help for command\n\nGlobal Options:\n  -V, --version                 output the version number\n  --config <path>               Path to brick.config.ts (default: the nearest\n                                one in this folder or its parents)\n",
     "stderr": ""
   },
-  "build -h": {
-    "code": 0,
-    "stdout": "Usage: brick build [options] [entry]\n\nCompile the app an entry exports into a Bun server\n\nArguments:\n  entry                         Application entry file (exports the app, as\n                                default or as app)\n\nOptions:\n  --outdir <dir>                Output directory\n  --port <number>               Default listening port\n  --compile                     Compile to machine code: one executable that\n                                needs no Bun (Bun 1.5+). --no-compile writes\n                                server.js when the config compiles\n  --dashboard-extension <file>  Dashboard extension module to build into\n                                <outdir>/dashboard\n  -h, --help                    display help for command\n\nGlobal Options:\n  -V, --version                 output the version number\n  --config <path>               Path to brick.config.ts (default: the nearest\n                                one in this folder or its parents)\n",
-    "stderr": ""
-  },
   "worker --help": {
-    "code": 0,
-    "stdout": "Usage: brick worker [options] [entry]\n\nDeliver the app's events and run its schedules without serving HTTP\n\nArguments:\n  entry            Application entry file (exports the app, as default or as\n                   app)\n\nOptions:\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
-    "stderr": ""
-  },
-  "worker -h": {
     "code": 0,
     "stdout": "Usage: brick worker [options] [entry]\n\nDeliver the app's events and run its schedules without serving HTTP\n\nArguments:\n  entry            Application entry file (exports the app, as default or as\n                   app)\n\nOptions:\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
@@ -69,17 +49,7 @@
     "stdout": "Usage: brick schedules [options] [entry]\n\nList the app's schedules with their next run, or run one now with --run\n\nArguments:\n  entry            Application entry file (exports the app, as default or as\n                   app)\n\nOptions:\n  --run <name>     Make this schedule due now\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
   },
-  "schedules -h": {
-    "code": 0,
-    "stdout": "Usage: brick schedules [options] [entry]\n\nList the app's schedules with their next run, or run one now with --run\n\nArguments:\n  entry            Application entry file (exports the app, as default or as\n                   app)\n\nOptions:\n  --run <name>     Make this schedule due now\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
-    "stderr": ""
-  },
   "events --help": {
-    "code": 0,
-    "stdout": "Usage: brick events [options] [entry]\n\nList the app's dead event deliveries, or retry them with --retry\n\nArguments:\n  entry             Application entry file (exports the app, as default or as\n                    app)\n\nOptions:\n  --retry <id|all>  Put this dead delivery, or all of them, back in line\n  -h, --help        display help for command\n\nGlobal Options:\n  -V, --version     output the version number\n  --config <path>   Path to brick.config.ts (default: the nearest one in this\n                    folder or its parents)\n",
-    "stderr": ""
-  },
-  "events -h": {
     "code": 0,
     "stdout": "Usage: brick events [options] [entry]\n\nList the app's dead event deliveries, or retry them with --retry\n\nArguments:\n  entry             Application entry file (exports the app, as default or as\n                    app)\n\nOptions:\n  --retry <id|all>  Put this dead delivery, or all of them, back in line\n  -h, --help        display help for command\n\nGlobal Options:\n  -V, --version     output the version number\n  --config <path>   Path to brick.config.ts (default: the nearest one in this\n                    folder or its parents)\n",
     "stderr": ""
@@ -89,17 +59,7 @@
     "stdout": "Usage: brick gen [options] [command] [subcommand]\n\nGenerate artifacts from an app entry\n\nArguments:\n  subcommand                 Generator to run (openapi, client, manifest)\n\nOptions:\n  -h, --help                 display help for command\n\nGlobal Options:\n  -V, --version              output the version number\n  --config <path>            Path to brick.config.ts (default: the nearest one\n                             in this folder or its parents)\n\nCommands:\n  openapi [options] [entry]  Generate OpenAPI 3.1 JSON specification\n  client [options] [entry]   Generate a typed browser client contract\n  manifest                   Write <generated>/services.gen.ts, which imports\n                             every definition file\n",
     "stderr": ""
   },
-  "gen -h": {
-    "code": 0,
-    "stdout": "Usage: brick gen [options] [command] [subcommand]\n\nGenerate artifacts from an app entry\n\nArguments:\n  subcommand                 Generator to run (openapi, client, manifest)\n\nOptions:\n  -h, --help                 display help for command\n\nGlobal Options:\n  -V, --version              output the version number\n  --config <path>            Path to brick.config.ts (default: the nearest one\n                             in this folder or its parents)\n\nCommands:\n  openapi [options] [entry]  Generate OpenAPI 3.1 JSON specification\n  client [options] [entry]   Generate a typed browser client contract\n  manifest                   Write <generated>/services.gen.ts, which imports\n                             every definition file\n",
-    "stderr": ""
-  },
   "gen openapi --help": {
-    "code": 0,
-    "stdout": "Usage: brick gen openapi [options] [entry]\n\nGenerate OpenAPI 3.1 JSON specification\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --output <file>  Write specification to file instead of stdout\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
-    "stderr": ""
-  },
-  "gen openapi -h": {
     "code": 0,
     "stdout": "Usage: brick gen openapi [options] [entry]\n\nGenerate OpenAPI 3.1 JSON specification\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --output <file>  Write specification to file instead of stdout\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
@@ -109,17 +69,7 @@
     "stdout": "Usage: brick gen client [options] [entry]\n\nGenerate a typed browser client contract\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --output <file>  Write contract to file (default _brick/contract.ts)\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
   },
-  "gen client -h": {
-    "code": 0,
-    "stdout": "Usage: brick gen client [options] [entry]\n\nGenerate a typed browser client contract\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --output <file>  Write contract to file (default _brick/contract.ts)\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
-    "stderr": ""
-  },
   "gen manifest --help": {
-    "code": 0,
-    "stdout": "Usage: brick gen manifest [options]\n\nWrite <generated>/services.gen.ts, which imports every definition file\n\nOptions:\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
-    "stderr": ""
-  },
-  "gen manifest -h": {
     "code": 0,
     "stdout": "Usage: brick gen manifest [options]\n\nWrite <generated>/services.gen.ts, which imports every definition file\n\nOptions:\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
@@ -129,17 +79,7 @@
     "stdout": "Usage: brick db [options] [command]\n\nManage the app's database schema with drizzle-kit: generate, migrate, push\n\nOptions:\n  -h, --help                  display help for command\n\nGlobal Options:\n  -V, --version               output the version number\n  --config <path>             Path to brick.config.ts (default: the nearest one\n                              in this folder or its parents)\n\nCommands:\n  generate [options] [entry]  Write a SQL migration for the schema changes since\n                              the last one\n  migrate [options] [entry]   Apply the migrations that have not run yet\n  push [options] [entry]      Change the database to match the schema directly,\n                              without migration files (development)\n  help [command]              display help for command\n",
     "stderr": ""
   },
-  "db -h": {
-    "code": 0,
-    "stdout": "Usage: brick db [options] [command]\n\nManage the app's database schema with drizzle-kit: generate, migrate, push\n\nOptions:\n  -h, --help                  display help for command\n\nGlobal Options:\n  -V, --version               output the version number\n  --config <path>             Path to brick.config.ts (default: the nearest one\n                              in this folder or its parents)\n\nCommands:\n  generate [options] [entry]  Write a SQL migration for the schema changes since\n                              the last one\n  migrate [options] [entry]   Apply the migrations that have not run yet\n  push [options] [entry]      Change the database to match the schema directly,\n                              without migration files (development)\n  help [command]              display help for command\n",
-    "stderr": ""
-  },
   "db generate --help": {
-    "code": 0,
-    "stdout": "Usage: brick db generate [options] [entry]\n\nWrite a SQL migration for the schema changes since the last one\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --out <dir>      Migrations folder (default drizzle, beside brick.config.ts);\n                   each database gets a subfolder named after it\n  --name <name>    Migration name (default migration)\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
-    "stderr": ""
-  },
-  "db generate -h": {
     "code": 0,
     "stdout": "Usage: brick db generate [options] [entry]\n\nWrite a SQL migration for the schema changes since the last one\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --out <dir>      Migrations folder (default drizzle, beside brick.config.ts);\n                   each database gets a subfolder named after it\n  --name <name>    Migration name (default migration)\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
@@ -149,17 +89,7 @@
     "stdout": "Usage: brick db migrate [options] [entry]\n\nApply the migrations that have not run yet\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --out <dir>      Migrations folder (default drizzle, beside brick.config.ts);\n                   each database gets a subfolder named after it\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
   },
-  "db migrate -h": {
-    "code": 0,
-    "stdout": "Usage: brick db migrate [options] [entry]\n\nApply the migrations that have not run yet\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --out <dir>      Migrations folder (default drizzle, beside brick.config.ts);\n                   each database gets a subfolder named after it\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
-    "stderr": ""
-  },
   "db push --help": {
-    "code": 0,
-    "stdout": "Usage: brick db push [options] [entry]\n\nChange the database to match the schema directly, without migration files\n(development)\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --force          Apply changes that drop data\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
-    "stderr": ""
-  },
-  "db push -h": {
     "code": 0,
     "stdout": "Usage: brick db push [options] [entry]\n\nChange the database to match the schema directly, without migration files\n(development)\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  --force          Apply changes that drop data\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
@@ -169,17 +99,7 @@
     "stdout": "Usage: brick lint [options] [entry]\n\nCheck the project against the Brick lint rules\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
   },
-  "lint -h": {
-    "code": 0,
-    "stdout": "Usage: brick lint [options] [entry]\n\nCheck the project against the Brick lint rules\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
-    "stderr": ""
-  },
   "info --help": {
-    "code": 0,
-    "stdout": "Usage: brick info|services [options] [entry]\n\nExport architecture JSON schema\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
-    "stderr": ""
-  },
-  "info -h": {
     "code": 0,
     "stdout": "Usage: brick info|services [options] [entry]\n\nExport architecture JSON schema\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
@@ -189,17 +109,7 @@
     "stdout": "Usage: brick info|services [options] [entry]\n\nExport architecture JSON schema\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
     "stderr": ""
   },
-  "services -h": {
-    "code": 0,
-    "stdout": "Usage: brick info|services [options] [entry]\n\nExport architecture JSON schema\n\nArguments:\n  entry            Application entry file\n\nOptions:\n  -h, --help       display help for command\n\nGlobal Options:\n  -V, --version    output the version number\n  --config <path>  Path to brick.config.ts (default: the nearest one in this\n                   folder or its parents)\n",
-    "stderr": ""
-  },
   "add --help": {
-    "code": 0,
-    "stdout": "Usage: brick add [options] [kind] [name]\n\nAdd a service, action, resource, listener, schedule, workflow, socket, tool,\nwebhook or command in its folder\n\nArguments:\n  kind               What to add: service, action, resource, listener, schedule,\n                     workflow, socket, tool, webhook, command\n  name               Name of the new definition\n\nOptions:\n  --service <name>   Service that owns it (default: the only service)\n  --resource <name>  Resource that owns an action or command\n  --on <event>       Event a listener hears (default <service>.changed)\n  --db <sqlite>      Give a new service a SQLite database\n  --dry-run          Print what would be written and change nothing\n  -h, --help         display help for command\n\nGlobal Options:\n  -V, --version      output the version number\n  --config <path>    Path to brick.config.ts (default: the nearest one in this\n                     folder or its parents)\n",
-    "stderr": ""
-  },
-  "add -h": {
     "code": 0,
     "stdout": "Usage: brick add [options] [kind] [name]\n\nAdd a service, action, resource, listener, schedule, workflow, socket, tool,\nwebhook or command in its folder\n\nArguments:\n  kind               What to add: service, action, resource, listener, schedule,\n                     workflow, socket, tool, webhook, command\n  name               Name of the new definition\n\nOptions:\n  --service <name>   Service that owns it (default: the only service)\n  --resource <name>  Resource that owns an action or command\n  --on <event>       Event a listener hears (default <service>.changed)\n  --db <sqlite>      Give a new service a SQLite database\n  --dry-run          Print what would be written and change nothing\n  -h, --help         display help for command\n\nGlobal Options:\n  -V, --version      output the version number\n  --config <path>    Path to brick.config.ts (default: the nearest one in this\n                     folder or its parents)\n",
     "stderr": ""

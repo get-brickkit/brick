@@ -87,7 +87,7 @@ export const decodePayload = (ref: EventRef, payload: unknown) =>
   Schema.decodeUnknownEffect(Schema.toCodecJson(ref.schema))(payload);
 
 /** The writes a resource's CRUD events report. Payloads are `CrudEventPayload`. */
-export const CRUD_EVENT_OPERATIONS = ["create", "update", "delete"] as const;
+const CRUD_EVENT_OPERATIONS = ["create", "update", "delete"] as const;
 export type CrudEventOperation = (typeof CRUD_EVENT_OPERATIONS)[number];
 
 /** The event a CRUD write records: `<resource>.<operation>`. */

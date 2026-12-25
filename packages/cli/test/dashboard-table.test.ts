@@ -33,13 +33,9 @@ const elements = (node: any): any[] => [
 ];
 
 it("puts the scroll box around the table, and the rows straight inside it", () => {
-  Effect.runSync(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const scene: any = yield* HtmlScene.make(Probe, {} as never);
-        const tags = elements(scene.root).map((node: any) => node.tag);
-        expect(tags.slice(0, 3)).toEqual(["div", "table", "thead"]);
-      }),
-    ),
-  );
+  Effect.gen(function* () {
+    const scene: any = yield* HtmlScene.make(Probe, {});
+    const tags = elements(scene.root).map((node) => node.tag);
+    expect(tags.slice(0, 3)).toEqual(["div", "table", "thead"]);
+  }).pipe(Effect.scoped, Effect.runSync);
 });

@@ -56,24 +56,20 @@ const call = (startMs: number, ms: number): TraceSummary => ({
 
 describe("ServiceGraphPanel", () => {
   it("tells an edge's kind, call count and average time when the pointer is on it", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene: any = yield* HtmlScene.make(ServiceGraphPanel, {});
-          scene.shared(DashboardProvider, {
-            ...initialState,
-            architecture,
-            traces: [call(1_000, 20), call(2_000, 40)],
-          });
-          scene.expectMount(ObserveCanvasWidth());
-          expect(Locator.textOf(scene.root)).not.toContain("Request: 2 calls");
-          scene.fire(Locator.attr("data-edge"), "pointerenter");
-          expect(Locator.textOf(scene.root)).toContain(
-            "Request: 2 calls, 30 ms average",
-          );
-          scene.fire(Locator.attr("data-edge"), "pointerleave");
-          expect(Locator.textOf(scene.root)).not.toContain("Request: 2 calls");
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const scene: any = yield* HtmlScene.make(ServiceGraphPanel, {});
+      scene.shared(DashboardProvider, {
+        ...initialState,
+        architecture,
+        traces: [call(1_000, 20), call(2_000, 40)],
+      });
+      scene.expectMount(ObserveCanvasWidth());
+      expect(Locator.textOf(scene.root)).not.toContain("Request: 2 calls");
+      scene.fire(Locator.attr("data-edge"), "pointerenter");
+      expect(Locator.textOf(scene.root)).toContain(
+        "Request: 2 calls, 30 ms average",
+      );
+      scene.fire(Locator.attr("data-edge"), "pointerleave");
+      expect(Locator.textOf(scene.root)).not.toContain("Request: 2 calls");
+    }).pipe(Effect.scoped, Effect.runSync));
 });

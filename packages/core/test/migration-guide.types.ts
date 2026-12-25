@@ -2,12 +2,7 @@
 // `bun run typecheck` fails when a row of that table stops being valid.
 import { Schema } from "effect";
 import * as Brick from "../src";
-
-type Equal<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
-    ? true
-    : false;
-const assert = <_T extends true>() => {};
+import { assert, type Equal } from "./type-assert";
 
 const A = Schema.String;
 const B = Schema.Number;

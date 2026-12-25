@@ -1,13 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { startDevDashboard, type DevDashboard } from "../src/dev-dashboard";
 import { openHistory, type DevHistory } from "../src/dev-history";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
 import { startPeerSync, type PeerSync } from "../src/peer-sync";
 import { openDashboard } from "../src/dashboard-host";
-import { waitFor } from "./helpers";
+import { waitFor, tempDir } from "./helpers";
 import {
   HISTORY_SYNC_PAGE_SIZE,
   type TraceSummary,
@@ -64,16 +61,13 @@ afterEach(() => {
 });
 
 async function history(instance?: string): Promise<DevHistory> {
-  const directory = mkdtempSync(join(tmpdir(), "brick-peers-"));
+  const directory = tempDir("brick-peers");
   const opened = (await openHistory({
     directory,
     days: 30,
     ...(instance ? { instance, copiesPeers: true } : {}),
   }))!;
-  cleanup.push(() => {
-    opened.close();
-    rmSync(directory, { recursive: true, force: true });
-  });
+  cleanup.push(() => opened.close());
   return opened;
 }
 
@@ -119,8 +113,7 @@ describe("a history that copies its peers'", () => {
   });
 
   it("keeps copied rows tagged after peers are removed, until they are pruned", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "brick-peers-"));
-    cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+    const directory = tempDir("brick-peers");
     const before = (await openHistory({
       directory,
       days: 30,
@@ -175,14 +168,15 @@ describe("a history that copies its peers'", () => {
 });
 
 describe("copying a peer's history", () => {
-  async function peer(auth = true) {
+  async function peer() {
     const peerHistory = await history("india");
     const dashboard: DevDashboard = await startDevDashboard({
       port: 0,
       store: new DevTelemetryStore(),
       history: peerHistory,
       mode: "production",
-      ...(auth ? { host: "0.0.0.0", auth: { token: [token] } } : {}),
+      host: "0.0.0.0",
+      auth: { token: [token] },
     });
     cleanup.push(() => dashboard.stop());
     return { peerHistory, url: `http://127.0.0.1:${dashboard.port}` };
@@ -279,7 +273,7 @@ describe("copying a peer's history", () => {
   it("runs from the dashboard: its state says how the copy went, and its history has the peer's rows", async () => {
     const { peerHistory, url } = await peer();
     peerHistory.saveTrace(trace("i1", 0));
-    const directory = mkdtempSync(join(tmpdir(), "brick-main-"));
+    const directory = tempDir("brick-main");
     const main = (await openDashboard({
       directory,
       historyDays: 30,
@@ -290,10 +284,7 @@ describe("copying a peer's history", () => {
       peers: [{ name: "india", url, token }],
       peerSyncMinutes: 60,
     }))!;
-    cleanup.push(() => {
-      main.stop();
-      rmSync(directory, { recursive: true, force: true });
-    });
+    cleanup.push(() => main.stop());
     const base = `http://127.0.0.1:${main.port}`;
     await waitFor(
       async () =>

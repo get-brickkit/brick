@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { Attributes } from "@opentelemetry/api";
 import { openHistory, type DevHistory } from "../src/dev-history";
 import type { TelemetryRecord } from "../src/dashboard-protocol";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
+import { tempDir } from "./helpers";
 
 function start(
   traceId: string,
@@ -369,7 +367,7 @@ describe("DevTelemetryStore", () => {
     );
   });
 
-  it("keeps only the newest traces and failures within their limits", () => {
+  it("keeps only the newest traces within their limit", () => {
     const store = new DevTelemetryStore();
     for (let index = 0; index < 205; index++) {
       store.ingest(
@@ -390,11 +388,7 @@ describe("DevTelemetryStore", () => {
   it("reports worker startup failures and keeps reloads newest first", () => {
     const store = new DevTelemetryStore();
     store.recordReload({ kind: "started", generation: 1 });
-    store.recordWorkerError(
-      "startup",
-      { name: "Error", message: "missing export" },
-      1,
-    );
+    store.recordWorkerError("startup", { message: "missing export" }, 1);
     store.recordReload({ kind: "started", generation: 2 });
 
     const snapshot = store.snapshot();
@@ -558,12 +552,9 @@ describe("DevTelemetryStore history", () => {
   });
 
   async function withHistory(): Promise<DevHistory> {
-    const directory = mkdtempSync(join(tmpdir(), "brick-store-history-"));
+    const directory = tempDir("brick-store-history");
     const history = (await openHistory({ directory, days: 90 }))!;
-    cleanups.push(() => {
-      history.close();
-      rmSync(directory, { recursive: true, force: true });
-    });
+    cleanups.push(() => history.close());
     return history;
   }
 

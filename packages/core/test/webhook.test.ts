@@ -17,6 +17,7 @@ import {
 } from "effect";
 import * as Brick from "../src";
 import { track } from "./helpers";
+import { waitFor } from "./socket-helpers";
 
 afterEach(() => setSystemTime());
 
@@ -94,7 +95,7 @@ function integrations(
         calls.push({ input, eventId });
       }),
     ...config,
-  } as never);
+  });
   return { service, webhook, calls };
 }
 
@@ -113,36 +114,35 @@ const send = (
 
 describe("failures", () => {
   it("answers a declared error a delivery throws or fails with by its code and status, and any other as a 500", async () => {
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      for (const run of [Effect.fail, Effect.die]) {
-        const { service } = integrations({
-          execute: () => run(new Gone({ message: "Gone", details: { a: 1 } })),
-        });
-        const response = await send(serve(service), "1");
-        expect(response.status).toBe(410);
-        expect(await response.json()).toMatchObject({
-          name: "ActionExecutionError",
-          code: "GONE",
-          message: "Gone",
-          status: 410,
-          details: { a: 1 },
-        });
-      }
+    spyOn(console, "error").mockImplementation(() => {});
+    for (const run of [Effect.fail, Effect.die]) {
       const { service } = integrations({
-        execute: () =>
-          Effect.die(Object.assign(new Error("secret"), { status: 410 })),
+        execute: () => run(new Gone({ message: "Gone", details: { a: 1 } })),
       });
-      const response = await send(serve(service), "2");
-      expect(response.status).toBe(500);
-      expect(await response.text()).not.toContain("secret");
-    } finally {
-      log.mockRestore();
+      const response = await send(serve(service), "1");
+      expect(response.status).toBe(410);
+      expect(await response.json()).toMatchObject({
+        name: "ActionExecutionError",
+        code: "GONE",
+        message: "Gone",
+        status: 410,
+        details: { a: 1 },
+      });
     }
+    const { service } = integrations({
+      execute: () =>
+        Effect.die(Object.assign(new Error("secret"), { status: 410 })),
+    });
+    const response = await send(serve(service), "2");
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toContain("secret");
   });
 });
 
 describe("hmacSignature", () => {
+  const as = (secret: string) =>
+    createHmac("sha256", secret).update(body).digest("hex");
+
   it("refuses an unsigned and a wrongly signed delivery, and accepts a signed one", async () => {
     const { service, calls } = integrations();
     const app = serve(service);
@@ -209,8 +209,6 @@ describe("hmacSignature", () => {
       }),
     });
     const app = serve(service);
-    const as = (secret: string) =>
-      createHmac("sha256", secret).update(body).digest("hex");
     for (const [index, secret] of ["old-secret", "new-secret"].entries())
       expect(
         (
@@ -237,14 +235,12 @@ describe("hmacSignature", () => {
         header: "x-signature",
       }),
     });
-    const as = (secret: string) =>
-      createHmac("sha256", secret).update(body).digest("hex");
     const status = async (app: Brick.App, id: string, secret: string) =>
       (await post(app, body, { "x-delivery": id, "x-signature": as(secret) }))
         .status;
     const options = {
       services: [service],
-      storage: Brick.Storage({ driver: Brick.memory() }),
+      storage: memoryStorage(),
       requestLogging: false,
     };
     const app = track(
@@ -535,12 +531,8 @@ describe("standardWebhooks", () => {
       input: Schema.Struct({ test: Schema.Number }),
       execute: () => Effect.void,
     });
-    const log = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      expect((await deliver(serve(service))).status).toBe(401);
-    } finally {
-      log.mockRestore();
-    }
+    spyOn(console, "warn").mockImplementation(() => {});
+    expect((await deliver(serve(service))).status).toBe(401);
   });
 });
 
@@ -559,7 +551,7 @@ describe("twilioSignature", () => {
     const service = Brick.Service("telephony");
     service.webhook({
       name: "voiceStatus",
-      verify: Brick.twilioSignature({ authToken: TOKEN, url: url as never }),
+      verify: Brick.twilioSignature({ authToken: TOKEN, url }),
       eventId: ({ input }) =>
         Effect.succeed(`${input.CallSid}:${input.Digits}`),
       input: Schema.Struct({
@@ -830,51 +822,39 @@ describe("a custom verifier", () => {
   });
 
   it("refuses on false, on a failure, on a defect and on anything else", async () => {
-    const log = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      for (const verdict of [
-        Effect.succeed(false),
-        Effect.fail("no"),
-        Effect.die(new Error("boom")),
-        Effect.succeed("yes" as never),
-        Effect.succeed({ eventId: "" }),
-        Effect.succeed(undefined as never),
-      ]) {
-        const { app, calls } = verifying(() => verdict as never);
-        expect((await post(app, body)).status).toBe(401);
-        expect(calls).toHaveLength(0);
-      }
-    } finally {
-      log.mockRestore();
+    spyOn(console, "warn").mockImplementation(() => {});
+    for (const verdict of [
+      Effect.succeed(false),
+      Effect.fail("no"),
+      Effect.die(new Error("boom")),
+      Effect.succeed("yes"),
+      Effect.succeed({ eventId: "" }),
+      Effect.succeed(undefined),
+    ]) {
+      const { app, calls } = verifying(() => verdict as never);
+      expect((await post(app, body)).status).toBe(401);
+      expect(calls).toHaveLength(0);
     }
   });
 
   it("warns of a verifier that fails: the webhook and the error's class, never its message", async () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const { app } = verifying(() =>
-        Effect.die(new TypeError("secret-leaking-message")),
-      );
-      await post(app, body);
-      expect(warn).toHaveBeenCalledTimes(1);
-      const logged = JSON.stringify(warn.mock.calls);
-      expect(logged).toContain("TypeError");
-      expect(logged).toContain("github");
-      expect(logged).not.toContain("secret-leaking-message");
-    } finally {
-      warn.mockRestore();
-    }
+    const { app } = verifying(() =>
+      Effect.die(new TypeError("secret-leaking-message")),
+    );
+    await post(app, body);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain("TypeError");
+    expect(logged).toContain("github");
+    expect(logged).not.toContain("secret-leaking-message");
   });
 
   it("does not log a delivery whose signature is merely wrong: anyone can send those", async () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const { app } = verifying(() => Effect.succeed(false));
-      await post(app, body);
-      expect(warn).not.toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
-    }
+    const { app } = verifying(() => Effect.succeed(false));
+    await post(app, body);
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 
@@ -1098,19 +1078,15 @@ describe("the payload", () => {
     const response = await post(failing.app, body);
     expect(response.status).toBe(418);
     expect(await response.json()).toMatchObject({ code: "TEAPOT" });
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const crashing = open({
-        execute: () => Effect.die(new Error("internal detail")),
-      });
-      const crashed = await post(crashing.app, body);
-      expect(crashed.status).toBe(500);
-      expect(JSON.stringify(await crashed.json())).not.toContain(
-        "internal detail",
-      );
-    } finally {
-      log.mockRestore();
-    }
+    spyOn(console, "error").mockImplementation(() => {});
+    const crashing = open({
+      execute: () => Effect.die(new Error("internal detail")),
+    });
+    const crashed = await post(crashing.app, body);
+    expect(crashed.status).toBe(500);
+    expect(JSON.stringify(await crashed.json())).not.toContain(
+      "internal detail",
+    );
   });
 
   it("redacts a Sensitive field of its input in its logs and its error response", async () => {
@@ -1188,21 +1164,25 @@ describe("a delivery sent twice", () => {
     expect(other.calls).toHaveLength(1);
   });
 
-  it("answers 409 to a delivery that arrives while another is being handled, and 200 duplicate once it is done", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
+  /** An app whose webhook notes each `x-run` it starts, then waits for `release`. */
+  function gated() {
+    const gate = Promise.withResolvers<void>();
     const started: string[] = [];
     const { service } = integrations({
       execute: ({ ctx }: any) =>
         Effect.gen(function* () {
           started.push(ctx.request.headers.get("x-run"));
-          yield* Effect.promise(() => gate);
+          yield* Effect.promise(() => gate.promise);
           return { ran: true };
         }),
     });
-    const app = serve(service);
+    return { app: serve(service), started, release: gate.resolve };
+  }
+
+  it("answers 409 to a delivery that arrives while another is being handled, and 200 duplicate once it is done", async () => {
+    const { app, started, release } = gated();
     const first = send(app, "evt", { "x-run": "1" });
-    await Bun.sleep(50);
+    await waitFor(() => started.length === 1);
     const second = await send(app, "evt", { "x-run": "2" });
     expect(second.status).toBe(409);
     expect(await second.json()).toMatchObject({ code: "CONFLICT" });
@@ -1213,18 +1193,7 @@ describe("a delivery sent twice", () => {
   });
 
   it("keeps its claim while execute runs past the claim's lifetime", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    const started: string[] = [];
-    const { service } = integrations({
-      execute: ({ ctx }: any) =>
-        Effect.gen(function* () {
-          started.push(ctx.request.headers.get("x-run"));
-          yield* Effect.promise(() => gate);
-          return { ran: true };
-        }),
-    });
-    const app = serve(service);
+    const { app, started, release } = gated();
     // Make the minutes-long renewal timer fire within milliseconds.
     const realSetTimeout = globalThis.setTimeout;
     const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
@@ -1238,11 +1207,10 @@ describe("a delivery sent twice", () => {
       await Bun.sleep(50);
       const second = send(app, "evt", { "x-run": "2" });
       await Bun.sleep(50);
-      const handledTwice = started.length > 1;
       release();
       await first;
-      expect((await second).status).toBe(handledTwice ? 200 : 409);
-      expect(handledTwice).toBe(false);
+      expect((await second).status).toBe(409);
+      expect(started).toEqual(["1"]);
     } finally {
       timers.mockRestore();
     }
@@ -1269,13 +1237,10 @@ describe("a delivery sent twice", () => {
   });
 
   it("releases the claim when the rate limit refuses, and for a failing Response", async () => {
-    const limited = integrations(
-      {
-        name: "limited",
-        rateLimit: { per: () => "k", max: 1, windowMs: 60_000 },
-      },
-      Brick.Service("integrations"),
-    );
+    const limited = integrations({
+      name: "limited",
+      rateLimit: { per: () => "k", max: 1, windowMs: 60_000 },
+    });
     const app2 = serve(limited.service);
     const path = "/api/integrations/limited";
     const hit = (id: string) => post(app2, body, signed(id)(body), path);
@@ -1319,21 +1284,16 @@ describe("a delivery sent twice", () => {
   });
 
   it('takes 0 as an id, and 7 and "7" as one; anything else is no id', async () => {
+    const ids: Record<string, unknown> = {
+      zero: 0,
+      seven: 7,
+      string: "7",
+      float: 1.5,
+      empty: "",
+    };
     const { service, calls } = integrations({
       eventId: ({ input }: { input: { action: string } }) =>
-        Effect.succeed(
-          input.action === "zero"
-            ? 0
-            : input.action === "seven"
-              ? 7
-              : input.action === "string"
-                ? "7"
-                : input.action === "float"
-                  ? 1.5
-                  : input.action === "empty"
-                    ? ""
-                    : undefined,
-        ),
+        Effect.succeed(ids[input.action]),
     });
     const app = serve(service);
     const as = (action: string) =>
@@ -1391,16 +1351,12 @@ describe("when the storage cannot answer", () => {
   it("answers the handler's success when the id cannot be recorded, and warns", async () => {
     const { service, calls } = integrations();
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const app = serve(service, { storage: storage({ put: unavailable }) });
-      expect((await send(app, "evt")).status).toBe(200);
-      expect(calls).toHaveLength(1);
-      expect(warn.mock.calls.flat().join(" ")).toContain(
-        "Webhook handled, but its id was not recorded",
-      );
-    } finally {
-      warn.mockRestore();
-    }
+    const app = serve(service, { storage: storage({ put: unavailable }) });
+    expect((await send(app, "evt")).status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(warn.mock.calls.flat().join(" ")).toContain(
+      "Webhook handled, but its id was not recorded",
+    );
   });
 });
 
@@ -1423,10 +1379,7 @@ describe("replay: false", () => {
     );
     for (let i = 0; i < 2; i++)
       expect((await post(app, body, signed()(body))).status).toBe(200);
-    expect(await Effect.runPromise(Effect.succeed(calls))).toEqual([
-      undefined,
-      undefined,
-    ]);
+    expect(calls).toEqual([undefined, undefined]);
   });
 });
 
@@ -1438,7 +1391,7 @@ describe("startup errors", () => {
       input: Action,
       execute: () => Effect.void,
       ...config,
-    } as never);
+    });
 
   it("fails when nothing names the delivery and replay is not switched off", () => {
     expect(define({})).toThrow("has no event id to tell deliveries apart by");

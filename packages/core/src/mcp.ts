@@ -1,4 +1,4 @@
-import { Effect, Result } from "effect";
+import { Effect, Predicate, Result } from "effect";
 import type { AnySchema } from "./action";
 import { toJsonSchemaDocument } from "./json-schema";
 import type { CallContext } from "./context";
@@ -51,7 +51,7 @@ export const WRAP_RESULT = "x-brick-wrap-result";
 const jsonSchema = (schema: AnySchema): Json => {
   const { schema: root, definitions } = toJsonSchemaDocument(schema);
   // An identified schema comes back as a bare `$ref`; MCP wants the object itself at the root.
-  const ref = (root as Json).$ref;
+  const ref = root.$ref;
   const base =
     typeof ref === "string" && definitions[ref.split("/").pop()!]
       ? { ...definitions[ref.split("/").pop()!] }
@@ -129,8 +129,6 @@ const result = (id: unknown, value: unknown) =>
   Response.json({ jsonrpc: "2.0", id, result: value });
 const rpcError = (id: unknown, code: number, message: string) =>
   Response.json({ jsonrpc: "2.0", id, error: { code, message } });
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
 
 /**
  * A stateless MCP JSON-RPC handler over HTTP POST. It does no authentication:
@@ -153,19 +151,19 @@ export function createMcpHandler<R = any>(options: McpHandlerOptions<R>) {
       );
       if (body === PARSE_ERROR) return rpcError(null, -32700, "parse error");
       if (
-        !isRecord(body) ||
+        !Predicate.isObject(body) ||
         body.jsonrpc !== "2.0" ||
         typeof body.method !== "string" ||
         (body.id !== undefined &&
           body.id !== null &&
           typeof body.id !== "string" &&
           typeof body.id !== "number") ||
-        (body.params !== undefined && !isRecord(body.params))
+        (body.params !== undefined && !Predicate.isObject(body.params))
       )
         return rpcError(null, -32600, "invalid request");
       if (body.id === undefined) return new Response(null, { status: 202 });
       const { id, method } = body;
-      const params = body.params as Record<string, unknown> | undefined;
+      const params = body.params;
       switch (method) {
         case "initialize": {
           const requested = params?.protocolVersion;
@@ -189,15 +187,12 @@ export function createMcpHandler<R = any>(options: McpHandlerOptions<R>) {
         case "tools/call": {
           if (
             typeof params?.name !== "string" ||
-            (params.arguments !== undefined && !isRecord(params.arguments))
+            (params.arguments !== undefined &&
+              !Predicate.isObject(params.arguments))
           )
             return rpcError(id, -32602, "invalid tool parameters");
           const outcome = yield* options.registry
-            .callTool(
-              params.name,
-              params.arguments as Record<string, unknown> | undefined,
-              { ...ctx, request },
-            )
+            .callTool(params.name, params.arguments, { ...ctx, request })
             .pipe(Effect.result);
           if (Result.isFailure(outcome)) {
             const error = outcome.failure;

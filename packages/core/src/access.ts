@@ -9,7 +9,7 @@ export type { ActionAccessInfo, ActionAccessPolicy };
 
 /**
  * Record how an action is protected, for tools that cannot read it from the
- * configuration: plugins such as `crud` enforce access inside `execute`, so the
+ * configuration: `crud` enforces access inside `execute`, so the
  * action has no `guard` to find. Introspection and the dashboard read what
  * is recorded here.
  *
@@ -37,23 +37,16 @@ export function setActionAccess(action: object, info: ActionAccessInfo): void {
  */
 export function getActionAccess(action: AnyAction | object): ActionAccessInfo {
   const meta = actionMeta(action).access;
-  const configAuthorize = (action as Partial<AnyAction>).guarded === true;
-  if (!meta)
-    return {
-      hasAuthorize: configAuthorize,
-      hasScope: false,
-      policy: configAuthorize ? "authorized" : "public",
-    };
-  const hasAuthorize = configAuthorize || Boolean(meta.hasAuthorize);
-  const hasScope = Boolean(meta.hasScope);
-  let policy: ActionAccessPolicy =
-    meta.policy ??
-    (hasAuthorize ? (hasScope ? "scoped" : "authorized") : "public");
-  // The policy always agrees with the effective flags, as in core.
-  if (policy === "public" && hasAuthorize)
-    policy = hasScope ? "scoped" : "authorized";
-  else if (policy !== "public" && !hasAuthorize) policy = "public";
-  else if (policy === "scoped" && !hasScope) policy = "authorized";
+  const hasAuthorize =
+    (action as Partial<AnyAction>).guarded === true ||
+    meta?.hasAuthorize === true;
+  const hasScope = meta?.hasScope === true;
+  // The policy always agrees with the effective flags.
+  const policy = !hasAuthorize
+    ? "public"
+    : hasScope && meta?.policy !== "authorized"
+      ? "scoped"
+      : "authorized";
   return { hasAuthorize, hasScope, policy };
 }
 

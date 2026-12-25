@@ -18,6 +18,7 @@ import {
   SchedulesViewMessage,
   SchedulesViewNoDeps,
 } from "../dashboard/views/schedules";
+import { fakeApi } from "./dashboard-api-fake";
 
 const schedule = {
   name: "backup",
@@ -40,18 +41,6 @@ const schedule = {
     },
   ],
 };
-
-/** A DashboardApi that answers only what a test names; asking for anything else is a defect. */
-const fakeApi = (answers: Partial<DashboardApiShape>) =>
-  Layer.succeed(
-    DashboardApi,
-    new Proxy(answers as DashboardApiShape, {
-      get: (target, name) =>
-        name in target
-          ? target[name as keyof DashboardApiShape]
-          : Effect.die(`The test did not expect DashboardApi.${String(name)}`),
-    }),
-  );
 
 describe("runNotice", () => {
   it("says nothing when the schedule started", () => {
@@ -230,20 +219,16 @@ describe("DashboardApi over HTTP", () => {
 
 describe("SchedulesView", () => {
   it("says the load failed, not that it is still loading, when the first load fails", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene = yield* HtmlScene.make(SchedulesViewNoDeps, {});
-          scene.expect(Locator.text("Loading schedules")).toExist();
-          scene.loadFailed(
-            "schedules",
-            new ApiError({ url: "/api/schedules", message: "down" }),
-          );
-          scene.expect(Locator.text("down")).toExist();
-          scene.expect(Locator.text("Loading schedules")).toBeAbsent();
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(SchedulesViewNoDeps, {});
+      scene.expect(Locator.text("Loading schedules")).toExist();
+      scene.loadFailed(
+        "schedules",
+        new ApiError({ url: "/api/schedules", message: "down" }),
+      );
+      scene.expect(Locator.text("down")).toExist();
+      scene.expect(Locator.text("Loading schedules")).toBeAbsent();
+    }).pipe(Effect.scoped, Effect.runSync));
 
   const withEvents = (dispatch: boolean) => ({
     ...initialState,
@@ -259,28 +244,20 @@ describe("SchedulesView", () => {
   const listed = [Schema.decodeUnknownSync(ScheduleState)(schedule)];
 
   it("offers Run now in a process that dispatches", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene = yield* HtmlScene.make(SchedulesViewNoDeps, {});
-          scene.shared(DashboardProvider, withEvents(true));
-          scene.loaded("schedules", listed);
-          scene.expect(Locator.text("Run now")).toExist();
-          scene.expect(Locator.text("another process runs")).toBeAbsent();
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(SchedulesViewNoDeps, {});
+      scene.shared(DashboardProvider, withEvents(true));
+      scene.loaded("schedules", listed);
+      scene.expect(Locator.text("Run now")).toExist();
+      scene.expect(Locator.text("another process runs")).toBeAbsent();
+    }).pipe(Effect.scoped, Effect.runSync));
 
   it("says another process runs them, and offers no Run now, in a process that only records events", () =>
-    Effect.runSync(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const scene = yield* HtmlScene.make(SchedulesViewNoDeps, {});
-          scene.shared(DashboardProvider, withEvents(false));
-          scene.loaded("schedules", listed);
-          scene.expect(Locator.text("another process runs")).toExist();
-          scene.expect(Locator.text("Run now")).toBeAbsent();
-        }),
-      ),
-    ));
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(SchedulesViewNoDeps, {});
+      scene.shared(DashboardProvider, withEvents(false));
+      scene.loaded("schedules", listed);
+      scene.expect(Locator.text("another process runs")).toExist();
+      scene.expect(Locator.text("Run now")).toBeAbsent();
+    }).pipe(Effect.scoped, Effect.runSync));
 });

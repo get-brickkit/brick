@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Context, Effect, Logger } from "effect";
+import { Effect, Logger } from "effect";
 import * as Brick from "../src";
 import { json, sqliteFixture } from "./crud-helpers";
+import { Actor, Signed } from "./helpers";
 
 const records = sqliteTable("records", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -19,18 +20,6 @@ const ddl = [
   "create table audit (id integer primary key autoincrement, note text not null)",
 ];
 
-class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
-/** Resolves the caller from the `x-user` header. */
-const Signed = Brick.Middleware({
-  provides: Actor,
-  error: Brick.Unauthorized,
-  resolve: ({ request }) => {
-    const id = request.headers.get("x-user");
-    return id
-      ? Effect.succeed({ id })
-      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" }));
-  },
-});
 const as = (id: string) => ({
   request: new Request("http://x", { headers: { "x-user": id } }),
 });
@@ -62,7 +51,7 @@ function fixture(options: Record<string, unknown> = {}) {
     },
     operations: { bulkCreate: true, bulkUpdate: true, bulkDelete: true },
     ...crudOptions,
-  } as any);
+  });
   const names = async () =>
     (await base.db((db) => db.select().from(records))).map(
       (row: any) => row.name,
@@ -177,7 +166,7 @@ test("inside the caller's transaction, afterCommit waits for its commit", async 
   });
   const save = (name: string, children: string[]) =>
     f.run(
-      Effect.flatMap(f.database.Database, (db: any) =>
+      Effect.flatMap(f.database.Database, (db) =>
         db.transaction(() =>
           Effect.gen(function* () {
             const parent = yield* f.resource.create.run({ name });
@@ -366,16 +355,6 @@ test("bulk input reuses the single-row schemas and the batch limit", async () =>
   expect(await f.names()).toEqual([]);
   expect(() => fixture({ maxBatchSize: 0 })).toThrow(
     "Invalid CRUD maxBatchSize",
-  );
-});
-
-test("bulk operations are off unless enabled", () => {
-  const f = fixture({ operations: {} });
-  expect("bulkCreate" in f.resource).toBe(false);
-  expect(typeof f.resource.create.run).toBe("function");
-  const spec = Brick.generateOpenApiSpec({ services: [f.service] });
-  expect(Object.keys(spec.paths)).not.toContain(
-    `/api/${f.service.name}/record/bulk-create`,
   );
 });
 

@@ -3,6 +3,7 @@
  */
 import { Html } from "@effect/ui/html";
 import { Schema } from "effect";
+import { StackTrace } from "../components/timeline";
 import { DashboardProvider } from "../dashboard-provider";
 import { formatClock } from "../format";
 import { AppRoute } from "../routes";
@@ -72,7 +73,7 @@ export const ErrorsView = Html.component({
                           .class("font-mono text-xs text-muted-foreground")
                           .children(where)
                       : null,
-                    known && traceId
+                    known
                       ? h.a
                           .attr(
                             "href",
@@ -81,20 +82,7 @@ export const ErrorsView = Html.component({
                           .class(buttonClass("outline", "sm"), "self-start")
                           .children("Open request")
                       : null,
-                    failure.stack
-                      ? h.details.children(
-                          h.summary
-                            .class(
-                              "cursor-pointer text-xs text-muted-foreground",
-                            )
-                            .children("Stack trace"),
-                          h.pre
-                            .class(
-                              "mt-2 overflow-auto border bg-muted/50 p-3 font-mono text-xs leading-[18px] [overflow-wrap:anywhere] whitespace-pre-wrap",
-                            )
-                            .children(failure.stack),
-                        )
-                      : null,
+                    failure.stack ? StackTrace(h, failure.stack) : null,
                   ),
                 );
             }),

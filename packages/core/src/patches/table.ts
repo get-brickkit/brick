@@ -46,7 +46,6 @@ export type PatchTable = SQLitePatchTable | PostgresPatchTable;
  *
  * @param engine - The database engine, `"sqlite"` or `"postgres"`.
  * @param options - `name` to call the table something other than `brick_patches`.
- * @returns A Drizzle table.
  * @example
  * export const patches = Brick.patchTable("postgres");
  * export const database = Brick.Database("shop", {

@@ -11,19 +11,19 @@ import { Html } from "@effect/ui/html";
 import { Clock, Effect, Schema, Stream } from "effect";
 import { Pause, Play, Search, X } from "lucide";
 import type { TraceSummary } from "../../src/dashboard-protocol";
-import { LogEntrySchema, LogRow } from "../components/log-row";
+import { LogRow } from "../components/log-row";
 import { Segmented } from "../components/segmented";
 import { DashboardProvider } from "../dashboard-provider";
 import { formatCount } from "../format";
+import { storeChoice, stored, storedChoice } from "../history";
 import {
   collectLogs,
+  LogEntrySchema,
   LOG_LEVELS,
   LOG_SINCE,
   parseStoredLevels,
   searchLogs,
   withToken,
-  type LogLevel,
-  type LogSince,
 } from "../logs";
 import {
   Button,
@@ -46,21 +46,7 @@ const CLOCK_EVERY = "5 seconds";
 const LEVELS_KEY = "brick-dashboard-logs-levels";
 const SINCE_KEY = "brick-dashboard-logs-since";
 
-/** localStorage, which a private window or blocked site data can refuse. */
-const stored = (key: string): string | null => {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-};
-
-const storedSince = (): LogSince => {
-  const value = stored(SINCE_KEY);
-  return LOG_SINCE.find((item) => item.value === value)?.value ?? "all";
-};
-
-const LevelNames = Schema.Literals(["debug", "info", "warn", "error"]);
+const LevelNames = Schema.Literals(LOG_LEVELS);
 const SinceNames = Schema.Literals(["all", "5m", "15m", "1h"]);
 
 export const LogsViewMessage = UiSchema.TaggedEnum({
@@ -83,12 +69,8 @@ export const PersistLogPrefs = Command.make(
   { args: { levels: Schema.Array(LevelNames), since: SinceNames } },
   ({ levels, since }) =>
     Effect.sync(() => {
-      try {
-        localStorage.setItem(LEVELS_KEY, levels.join(","));
-        localStorage.setItem(SINCE_KEY, since);
-      } catch {
-        // The choice just is not kept.
-      }
+      storeChoice(LEVELS_KEY, levels.join(","));
+      storeChoice(SINCE_KEY, since);
     }).pipe(Effect.as(Component.noop)),
 );
 
@@ -137,7 +119,7 @@ export const LogsView = LogsViewDef.make({
   init: () => ({
     query: "",
     levels: parseStoredLevels(stored(LEVELS_KEY)),
-    since: storedSince(),
+    since: storedChoice(SINCE_KEY, SinceNames.literals, "all"),
     limit: PAGE,
     frozen: null,
     now: Date.now(),
@@ -172,10 +154,10 @@ export const LogsView = LogsViewDef.make({
       ClickedClearFilters: () =>
         $.evolve({
           query: "",
-          levels: [...LOG_LEVELS],
+          levels: LOG_LEVELS,
           since: "all",
           limit: PAGE,
-        }).run(PersistLogPrefs.make({ levels: [...LOG_LEVELS], since: "all" })),
+        }).run(PersistLogPrefs.make({ levels: LOG_LEVELS, since: "all" })),
       RequestedRequestFilterLogRow: ({ traceId }) =>
         searched(withToken($.model.query, `trace:${traceId.slice(0, 8)}`)),
       Ticked: ({ now }) => $.evolve({ now }),
@@ -274,20 +256,20 @@ export const LogsView = LogsViewDef.make({
           key: "since",
           label: "How far back",
           value: model.since,
-          items: LOG_SINCE.map(({ value, label }) => ({ value, label })),
+          items: LOG_SINCE,
           onPick: (since) => LogsViewMessage.PickedSince({ since }),
         }),
         ToggleGroup(h)
           .key("levels")
           .attr("multiple", "")
           .attr("aria-label", "Levels")
-          .prop("value", [...model.levels])
+          .prop("value", model.levels)
           .class("flex w-fit flex-row items-center gap-2 rounded-lg")
           .on("valuechange", ({ value }) =>
-            LogsViewMessage.ToggledLevels({ levels: [...value] }),
+            LogsViewMessage.ToggledLevels({ levels: value }),
           )
           .children(
-            LOG_LEVELS.map((level: LogLevel) =>
+            LOG_LEVELS.map((level) =>
               Toggle(h, level)
                 .key(level)
                 .children(
@@ -322,21 +304,17 @@ export const LogsView = LogsViewDef.make({
           ? Empty(
               h,
               "Nothing logged yet",
-              "Call ctx.logger.info(…) or console.log(…) in an action or tool, with telemetry on, and send a request that runs it",
+              "Call Effect.log(…) or console.log(…) in an action or tool, with telemetry on, and send a request that runs it",
             )
           : shown.length === 0
-            ? h.div
-                .class(
-                  "grid place-items-center gap-3 px-4 py-12 text-center text-sm text-muted-foreground",
-                )
-                .children(
-                  h.div("No lines match"),
-                  narrowed || model.since !== "all"
-                    ? Button(h, { variant: "outline", size: "sm" })
-                        .on("click", LogsViewMessage.ClickedClearFilters())
-                        .children("Clear search and filters")
-                    : null,
-                )
+            ? Empty(h, "No lines match").children(
+                narrowed || model.since !== "all"
+                  ? Button(h, { variant: "outline", size: "sm" })
+                      .class("mt-2")
+                      .on("click", LogsViewMessage.ClickedClearFilters())
+                      .children("Clear search and filters")
+                  : null,
+              )
             : [
                 h.div
                   .key("summary")

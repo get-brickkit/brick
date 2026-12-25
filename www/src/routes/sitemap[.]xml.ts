@@ -3,41 +3,27 @@ import { blogSource } from "@/lib/blog";
 import { getExamples } from "@/lib/examples";
 import { getLessons } from "@/lib/tutorial";
 import { site } from "@/lib/site";
-import { redirectFor } from "@/lib/redirects";
 import { marketingPages } from "@/lib/social";
 import { source } from "@/lib/source";
-
-function lastmod(value: Date | string | undefined): string | undefined {
-  if (value == null || value === "") return undefined;
-  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value))
-    return value;
-  const date = value instanceof Date ? value : new Date(value);
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
-}
 
 export const Route = createFileRoute("/sitemap.xml")({
   server: {
     handlers: {
       GET() {
-        const entries = new Map<string, string | undefined>();
-        const add = (path: string, modified?: string) => {
-          const normalized = path.length > 1 ? path.replace(/\/+$/, "") : path;
-          if (redirectFor(normalized)) return;
-          const current = entries.get(normalized);
-          if (!entries.has(normalized)) entries.set(normalized, modified);
-          else if (!current && modified) entries.set(normalized, modified);
-        };
+        const entries: [path: string, modified?: string][] = [];
+        const add = (path: string, modified?: string) =>
+          entries.push([path, modified]);
         for (const path of Object.keys(marketingPages)) add(path);
         for (const page of source.getPages())
-          add(page.url, lastmod(page.data.lastModified));
+          add(page.url, page.data.lastModified?.toISOString());
         for (const page of blogSource.getPages())
           add(
             page.url,
-            lastmod(page.data.lastModified) ?? lastmod(page.data.date),
+            page.data.lastModified?.toISOString() ?? page.data.date,
           );
         for (const example of getExamples()) add(`/examples/${example.slug}`);
         for (const lesson of getLessons()) add(`/tutorial/${lesson.slug}`);
-        const urls = [...entries]
+        const urls = entries
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([path, modified]) => {
             const url = new URL(path, site.url).href.replaceAll("&", "&amp;");

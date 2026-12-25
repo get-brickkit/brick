@@ -19,8 +19,6 @@ export default defineConfig({
       /^@opentelemetry\//,
     ],
   },
-  format: ["esm"],
-  outDir: "dist",
   clean: false,
   platform: "browser",
 });

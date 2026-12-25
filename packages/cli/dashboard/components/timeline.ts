@@ -1,7 +1,6 @@
 /*
- * The two pieces a detail page is built from: a labelled fact in a list of
- * them, and one moment on a timeline, joined to the next by a line. The request
- * drawer and the workflow run use them.
+ * The pieces a detail page is built from: a labelled fact in a list of them,
+ * one moment on a timeline, joined to the next by a line, and a stack trace.
  */
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
@@ -28,7 +27,6 @@ export const Fact = <M>(
         .children(options.content),
     );
 
-/** One moment, joined to the next by a line. */
 export const Step = <M>(
   h: Html.H<M>,
   options: {
@@ -63,3 +61,21 @@ export const Step = <M>(
         ? h.div.class("mt-2 border bg-card").children(options.content)
         : null,
     );
+
+/** A stack trace, folded until it is asked for. `maxHeight` is a class; past it the trace scrolls. */
+export const StackTrace = <M>(
+  h: Html.H<M>,
+  stack: string,
+  maxHeight?: string,
+) =>
+  h.details.children(
+    h.summary
+      .class("cursor-pointer text-xs text-muted-foreground")
+      .children("Stack trace"),
+    h.pre
+      .class(
+        "mt-2 overflow-auto border bg-muted/50 p-3 font-mono text-xs leading-[18px] [overflow-wrap:anywhere] whitespace-pre-wrap",
+        maxHeight,
+      )
+      .children(stack),
+  );

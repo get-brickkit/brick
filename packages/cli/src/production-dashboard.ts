@@ -56,15 +56,14 @@ export const productionDashboard = (
     const warn = options.warn ?? ((message) => console.warn(message));
     const host = config.host ?? "127.0.0.1";
     const own = yield* Scope.fork(yield* Scope.Scope);
-    const inspectorScope = yield* Scope.fork(own);
-    const stopInspector = Scope.close(inspectorScope, Exit.void);
+    const close = Scope.close(own, Exit.void);
     // A process that only records events runs no schedules or workflows; it
     // shows them only when asked to, and then only to look (see dev-inspector).
     const inspectorOn =
       config.inspector ?? app.events?.describe().dispatch !== false;
     const inspector = inspectorOn
       ? yield* startInspector(app).pipe(
-          Scope.provide(inspectorScope),
+          Scope.provide(own),
           Effect.tap((started) =>
             started || !config.inspector
               ? Effect.void
@@ -112,10 +111,10 @@ export const productionDashboard = (
       },
     }).pipe(
       Scope.provide(own),
-      Effect.onError(() => stopInspector),
+      Effect.onError(() => close),
     );
     if (!started) {
-      yield* stopInspector;
+      yield* close;
       return undefined;
     }
     const { store } = started;
@@ -134,7 +133,7 @@ export const productionDashboard = (
     const dashboard: ProductionDashboard = {
       host,
       port: started.port,
-      stop: () => void Effect.runFork(Scope.close(own, Exit.void)),
+      stop: () => void Effect.runFork(close),
     };
     return dashboard;
   });
@@ -144,5 +143,5 @@ export async function startProductionDashboard(
   app: Brick.App,
   options: ProductionDashboardOptions,
 ): Promise<ProductionDashboard | undefined> {
-  return (await detach(productionDashboard(app, options))).value;
+  return detach(productionDashboard(app, options));
 }

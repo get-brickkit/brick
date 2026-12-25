@@ -12,7 +12,7 @@ You need a Brick app that emits an event and has an `outboxTable()` in its datab
 
 A failed listener is retried 8 times by default. The wait before a retry starts at 1 second and doubles each time, up to 5 minutes. After the last attempt, Brick marks the delivery `dead`.
 
-Set `maxAttempts` on the listener to change the number of attempts. List the error classes `run` can fail with in `errors`. Then `retry` receives each failure and returns `"retry"` or `"dead"`. A listener's error class needs no `httpApiStatus`, because no request answers with it. A failure that is not one of the declared classes reaches `retry` as an `UnknownFailure`.
+Set `maxAttempts` on the listener to change the number of attempts. List the error classes `run` can fail with in `errors`. Then `retry` receives each failure and returns `"retry"` or `"dead"`. A listener's error class needs no `httpApiStatus`, because no request answers with it.
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";

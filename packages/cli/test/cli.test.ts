@@ -1,10 +1,10 @@
-import { describe, expect, it } from "bun:test";
-import { rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { describe, expect, it, setDefaultTimeout } from "bun:test";
+import { join } from "node:path";
 import { freePort, runCli, tempProject } from "./helpers";
 
+setDefaultTimeout(60_000); // The tests start processes.
+
 const entry = join(import.meta.dir, "fixtures/client-app.ts");
-const pkg = await Bun.file(resolve(import.meta.dir, "../package.json")).json();
 
 const run = (
   cwd: string,
@@ -13,195 +13,41 @@ const run = (
 ) => runCli(args, { cwd, env });
 
 describe("brick CLI", () => {
-  it("shows top-level help with commands, port resolution, and examples", async () => {
-    const root = await tempProject("cli-test");
-    try {
-      const result = await run(root, ["--help"]);
-      expect(result.code).toBe(0);
-      expect(result.stdout).toContain("brick");
-      expect(result.stdout).toContain("dev");
-      expect(result.stdout).toContain("build");
-      expect(result.stdout).toContain("Port Resolution");
-      expect(result.stdout).toContain("brick dev app.ts --port 5000");
-      expect(result.stdout).toContain("CLI --port");
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it("shows version matching package.json", async () => {
-    const root = await tempProject("cli-test");
-    try {
-      const result = await run(root, ["--version"]);
-      expect(result.code).toBe(0);
-      expect(result.stdout.trim()).toContain(pkg.version);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  // Each command's help: cli-golden.test.ts compares every `--help` output in full.
-
-  it("validates --port: rejects non-integer, out-of-range, and missing values", async () => {
-    const root = await tempProject("cli-test");
-    try {
-      const ports = ["abc", "0", "-1", "65536", "99999", "3000.5", ""];
-      // At once: nine starts in a row take most of the time limit on a CI runner.
-      const [missing, buildBad, ...bad] = await Promise.all([
-        run(root, ["dev", entry, "--port"]),
-        run(root, ["build", entry, "--port", "abc"]),
-        ...ports.map((port) => run(root, ["dev", entry, "--port", port])),
-      ]);
-      expect(missing!.code).toBe(1);
-      expect(missing!.stderr).toContain("argument missing");
-      for (const result of [buildBad!, ...bad]) {
-        expect(result.code).toBe(1);
-        expect(result.stderr).toMatch(/invalid|port/i);
-      }
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+  // Help, bad flags and missing arguments: cli-golden.test.ts compares their output in full.
 
   it("validates PORT env: rejects PORT=0 and non-numeric env", async () => {
     const root = await tempProject("cli-test");
-    try {
-      // Use info command? No, info doesn't use port. Use dev with invalid env;
-      // dev fails fast before listening when PORT is invalid.
-      const zero = await run(root, ["dev"], { PORT: "0" });
-      expect(zero.code).toBe(1);
-      expect(zero.stderr + zero.stdout).toMatch(/invalid|port/i);
-      const bad = await run(root, ["dev"], { PORT: "not-a-port" });
-      expect(bad.code).toBe(1);
-      expect(bad.stderr + bad.stdout).toMatch(/invalid|port/i);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects missing required entry for build/gen/info", async () => {
-    const root = await tempProject("cli-test");
-    try {
-      for (const args of [
-        ["build"],
-        ["gen", "openapi"],
-        ["gen", "client"],
-        ["info"],
-      ]) {
-        const result = await run(root, args);
-        expect(result.code).toBe(1);
-        expect(result.stderr).toContain("missing required argument");
-      }
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects unknown options with clear errors", async () => {
-    const root = await tempProject("cli-test");
-    try {
-      const result = await run(root, ["gen", "client", entry, "--wat"]);
-      expect(result.code).toBe(1);
-      expect(result.stderr).toContain("unknown option");
-      const buildUnknown = await run(root, ["build", entry, "--wat"]);
-      expect(buildUnknown.code).toBe(1);
-      expect(buildUnknown.stderr).toContain("unknown option");
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects flag-like --output values (e.g. --output --wat)", async () => {
-    const root = await tempProject("cli-test");
-    try {
-      const result = await run(root, [
-        "gen",
-        "client",
-        entry,
-        "--output",
-        "--wat",
-      ]);
-      expect(result.code).toBe(1);
-      expect(result.stderr).toContain("Usage: brick gen client");
-      const openapi = await run(root, [
-        "gen",
-        "openapi",
-        entry,
-        "--output",
-        "--wat",
-      ]);
-      expect(openapi.code).toBe(1);
-      expect(openapi.stderr).toContain("Usage: brick gen openapi");
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it("reports unknown generators with available list", async () => {
-    const root = await tempProject("cli-test");
-    try {
-      for (const args of [["gen"], ["gen", "foo"]]) {
-        const result = await run(root, args);
-        expect(result.code).toBe(1);
-        expect(result.stderr).toContain("Unknown generator");
-        expect(result.stderr).toContain("openapi");
-        expect(result.stderr).toContain("client");
-      }
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const zero = await run(root, ["dev"], { PORT: "0" });
+    expect(zero.code).toBe(1);
+    expect(zero.stderr).toContain("Invalid port");
+    const bad = await run(root, ["dev"], { PORT: "not-a-port" });
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain("Invalid port");
   });
 
   it("prints the whole cause of an error that stops the app at start", async () => {
     const root = await tempProject("cli-test");
-    try {
-      const result = await run(root, [
-        "start",
-        join(import.meta.dir, "fixtures/startup-query-fails.ts"),
-        "--port",
-        String(freePort()),
-      ]);
-      expect(result.code).toBe(1);
-      expect(result.stderr).toContain(
-        "Fatal error: EffectDrizzleQueryError: Failed query: select * from missing_table",
-      );
-      // The database's own reason, two causes down.
-      expect(result.stderr).toContain("no such table: missing_table");
-      expect(result.stderr).not.toContain("[Object");
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects conflicting flags with one line", async () => {
-    const root = await tempProject("cli-test");
-    try {
-      const conflict = await run(root, [
-        "dev",
-        entry,
-        "--no-dashboard",
-        "--history-days",
-        "3",
-      ]);
-      expect(conflict.code).toBe(1);
-      expect(conflict.stderr.trim()).toBe(
-        "Brick: --history-days cannot be combined with --no-dashboard.",
-      );
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const result = await run(root, [
+      "start",
+      join(import.meta.dir, "fixtures/startup-query-fails.ts"),
+      "--port",
+      String(freePort()),
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      "Fatal error: EffectDrizzleQueryError: Failed query: select * from missing_table",
+    );
+    // The database's own reason, two causes down.
+    expect(result.stderr).toContain("no such table: missing_table");
+    expect(result.stderr).not.toContain("[Object");
   });
 
   it("keeps services alias working like info", async () => {
     const root = await tempProject("cli-test");
-    try {
-      const result = await run(root, ["services", entry]);
-      expect(result.code).toBe(0);
-      const arch = JSON.parse(result.stdout);
-      expect(arch.version).toBe("1.0.0");
-      expect(arch.services.length).toBeGreaterThan(0);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    const result = await run(root, ["services", entry]);
+    expect(result.code).toBe(0);
+    const arch = JSON.parse(result.stdout);
+    expect(arch.version).toBe("1.0.0");
+    expect(arch.services.length).toBeGreaterThan(0);
   });
 });

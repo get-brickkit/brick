@@ -24,6 +24,7 @@ import {
   isInternalAppPath,
   isLoopbackHost,
   requestProtocol,
+  NOT_COPIED,
 } from "./dashboard-access";
 import {
   ASSETS,
@@ -55,8 +56,7 @@ const KEEPALIVE_MS = 15_000;
 const MAX_INGEST_BYTES = 5 * 1024 * 1024;
 const MAX_PROXY_BYTES = 10 * 1024 * 1024;
 const MAX_MCP_BYTES = 1024 * 1024;
-// Request headers that describe one hop or the dashboard's own page, and
-// response headers that fetch has already applied or that mean nothing here.
+// Request headers that describe one hop or the dashboard's own page.
 const NOT_FORWARDED = new Set([
   "host",
   "connection",
@@ -71,14 +71,6 @@ const NOT_FORWARDED = new Set([
   "origin",
   "referer",
   "cookie",
-]);
-const NOT_RETURNED = new Set([
-  "connection",
-  "keep-alive",
-  "transfer-encoding",
-  "content-length",
-  "content-encoding",
-  "set-cookie",
 ]);
 
 const PRODUCTION_POLICY =
@@ -154,25 +146,18 @@ export interface DevDashboard {
  * required and decides who gets in. Uses node:http, so it runs under Bun and
  * under Node (Vite's dev server runs under Node).
  */
-export function startDevDashboard(
+export async function startDevDashboard(
   options: DevDashboardOptions,
 ): Promise<DevDashboard> {
   const host = options.host ?? "127.0.0.1";
   const loopback = isLoopbackHost(host);
   const production = options.mode === "production";
   if (!loopback && !options.auth) {
-    return Promise.reject(
-      new ConfigError(
-        `Brick: the dashboard would listen on ${host}, where others can reach it, so it needs access control. Set dashboard.auth with a token or an authorize function.`,
-      ),
+    throw new ConfigError(
+      `Brick: the dashboard would listen on ${host}, where others can reach it, so it needs access control. Set dashboard.auth with a token or an authorize function.`,
     );
   }
-  let theme: string;
-  try {
-    theme = themeCss(options.dashboard?.theme);
-  } catch (error) {
-    return Promise.reject(error);
-  }
+  const theme = themeCss(options.dashboard?.theme);
   // In dev, plugins' extensions can join later (`setPluginExtensions`).
   const extension =
     options.dashboard?.extension ||
@@ -378,7 +363,7 @@ export function startDevDashboard(
       new Request(`http://127.0.0.1${url.pathname}`, {
         method: request.method,
         headers,
-        ...(body ? { body: body as BodyInit } : {}),
+        body: body as BodyInit | undefined,
       }),
       identity,
     );
@@ -418,7 +403,7 @@ export function startDevDashboard(
     }
     let payload: IngestPayload | null;
     try {
-      payload = JSON.parse(Buffer.from(body).toString("utf8")) as IngestPayload;
+      payload = JSON.parse(body.toString("utf8")) as IngestPayload;
     } catch {
       payload = null;
     }
@@ -603,9 +588,9 @@ export function startDevDashboard(
         ...(isBodyless(request)
           ? {}
           : body
-            ? { body: body as BodyInit }
+            ? { body }
             : {
-                body: Readable.toWeb(request) as unknown as BodyInit,
+                body: Readable.toWeb(request),
                 duplex: "half",
               }),
       } as RequestInit);
@@ -703,13 +688,12 @@ export function startDevDashboard(
 
   // The first build finishes before the page can be asked for; a failed one
   // is shown on the page, and does not stop the dashboard.
-  const ready = extension
-    ? Promise.all([
-        extension.load(),
-        options.plugins && extension.setPlugins(options.plugins),
-      ])
-    : Promise.resolve();
-  return ready.then(() => listen());
+  if (extension)
+    await Promise.all([
+      extension.load(),
+      options.plugins && extension.setPlugins(options.plugins),
+    ]);
+  return listen();
 
   function listen(): Promise<DevDashboard> {
     return new Promise((resolve, reject) => {
@@ -753,7 +737,7 @@ export function startDevDashboard(
 function readBytes(
   request: IncomingMessage,
   limit: number,
-): Promise<Uint8Array | undefined> {
+): Promise<Buffer | undefined> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -768,7 +752,7 @@ function readBytes(
       }
       chunks.push(chunk);
     });
-    request.on("end", () => resolve(new Uint8Array(Buffer.concat(chunks))));
+    request.on("end", () => resolve(Buffer.concat(chunks)));
     request.on("error", () => resolve(undefined));
   });
 }
@@ -870,14 +854,14 @@ async function loadAsset(file: string): Promise<ServedAsset> {
   const cached = servedAssets.get(file);
   if (cached?.version === version) return cached.loaded;
   const loaded = (async () => {
-    const plain = new Uint8Array(await readFile(file));
+    const plain = await readFile(file);
     const etag = `"${createHash("sha1").update(plain).digest("base64url")}"`;
     if (!COMPRESSIBLE.has(extname(file))) return { etag, plain };
     const [br, gz] = await Promise.all([
       brotli(plain, { params: { [zlib.BROTLI_PARAM_QUALITY]: 9 } }),
       gzipped(plain),
     ]);
-    return { etag, plain, br: new Uint8Array(br), gzip: new Uint8Array(gz) };
+    return { etag, plain, br, gzip: gz };
   })();
   loaded.catch(() => servedAssets.delete(file));
   servedAssets.set(file, { version, loaded });
@@ -886,7 +870,7 @@ async function loadAsset(file: string): Promise<ServedAsset> {
 
 /** The encoding to send, from the request's Accept-Encoding. */
 function encodingFor(request: IncomingMessage, asset: ServedAsset) {
-  const accepted = String(request.headers["accept-encoding"] ?? "");
+  const accepted = request.headers["accept-encoding"] ?? "";
   if (asset.br && /\bbr\b/.test(accepted)) return "br" as const;
   if (asset.gzip && /\bgzip\b/.test(accepted)) return "gzip" as const;
   return undefined;
@@ -1007,7 +991,7 @@ function forwardedHeaders(request: IncomingMessage): Headers {
 function returnedHeaders(upstream: Response): Record<string, string> {
   const returned: Record<string, string> = {};
   upstream.headers.forEach((value, name) => {
-    if (!NOT_RETURNED.has(name)) returned[name] = value;
+    if (!NOT_COPIED.has(name)) returned[name] = value;
   });
   return returned;
 }

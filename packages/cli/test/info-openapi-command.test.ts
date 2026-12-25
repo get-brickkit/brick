@@ -1,32 +1,18 @@
-import { expect, it } from "bun:test";
-import { rm } from "node:fs/promises";
+import { expect, it, setDefaultTimeout } from "bun:test";
 import { join, resolve } from "node:path";
 import { runCli, tempProject } from "./helpers";
+
+setDefaultTimeout(60_000); // The tests start processes.
 
 const entry = join(import.meta.dir, "fixtures/client-app.ts");
 const infoEntry = join(import.meta.dir, "fixtures/info-app.ts");
 
 const run = (cwd: string, ...args: string[]) => runCli(args, { cwd });
 
-it("gen openapi loads app entry and generates OpenAPI spec", async () => {
-  const root = await tempProject("cli-test");
-  try {
-    const result = await run(root, "gen", "openapi", entry);
-    expect(result.code).toBe(0);
-    expect(result.stderr).toBe("");
-    const spec = JSON.parse(result.stdout);
-    expect(spec.openapi).toBe("3.1.0");
-    expect(spec.info.title).toBe("Brick API");
-    expect(spec.paths["/v2/records/search"]).toBeDefined();
-    expect(spec.paths["/v2/users/{id}"]).toBeDefined();
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 it("gen openapi writes the document the app serves at /openapi.json", async () => {
   const result = await run(import.meta.dir, "gen", "openapi", infoEntry);
   expect(result.code).toBe(0);
+  expect(result.stderr).toBe("");
   const spec = JSON.parse(result.stdout);
   expect(spec.info).toMatchObject({ title: "Compiled app", version: "3.2.1" });
   expect(spec.paths["/raw"]).toBeDefined();
@@ -39,48 +25,25 @@ it("gen openapi writes the document the app serves at /openapi.json", async () =
 
 it("gen openapi writes to --output file", async () => {
   const root = await tempProject("cli-test");
-  try {
-    const outputFile = join(root, "api.json");
-    const result = await run(
-      root,
-      "gen",
-      "openapi",
-      entry,
-      "--output",
-      outputFile,
-    );
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain(outputFile);
-    const spec = JSON.parse(await Bun.file(outputFile).text());
-    expect(spec.openapi).toBe("3.1.0");
-    expect(spec.paths["/v2/records/search"]).toBeDefined();
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it("info loads app entry and exports architecture", async () => {
-  const root = await tempProject("cli-test");
-  try {
-    const result = await run(root, "info", entry);
-    expect(result.code).toBe(0);
-    expect(result.stderr).toBe("");
-    const arch = JSON.parse(result.stdout);
-    expect(arch.version).toBe("1.0.0");
-    expect(arch.services.some((s: any) => s.name === "records")).toBe(true);
-    expect(arch.services.some((s: any) => s.name === "users")).toBe(true);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  const outputFile = join(root, "api.json");
+  const result = await run(
+    root,
+    "gen",
+    "openapi",
+    entry,
+    "--output",
+    outputFile,
+  );
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain(outputFile);
+  const spec = JSON.parse(await Bun.file(outputFile).text());
+  expect(spec.openapi).toBe("3.1.0");
+  expect(spec.paths["/v2/records/search"]).toBeDefined();
 });
 
 it("info fails on an entry that does not exist", async () => {
   const root = await tempProject("cli-test");
-  try {
-    expect((await run(root, "info", join(root, "missing.ts"))).code).toBe(1);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  expect((await run(root, "info", join(root, "missing.ts"))).code).toBe(1);
 });
 
 it("info exports effective routes matching the live server", async () => {

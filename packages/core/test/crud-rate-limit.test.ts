@@ -33,7 +33,7 @@ test("rateLimit on crud() limits every operation, each counted by itself", async
   expect((await create("a")).status).toBe(200);
   const refused = await create("b");
   expect(refused.status).toBe(429);
-  expect((await refused.json()) as any).toMatchObject({ code: "RATE_LIMITED" });
+  expect(await refused.json()).toMatchObject({ code: "RATE_LIMITED" });
   // Another operation has its own count.
   expect((await json(app, "POST", `${base}/query`, {})).status).toBe(200);
   expect((await json(app, "POST", `${base}/query`, {})).status).toBe(429);

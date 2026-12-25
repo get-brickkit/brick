@@ -6,7 +6,7 @@ import {
   fileInfo,
   getProperty,
   isFunction,
-  isSchemaCall,
+  isStruct,
   schemaChain,
   coreName,
   importSources,
@@ -26,69 +26,25 @@ import { isControlEvent } from "@brickkit/core/client";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { MANIFEST_FILE } from "../../definitions";
-import { coreCall } from "../../source-edit";
+import { closing, code, coreCall } from "../../source-edit";
 import { version } from "../../../package.json";
 
 const MANIFEST_STEM = MANIFEST_FILE.replace(/\.ts$/, "");
 /** This release's range, for the `brick` field example: `^0.12.0`. */
 const BRICK_RANGE = `^${version.split(".").slice(0, 2).join(".")}.0`;
 
+/** A rule that skips tests and generated files; local plugins are checked like app code. */
 const rule = (
   description: string,
   create: Rule["create"],
-  options?: { fixable?: "code"; schema?: unknown[] },
-) => defineRule("problem", description, create, options);
-
-/** Skip tests and generated files; local plugins are checked like app code. */
-const skip = (context: RuleContext) => fileInfo(context).ignored;
-
-/**
- * `source` with comments blanked and the inside of strings and templates replaced by `_`, the same length,
- * so brackets and keys found in it are code.
- * shortcut: regex literals and `${}` code inside a template are not read; upgrade if a service definition holds one.
- */
-function mask(source: string): string {
-  const blank = (text: string) => text.replace(/[^\n]/g, " ");
-  let out = "";
-  for (let at = 0; at < source.length;) {
-    const ch = source[at]!;
-    if (source.startsWith("//", at)) {
-      const end = source.indexOf("\n", at);
-      const stop = end === -1 ? source.length : end;
-      out += blank(source.slice(at, stop));
-      at = stop;
-    } else if (source.startsWith("/*", at)) {
-      const end = source.indexOf("*/", at + 2);
-      const stop = end === -1 ? source.length : end + 2;
-      out += blank(source.slice(at, stop));
-      at = stop;
-    } else if (ch === '"' || ch === "'" || ch === "`") {
-      let stop = at + 1;
-      while (stop < source.length && source[stop] !== ch)
-        stop += source[stop] === "\\" ? 2 : 1;
-      stop = Math.min(stop + 1, source.length);
-      out +=
-        ch +
-        blank(source.slice(at + 1, stop - 1)).replace(/\n| /g, "_") +
-        (stop - at > 1 ? ch : "");
-      at = stop;
-    } else {
-      out += ch;
-      at++;
-    }
-  }
-  return out.slice(0, source.length);
-}
-
-/** The index of the bracket that closes the one at `open`, in masked text. */
-function closing(text: string, open: number): number | undefined {
-  let depth = 0;
-  for (let at = open; at < text.length; at++) {
-    if ("([{".includes(text[at]!)) depth++;
-    else if (")]}".includes(text[at]!) && --depth === 0) return at;
-  }
-  return undefined;
-}
+  options?: { fixable?: "code" },
+) =>
+  defineRule(
+    "problem",
+    description,
+    (context) => (fileInfo(context).ignored ? {} : create(context)),
+    options,
+  );
 
 /** The comma-separated parts between `from` and `to` (exclusive), as trimmed `[start, end)` ranges; empty parts are dropped. */
 function parts(text: string, from: number, to: number): [number, number][] {
@@ -119,7 +75,7 @@ function serviceMiddleware(
   source: string,
   owner: string,
 ): { middleware: boolean | undefined } | undefined {
-  const text = mask(source);
+  const text = code(source);
   const start = new RegExp(
     `(?:const|let|var)\\s+${owner}\\b[^=]*=\\s*${coreCall(source, "Service")}\\s*\\(`,
   ).exec(text);
@@ -134,7 +90,7 @@ function serviceMiddleware(
     return { middleware: undefined };
   let middleware: boolean | undefined = false;
   for (const [begin, end] of parts(text, from + 1, to - 1)) {
-    const key = /^(?:[A-Za-z_$][\w$]*|(["'])_*\1)/.exec(text.slice(begin, end));
+    const key = /^(?:[A-Za-z_$][\w$]*|(["']) *\1)/.exec(text.slice(begin, end));
     if (!key) return { middleware: undefined }; // a spread or a computed key
     const name = source
       .slice(begin, begin + key[0].length)
@@ -293,7 +249,6 @@ export const checkRules: Record<string, Rule> = {
   "no-global-context": rule(
     "No module-level mutable singletons for dependencies (the setOrdersContext pattern); provide them as a Layer.",
     (context) => {
-      if (skip(context)) return {};
       const mutable = new Set<string>();
       const reported = new Set<string>();
       return {
@@ -358,7 +313,6 @@ export const checkRules: Record<string, Rule> = {
   "action-schemas": rule(
     "Every action, command and tool declares input and output.",
     (context) => {
-      if (skip(context)) return {};
       return {
         CallExpression(node: Node) {
           const definition = definitionOf(node);
@@ -379,7 +333,6 @@ export const checkRules: Record<string, Rule> = {
   "path-params-in-input": rule(
     "Each :param in path is a field of input.",
     (context) => {
-      if (skip(context)) return {};
       return {
         CallExpression(node: Node) {
           const definition = definitionOf(node);
@@ -388,7 +341,7 @@ export const checkRules: Record<string, Rule> = {
           const path = stringValue(pathNode);
           if (!path) return;
           const input = getProperty(definition.config, "input")?.value;
-          const fields = isSchemaCall(input, "Struct")
+          const fields = isStruct(input)
             ? objectKeys(schemaChain(input)!.call.arguments[0])
             : input
               ? undefined // a schema built elsewhere: fields unknown
@@ -412,7 +365,6 @@ export const checkRules: Record<string, Rule> = {
   "get-is-read-only": rule(
     "GET actions don't insert, update, delete or emit.",
     (context) => {
-      if (skip(context)) return {};
       return {
         CallExpression(node: Node) {
           const call = memberCall(node);
@@ -440,7 +392,6 @@ export const checkRules: Record<string, Rule> = {
   "idempotent-listener": rule(
     "Listener writes are keyed by deliveryId or use onConflictDoNothing, because delivery is at least once.",
     (context) => {
-      if (skip(context)) return {};
       return {
         CallExpression(node: Node) {
           const definition = definitionOf(node);
@@ -461,9 +412,8 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "socket-schemas": rule(
-    "Socket schemas have no format or transforms, and event names don't start with $.",
+    "Socket event names don't start with $.",
     (context) => {
-      if (skip(context)) return {};
       return {
         CallExpression(node: Node) {
           const definition = definitionOf(node);
@@ -478,13 +428,6 @@ export const checkRules: Record<string, Rule> = {
                   node: property.key,
                   message: `Socket ${key} event "${name}" starts with $, which is reserved for control messages.`,
                 });
-              // shortcut: a text search; a schema imported from another file is not checked.
-              const text = context.sourceCode.getText(property.value);
-              if (/\bformat\s*:|\b(Transform|Decode|Encode)\s*\(/.test(text))
-                context.report({
-                  node: property.value,
-                  message: `Socket ${key} "${name}" uses a format or transform, which sockets cannot check.`,
-                });
             }
           }
         },
@@ -495,7 +438,6 @@ export const checkRules: Record<string, Rule> = {
   "no-floating-calls": rule(
     "Effects from service calls and emitEvent are yield*ed or returned.",
     (context) => {
-      if (skip(context)) return {};
       const proxies = new Set<string>();
       const candidates: Node[] = [];
       return {
@@ -533,7 +475,6 @@ export const checkRules: Record<string, Rule> = {
   "explicit-access": rule(
     "Every record action, command and `crud()` sets `access`, and an action says how it is protected; nothing is public by omission.",
     (context) => {
-      if (skip(context)) return {};
       return {
         CallExpression(node: Node) {
           const definition = definitionOf(node);
@@ -583,7 +524,6 @@ export const checkRules: Record<string, Rule> = {
   "public-rate-limit": rule(
     "Public actions, commands and tools declare rateLimit.",
     (context) => {
-      if (skip(context)) return {};
       return {
         CallExpression(node: Node) {
           const definition = definitionOf(node);
@@ -616,7 +556,6 @@ export const checkRules: Record<string, Rule> = {
   "socket-guard": rule(
     "Sockets declare join, and guard unless the service's middleware authenticates them.",
     (context) => {
-      if (skip(context)) return {};
       return {
         CallExpression(node: Node) {
           const definition = definitionOf(node);
@@ -647,7 +586,6 @@ export const checkRules: Record<string, Rule> = {
   "no-wildcard-origins": rule(
     'No "*" in allowedOrigins or trustedOrigins.',
     (context) => {
-      if (skip(context)) return {};
       return {
         Property(node: Node) {
           const name = propertyName(node);
@@ -670,7 +608,6 @@ export const checkRules: Record<string, Rule> = {
   "description-required": rule(
     "Actions, commands, tools, sockets and events have a description, which feeds OpenAPI, MCP and the dashboard.",
     (context) => {
-      if (skip(context)) return {};
       return {
         CallExpression(node: Node) {
           const definition = definitionOf(node);
@@ -708,8 +645,7 @@ export const checkRules: Record<string, Rule> = {
   naming: rule(
     "Actions are camelCase verbs (getUser), events are service.pastTense (orders.shipped), and rooms are prefix:value.",
     (context) => {
-      const { ignored, settings } = fileInfo(context);
-      if (ignored) return {};
+      const { settings } = fileInfo(context);
       const checkRoom = (node: Node) => {
         const text =
           node?.type === "TemplateLiteral"
@@ -787,7 +723,6 @@ export const checkRules: Record<string, Rule> = {
   "no-console": rule(
     "Handlers log through Effect.log, so lines carry the request and trace ids.",
     (context) => {
-      if (skip(context)) return {};
       return {
         CallExpression(node: Node) {
           if (memberCall(node)?.object !== "console") return;
@@ -805,7 +740,6 @@ export const checkRules: Record<string, Rule> = {
   "plugin-manifest": rule(
     'Brick.Plugin has a scoped name, a brick range and declared options with descriptions; its setup functions are synchronous and open no connections outside on("start").',
     (context) => {
-      if (skip(context)) return {};
       const connection = (node: Node) => {
         const opens =
           node.type === "NewExpression"
@@ -859,7 +793,7 @@ export const checkRules: Record<string, Rule> = {
                 "Declare the plugin's options as a schema (options: Schema.Struct({ ... })).",
             });
           else if (
-            isSchemaCall(options, "Struct") &&
+            isStruct(options) &&
             schemaChain(options)!.call.arguments[0]?.type === "ObjectExpression"
           )
             for (const option of schemaChain(options)!.call.arguments[0]

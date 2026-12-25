@@ -81,10 +81,8 @@ const session = <E>(
   const recorder = Layer.succeed(Email)({
     send: (message) =>
       Effect.suspend(() =>
-        outages > 0
-          ? Effect.fail(new EmailUnavailable({ message: "Mail is down" })).pipe(
-              Effect.ensuring(Effect.sync(() => void outages--)),
-            )
+        outages-- > 0
+          ? Effect.fail(new EmailUnavailable({ message: "Mail is down" }))
           : Effect.sync(() => void sent.push(message)),
       ),
   });
@@ -283,7 +281,7 @@ describe("booking a slot", () => {
     session(({ introCall, bookingDay, api }) =>
       Effect.gen(function* () {
         const { id } = yield* introCall;
-        const farAway = new Date(startOfDay(bookingDay + 91 * DAY) + 10 * HOUR);
+        const farAway = new Date(bookingDay + 91 * DAY + 10 * HOUR);
         const response = yield* api.post("/book", bookRequest(id, farAway));
         expect(response.status).toBe(400);
       }),
@@ -378,7 +376,7 @@ describe("the reminder", () => {
         yield* reserve(id, at(10));
         yield* deliver;
 
-        // The booking is made at 08:00 the day before tomorrow, so the reminder is due at 10:00 that day.
+        // The booking is made at 08:00 the day before it starts, so the reminder is due at 10:00 that day.
         yield* TestClock.adjust("119 minutes");
         expect(sent).toEqual([]);
         yield* TestClock.adjust("2 minutes");

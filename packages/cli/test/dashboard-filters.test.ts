@@ -158,13 +158,11 @@ describe("applyFilters", () => {
 describe("computeFacets", () => {
   it("counts each filter's values as if that filter were not applied", () => {
     const everything = computeFacets(sample, NO_FILTERS);
-    expect(everything.outcome).toEqual(
-      [
-        { value: "client", count: 1 },
-        { value: "ok", count: 2 },
-        { value: "server", count: 1 },
-      ].sort((a, b) => b.count - a.count || a.value.localeCompare(b.value)),
-    );
+    expect(everything.outcome).toEqual([
+      { value: "ok", count: 2 },
+      { value: "client", count: 1 },
+      { value: "server", count: 1 },
+    ]);
     expect(everything.service).toEqual([
       { value: "pages", count: 3 },
       { value: "auth", count: 1 },
@@ -208,7 +206,7 @@ describe("history query strings", () => {
     );
   });
 
-  it("repeats a parameter for each chosen value and adds the page", () => {
+  it("repeats a parameter for each chosen value", () => {
     const params = historyParams(
       window,
       filters({
@@ -220,7 +218,6 @@ describe("history query strings", () => {
         query: "  pages ",
         sort: "slowest",
       }),
-      { offset: 200 },
     );
     expect(params.getAll("endpoint")).toEqual(["GET /a", "POST /b"]);
     expect(params.getAll("outcome")).toEqual(["server", "client"]);
@@ -230,8 +227,6 @@ describe("history query strings", () => {
       minMs: "500",
       q: "pages",
       sort: "slowest",
-      limit: "100",
-      offset: "200",
     });
   });
 
@@ -286,7 +281,7 @@ describe("summarizeRows", () => {
       serverErrors: 1,
     });
     expect(summary.medianMs).toBeCloseTo(95, 5);
-    expect(summary.p95Ms).toBeGreaterThan(170);
+    expect(summary.p95Ms).toBeCloseTo(221, 5);
   });
 
   it("skips requests that have not finished and handles none at all", () => {

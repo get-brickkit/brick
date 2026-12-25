@@ -1,4 +1,4 @@
-import { Duration, Effect } from "effect";
+import { Duration, Effect, Option } from "effect";
 import { handler, type AnyHandled } from "../handler";
 import type { ErrorClasses } from "../errors";
 import { decodePayload, isEventRef, type EventRef } from "./catalog";
@@ -68,7 +68,7 @@ export function makeListener(
     | EventRef
   )[];
   const on = items.map((item) => (isEventRef(item) ? item.name : item));
-  validateListener({ ...config, on } as unknown as EventListener);
+  validateListener({ ...config, on } as EventListener);
   const refs = new Map(
     items.filter(isEventRef).map((ref) => [ref.name, ref] as const),
   );
@@ -81,22 +81,16 @@ export function makeListener(
       const ref = refs.get(delivery.name);
       return ref
         ? Effect.flatMap(decodePayload(ref, delivery.payload), (payload) =>
-            run({ ...delivery, payload } as never),
+            run({ ...delivery, payload }),
           )
-        : run(delivery as never);
+        : run(delivery);
     },
-    ...(config.workflow ? { workflow: true } : {}),
-    ...(config.errors ? { errors: config.errors } : {}),
-    ...(config.retry ? { retry: config.retry } : {}),
-    ...(config.maxAttempts !== undefined
-      ? { maxAttempts: config.maxAttempts }
-      : {}),
-    ...(config.concurrency !== undefined
-      ? { concurrency: config.concurrency }
-      : {}),
-    ...(config.claimTimeout !== undefined
-      ? { claimTimeout: config.claimTimeout }
-      : {}),
+    workflow: config.workflow,
+    errors: config.errors,
+    retry: config.retry,
+    maxAttempts: config.maxAttempts,
+    concurrency: config.concurrency,
+    claimTimeout: config.claimTimeout,
   });
 }
 
@@ -106,7 +100,7 @@ export function makeListener(
  * finite duration, `run` is not a function, or `workflow` is true with
  * `concurrency` or `claimTimeout`.
  */
-export function validateListener(listener: EventListener): void {
+function validateListener(listener: EventListener): void {
   const { name, on, maxAttempts, concurrency, claimTimeout, run, workflow } =
     listener;
   if (typeof name !== "string" || !name)
@@ -155,12 +149,8 @@ export function validateListener(listener: EventListener): void {
 
 /** A listener's `claimTimeout` in milliseconds, or `NaN` when it is not a finite duration. */
 export function claimTimeoutMs(input: Duration.Input): number {
-  try {
-    const duration = Duration.fromInputUnsafe(input);
-    return Duration.isFinite(duration)
-      ? Math.ceil(Duration.toMillis(duration))
-      : NaN;
-  } catch {
-    return NaN;
-  }
+  const duration = Option.getOrUndefined(Duration.fromInput(input));
+  return duration && Duration.isFinite(duration)
+    ? Math.ceil(Duration.toMillis(duration))
+    : NaN;
 }

@@ -211,7 +211,7 @@ export const cancel = scheduling.action({
 });
 ```
 
-Both are public with a rate limit. `cancel` needs the booking id, a random UUID that only the guest gets back from `book`, so nobody can cancel a booking they did not make. If your guests have accounts, put `cancel` behind your sign-in instead.
+Both are public with a rate limit. If your guests have accounts, put `cancel` behind your sign-in instead.
 
 ## Add an Email service
 
@@ -332,7 +332,7 @@ The listener runs `run` for every `bookingCreated` event. `workflow: true` makes
 
 First, the wait. `DurableClock.sleep` saves the wake time in the `brick_workflow_state` table and suspends the run. Nothing sits in memory for a day. When the process restarts, the engine finds the run and sleeps only what is left. A sleep of 60 seconds or less stays in memory, so this only matters for long waits, which is the point here.
 
-Second, the duration. It is computed from `Clock` when the run first reaches the sleep, and `DurableClock.sleep` saves the wake time on that first pass. A replay after a restart computes a different duration, but the sleep keeps the saved wake time and waits only for what is left. Because the wait starts from the current time, a run that starts late, say after the outbox was down for a minute, still wakes 24 hours before the appointment. `Math.max(0, wait)` sends the reminder at once for a booking that starts in less than 24 hours.
+Second, the duration. It is computed from `Clock` when the run first reaches the sleep, and `DurableClock.sleep` saves the wake time on that first pass. A replay after a restart computes a different duration, but the sleep keeps the saved wake time. Because the wait starts from the current time, a run that starts late, say after the outbox was down for a minute, still wakes 24 hours before the appointment. `Math.max(0, wait)` sends the reminder at once for a booking that starts in less than 24 hours.
 
 Third, the send. `Activity.make` wraps the side effect. The engine saves that the activity finished, so a replay after a restart skips it instead of emailing the guest again. Only an activity that was halfway through when the process died runs again. If your provider takes an idempotency key, pass the booking id.
 
@@ -531,9 +531,6 @@ How it works:
 
 - Each test books 49 hours after the test clock's "now", so the reminder is due 25 hours later on any day the test runs.
 - `dispatch: { timer: false }` stops the app from delivering events on its own. `app.events.drain()` delivers them when the test says so, which starts the workflow.
-- `TestClock.adjust("24 hours")` moves time to an hour before the reminder is due, so nothing is sent. One more hour and it is.
-- The second test makes the first send fail. Nothing goes out at the wake time, and the retry one second later sends it.
-- The third test cancels before the clock moves, then skips two days ahead. The run wakes, reads `cancelled`, and sends nothing.
 
 Run it:
 

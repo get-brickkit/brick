@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import * as Brick from "@brickkit/core";
@@ -8,7 +6,14 @@ import { startDevDashboard } from "../src/dev-dashboard";
 import { startInspector } from "../src/dev-inspector";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
 import { startProductionDashboard } from "../src/production-dashboard";
-import { effectApp, freePort, raw, resetTracing, waitFor } from "./helpers";
+import {
+  effectApp,
+  freePort,
+  raw,
+  resetTracing,
+  waitFor,
+  tempDir,
+} from "./helpers";
 
 const token = "0123456789abcdef-secret";
 const bearer = { authorization: `Bearer ${token}` };
@@ -18,16 +23,9 @@ beforeEach(() => {
 });
 afterEach(resetTracing);
 
-const folders: string[] = [];
-afterEach(() => {
-  for (const folder of folders.splice(0))
-    rmSync(folder, { recursive: true, force: true });
-});
-
 /** A database with the schedule table, in a file the app opens as well: a memory database is one per connection. */
 async function schedulesDatabase() {
-  const folder = mkdtempSync(join(tmpdir(), "brick-production-"));
-  folders.push(folder);
+  const folder = tempDir("brick-production");
   const database = Brick.Database("main", {
     tables: { schedules: Brick.scheduleTable("sqlite") },
     sqlite: join(folder, "app.db"),
@@ -383,7 +381,7 @@ describe("startProductionDashboard", () => {
   });
 
   it("refuses to start for an address others can reach, with no access control", async () => {
-    const app = appWith({ port: await freePort(), host: "0.0.0.0" });
+    const app = appWith({ port: freePort(), host: "0.0.0.0" });
     await expect(startProductionDashboard(app, { appPort: 1 })).rejects.toThrow(
       /needs access control/,
     );
@@ -391,7 +389,7 @@ describe("startProductionDashboard", () => {
 
   it("carries what Effect.log and console write during a request to the dashboard, and prints each line once", async () => {
     const log = spyOn(console, "log").mockImplementation(() => {});
-    const port = await freePort();
+    const port = freePort();
     const app = appWith({ port, auth: { token } });
     const dashboard = await startProductionDashboard(app, { appPort: 1 });
     try {
@@ -446,7 +444,7 @@ describe("startProductionDashboard", () => {
   });
 
   it("reports a worker healthy by asking the app in this process, since it listens on nothing", async () => {
-    const port = await freePort();
+    const port = freePort();
     const app = Brick.App({
       services: [Brick.Service("pages", {})],
       role: "worker",
@@ -455,16 +453,13 @@ describe("startProductionDashboard", () => {
     });
     // Nothing listens on the app's port.
     const dashboard = await startProductionDashboard(app, {
-      appPort: await freePort(),
+      appPort: freePort(),
     });
     try {
-      let health: Response | undefined;
       await waitFor(
         async () =>
-          (health = await fetch(`http://127.0.0.1:${port}/_health`)) &&
-          health.status === 200,
+          (await fetch(`http://127.0.0.1:${port}/_health`)).status === 200,
       );
-      expect(health?.status).toBe(200);
     } finally {
       dashboard?.stop();
       await app.stop();
@@ -473,7 +468,7 @@ describe("startProductionDashboard", () => {
 
   it("serves the schedules of an app that asks for the inspector, until it stops", async () => {
     const database = await schedulesDatabase();
-    const port = await freePort();
+    const port = freePort();
     const serve = spyOn(Bun, "serve");
     const service = Brick.Service("reports", { database });
     service.schedule({
@@ -517,7 +512,7 @@ describe("startProductionDashboard", () => {
   });
 
   it("starts without the two views, and says why once, when the app has nothing for them", async () => {
-    const port = await freePort();
+    const port = freePort();
     const warnings: string[] = [];
     const dashboard = await startProductionDashboard(
       appWith({ port, auth: { token }, inspector: true }),
@@ -548,7 +543,7 @@ describe("startProductionDashboard", () => {
       run: (base: string, warnings: string[]) => Promise<void>,
     ) {
       const database = await schedulesDatabase();
-      const port = await freePort();
+      const port = freePort();
       const service = Brick.Service("reports", { database });
       service.schedule({
         name: "nightly",
@@ -557,9 +552,7 @@ describe("startProductionDashboard", () => {
       });
       const app = Brick.App({
         services: [service],
-        events: {
-          ...events,
-        },
+        events,
         requestLogging: false,
         docs: false,
         dashboard: {

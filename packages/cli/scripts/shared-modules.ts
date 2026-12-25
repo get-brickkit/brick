@@ -84,10 +84,8 @@ export function sharedModules(): SharedModule[] {
 
   add("@effect/ui");
   const uiDist = dirname(require.resolve("@effect/ui"));
-  for (const name of modulesIn(uiDist, "", true)) {
-    // `html/index` is the package's `./html` export.
-    add(`@effect/ui/${name}`);
-  }
+  for (const name of modulesIn(uiDist, "", true)) add(`@effect/ui/${name}`);
+  // `html/index` is the package's `./html` export.
   add("@effect/ui/html");
 
   add("@effect/ui-kit");
@@ -101,10 +99,5 @@ export function sharedModules(): SharedModule[] {
   for (const name of ["@ui-sdk/web", "@ui-sdk/core"])
     for (const specifier of uiSdkEntries(name)) add(specifier);
 
-  const seen = new Set<string>();
-  return modules.filter((module) => {
-    if (seen.has(module.specifier)) return false;
-    seen.add(module.specifier);
-    return true;
-  });
+  return modules;
 }

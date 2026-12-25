@@ -55,9 +55,7 @@ async function open(
   );
   // The engine's layer provides the state too, though its type says only the engine.
   const state = await runtime.runPromise(
-    Effect.gen(function* () {
-      return yield* WorkflowState;
-    }) as Effect.Effect<WorkflowState["Service"]>,
+    Effect.service(WorkflowState) as Effect.Effect<WorkflowState["Service"]>,
   );
   const runs = workflowRuns(state, (effect) => runtime.runPromise(effect));
   return { runtime, runs };

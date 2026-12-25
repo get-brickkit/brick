@@ -56,7 +56,7 @@ How the page is put together:
 - `schema.ts`, `events.ts`, `api.ts`, `dashboard-provider.ts`, `state.ts`,
   `routes.ts`: the data layer and routing above.
 - `queries/`: `Query.Service`s over `DashboardApi` (history, docs, OpenAPI,
-  schedules).
+  schedules, workflows).
 - `views/`: Requests, Overview, APIs, Docs, Workflows (the runs of an
   `@brickkit/core` app's engine, read from the inspector's JSON), Logs,
   Errors, Reloads, Schedules.
@@ -127,16 +127,8 @@ elements.
   first, so the few rules UI SDK injects lose to ours, and holds the toast stack.
   `@brickkit/cli/dashboard` re-exports it all for extensions.
 
-Where each is used: `Button` and `Input` everywhere; `Select` for Try it's server,
-content type and code language; `Tabs` for the docs tabs and the request drawer's
-tabs; `Popover` for the custom time range; `SegmentedControl` for the ranges and
-sort orders; `ToggleGroup` for the log levels; `Checkbox` for the filter panel;
-`Drawer` for the sidebar on a narrow screen; `Tooltip` for the icon buttons and
-the collapsed rail; `ScrollArea` for the API and docs sidebars and the request
-drawer; `toast` for Restart app; `ui-waterfall` for the trace waterfall
-(`components/waterfall.ts`: spans nested into UI SDK's items, the dashboard's
-bars and colors as the row's parts). Not used by a built-in screen, but exported
-for extensions: `Dialog`, `Menu`, `Switch`, `Textarea`'s siblings, `Toggle` alone.
+No built-in screen uses `Dialog`, `Menu`, `Switch`, or a `Toggle` outside a
+`ToggleGroup`; they are exported for extensions.
 The request drawer itself stays an `aside`: it is a column of the layout at wide
 widths, not a modal sheet, so a `ui-drawer` would change what it is.
 
@@ -146,11 +138,10 @@ Follows the landing page's design system (brickkit.dev, `www/src/styles/app.css`
 Token values live in `theme.css` for both themes; keep them in step with the
 site's `:root` and `.dark`.
 
-- **Look:** warm paper and ink: `#f5f5f3` page, `#fafaf8` cards, `#eeedea` muted
-  surfaces, `#d9d9d3` borders (dark: `#161615`, `#1b1b19`, `#22221f`,
-  `#373730`). The terracotta brand color is `--ring`: focus rings, text
-  selection, and the current page's icon in the sidebar. Otherwise color is
-  kept for status: green for good trends, red for failures and negative trends.
+- **Look:** warm paper and ink. The terracotta brand color is `--ring`: focus
+  rings, text selection, and the current page's icon in the sidebar. Otherwise
+  color is kept for status: green for good trends, red for failures and negative
+  trends.
 - **Type:** Geist and Geist Mono. 12px metadata, 14px body and navigation,
   24px metric values and page headings.
 - **Shape:** cards and tables are square with a 1px border, on the card color,
@@ -176,7 +167,7 @@ site's `:root` and `.dark`.
   because the app and the dev server may hold separate copies of core), and
   prints otherwise. `installTracing` also wraps `console.log/info/warn/error/debug`
   (`captureConsole` in `src/dev-telemetry.ts`), which hands each call to core's
-  `recordActive` (published as `Symbol.for("brickkit.logs.record")`) and prints
+  `recordLog` (published as `Symbol.for("brickkit.logs.record")`) and prints
   only when no span took it; it runs under `brick dev` and under `brick start`
   with a `dashboard` option, and nowhere else. Events
   already reach the store with their span, and with stored history, so nothing
@@ -238,7 +229,7 @@ site's `:root` and `.dark`.
   kept. Try it (`components/api-playground.ts`) sends through the server's
   `/api/proxy?url=…`, which forwards only to the app. Its request is shown as code
   in JavaScript, cURL, Python, Go, Java, C# and Rust (`api-codegen.ts`, ported from
-  the Fumadocs generators the reference used before), from the same
+  the Fumadocs generators), from the same
   `buildRequest` the Send button runs (`api-samples.ts`). What was typed is kept per
   operation, and the chosen language for all (`api-drafts.ts`): in localStorage
   under the old `brick-dashboard-openapi-` prefix, with a memory copy for when

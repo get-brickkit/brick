@@ -127,7 +127,7 @@ type Call = (
   },
 ) => never;
 
-export const failureMessage = (result: unknown): string => {
+const failureMessage = (result: unknown): string => {
   const cause = (result as { cause?: unknown } | null)?.cause;
   return cause instanceof Error
     ? cause.message

@@ -78,26 +78,17 @@ export const pathOf = (route: AppRoute): string[] => {
   return rest ? rest.split("/").filter(Boolean) : [];
 };
 
-/** The address of a built-in view. */
-export const viewHref = (view: ViewName): string => {
-  switch (view) {
-    case "requests":
-      return AppRoute.Requests.href();
-    case "logs":
-      return AppRoute.Logs.href();
-    case "overview":
-      return AppRoute.Overview.href();
-    case "apis":
-      return AppRoute.Apis.href();
-    case "docs":
-      return AppRoute.Docs.href();
-    case "workflows":
-      return AppRoute.Workflows.href();
-    case "schedules":
-      return AppRoute.Schedules.href();
-    case "errors":
-      return AppRoute.Errors.href();
-    case "reloads":
-      return AppRoute.Reloads.href();
-  }
+const ROUTE_OF: Record<ViewName, { readonly href: () => string }> = {
+  requests: AppRoute.Requests,
+  logs: AppRoute.Logs,
+  overview: AppRoute.Overview,
+  apis: AppRoute.Apis,
+  docs: AppRoute.Docs,
+  workflows: AppRoute.Workflows,
+  schedules: AppRoute.Schedules,
+  errors: AppRoute.Errors,
+  reloads: AppRoute.Reloads,
 };
+
+/** The address of a built-in view. */
+export const viewHref = (view: ViewName): string => ROUTE_OF[view].href();

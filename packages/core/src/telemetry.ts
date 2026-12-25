@@ -1,16 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { formatWithOptions } from "node:util";
-import {
-  Cause,
-  Context,
-  Effect,
-  Exit,
-  Layer,
-  Option,
-  Result,
-  Tracer,
-} from "effect";
-import { FetchHttpClient } from "effect/http";
+import { Cause, Context, Effect, Exit, Layer, Option, Tracer } from "effect";
+import { FetchHttpClient, Headers, HttpTraceContext } from "effect/http";
 import { OtlpSerialization, OtlpTracer } from "effect/observability";
 import { Statement } from "effect/sql";
 import { codeOf, failureOfCause, statusOf } from "./errors";
@@ -130,9 +121,7 @@ export class SpanStore {
       name: span.name,
       endMs: span.endMs,
       status: span.status,
-      ...(span.statusMessage === undefined
-        ? {}
-        : { statusMessage: span.statusMessage }),
+      statusMessage: span.statusMessage,
       attributes: span.attributes,
       events: span.events,
     };
@@ -184,7 +173,7 @@ class BrickSpan extends Tracer.NativeSpan {
       phase: "start",
       traceId: this.traceId,
       spanId: this.spanId,
-      ...(parent && { parentSpanId: parent.spanId }),
+      parentSpanId: parent?.spanId,
       name: this.name,
       startMs: toMs(this.status.startTime),
       attributes: this.#snapshot(),
@@ -240,7 +229,6 @@ class BrickSpan extends Tracer.NativeSpan {
   }
 
   #record(cause: Cause.Cause<unknown>, endTime: bigint): void {
-    const found = Cause.findError(cause);
     const error = failureOfCause(cause);
     if (error) {
       super.attribute(ATTR.errorCode, codeOf(error));
@@ -249,18 +237,12 @@ class BrickSpan extends Tracer.NativeSpan {
       if (statusOf(error) >= 500) this.#fail(error, endTime);
       return;
     }
-    const defect = Cause.findDefect(cause);
-    const thrown = Result.isSuccess(found)
-      ? found.success
-      : Result.isSuccess(defect)
-        ? defect.success
-        : Cause.squash(cause);
     if (this.attributes.has(ATTR.action)) {
       super.attribute(ATTR.errorCode, "INTERNAL_SERVER_ERROR");
       super.attribute(ATTR.errorStatus, 500);
       super.attribute(ATTR.errorMessage, "Internal Server Error");
     }
-    this.#fail(thrown, endTime);
+    this.#fail(Cause.squash(cause), endTime);
   }
 
   override end(endTime: bigint, exit: Exit.Exit<unknown, unknown>): void {
@@ -279,13 +261,13 @@ class BrickSpan extends Tracer.NativeSpan {
     spanStore.finish({
       traceId: this.traceId,
       spanId: this.spanId,
-      ...(parent && { parentSpanId: parent.spanId }),
+      parentSpanId: parent?.spanId,
       name: this.name,
       kind: this.kind,
       startMs: toMs(this.status.startTime),
       endMs: toMs(endTime),
       status: this.#failure ? "error" : "unset",
-      ...(this.#failure && { statusMessage: this.#failure.message }),
+      statusMessage: this.#failure?.message,
       attributes: this.#snapshot(),
       events: this.events.map(([name, time, attributes]) => ({
         name,
@@ -303,13 +285,8 @@ class BrickSpan extends Tracer.NativeSpan {
   #export(endTime: bigint, exit: Exit.Exit<unknown, unknown>): void {
     if (!this.#otlp) return;
     const span = this.#otlp.span({ ...this.#options, name: this.name });
-    if (!(span instanceof Tracer.NativeSpan)) {
-      // The exporter's span is its own class, with the same public fields.
-      Object.assign(span, { _traceId: this.traceId, _spanId: this.spanId });
-    } else {
-      span._traceId = this.traceId;
-      span._spanId = this.spanId;
-    }
+    // The exporter's span is its own class, with the same public fields.
+    Object.assign(span, { _traceId: this.traceId, _spanId: this.spanId });
     for (const [key, value] of this.attributes) span.attribute(key, value);
     for (const [name, time, attributes] of this.events)
       span.event(name, time, attributes);
@@ -325,7 +302,7 @@ const running = new AsyncLocalStorage<BrickSpan>();
 
 /**
  * The tracer of an app with `telemetry`. A statement outside any span is not
- * recorded, as core records none outside a request.
+ * recorded.
  */
 const makeBrickTracer = (otlp?: Tracer.Tracer): Tracer.Tracer =>
   Tracer.make({
@@ -341,7 +318,7 @@ const makeBrickTracer = (otlp?: Tracer.Tracer): Tracer.Tracer =>
     },
   });
 
-export const brickTracer: Tracer.Tracer = makeBrickTracer();
+const brickTracer: Tracer.Tracer = makeBrickTracer();
 
 /** Provided when the app has `telemetry`: what the stages check before they add a span. */
 export class Telemetry extends Context.Service<Telemetry, SpanStore>()(
@@ -356,7 +333,7 @@ export const telemetryLayer: Layer.Layer<Telemetry> = Layer.mergeAll(
   Layer.succeed(Telemetry)(spanStore),
   Layer.succeed(Tracer.Tracer)(brickTracer),
   Layer.succeed(Statement.SpanNameGenerator)(() => SQL_SPAN),
-) as Layer.Layer<Telemetry>;
+);
 
 /** Where `Brick.App({ telemetry: { otlp } })` sends spans, over OTLP/HTTP as JSON. */
 export interface OtlpOptions {
@@ -411,10 +388,7 @@ export const telemetryLayerOf = (
     Effect.gen(function* () {
       // The exporter's layer holds the OTLP tracer too, though it is typed as the flusher.
       const built = yield* Layer.build(exporter);
-      const tracer = Context.getOption(
-        built as unknown as Context.Context<Tracer.Tracer>,
-        Tracer.Tracer,
-      );
+      const tracer = Context.getOption(built, Tracer.Tracer);
       return Context.make(Telemetry, spanStore).pipe(
         Context.add(
           Tracer.Tracer,
@@ -423,24 +397,16 @@ export const telemetryLayerOf = (
         Context.add(Statement.SpanNameGenerator, () => SQL_SPAN),
       );
     }),
-  ) as unknown as Layer.Layer<Telemetry>;
+  );
 };
 
-const TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
-
 /** The caller's span, from a W3C `traceparent` header. */
-function externalParent(
-  header: string | null,
-): Tracer.ExternalSpan | undefined {
-  const match = header ? TRACEPARENT.exec(header) : null;
-  if (!match || /^0+$/.test(match[1]!) || /^0+$/.test(match[2]!))
-    return undefined;
-  return Tracer.externalSpan({
-    traceId: match[1]!,
-    spanId: match[2]!,
-    sampled: (parseInt(match[3]!, 16) & 1) === 1,
-  });
-}
+const externalParent = (header: string | null) =>
+  Option.getOrUndefined(
+    HttpTraceContext.w3c(
+      Headers.fromRecordUnsafe(header ? { traceparent: header } : {}),
+    ),
+  );
 
 /** The `traceparent` a response carries, so the caller can continue the trace. */
 export const traceparentOf = (span: Tracer.Span) =>
@@ -462,7 +428,7 @@ export function traceRequest<A, E, R>(
     `${method} ${route}`,
     {
       kind: "server",
-      ...(parent && { parent }),
+      parent,
       attributes: {
         [ATTR.httpMethod]: method,
         [ATTR.httpRoute]: route,
@@ -548,8 +514,8 @@ export function traceRoute(
   route: string,
   handler: (request: Request) => Response | Promise<Response>,
 ): (request: Request) => Promise<Response> {
-  return async (request) => {
-    const exit = await Effect.runPromiseExit(
+  return async (request) =>
+    Effect.runPromise(
       traceRequest(request, request.method, route, (span) =>
         Effect.tryPromise({
           try: async () => handler(request),
@@ -567,10 +533,6 @@ export function traceRoute(
         ),
       ).pipe(Effect.provide(telemetryLayer)),
     );
-    // The handler's own error, not Effect's wrapper of it.
-    if (Exit.isSuccess(exit)) return exit.value;
-    throw Cause.squash(exit.cause);
-  };
 }
 
 /**
@@ -750,22 +712,21 @@ const ANSI =
   /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\))/g;
 // oxlint-enable no-control-regex
 
-const render = (args: unknown[]) => {
-  const text = formatWithOptions(
-    { depth: 3, breakLength: 120, maxArrayLength: 50, maxStringLength: 1000 },
-    ...args,
-  ).replace(ANSI, "");
-  return text.length > MAX_LOG_LENGTH
-    ? `${text.slice(0, MAX_LOG_LENGTH)}…`
-    : text;
-};
+const render = (args: unknown[]) =>
+  truncate(
+    formatWithOptions(
+      { depth: 3, breakLength: 120, maxArrayLength: 50, maxStringLength: 1000 },
+      ...args,
+    ).replace(ANSI, ""),
+    MAX_LOG_LENGTH,
+  );
 
 /**
  * Record a line on the running span, if a recording one is running. Returns
  * whether it did. Only a dashboard collecting logs turns it on (the CLI sets
  * `GLOBAL_SYMBOL.logsCapture`).
  */
-export function recordLog(level: string, args: unknown[]): boolean {
+function recordLog(level: string, args: unknown[]): boolean {
   if (
     (globalThis as Record<symbol, unknown>)[
       Symbol.for(GLOBAL_SYMBOL.logsCapture)

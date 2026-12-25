@@ -48,7 +48,7 @@ export function docsLinkHref(
   href: string,
   slugs: ReadonlyArray<string>,
 ): string {
-  if (href.startsWith("#/docs") && /^#\/docs(\/|#|$)/.test(href)) {
+  if (/^#\/docs(\/|#|$)/.test(href)) {
     const at = href.indexOf("#", 1);
     const route = at < 0 ? href : href.slice(0, at);
     const anchor = at < 0 ? undefined : decode(href.slice(at + 1));

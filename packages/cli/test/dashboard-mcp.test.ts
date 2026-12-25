@@ -1,15 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { Attributes } from "@opentelemetry/api";
 import * as Brick from "@brickkit/core";
 import { DASHBOARD_TOOL_NAMES, MAX_TRACE_CHARS } from "../src/dashboard-mcp";
-import { MAX_SCANNED_REQUESTS } from "../src/dev-history";
 import type { TelemetryRecord, TraceSummary } from "../src/dashboard-protocol";
 import { startDevDashboard } from "../src/dev-dashboard";
-import { openHistory } from "../src/dev-history";
+import { MAX_SCANNED_REQUESTS, openHistory } from "../src/dev-history";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
+import { tempDir } from "./helpers";
+import { call, post, rpc } from "./mcp-helpers";
 
 /** What a dashboard with no inspector, no OpenAPI and no docs lists. */
 const ALWAYS = [
@@ -24,41 +22,6 @@ const ALWAYS = [
 
 const token = "0123456789abcdef-secret";
 const bearer = { authorization: `Bearer ${token}` };
-
-const rpc = (method: string, params?: unknown, id = 1) =>
-  JSON.stringify({ jsonrpc: "2.0", id, method, params });
-
-function post(
-  base: string,
-  body: string,
-  headers: Record<string, string> = {},
-) {
-  return fetch(`${base}/mcp`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...headers },
-    body,
-  });
-}
-
-async function call(
-  base: string,
-  name: string,
-  args: Record<string, unknown> = {},
-  headers: Record<string, string> = {},
-) {
-  const response = await post(
-    base,
-    rpc("tools/call", { name, arguments: args }),
-    headers,
-  );
-  expect(response.status).toBe(200);
-  const { result, error } = await response.json();
-  if (error) return { rpcError: error as { code: number; message: string } };
-  const text: string = result.content[0].text;
-  return result.isError
-    ? { isError: true as const, text }
-    : { isError: false as const, text, data: JSON.parse(text) };
-}
 
 const root = (method: string, route: string) => ({
   "http.request.method": method,
@@ -198,7 +161,6 @@ function seed(store: DevTelemetryStore) {
   store.recordWorkerError(
     "startup",
     {
-      name: "Error",
       message: "cannot open database",
       stack: "Error: cannot open database\n    at open (db.ts:4:9)",
     },
@@ -264,7 +226,7 @@ function seed(store: DevTelemetryStore) {
 }
 
 async function dev(options: { history?: boolean; seeded?: boolean } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), "brick-mcp-"));
+  const directory = tempDir("brick-mcp");
   const history = options.history
     ? await openHistory({ directory, days: 7 })
     : undefined;
@@ -278,7 +240,6 @@ async function dev(options: { history?: boolean; seeded?: boolean } = {}) {
     stop() {
       dashboard.stop();
       history?.close();
-      rmSync(directory, { recursive: true, force: true });
     },
   };
 }
@@ -300,15 +261,9 @@ describe("the dashboard's MCP endpoint", () => {
       expect(init.result.capabilities).toEqual({ tools: {} });
 
       const { result } = await (await post(base, rpc("tools/list"))).json();
-      expect(result.tools.map((tool: { name: string }) => tool.name)).toEqual([
-        "summary",
-        "list_requests",
-        "get_trace",
-        "list_errors",
-        "app_overview",
-        "search_logs",
-        "list_reloads",
-      ]);
+      expect(result.tools.map((tool: { name: string }) => tool.name)).toEqual(
+        ALWAYS,
+      );
       for (const tool of result.tools) {
         expect(tool.annotations).toEqual({ readOnlyHint: true });
         expect(tool.description.length).toBeGreaterThan(40);
@@ -386,7 +341,7 @@ describe("the dashboard's MCP endpoint", () => {
   it("summarizes the last hour, with the slowest endpoints", async () => {
     const { base, stop } = await dev();
     try {
-      const { data } = (await call(base, "summary")) as any;
+      const { data } = await call(base, "summary");
       expect(data).toMatchObject({
         source: "memory",
         requests: 4,
@@ -400,10 +355,10 @@ describe("the dashboard's MCP endpoint", () => {
       });
       expect(data.slowestEndpoints[0].avgMs).toBeGreaterThan(800);
 
-      const empty = (await call(base, "summary", {
+      const empty = await call(base, "summary", {
         from: "3h",
         to: "90m",
-      })) as any;
+      });
       expect(empty.data).toMatchObject({ requests: 0, errorRate: 0 });
     } finally {
       stop();
@@ -414,7 +369,7 @@ describe("the dashboard's MCP endpoint", () => {
     const { base, stop } = await dev();
     try {
       const search = async (args: Record<string, unknown> = {}) =>
-        ((await call(base, "search_logs", args)) as any).data;
+        (await call(base, "search_logs", args)).data;
       const all = await search();
       expect(all.source).toBe("memory");
       expect(
@@ -491,7 +446,7 @@ describe("the dashboard's MCP endpoint", () => {
           1,
         );
       for (const { base } of [memory, stored]) {
-        const { lines } = ((await call(base, "search_logs", {})) as any).data;
+        const { lines } = (await call(base, "search_logs", {})).data;
         expect(lines[0]).toMatchObject({
           traceId: "job-1",
           message: "purged 3",
@@ -500,9 +455,9 @@ describe("the dashboard's MCP endpoint", () => {
         });
         expect(lines).toHaveLength(6);
         // search_logs tells the agent to open the trace id with get_trace.
-        const trace = (await call(base, "get_trace", {
+        const trace = await call(base, "get_trace", {
           trace_id: "job-1",
-        })) as any;
+        });
         expect(trace.data).toMatchObject({
           traceId: "job-1",
           endpoint: "schedule nightly",
@@ -517,12 +472,10 @@ describe("the dashboard's MCP endpoint", () => {
   it("pages through log lines, and refuses a level that does not exist", async () => {
     const { base, stop } = await dev();
     try {
-      const first = ((await call(base, "search_logs", { limit: 2 })) as any)
-        .data;
+      const first = (await call(base, "search_logs", { limit: 2 })).data;
       expect(first.lines).toHaveLength(2);
       expect(first.nextOffset).toBe(2);
-      const last = ((await call(base, "search_logs", { offset: 4 })) as any)
-        .data;
+      const last = (await call(base, "search_logs", { offset: 4 })).data;
       expect(last.lines.map((line: any) => line.traceId)).toEqual(["ok-1"]);
       expect(await call(base, "search_logs", { level: "loud" })).toMatchObject({
         isError: true,
@@ -552,25 +505,25 @@ describe("the dashboard's MCP endpoint", () => {
         const [a, b] = await Promise.all(
           [memory, stored].map(
             async ({ base }) =>
-              ((await call(base, "search_logs", { query })) as any).data,
+              (await call(base, "search_logs", { query })).data,
           ),
         );
         const messages = (data: any) =>
           data.lines.map((line: any) => line.message);
         expect([query, messages(b)]).toEqual([query, messages(a)]);
       }
-      const found = (await call(stored.base, "search_logs", {
+      const found = await call(stored.base, "search_logs", {
         query: "ärger",
-      })) as any;
+      });
       expect(found.data.lines.map((line: any) => line.message).sort()).toEqual(
         ["kein ärger", "ÄRGER", "Ärger beim Laden"].sort(),
       );
       // A page of a text search is still a page.
-      const second = (await call(stored.base, "search_logs", {
+      const second = await call(stored.base, "search_logs", {
         query: "ärger",
         limit: 1,
         offset: 1,
-      })) as any;
+      });
       expect(second.data.lines).toHaveLength(1);
       expect(second.data.nextOffset).toBe(2);
     } finally {
@@ -595,8 +548,7 @@ describe("the dashboard's MCP endpoint", () => {
       ]) {
         const [a, b] = await Promise.all(
           [memory, stored].map(
-            async ({ base }) =>
-              ((await call(base, "search_logs", args)) as any).data,
+            async ({ base }) => (await call(base, "search_logs", args)).data,
           ),
         );
         expect([a.source, b.source]).toEqual(["memory", "history"]);
@@ -653,8 +605,7 @@ describe("the dashboard's MCP endpoint", () => {
       });
       for (let index = 0; index <= MAX_SCANNED_REQUESTS; index++)
         history!.saveTrace(trace(index, index === 0 ? "x".repeat(5000) : "y"));
-      const answer = ((await call(base, "search_logs", { limit: 1 })) as any)
-        .data;
+      const answer = (await call(base, "search_logs", { limit: 1 })).data;
       expect(answer.lines[0].message).toContain("more characters");
       expect(answer.lines[0].message.length).toBeLessThan(600);
       expect(answer.note).toContain(`${MAX_SCANNED_REQUESTS + 1} requests`);
@@ -667,7 +618,7 @@ describe("the dashboard's MCP endpoint", () => {
   it("lists reloads and the process's own crashes, newest first", async () => {
     const { base, stop } = await dev();
     try {
-      const { data } = (await call(base, "list_reloads")) as any;
+      const { data } = await call(base, "list_reloads");
       expect(data.mode).toBe("dev");
       expect(
         data.reloads.map((reload: any) => [reload.kind, reload.detail]),
@@ -676,6 +627,7 @@ describe("the dashboard's MCP endpoint", () => {
         ["started", "test"],
       ]);
       expect(data.reloads[0]).toMatchObject({ generation: 1 });
+      // A failed request is list_errors', not a crash.
       expect(data.crashes).toHaveLength(1);
       expect(data.crashes[0]).toMatchObject({
         kind: "startup",
@@ -685,15 +637,11 @@ describe("the dashboard's MCP endpoint", () => {
       });
       expect(data.crashes[0].stack).toContain("db.ts:4:9");
 
-      // A failed request is list_errors', not a crash.
-      expect(data.crashes.every((crash: any) => crash.kind !== "request")).toBe(
-        true,
-      );
-      const limited = (await call(base, "list_reloads", { limit: 1 })) as any;
+      const limited = await call(base, "list_reloads", { limit: 1 });
       expect(limited.data.reloads).toHaveLength(1);
-      const none = (await call(base, "list_reloads", {
+      const none = await call(base, "list_reloads", {
         from: String(Date.now() + 60_000),
-      })) as any;
+      });
       expect(none.data.reloads).toEqual([]);
       expect(none.data.crashes).toEqual([]);
     } finally {
@@ -704,7 +652,7 @@ describe("the dashboard's MCP endpoint", () => {
   it("lists requests with the history filters, a page at a time", async () => {
     const { base, stop } = await dev();
     try {
-      const all = (await call(base, "list_requests")) as any;
+      const all = await call(base, "list_requests");
       expect(all.data.total).toBe(4);
       expect(all.data.requests.map((row: any) => row.traceId)).toEqual([
         "boom-1",
@@ -720,37 +668,37 @@ describe("the dashboard's MCP endpoint", () => {
         message: "database is locked",
       });
 
-      const server = (await call(base, "list_requests", {
+      const server = await call(base, "list_requests", {
         outcome: "server",
-      })) as any;
+      });
       expect(server.data.requests.map((row: any) => row.traceId)).toEqual([
         "boom-1",
       ]);
-      const slow = (await call(base, "list_requests", {
+      const slow = await call(base, "list_requests", {
         endpoint: "GET /api/slow",
-      })) as any;
+      });
       expect(slow.data.total).toBe(1);
-      const text = (await call(base, "list_requests", {
+      const text = await call(base, "list_requests", {
         query: "locked",
-      })) as any;
+      });
       expect(text.data.requests.map((row: any) => row.traceId)).toEqual([
         "boom-1",
       ]);
-      const slowest = (await call(base, "list_requests", {
+      const slowest = await call(base, "list_requests", {
         sort: "slowest",
         min_ms: 100,
-      })) as any;
+      });
       expect(slowest.data.requests.map((row: any) => row.traceId)).toEqual([
         "slow-1",
       ]);
 
-      const first = (await call(base, "list_requests", { limit: 3 })) as any;
+      const first = await call(base, "list_requests", { limit: 3 });
       expect(first.data.requests).toHaveLength(3);
       expect(first.data.nextOffset).toBe(3);
-      const rest = (await call(base, "list_requests", {
+      const rest = await call(base, "list_requests", {
         limit: 3,
         offset: 3,
-      })) as any;
+      });
       expect(rest.data.requests.map((row: any) => row.traceId)).toEqual([
         "ok-1",
       ]);
@@ -765,14 +713,14 @@ describe("the dashboard's MCP endpoint", () => {
     try {
       const hourAgo = Date.now() - 3_600_000;
       for (const from of [hourAgo, String(hourAgo)]) {
-        const answer = (await call(base, "list_requests", { from })) as any;
+        const answer = await call(base, "list_requests", { from });
         expect(answer.data.total).toBe(4);
         expect(answer.data.window.from).toBe(new Date(hourAgo).toISOString());
       }
-      const later = (await call(base, "summary", {
+      const later = await call(base, "summary", {
         from: String(Date.now() + 60_000),
         to: String(Date.now() + 120_000),
-      })) as any;
+      });
       expect(later.data.requests).toBe(0);
     } finally {
       stop();
@@ -782,10 +730,10 @@ describe("the dashboard's MCP endpoint", () => {
   it("reads a short string of digits as a date, not as epoch milliseconds", async () => {
     const { base, stop } = await dev();
     try {
-      const answer = (await call(base, "summary", {
+      const answer = await call(base, "summary", {
         from: "2026",
         to: "2027",
-      })) as any;
+      });
       expect(answer.data.window).toEqual({
         from: new Date("2026").toISOString(),
         to: new Date("2027").toISOString(),
@@ -816,7 +764,7 @@ describe("the dashboard's MCP endpoint", () => {
   it("returns a request's span tree with timing, attributes, log lines and the error", async () => {
     const { base, stop } = await dev();
     try {
-      const ok = (await call(base, "get_trace", { trace_id: "ok-1" })) as any;
+      const ok = await call(base, "get_trace", { trace_id: "ok-1" });
       expect(ok.data).toMatchObject({
         traceId: "ok-1",
         endpoint: "GET /api/pages/:id",
@@ -839,9 +787,9 @@ describe("the dashboard's MCP endpoint", () => {
         attributes: { "db.statement": "SELECT 1" },
       });
 
-      const failed = (await call(base, "get_trace", {
+      const failed = await call(base, "get_trace", {
         trace_id: "boom-1",
-      })) as any;
+      });
       expect(failed.data.outcome).toBe("server");
       expect(failed.data.spans[0].error).toMatchObject({
         type: "Error",
@@ -865,12 +813,12 @@ describe("the dashboard's MCP endpoint", () => {
             (_, i) => `line ${i} ${"x".repeat(5000)}`,
           ),
           attributes: { "db.statement": "SELECT ".padEnd(100_000, "y") },
-        }).flat(),
+        }),
         1,
       );
-      const answer = (await call(base, "get_trace", {
+      const answer = await call(base, "get_trace", {
         trace_id: "big-1",
-      })) as any;
+      });
       expect(answer.text.length).toBeLessThanOrEqual(MAX_TRACE_CHARS);
       expect(answer.data.truncated.note).toContain("Cut to fit");
       expect(answer.data.truncated.spans).toBeGreaterThan(0);
@@ -890,12 +838,12 @@ describe("the dashboard's MCP endpoint", () => {
         request("huge-key-1", Date.now(), {
           spans: 50,
           attributes: { [unshortenable]: "v" },
-        }).flat(),
+        }),
         1,
       );
-      const answer = (await call(base, "get_trace", {
+      const answer = await call(base, "get_trace", {
         trace_id: "huge-key-1",
-      })) as any;
+      });
       expect(answer.text.length).toBeLessThanOrEqual(MAX_TRACE_CHARS);
       expect(answer.data.spans).toEqual([]);
       expect(answer.data.truncated.note).toContain("spans are left out");
@@ -910,7 +858,7 @@ describe("the dashboard's MCP endpoint", () => {
     try {
       const answer = await call(base, "get_trace", { trace_id: "nope" });
       expect(answer).toMatchObject({ isError: true });
-      expect((answer as any).text).toContain("No request with trace id nope");
+      expect(answer.text).toContain("No request with trace id nope");
       expect(await call(base, "get_trace")).toMatchObject({ isError: true });
       expect((await call(base, "summary")).isError).toBe(false);
     } finally {
@@ -921,7 +869,7 @@ describe("the dashboard's MCP endpoint", () => {
   it("lists the failures that are server errors, newest first, with the trace id", async () => {
     const { base, stop } = await dev();
     try {
-      const { data } = (await call(base, "list_errors")) as any;
+      const { data } = await call(base, "list_errors");
       // The request's failure, and the startup crash before it.
       expect(data.total).toBe(2);
       expect(data.errors[1]).toMatchObject({
@@ -946,7 +894,7 @@ describe("the dashboard's MCP endpoint", () => {
   it("describes the app's architecture, with its schedules and workflows", async () => {
     const { base, stop } = await dev();
     try {
-      const { data } = (await call(base, "app_overview")) as any;
+      const { data } = await call(base, "app_overview");
       expect(data.mode).toBe("dev");
       expect(data.services).toEqual([
         {
@@ -962,7 +910,7 @@ describe("the dashboard's MCP endpoint", () => {
 
       const empty = await dev({ seeded: false });
       try {
-        const { data } = (await call(empty.base, "app_overview")) as any;
+        const { data } = await call(empty.base, "app_overview");
         expect(data.note).toContain("not reported");
       } finally {
         empty.stop();
@@ -978,7 +926,7 @@ describe("the dashboard's MCP endpoint", () => {
     try {
       const [fromMemory, fromHistory] = await Promise.all(
         [memory, stored].map(
-          async ({ base }) => ((await call(base, "summary")) as any).data,
+          async ({ base }) => (await call(base, "summary")).data,
         ),
       );
       expect([fromMemory.source, fromHistory.source]).toEqual([
@@ -1008,15 +956,14 @@ describe("the dashboard's MCP endpoint", () => {
   it("reads stored history when there is some, and a running request from memory", async () => {
     const { base, store, stop } = await dev({ history: true });
     try {
-      const summary = (await call(base, "summary")) as any;
+      const summary = await call(base, "summary");
       expect(summary.data).toMatchObject({ source: "history", requests: 4 });
-      const list = (await call(base, "list_requests", {
+      const list = await call(base, "list_requests", {
         outcome: "client",
-      })) as any;
+      });
       expect(list.data).toMatchObject({ source: "history", total: 1 });
       expect(
-        ((await call(base, "get_trace", { trace_id: "boom-1" })) as any).data
-          .outcome,
+        (await call(base, "get_trace", { trace_id: "boom-1" })).data.outcome,
       ).toBe("server");
 
       store.ingest(
@@ -1032,9 +979,9 @@ describe("the dashboard's MCP endpoint", () => {
         ],
         1,
       );
-      const running = (await call(base, "get_trace", {
+      const running = await call(base, "get_trace", {
         trace_id: "running-1",
-      })) as any;
+      });
       expect(running.data.state).toBe("running");
     } finally {
       stop();

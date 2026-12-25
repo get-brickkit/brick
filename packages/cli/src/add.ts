@@ -74,19 +74,14 @@ const posix = (path: string) => path.split(sep).join("/");
 
 /** `get-summary` and `GetSummary` become `getSummary`, and `HTTPServer` becomes `httpServer`. */
 function camelCase(name: string): string {
-  const words = name.split(/[\s_-]+/).filter(Boolean);
-  return words
-    .map((word, index) =>
-      index === 0
-        ? // A leading run of capitals is one word: `HTTPServer` is `http` and `Server`.
-          /^[A-Z]+(?=[A-Z][a-z]|$|[^A-Za-z])/.test(word)
-          ? word.replace(/^[A-Z]+(?=[A-Z][a-z]|$|[^A-Za-z])/, (run) =>
-              run.toLowerCase(),
-            )
-          : word[0]!.toLowerCase() + word.slice(1)
-        : word[0]!.toUpperCase() + word.slice(1),
-    )
-    .join("");
+  const [first = "", ...rest] = name.split(/[\s_-]+/).filter(Boolean);
+  return [
+    // A leading run of capitals is one word: `HTTPServer` is `http` and `Server`.
+    first.replace(/^(?:[A-Z]+(?=[A-Z][a-z]|$|[^A-Za-z])|.)/, (run) =>
+      run.toLowerCase(),
+    ),
+    ...rest.map((word) => word[0]!.toUpperCase() + word.slice(1)),
+  ].join("");
 }
 
 /** Words that cannot be the name of a constant. */
@@ -179,13 +174,13 @@ function findService(
     name = kebabCase(camelCase(wanted));
     if (!names.includes(name))
       throw new ConfigError(
-        `Brick: no service "${wanted}" in ${posix(relative(project.root, project.services))}/${list ? `; the services are ${list}` : "; add one with: brick add service <name>"}.`,
+        `Brick: no service "${wanted}" in ${rel(project, project.services)}/${list ? `; the services are ${list}` : "; add one with: brick add service <name>"}.`,
       );
   } else if (names.length === 1) name = names[0];
   else
     throw new ConfigError(
       names.length === 0
-        ? `Brick: no service in ${posix(relative(project.root, project.services))}/; add one with: brick add service <name>`
+        ? `Brick: no service in ${rel(project, project.services)}/; add one with: brick add service <name>`
         : `Brick: more than one service (${list}); pick one with --service <name>.`,
     );
   const dir = join(project.services, name!);
@@ -280,20 +275,25 @@ function readTable(resource: Located): ReadTable | undefined {
   const ids = [...table.matchAll(/\bid\s*:\s*([\w$]+)\s*\(/g)];
   const columns = table.match(/\bid\s*:/g) ?? [];
   const id = columns.length === 1 ? ID_COLUMNS[ids[0]?.[1] ?? ""] : undefined;
-  return { name: imported.name, ...(id && { id }) };
+  return { name: imported.name, id };
 }
+
+const definitionSources = (dir: string) =>
+  existsSync(dir)
+    ? [
+        ...new Bun.Glob(`**/*.{${DEFINITION_EXTENSIONS.join(",")}}`).scanSync({
+          cwd: dir,
+          absolute: true,
+        }),
+      ]
+    : [];
 
 /** The database a service defines in its own folder: the dialect it is written for, and each `Brick.Database(...)` call's arguments. */
 function databaseOf(service: Located): {
   dialect?: Dialect;
   calls: string[];
 } {
-  const calls = [
-    ...new Bun.Glob(`**/*.{${DEFINITION_EXTENSIONS.join(",")}}`).scanSync({
-      cwd: service.dir,
-      absolute: true,
-    }),
-  ]
+  const calls = definitionSources(service.dir)
     .filter((file) => !TEST_FILE.test(file))
     .flatMap((file) => {
       const source = readFileSync(file, "utf8");
@@ -311,15 +311,7 @@ function databaseOf(service: Located): {
 
 /** The code of the entry and every file under the services folder (comments and strings blanked): where a definition's prerequisites may sit. */
 function projectText(project: LoadedConfig): string {
-  const files = existsSync(project.services)
-    ? [
-        ...new Bun.Glob(`**/*.{${DEFINITION_EXTENSIONS.join(",")}}`).scanSync({
-          cwd: project.services,
-          absolute: true,
-        }),
-      ]
-    : [];
-  return [project.entry, ...files]
+  return [project.entry, ...definitionSources(project.services)]
     .filter((file) => existsSync(file))
     .map((file) => code(readFileSync(file, "utf8")))
     .join("\n");
@@ -381,16 +373,16 @@ export function planAdd(
     );
 
   const plan: AddPlan = { writes: [], edits: [], notes: [] };
-  const entry = posix(relative(project.root, project.entry));
+  const entry = rel(project, project.entry);
   const text = projectText(project);
   const write = (path: string, source: string) => {
     if (existsSync(path))
       throw new ConfigError(
-        `Brick: ${posix(relative(project.root, path))} already exists; \`brick add\` never overwrites a file.`,
+        `Brick: ${rel(project, path)} already exists; \`brick add\` never overwrites a file.`,
       );
     if (!parses(source))
       throw new ConfigError(
-        `Brick: the ${posix(relative(project.root, path))} that \`brick add\` would write does not parse; pick another name.`,
+        `Brick: the ${rel(project, path)} that \`brick add\` would write does not parse; pick another name.`,
       );
     plan.writes.push({ path, source });
   };
@@ -422,7 +414,7 @@ export function planAdd(
     const next = addImport(source, line);
     if (next === undefined)
       throw new ConfigError(
-        `Brick: "${id}" is already declared or imported in ${posix(relative(project.root, path))}, for something else; pick another name, or rename that one.`,
+        `Brick: "${id}" is already declared or imported in ${rel(project, path)}, for something else; pick another name, or rename that one.`,
       );
     return next;
   };
@@ -488,7 +480,7 @@ export function planAdd(
     const line = `import { ${table.id} } from "${specifier(service.file, tableFile)}";`;
     edit(
       service.file,
-      `In ${posix(relative(project.root, service.file))}, add ${line} and ${def.id}: ${table.id} to the tables of the service's Brick.Database(name, { ... }); a service with no database needs one first.`,
+      `In ${rel(project, service.file)}, add ${line} and ${def.id}: ${table.id} to the tables of the service's Brick.Database(name, { ... }); a service with no database needs one first.`,
       (source) =>
         addToCall(
           imported(service.file, source, line, table.id),
@@ -674,7 +666,7 @@ export function planAdd(
       break;
     case "webhook": {
       unshared(inService("action", "tool"), `service ${service.name}`);
-      const secret = `${kebabCase(camel).replace(/-/g, "_").toUpperCase()}_WEBHOOK_SECRET`;
+      const secret = `${stem.replace(/-/g, "_").toUpperCase()}_WEBHOOK_SECRET`;
       write(file, templates.webhook(def, here, secret));
       plan.notes.push(
         `Set ${secret} in the environment, which brick start checks.`,

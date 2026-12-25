@@ -1,24 +1,16 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { DocsHost } from "../src/dev-docs";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
-import { PNG } from "./helpers";
-
-const roots: string[] = [];
-afterEach(async () => {
-  for (const root of roots.splice(0))
-    await rm(root, { recursive: true, force: true });
-});
+import { PNG, tempDir } from "./helpers";
 
 async function setup(
   documentation?: { dir: string; components?: string },
   files: Record<string, string | Buffer> = {},
 ) {
-  const root = await mkdtemp(join(tmpdir(), "brick-docs-routes-"));
-  roots.push(root);
+  const root = tempDir("brick-docs-routes");
   const all: Record<string, string | Buffer> = {
     "docs/index.mdx": "---\ntitle: Home\n---\n\nWelcome to the docs.\n",
     "docs/guide/setup.mdx":
@@ -45,7 +37,6 @@ async function setup(
   const base = `http://localhost:${dashboard.port}`;
   return {
     base,
-    store,
     host,
     stop() {
       dashboard.stop();
@@ -56,12 +47,11 @@ async function setup(
 
 describe("dashboard docs routes", () => {
   it("serves the tree, compiled pages, search, and files of the app's docs", async () => {
-    const { base, store, stop } = await setup({ dir: "./docs" });
+    const { base, stop } = await setup({ dir: "./docs" });
     try {
       // The snapshot says docs exist, so the page can show its tab.
       const snapshot = await (await fetch(`${base}/api/state`)).json();
       expect(snapshot.docs).toMatchObject({ status: "ready", revision: 1 });
-      expect(store.snapshot().docs?.status).toBe("ready");
 
       const info = await (await fetch(`${base}/api/docs`)).json();
       expect(
@@ -105,7 +95,7 @@ describe("dashboard docs routes", () => {
       expect(image.headers.get("content-type")).toBe("image/png");
       // Opened on its own, an image (an SVG, say) cannot run scripts.
       expect(image.headers.get("content-security-policy")).toBe("sandbox");
-      expect((await image.arrayBuffer()).byteLength).toBeGreaterThan(0);
+      expect(Buffer.from(await image.arrayBuffer())).toEqual(PNG);
 
       for (const path of [
         "../secret.png",
@@ -162,7 +152,7 @@ describe("dashboard docs routes", () => {
     try {
       const response = await fetch(`${base}/api/docs/components.js`);
       expect(response.status).toBe(500);
-      expect((await response.text()).length).toBeGreaterThan(0);
+      expect(await response.text()).toContain("Unexpected ;");
     } finally {
       stop();
     }

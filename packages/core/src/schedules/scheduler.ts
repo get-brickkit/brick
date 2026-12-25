@@ -4,6 +4,7 @@ import {
   getTableColumns,
   gt,
   inArray,
+  is,
   isNull,
   lt,
   lte,
@@ -11,18 +12,18 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { PgTable } from "drizzle-orm/pg-core";
 import {
   Cause,
   type Context,
   Effect,
   Fiber,
-  Result,
   Schedule as Every,
   Semaphore,
   type Scope,
 } from "effect";
 import { nowDate } from "../clock";
-import { earliest } from "../events/dispatcher";
+import { drainWith, earliest } from "../events/dispatcher";
 import { executionContext } from "../events/execution";
 import { query } from "../events/query";
 import { pollUnref, unref } from "../events/unref";
@@ -33,7 +34,6 @@ import {
   type ScheduleRun,
 } from "./schedule";
 import {
-  scheduleEngine,
   type ScheduleRow,
   type ScheduleRunRecord,
   type ScheduleTable,
@@ -115,12 +115,6 @@ export interface Scheduler {
   readonly nextRetryAt: Effect.Effect<Date | undefined>;
 }
 
-/** What the schedulers of one app in a process share. */
-export interface SchedulerState {
-  /** The schedules whose row may still hold a definition from before this process started. */
-  readonly unsynced: Set<string>;
-}
-
 const logError = (error: unknown) =>
   Effect.sync(() => console.error("[Brick schedules]", error));
 
@@ -147,7 +141,8 @@ export function makeScheduler(config: {
     run: ScheduleRun,
   ) => Effect.Effect<void, unknown>;
   options: SchedulerOptions;
-  state?: SchedulerState;
+  /** The schedules whose row may still hold a definition from before this process started. The schedulers of one app share it. */
+  unsynced?: Set<string>;
   /** The app's context, which the timer and the runs fork on, never a request's. */
   context: Context.Context<never>;
   scope: Scope.Scope;
@@ -161,12 +156,12 @@ export function makeScheduler(config: {
       Effect.forkIn(Effect.setContext(effect, context), scope),
     );
   const table = config.table as any;
-  const postgres = scheduleEngine(config.table) === "postgres";
+  const postgres = is(config.table, PgTable);
   const byName = new Map(config.schedules.map((s) => [s.name, s]));
   const inFlight = new Map<string, Fiber.Fiber<void>>();
   const gate = Semaphore.makeUnsafe(1);
   let worker: Fiber.Fiber<unknown> | undefined;
-  const { unsynced } = config.state ?? { unsynced: new Set(byName.keys()) };
+  const unsynced = config.unsynced ?? new Set(byName.keys());
 
   /** Not held by a live claim. */
   const free = (now: Date) =>
@@ -217,6 +212,17 @@ export function makeScheduler(config: {
     ...(error !== undefined ? { error } : {}),
   });
 
+  /** The runs of a row taken from a dead claim, with its run as failed: only the holder of a claim writes them. */
+  const abandoned = (row: ScheduleRow, now: Date) =>
+    row.runId
+      ? {
+          runs: [
+            record(row, row.startedAt!, now, "failed", ABANDONED),
+            ...row.runs,
+          ].slice(0, KEEP_RUNS),
+        }
+      : {};
+
   /**
    * Set a schedule's row afresh, unless a live claim holds it, or a manual run
    * waits in it and `values` is not one. A claim whose process died is recorded
@@ -238,15 +244,7 @@ export function makeScheduler(config: {
             runId: null,
             startedAt: null,
             leaseUntil: null,
-            // Only the holder of a claim writes the runs, and this one is dead.
-            ...(row.runId
-              ? {
-                  runs: [
-                    record(row, row.startedAt!, now, "failed", ABANDONED),
-                    ...row.runs,
-                  ].slice(0, KEEP_RUNS),
-                }
-              : {}),
+            ...abandoned(row, now),
           })
           // Unless its claim is live, or another process claimed it meanwhile.
           .where(
@@ -438,10 +436,7 @@ export function makeScheduler(config: {
           onFailure: (cause) => {
             if (Cause.hasInterruptsOnly(cause))
               return Effect.failCause(cause as Cause.Cause<never>);
-            const found = Cause.findError(cause);
-            const error = Result.isSuccess(found)
-              ? found.success
-              : Cause.squash(cause);
+            const error = Cause.squash(cause);
             return Effect.flatMap(nowDate, (now) => {
               runs.unshift(
                 record(
@@ -578,16 +573,6 @@ export function makeScheduler(config: {
     gate.withPermits(1)(Effect.uninterruptible(claimAndRun(retriesOnly)));
   const tick = tickOf(false);
   const settled = Effect.suspend(() => Fiber.awaitAll([...inFlight.values()]));
-  const drainWith = (tick: Effect.Effect<number>) =>
-    Effect.gen(function* () {
-      let total = 0;
-      for (;;) {
-        const started = yield* tick;
-        yield* settled;
-        if (started === 0) return total;
-        total += started;
-      }
-    });
 
   const claimAt = (schedule: Schedule, at: Date) =>
     Effect.gen(function* () {
@@ -615,14 +600,7 @@ export function makeScheduler(config: {
             runId: crypto.randomUUID(),
             startedAt: now,
             leaseUntil: leaseFrom(now),
-            ...(row.runId
-              ? {
-                  runs: [
-                    record(row, row.startedAt!, now, "failed", ABANDONED),
-                    ...row.runs,
-                  ].slice(0, KEEP_RUNS),
-                }
-              : {}),
+            ...abandoned(row, now),
           })
           .where(
             and(
@@ -705,9 +683,9 @@ export function makeScheduler(config: {
         if (!set) return false;
         if (worker) yield* fork(tick);
         return true;
-      }).pipe(Effect.catch((error) => Effect.die(error))),
-    drain: drainWith(tick),
-    drainRetries: drainWith(tickOf(true)),
+      }).pipe(Effect.orDie),
+    drain: drainWith(tick, settled),
+    drainRetries: drainWith(tickOf(true), settled),
     fire: (name, at) =>
       Effect.gen(function* () {
         const schedule = byName.get(name);
@@ -725,7 +703,7 @@ export function makeScheduler(config: {
         if (!fiber) return false;
         yield* Fiber.await(fiber);
         return true;
-      }).pipe(Effect.catch((error) => Effect.die(error))),
+      }).pipe(Effect.orDie),
     nextRetryAt: Effect.map(
       query<
         Pick<

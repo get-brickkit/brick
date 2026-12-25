@@ -122,12 +122,17 @@ describe("useService", () => {
   it("gives the target's own validation, with the errors of the call", async () => {
     const { billing, charge } = billingService();
     const client = Brick.useService<{ charge: typeof charge }>(billing);
-    const exit = await Effect.runPromiseExit(
-      (client.charge as (input: unknown) => Effect.Effect<unknown, unknown>)({
-        cents: "five",
-      }),
+    const error = await Effect.runPromise(
+      Effect.flip(
+        (client.charge as (input: unknown) => Effect.Effect<unknown, unknown>)({
+          cents: "five",
+        }),
+      ),
     );
-    expect(Exit.isFailure(exit)).toBe(true);
+    expect(error).toMatchObject({
+      _tag: "ValidationError",
+      errors: [{ path: "/cents" }],
+    });
   });
 
   it("is a defect to call a service that is not registered, or an action it has not got", async () => {

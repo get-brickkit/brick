@@ -1,12 +1,8 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
-    "outDir": "dist",
     "rootDir": "src",
-    "noEmit": false,
     "declarationMap": false,
-    "resolveJsonModule": true,
-    "sourceMap": false,
     "paths": {}
   },
   "include": ["src"]

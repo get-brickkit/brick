@@ -1,6 +1,5 @@
 import { Context, Effect } from "effect";
 import type { Stream } from "effect";
-import type { NotFound } from "./errors";
 import {
   holdDriver,
   idsOf,
@@ -31,9 +30,7 @@ export interface NamedFiles<R> {
     stream: Stream.Stream<Uint8Array, E>,
     options: { maxBytes: number; contentType?: string; id?: string },
   ): Effect.Effect<StoredFile, StorageError | E, R>;
-  readonly url: (
-    ...args: Parameters<ScopedFiles["url"]>
-  ) => Effect.Effect<string, StorageError | NotFound, R>;
+  readonly url: Placed<ScopedFiles["url"], R>;
   readonly get: Placed<ScopedFiles["get"], R>;
   readonly delete: Placed<ScopedFiles["delete"], R>;
 }

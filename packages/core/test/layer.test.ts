@@ -127,7 +127,7 @@ function makeHost() {
     Layer.provideMerge(MailerLive),
     Layer.provide(HttpServer.layerServices),
   );
-  return { seen, shop, database, AppLive };
+  return { seen, shop, AppLive };
 }
 
 async function useTheApp(

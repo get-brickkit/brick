@@ -11,8 +11,8 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type * as Brick from "@brickkit/core";
 import { isCrudEvent } from "./protocol";
 import { loadBrickApp } from "./app-entry";
-import type { LoadedConfig } from "./config";
-import { APP_RULES, type Severity } from "./lint/presets";
+import type { LintSeverity, LoadedConfig } from "./config";
+import { APP_RULES } from "./lint/presets";
 import { projectRules } from "./lint/project";
 import { serviceFolders, type BrickSettings } from "./lint/ast";
 import { runFileRules, type LintMessage } from "./lint/run";
@@ -35,7 +35,7 @@ interface AppCheck {
   root: string;
   entry: string;
   services: string;
-  severity: (rule: string) => Severity;
+  severity: (rule: string) => LintSeverity;
   ignored: (rel: string) => boolean;
 }
 
@@ -137,7 +137,7 @@ async function checkApp(check: AppCheck): Promise<LintMessage[]> {
   const messages: LintMessage[] = [];
   const message = (
     rule: string,
-    severity: Exclude<Severity, "off">,
+    severity: Exclude<LintSeverity, "off">,
     file: string,
     text: string,
     line = 1,
@@ -316,22 +316,17 @@ function declaredEvents(check: AppCheck, app: Brick.App, add: Add) {
   }
 }
 
-/** The variables Brick checks at startup, asked of the app's own core. `undefined` when that is too old to say. */
+/** The variables Brick checks at startup, asked of the app's own core. */
 async function listedConfig(check: AppCheck, app: Brick.App) {
-  try {
-    const host: typeof import("@brickkit/core/host") = await import(
-      Bun.resolveSync("@brickkit/core/host", dirname(check.entry))
-    );
-    return host.needsOf(app).configs.flatMap(host.configNames);
-  } catch {
-    return undefined;
-  }
+  const host: typeof import("@brickkit/core/host") = await import(
+    Bun.resolveSync("@brickkit/core/host", dirname(check.entry))
+  );
+  return host.needsOf(app).configs.flatMap(host.configNames);
 }
 
 /** Bundles the app, so that one file holds each `Config` with all that uses it, and lints that file. */
 async function declaredConfig(check: AppCheck, app: Brick.App, add: Add) {
   const listed = await listedConfig(check, app);
-  if (!listed) return;
   const bundle = await Bun.build({
     entrypoints: [check.entry],
     root: check.root,

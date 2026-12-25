@@ -2,12 +2,12 @@ import {
   Cause,
   Context,
   Effect,
-  Exit,
   Layer,
   Option,
   Scope,
   Semaphore,
 } from "effect";
+import { GLOBAL_SYMBOL } from "../client/telemetry-names";
 import { nowDate } from "../clock";
 import type { ManagedRuntime } from "effect";
 import type { AnyDatabaseHandle } from "../db";
@@ -25,18 +25,18 @@ import {
   earliest,
   type DeadDelivery,
   type OutboxCounts,
+  resolveDispatchOptions,
 } from "./dispatcher";
 import { Execution, executionContext } from "./execution";
 import { newEventId } from "./id";
 import { RecordingHooks } from "./recording-hooks";
 import { traceListenerDelivery, traceScheduleRun } from "../telemetry";
 import {
-  listenerWorkflow,
+  registerWorkflow,
   requireEngine,
-  scheduleWorkflow,
   type WorkflowStarter,
 } from "./workflow";
-import { claimTimeoutMs, validateListener } from "./listener";
+import { claimTimeoutMs } from "./listener";
 import type { Schedule } from "../schedules/schedule";
 import {
   isOutboxTable,
@@ -104,7 +104,7 @@ export interface EventsHub {
     db: unknown,
     context: EventContext,
     fn: (tx: any, record: EventRecorder) => Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E | unknown, R>;
+  ) => Effect.Effect<A, unknown, R>;
   readonly start: Effect.Effect<void>;
   readonly stop: Effect.Effect<void>;
   readonly drain: Effect.Effect<number>;
@@ -127,7 +127,7 @@ export class Events extends Context.Service<Events, EventsHub>()(
 
 // Shared by name: the CLI that stops the hubs may hold another copy of this package.
 const startedHubs = ((globalThis as Record<symbol, unknown>)[
-  Symbol.for("brickkit.events.started")
+  Symbol.for(GLOBAL_SYMBOL.eventsStarted)
 ] ??= new Set()) as Set<{ stop(): Promise<void> }>;
 
 /**
@@ -228,9 +228,8 @@ const NO_OUTBOX =
  * layer in its context (`Layer.provideMerge`), and listeners and schedules run
  * with that context.
  *
- * @throws When two listeners or two schedules share a name, or a listener is
- * malformed, or the schedules have no (or more than one) `scheduleTable()`
- * among the services' databases.
+ * @throws When two listeners or two schedules share a name, or the schedules
+ * have no (or more than one) `scheduleTable()` among the services' databases.
  */
 export function createEvents(
   options: EventsOptions & {
@@ -244,7 +243,6 @@ export function createEvents(
 ) {
   const byName = new Map<string, EventListener>();
   for (const listener of options.listeners ?? []) {
-    validateListener(listener);
     if (byName.has(listener.name))
       throw new DuplicateNameError(
         `Duplicate event listener '${listener.name}'`,
@@ -267,7 +265,7 @@ export function createEvents(
         : options.dispatch;
 
   const tablesOf = <T>(handle: AnyDatabaseHandle, is: (v: unknown) => v is T) =>
-    Object.values(handle.tables as Record<string, unknown>).find(is);
+    Object.values(handle.tables).find(is);
   const handles = [
     ...new Set(services.flatMap((s) => (s.database ? [s.database] : []))),
   ];
@@ -338,39 +336,29 @@ export function createEvents(
       // engine. Registering one takes the runs that no process holds, so a process
       // that only records events (`dispatch: false`) does not, unless it drains by hand;
       // it still checks that the engine is there, so a missing one is reported at start.
-      const starters = new Map<string, WorkflowStarter<any>>();
+      const starters = new Map<EventListener | Schedule, WorkflowStarter>();
       const registering = Semaphore.makeUnsafe(1);
-      const starter = (key: string): Effect.Effect<WorkflowStarter<any>> =>
+      const starter = (part: EventListener | Schedule) =>
         registering.withPermits(1)(
           Effect.suspend(() => {
-            const found = starters.get(key);
+            const found = starters.get(part);
             if (found) return Effect.succeed(found);
-            const name = key.slice(key.indexOf(":") + 1);
-            const made = (
-              key.startsWith("listener:")
-                ? listenerWorkflow(byName.get(name)!, () => context)
-                : scheduleWorkflow(
-                    schedules.find((schedule) => schedule.name === name)!,
-                    () => context,
-                  )
-            ) as Effect.Effect<WorkflowStarter<any>>;
             // The runs belong to the app's scope, whichever fiber registers first.
             return Effect.tap(
-              Effect.provideService(made, Scope.Scope, scope),
-              (made) => Effect.sync(() => starters.set(key, made)),
+              Effect.provideService(
+                registerWorkflow(part, () => context),
+                Scope.Scope,
+                scope,
+              ),
+              (made) => Effect.sync(() => starters.set(part, made)),
             );
           }),
         );
-      for (const listener of byName.values())
-        if (listener.workflow)
+      for (const part of [...byName.values(), ...schedules])
+        if (part.workflow)
           yield* dispatch !== false
-            ? starter(`listener:${listener.name}`)
-            : requireEngine("Listener", listener.name, context);
-      for (const schedule of schedules)
-        if (schedule.workflow)
-          yield* dispatch !== false
-            ? starter(`schedule:${schedule.name}`)
-            : requireEngine("Schedule", schedule.name, context);
+            ? starter(part)
+            : requireEngine(part, context);
       const deliverable = (name: string) => {
         const listener = byName.get(name);
         if (!listener) return undefined;
@@ -387,7 +375,7 @@ export function createEvents(
             ...(maxAttempts !== undefined ? { maxAttempts } : {}),
             run: listener.workflow
               ? ({ attempt: _attempt, ...event }) =>
-                  Effect.flatMap(starter(`listener:${name}`), (found) =>
+                  Effect.flatMap(starter(listener), (found) =>
                     found.start(event),
                   )
               : (delivery) => {
@@ -426,7 +414,7 @@ export function createEvents(
         }
       >();
       for (const { handle, table, owners } of recording) {
-        const db = yield* (handle as any).Database;
+        const db = yield* handle.Database;
         const shared = {
           db,
           table,
@@ -472,9 +460,7 @@ export function createEvents(
         ) => Effect.Effect<A>,
       ): Effect.Effect<A> =>
         Effect.flatMap(Execution, (execution) => {
-          const event = Option.getOrUndefined(
-            Context.getOption(execution as Context.Context<any>, Scope.Scope),
-          );
+          const event = Context.getOrUndefined(execution, Scope.Scope);
           return event
             ? run(
                 [...recorders.values()].map((r) => r.forEvent(event)),
@@ -490,8 +476,7 @@ export function createEvents(
       let scheduler: Scheduler | undefined;
       let schedulerIn: ((scope: Scope.Scope) => Scheduler) | undefined;
       if (scheduleSource) {
-        const db = yield* (scheduleSource.handle as any).Database;
-        const settings = dispatch || {};
+        const db = yield* scheduleSource.handle.Database;
         const shared: Omit<Parameters<typeof makeScheduler>[0], "scope"> = {
           db,
           table: scheduleSource.table,
@@ -500,9 +485,8 @@ export function createEvents(
             const ran = schedule.workflow
               ? Effect.suspend(() => {
                   const { attempt: _attempt, ...started } = run;
-                  return Effect.flatMap(
-                    starter(`schedule:${schedule.name}`),
-                    (found) => found.start(started),
+                  return Effect.flatMap(starter(schedule), (found) =>
+                    found.start(started),
                   );
                 })
               : inApp(Effect.suspend(() => schedule.run(run)));
@@ -517,12 +501,8 @@ export function createEvents(
             );
             return telemetry ? traceScheduleRun(run, logged) : logged;
           },
-          options: {
-            timer: settings.timer ?? true,
-            intervalMs: settings.intervalMs ?? 1_000,
-            claimTimeoutMs: settings.claimTimeoutMs ?? 60_000,
-          },
-          state: { unsynced: new Set(scheduleNames) },
+          options: resolveDispatchOptions(dispatch || {}),
+          unsynced: new Set(scheduleNames),
           context,
         };
         schedulerIn = (scope) => makeScheduler({ ...shared, scope });
@@ -598,7 +578,7 @@ export function createEvents(
                 },
                 listeners.map((listener) => listener.name),
               ),
-            ) as Effect.Effect<unknown>,
+            ) as Effect.Effect<unknown, unknown>,
             true,
           ),
         ).pipe(Effect.orDie);
@@ -718,7 +698,7 @@ export function createEvents(
       yield* Effect.addFinalizer(() => hub.stop);
       return hub;
     }),
-  ) as unknown as Layer.Layer<Events>;
+  ) as Layer.Layer<Events>;
 
   const describe = (): EventsDefinition => ({
     listeners: [...byName.values()].map((listener) => ({
@@ -748,13 +728,10 @@ export function createEvents(
   const bind = (
     runtime: ManagedRuntime.ManagedRuntime<never, any>,
   ): AppEvents => {
-    const run = async <A>(effect: Effect.Effect<A, unknown, Events>) => {
-      const exit = await (
-        runtime as ManagedRuntime.ManagedRuntime<Events, any>
-      ).runPromiseExit(effect);
-      if (Exit.isSuccess(exit)) return exit.value;
-      throw Cause.squash(exit.cause);
-    };
+    const run = <A>(effect: Effect.Effect<A, unknown, Events>) =>
+      (runtime as ManagedRuntime.ManagedRuntime<Events, any>).runPromise(
+        effect,
+      );
     const control: ScheduleControl = {
       list: () => run(Events.use((hub) => hub.scheduler!.list)),
       trigger: (name) => run(Events.use((hub) => hub.scheduler!.trigger(name))),

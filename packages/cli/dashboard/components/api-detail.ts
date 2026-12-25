@@ -40,10 +40,7 @@ const Section = <M>(h: Html.H<M>, title: string) =>
     .class("flex flex-col gap-3")
     .children(h.h2.class("text-lg font-semibold").children(title));
 
-const show = (value: unknown): string =>
-  typeof value === "string"
-    ? JSON.stringify(value)
-    : (JSON.stringify(value) ?? String(value));
+const show = (value: unknown): string => JSON.stringify(value) ?? String(value);
 
 /** What a field's line says besides its name and type: values it may take, its default, limits. */
 const facts = (node: SchemaNode): string[] => [
@@ -58,7 +55,7 @@ const facts = (node: SchemaNode): string[] => [
 ];
 
 /** A schema as indented rows, one per property or alternative. */
-export const SchemaRows = <M>(h: Html.H<M>, root: SchemaNode) =>
+const SchemaRows = <M>(h: Html.H<M>, root: SchemaNode) =>
   h.div.class("flex flex-col rounded-lg border px-3").children(
     flattenTree(root).map(({ node, depth }, index) =>
       h.div

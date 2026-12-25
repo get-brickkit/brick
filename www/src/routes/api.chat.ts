@@ -1,11 +1,5 @@
 import { createOpenAI } from "@ai-sdk/openai";
-import {
-  convertToModelMessages,
-  stepCountIs,
-  streamText,
-  tool,
-  type UIMessage,
-} from "ai";
+import { convertToModelMessages, stepCountIs, streamText, tool } from "ai";
 import { z } from "zod";
 import { source } from "@/lib/source";
 import { Document, type DocumentData } from "flexsearch";
@@ -29,10 +23,8 @@ async function createSearchServer() {
     },
   });
 
-  const docs = await chunkedAll(
+  const docs = await Promise.all(
     source.getPages().map(async (page) => {
-      if (!("getText" in page.data)) return null;
-
       return {
         title: page.data.title,
         description: page.data.description,
@@ -42,20 +34,9 @@ async function createSearchServer() {
     }),
   );
 
-  for (const doc of docs) {
-    if (doc) search.add(doc);
-  }
+  for (const doc of docs) search.add(doc);
 
   return search;
-}
-
-async function chunkedAll<O>(promises: Promise<O>[]): Promise<O[]> {
-  const SIZE = 50;
-  const out: O[] = [];
-  for (let i = 0; i < promises.length; i += SIZE) {
-    out.push(...(await Promise.all(promises.slice(i, i + SIZE))));
-  }
-  return out;
 }
 
 // Built per request: Workers fill process.env with their secrets per request.
@@ -65,7 +46,6 @@ const createModel = () =>
     baseURL: process.env.OPENAI_BASE_URL,
   }).chat(process.env.OPENAI_MODEL!);
 
-/** System prompt, you can update it to provide more specific information */
 const systemPrompt = [
   "You are an AI assistant for a documentation site.",
   "Use the `search` tool to retrieve relevant docs context before answering when needed.",
@@ -99,7 +79,6 @@ export const Route = createFileRoute("/api/chat")({
               },
             },
           ),
-          toolChoice: "auto",
         });
 
         return result.toUIMessageStreamResponse();
@@ -116,7 +95,7 @@ const searchTool = tool({
   }),
   async execute({ query, limit }) {
     const search = await searchServer;
-    return await search.searchAsync(query, {
+    return search.searchAsync(query, {
       limit,
       merge: true,
       enrich: true,

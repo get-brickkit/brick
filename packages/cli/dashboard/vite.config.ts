@@ -29,9 +29,6 @@ export default defineConfig({
   // The CLI serves the build under /assets/, so asset URLs in CSS must too.
   base: `${ROUTES.assets.path}/`,
   plugins: [tailwindcss()],
-  resolve: {
-    alias: { "@": here.replace(/\/$/, "") },
-  },
   build: {
     outDir: fileURLToPath(new URL("../dashboard-dist", import.meta.url)),
     emptyOutDir: true,

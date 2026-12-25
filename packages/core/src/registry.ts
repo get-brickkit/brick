@@ -56,8 +56,6 @@ let globalRegistry = new ServiceRegistry();
 /**
  * The registry every `Brick.Service` adds to: `Brick.App()` serves its services
  * when it is given none, and `useService` finds services by name in it.
- *
- * @returns The current global registry.
  */
 export function getGlobalRegistry(): ServiceRegistry {
   return globalRegistry;

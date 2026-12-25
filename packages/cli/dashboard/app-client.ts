@@ -38,7 +38,7 @@ export const appJson = <
   appFetch(path, init).pipe(
     Effect.flatMap((response) =>
       response.json.pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(schema as never)),
+        Effect.flatMap(Schema.decodeUnknownEffect(schema)),
         Effect.mapError(
           (cause) =>
             new ApiError({
@@ -48,7 +48,7 @@ export const appJson = <
         ),
       ),
     ),
-  ) as Effect.Effect<S["Type"], ApiError, DashboardApi>;
+  );
 
 /**
  * The app's typed client, calling it through the dashboard's `/app` proxy:

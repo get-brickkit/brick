@@ -33,7 +33,7 @@ function database<const T extends Record<string, unknown>>(
 ) {
   const handle = Brick.Database("handle", { tables, sqlite: ":memory:" });
   const migrate = Layer.effectDiscard(
-    Effect.flatMap(handle.Database, (db: any) =>
+    Effect.flatMap(handle.Database, (db) =>
       Effect.forEach(ddl, (statement) => db.run(sql.raw(statement))),
     ),
   ).pipe(Layer.provide(handle.layer)) as Layer.Layer<never, any, never>;
@@ -66,7 +66,7 @@ function fixture(extra?: (order: any) => void) {
     middleware: [Signed],
   });
   const order: any = service.resource({ name: "order", table: orders });
-  const api = Brick.crud(service, {
+  Brick.crud(service, {
     name: "order",
     table: orders,
     access: {
@@ -75,7 +75,6 @@ function fixture(extra?: (order: any) => void) {
     },
     fields: { id: { read: true }, status: { read: true } },
   });
-  void api;
   const archive = order.action({
     name: "archive",
     record: true,
@@ -238,7 +237,7 @@ test("a record action runs in-process with the id in its input", async () => {
 test("a record action needs its own access, with or without crud", async () => {
   const { handle, migrate } = database({ orders }, ordersDdl);
   const bare = Brick.Service("bare", { database: handle });
-  (bare.resource({ name: "order", table: orders }) as any).action({
+  bare.resource({ name: "order", table: orders }).action({
     name: "ship",
     record: true,
     execute: ({ row }: any) => Effect.succeed(row),
@@ -267,7 +266,7 @@ test("a record action needs its own access, with or without crud", async () => {
     database: handle,
     middleware: [Signed],
   });
-  (scoped.resource({ name: "order", table: orders }) as any).action({
+  scoped.resource({ name: "order", table: orders }).action({
     name: "ship",
     record: true,
     method: "GET",
@@ -387,9 +386,7 @@ test("OpenAPI groups resource routes under their paths, and the architecture lis
 test("a record action finds a row whose id column holds dates, and refuses a date it cannot read", async () => {
   const { handle, migrate } = database({ events }, eventsDdl);
   const service = Brick.Service("calendar", { database: handle });
-  (
-    service.resource({ name: "event", table: events, id: events.at }) as any
-  ).action({
+  service.resource({ name: "event", table: events, id: events.at }).action({
     name: "show",
     record: true,
     method: "GET",
@@ -444,7 +441,7 @@ test("loadRecord loads through access, and says so when there is none", async ()
 });
 
 test("idSchema is a number for a number column and a string otherwise", () => {
-  expect(Schema.is(Brick.idSchema(orders.id) as any)(1)).toBe(true);
-  expect(Schema.is(Brick.idSchema(orders.id) as any)("1")).toBe(false);
-  expect(Schema.is(Brick.idSchema(orders.owner) as any)("a")).toBe(true);
+  expect(Schema.is(Brick.idSchema(orders.id))(1)).toBe(true);
+  expect(Schema.is(Brick.idSchema(orders.id))("1")).toBe(false);
+  expect(Schema.is(Brick.idSchema(orders.owner))("a")).toBe(true);
 });

@@ -1,4 +1,4 @@
-import type { Window } from "@/history";
+import type { Window } from "./history";
 
 const SECOND = 1000;
 const pad = (value: number) => String(value).padStart(2, "0");

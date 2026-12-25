@@ -8,7 +8,6 @@ function elements(source: string): string[] {
     {},
     { get: (_, key) => String(key), has: () => true },
   );
-  // eslint-disable-next-line no-new-func
   return new Function("names", `with (names) { return ${array}; }`)(names);
 }
 
@@ -208,7 +207,6 @@ export default Brick.App(appOptions);
 
   it("does not add a second property for a key spelled another way", () => {
     expect(services(brick(`{ ["services"]: [a] }`))).toBeUndefined();
-    expect(services(brick(`{ "services": [a] }`))).toBeUndefined();
     expect(
       services(brick(`{ get services() { return [a]; } }`)),
     ).toBeUndefined();

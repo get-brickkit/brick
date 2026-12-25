@@ -7,9 +7,8 @@ import { UiSchema, type View } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Schema } from "effect";
 import { ChevronDown, Check } from "lucide";
-import { hasFilters, type LogFilters } from "../filters";
+import { hasFilters, LogFiltersSchema, NO_FILTERS } from "../filters";
 import { formatCount } from "../format";
-import { LogFiltersSchema } from "../history";
 import { HistoryFacetsCodec } from "../schema";
 import { Button, Checkbox, icon } from "../ui";
 import type { FacetValue, Outcome } from "../../src/dashboard-protocol";
@@ -42,7 +41,7 @@ type FacetName = typeof FacetName.Type;
 export const FacetPanelMessage = UiSchema.TaggedEnum({
   ToggledSection: { title: Schema.String },
   ToggledAllValues: { title: Schema.String },
-  ToggledChoice: { facet: FacetName, value: Schema.String, on: Schema.Boolean },
+  ToggledChoice: { facet: FacetName, value: Schema.String },
   // `null` is "any speed".
   PickedSpeed: { minMs: Schema.NullOr(Schema.Number) },
   ClickedClearAll: {},
@@ -83,14 +82,7 @@ const withSelected = (
   ];
 };
 
-const toggled = <T>(list: ReadonlyArray<T>, value: T, on: boolean): T[] =>
-  on
-    ? list.includes(value)
-      ? [...list]
-      : [...list, value]
-    : list.filter((item) => item !== value);
-
-const toggle = <T>(list: ReadonlyArray<T>, value: T): ReadonlyArray<T> =>
+const toggle = <T>(list: ReadonlyArray<T>, value: T): T[] =>
   list.includes(value)
     ? list.filter((item) => item !== value)
     : [...list, value];
@@ -188,30 +180,21 @@ export const FacetPanel = FacetPanelDef.make({
         $.evolve({ folded: toggle($.model.folded, title) }),
       ToggledAllValues: ({ title }) =>
         $.evolve({ unfolded: toggle($.model.unfolded, title) }),
-      ToggledChoice: ({ facet, value, on }) =>
+      ToggledChoice: ({ facet, value }) =>
         facet === "outcomes"
           ? requested({
               ...filters,
-              outcomes: toggled(filters.outcomes, value as Outcome, on),
+              outcomes: toggle(filters.outcomes, value as Outcome),
             })
           : requested({
               ...filters,
-              [facet]: toggled(filters[facet], value, on),
+              [facet]: toggle(filters[facet], value),
             }),
       PickedSpeed: ({ minMs }) => {
         const { minMs: _, ...rest } = filters;
         return requested(minMs === null ? rest : { ...rest, minMs });
       },
-      ClickedClearAll: () =>
-        requested({
-          query: "",
-          outcomes: [],
-          methods: [],
-          services: [],
-          endpoints: [],
-          instances: [],
-          sort: filters.sort,
-        }),
+      ClickedClearAll: () => requested({ ...NO_FILTERS, sort: filters.sort }),
     });
   },
   view: (h, model) => {
@@ -249,7 +232,6 @@ export const FacetPanel = FacetPanelDef.make({
             onToggle: FacetPanelMessage.ToggledChoice({
               facet,
               value: item.value,
-              on: !selected.includes(item.value),
             }),
           }).key(item.value),
         ),
@@ -296,7 +278,7 @@ export const FacetPanel = FacetPanelDef.make({
         .class("flex h-10 items-center justify-between border-b px-3")
         .children(
           h.h2.class("text-sm font-semibold").children("Filters"),
-          hasFilters(filters as LogFilters)
+          hasFilters(filters)
             ? Button(h, { variant: "ghost", size: "sm" })
                 .on("click", FacetPanelMessage.ClickedClearAll())
                 .children("Clear all")
@@ -315,7 +297,6 @@ export const FacetPanel = FacetPanelDef.make({
             onToggle: FacetPanelMessage.ToggledChoice({
               facet: "outcomes",
               value: item.value,
-              on: !filters.outcomes.includes(item.value),
             }),
           }).key(item.value),
         ),

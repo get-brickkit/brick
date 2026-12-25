@@ -1,7 +1,7 @@
 import { describe, expect, it, setSystemTime } from "bun:test";
 import { Context, Effect } from "effect";
 import * as Brick from "../src";
-import { track } from "./helpers";
+import { postJson, track } from "./helpers";
 
 const ada = { id: "u1", name: "Ada" };
 const withHeader = (value?: string) =>
@@ -9,6 +9,19 @@ const withHeader = (value?: string) =>
     headers:
       value === undefined ? {} : { [Brick.DASHBOARD_IDENTITY_HEADER]: value },
   });
+
+/** Calls `path`, with `header` as its dashboard identity header. */
+const call = (
+  server: Pick<Brick.App, "handle">,
+  path: string,
+  header?: string,
+) =>
+  postJson(
+    server,
+    path,
+    {},
+    header === undefined ? {} : { [Brick.DASHBOARD_IDENTITY_HEADER]: header },
+  );
 
 describe("dashboardUser", () => {
   it("reads the user the dashboard signed", () => {
@@ -78,28 +91,11 @@ describe("action({ dashboard: true })", () => {
       app: track(Brick.App({ services: [service], requestLogging: false })),
     };
   }
-  const call = (
-    server: ReturnType<typeof app>["app"],
-    action: string,
-    header?: string,
-  ) =>
-    server.handle(
-      new Request(`http://localhost/api/admin/${action}`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(header === undefined
-            ? {}
-            : { [Brick.DASHBOARD_IDENTITY_HEADER]: header }),
-        },
-        body: "{}",
-      }),
-    );
 
   it("answers a call the dashboard signed, with ctx.dashboard.user", async () => {
     const response = await call(
       app().app,
-      "whoami",
+      "/api/admin/whoami",
       Brick.signDashboardIdentity({ user: ada }),
     );
     expect(response.status).toBe(200);
@@ -110,7 +106,7 @@ describe("action({ dashboard: true })", () => {
     const { app: server } = app();
     const signed = Brick.signDashboardIdentity({ user: ada });
     for (const header of [undefined, "forged.header", `${signed}x`]) {
-      const response = await call(server, "whoami", header);
+      const response = await call(server, "/api/admin/whoami", header);
       expect(response.status).toBe(401);
       expect(await response.json()).toMatchObject({
         code: "UNAUTHORIZED",
@@ -121,13 +117,19 @@ describe("action({ dashboard: true })", () => {
 
   it("leaves other actions open, with ctx.dashboard only when signed", async () => {
     const { app: server } = app();
-    expect(await (await call(server, "open")).json()).toEqual({ user: null });
-    expect(await (await call(server, "open", "forged.header")).json()).toEqual({
+    expect(await (await call(server, "/api/admin/open")).json()).toEqual({
       user: null,
     });
     expect(
+      await (await call(server, "/api/admin/open", "forged.header")).json(),
+    ).toEqual({ user: null });
+    expect(
       await (
-        await call(server, "open", Brick.signDashboardIdentity({ user: ada }))
+        await call(
+          server,
+          "/api/admin/open",
+          Brick.signDashboardIdentity({ user: ada }),
+        )
       ).json(),
     ).toEqual({ user: ada });
   });
@@ -156,23 +158,14 @@ describe("action({ dashboard: true })", () => {
     const server = track(
       Brick.App({ services: [service], requestLogging: false }),
     );
-    const call = (header?: string) =>
-      server.handle(
-        new Request("http://localhost/api/gated/whoami", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            ...(header === undefined
-              ? {}
-              : { [Brick.DASHBOARD_IDENTITY_HEADER]: header }),
-          },
-          body: "{}",
-        }),
-      );
-    const signed = await call(Brick.signDashboardIdentity({ user: ada }));
+    const signed = await call(
+      server,
+      "/api/gated/whoami",
+      Brick.signDashboardIdentity({ user: ada }),
+    );
     expect(signed.status).toBe(200);
     expect(await signed.json()).toEqual({ user: ada });
-    expect((await call()).status).toBe(401);
+    expect((await call(server, "/api/gated/whoami")).status).toBe(401);
   });
 
   it("documents the 401 in OpenAPI", () => {
@@ -199,21 +192,14 @@ describe("action({ dashboard: true })", () => {
     const server = track(
       Brick.App({ services: [admin, front], requestLogging: false }),
     );
-    const relay = (header?: string) =>
-      server.handle(
-        new Request("http://localhost/api/front/relay", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            ...(header ? { [Brick.DASHBOARD_IDENTITY_HEADER]: header } : {}),
-          },
-          body: "{}",
-        }),
-      );
-    const signed = await relay(Brick.signDashboardIdentity({ user: ada }));
+    const signed = await call(
+      server,
+      "/api/front/relay",
+      Brick.signDashboardIdentity({ user: ada }),
+    );
     expect(signed.status).toBe(200);
     expect(await signed.json()).toEqual({ user: ada });
-    expect((await relay()).status).toBe(401);
+    expect((await call(server, "/api/front/relay")).status).toBe(401);
   });
 
   it("refuses an in-process call without a dashboard context", async () => {

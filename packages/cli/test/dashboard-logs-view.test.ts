@@ -168,9 +168,7 @@ describe("CopyLine", () => {
       configurable: true,
     });
     try {
-      return await Effect.runPromise(
-        CopyLine.make({ text: "hi" }).effect as never,
-      );
+      return await Effect.runPromise(CopyLine.make({ text: "hi" }).effect);
     } finally {
       if (original) Object.defineProperty(globalThis, "navigator", original);
       else delete (globalThis as { navigator?: unknown }).navigator;

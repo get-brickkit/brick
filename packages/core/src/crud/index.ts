@@ -12,6 +12,7 @@ import {
   validatePath,
 } from "../plugin";
 import { getHostHooks } from "../plugin-hooks";
+import { fieldOf, primaryColumn } from "../resource";
 import { hasSensitive } from "../sensitive";
 import type { AnyMiddleware, Needed, Supplied } from "../middleware";
 import type { RateLimits } from "../rate-limit";
@@ -68,7 +69,7 @@ function rateLimitsByOperation(
   if (Array.isArray(rateLimit) || "per" in rateLimit)
     return Object.fromEntries(
       Object.keys(methods).map((operation) => [operation, rateLimit]),
-    ) as Partial<Record<Operation | BulkOperation, RateLimits>>;
+    );
   if (!Object.keys(rateLimit).length)
     throw new Error(
       `CRUD resource '${resource}': rateLimit names no operation, so it would limit nothing`,
@@ -91,15 +92,14 @@ const writes = new Set<Operation | BulkOperation>([
 ]);
 const literals = (keys: string[]): AnySchema =>
   keys.length ? Schema.Literals(keys) : Schema.Never;
-const optional = (schema: AnySchema): AnySchema =>
-  Schema.optional(schema) as unknown as AnySchema;
+const optional = (schema: AnySchema): AnySchema => Schema.optional(schema);
 const struct = (fields: Record<string, AnySchema>): AnySchema =>
   Schema.Struct(fields as Schema.Struct.Fields) as unknown as AnySchema;
 /** `Schema.Struct({})` accepts any value but null and undefined, even when extra keys are errors. */
 const noFields = Schema.Record(
   Schema.String,
   Schema.Never.annotate({ message: "Unexpected property" }),
-) as unknown as AnySchema;
+) as AnySchema;
 
 /**
  * Give a table its CRUD actions on a service: `list`, `get`, `create`,
@@ -165,16 +165,8 @@ export function crud<
     rejectRemoved(`Resource '${name}' access`, access, ["authorize"]);
   if (options.operations === false) return {} as any;
   const columns: Record<string, Column> = getTableColumns(table);
-  const idColumn: Column | undefined =
-    options.id ??
-    Object.values(columns).find(
-      (column) =>
-        column.primary &&
-        Object.values(columns).filter((other) => other.primary).length === 1,
-    );
-  const idField = Object.entries(columns).find(
-    ([, column]) => column === idColumn,
-  )?.[0];
+  const idColumn: Column | undefined = options.id ?? primaryColumn(table);
+  const idField = idColumn && fieldOf(table, idColumn);
   if (!idColumn || !idField)
     throw new Error(
       `Resource '${name}' requires an id column belonging to its table`,
@@ -291,7 +283,7 @@ export function crud<
     offset: optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     includeTotal: optional(Schema.Boolean),
   };
-  // As core: the contract row (OpenAPI, generated client, MCP) requires every
+  // The contract row (OpenAPI, generated client, MCP) requires every
   // readable column and leaves only `resolve` fields optional, while the
   // runtime check takes every field as optional, since `select` returns subsets.
   const rowOf = (loose: boolean) =>
@@ -374,10 +366,10 @@ export function crud<
   const outputs = outputsFor(rowOf(false));
   const runtimeOutputs = outputsFor(rowOf(true));
 
-  // Plugin hooks, on the service too, are given a real resource, as in core.
+  // Plugin hooks, on the service too, are given a real resource.
   const resource =
     service.getResource(name) ??
-    service.resource({ name, table, id: idColumn } as any);
+    service.resource({ name, table, id: idColumn });
   const { perform, performBulk, guard } = operations({
     service,
     events: options.events !== false,
@@ -392,7 +384,7 @@ export function crud<
     hostHooks: () =>
       [resource, service].flatMap((host) => {
         const hooks = getHostHooks(host);
-        return hooks ? [{ hooks, resource: resource as any }] : [];
+        return hooks ? [{ hooks, resource }] : [];
       }),
   });
   const controls = copyControls(options.routes);
@@ -402,7 +394,6 @@ export function crud<
       claimSegment(service, resource, path.slice(1), CRUD_PLUGIN);
   const limits = rateLimitsByOperation(name, options.rateLimit);
   const api: Record<string, unknown> = {};
-  const named = new Set<string>();
   const switches: Partial<Record<Operation | BulkOperation, boolean>> =
     options.operations || {};
   const enabled = (
@@ -412,7 +403,7 @@ export function crud<
       ? switches[operation] === true
       : switches[operation] !== false,
   );
-  // As core: nothing but Brick inserts into the audit table.
+  // Nothing but Brick inserts into the audit table.
   if (isAuditTable(table) && enabled.some((operation) => writes.has(operation)))
     throw new Error(
       `CRUD resource '${name}' is over the audit table, so its writes would let callers forge or delete audit rows. Make it read-only: operations: { create: false, update: false, delete: false }`,
@@ -420,7 +411,6 @@ export function crud<
   for (const operation of enabled) {
     const bulk = operation in bulkOperations;
     const { method, path } = methods[operation];
-    named.add(operation);
     const control = controls === false ? false : controls?.[operation];
     const mounted = (control && control.path) || path;
     validatePath(mounted);
@@ -444,7 +434,7 @@ export function crud<
       input: inputs[operation],
       output: outputs[operation],
       runtimeOutput: runtimeOutputs[operation],
-      // Core's CRUD schemas close every object: `where`, `data` and the filters inside them.
+      // A CRUD input closes every object: `where`, `data` and the filters inside them.
       strict: "deep",
       // A query is not a change, so it leaves no audit row; a write names its resource and record.
       audit: writes.has(operation)
@@ -474,7 +464,7 @@ export function crud<
           : perform(operation as Operation, input, ctx),
     } as any);
     actionMeta(action).route = binding;
-    // As core: a create never runs row-scoped (a non-empty create scope is refused), so it reports authorized rather than scoped.
+    // A create never runs row-scoped (a non-empty create scope is refused), so it reports authorized rather than scoped.
     const hasScope =
       typeof access === "object" &&
       typeof access.scope === "function" &&
@@ -490,7 +480,7 @@ export function crud<
   }
   if (controls)
     for (const key of Object.keys(controls))
-      if (!named.has(key))
+      if (!Object.hasOwn(api, key))
         throw new Error(
           `Plugin '${CRUD_PLUGIN}' has an override for an unknown route`,
         );

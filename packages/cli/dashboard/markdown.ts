@@ -7,45 +7,32 @@
  *
  * The result has no font size of its own: it takes the surrounding text's.
  */
+import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { Lexer, type Token, type Tokens } from "marked";
 
 const safeHref = (href: string): string | undefined =>
   /^(https?:|mailto:|#|\/(?![/\\]))/i.test(href) ? href : undefined;
 
-/** The plain text of tokens, for a link's label when it has none and for alt text. */
-const plain = (tokens: ReadonlyArray<Token> | undefined): string =>
-  (tokens ?? [])
-    .map((token) =>
-      "tokens" in token && token.tokens
-        ? plain(token.tokens)
-        : "text" in token
-          ? String(token.text)
-          : "",
-    )
-    .join("");
-
 const INLINE_CODE =
   "rounded-sm bg-muted px-1 py-px font-mono text-[0.85em] text-foreground";
 
 export function Markdown<M>(h: Html.H<M>, source: string) {
-  const inline = (tokens: ReadonlyArray<Token> | undefined): unknown[] =>
-    (tokens ?? []).map((token, index): unknown => {
+  const inline = (
+    tokens: ReadonlyArray<Token> | undefined,
+  ): View.Children<M, never> =>
+    (tokens ?? []).flatMap((token, index): View.Input<M> => {
       const key = String(index);
       switch (token.type) {
         case "strong":
           return h.strong
             .key(key)
             .class("font-semibold text-foreground")
-            .children(inline((token as Tokens.Strong).tokens) as never);
+            .children(inline((token as Tokens.Strong).tokens));
         case "em":
-          return h.em
-            .key(key)
-            .children(inline((token as Tokens.Em).tokens) as never);
+          return h.em.key(key).children(inline((token as Tokens.Em).tokens));
         case "del":
-          return h.del
-            .key(key)
-            .children(inline((token as Tokens.Del).tokens) as never);
+          return h.del.key(key).children(inline((token as Tokens.Del).tokens));
         case "codespan":
           return h.code
             .key(key)
@@ -56,7 +43,7 @@ export function Markdown<M>(h: Html.H<M>, source: string) {
         case "link": {
           const link = token as Tokens.Link;
           const href = safeHref(link.href);
-          const label = inline(link.tokens) as never;
+          const label = inline(link.tokens);
           return href === undefined
             ? h.span.key(key).children(label)
             : h.a
@@ -74,9 +61,6 @@ export function Markdown<M>(h: Html.H<M>, source: string) {
         }
         case "image":
           return (token as Tokens.Image).text;
-        case "escape":
-        case "text":
-        case "html":
         default: {
           const text = token as Tokens.Text;
           return "tokens" in text && text.tokens
@@ -88,10 +72,10 @@ export function Markdown<M>(h: Html.H<M>, source: string) {
       }
     });
 
-  const block = (tokens: ReadonlyArray<Token>): unknown[] =>
+  const block = (tokens: ReadonlyArray<Token>): View.Children<M, never> =>
     tokens
       .filter((token) => token.type !== "space")
-      .map((token, index): unknown => {
+      .map((token, index) => {
         const key = String(index);
         switch (token.type) {
           case "heading": {
@@ -99,13 +83,13 @@ export function Markdown<M>(h: Html.H<M>, source: string) {
             return h.p
               .key(key)
               .class("font-semibold text-foreground")
-              .children(inline(heading.tokens) as never);
+              .children(inline(heading.tokens));
           }
           case "paragraph":
             return h.p
               .key(key)
               .class("leading-relaxed")
-              .children(inline((token as Tokens.Paragraph).tokens) as never);
+              .children(inline((token as Tokens.Paragraph).tokens));
           case "code": {
             const code = token as Tokens.Code;
             return h.pre
@@ -119,7 +103,7 @@ export function Markdown<M>(h: Html.H<M>, source: string) {
             return h.blockquote
               .key(key)
               .class("border-l-2 pl-3 text-muted-foreground italic")
-              .children(block((token as Tokens.Blockquote).tokens) as never);
+              .children(block((token as Tokens.Blockquote).tokens));
           case "list": {
             const list = token as Tokens.List;
             return h[list.ordered ? "ol" : "ul"]
@@ -133,8 +117,8 @@ export function Markdown<M>(h: Html.H<M>, source: string) {
                   h.li
                     .key(String(position))
                     .class("[&>p]:inline")
-                    .children(block(item.tokens) as never),
-                ) as never,
+                    .children(block(item.tokens)),
+                ),
               );
           }
           case "text": {
@@ -143,9 +127,7 @@ export function Markdown<M>(h: Html.H<M>, source: string) {
             return h.span
               .key(key)
               .class("leading-relaxed")
-              .children(
-                (text.tokens ? inline(text.tokens) : [text.text]) as never,
-              );
+              .children(text.tokens ? inline(text.tokens) : [text.text]);
           }
           case "hr":
             return h.hr.key(key);
@@ -155,34 +137,38 @@ export function Markdown<M>(h: Html.H<M>, source: string) {
               .key(key)
               .class("overflow-x-auto rounded-lg border")
               .children(
-                h.table.class("w-full text-xs").children(
-                  h.thead.children(
-                    h.tr.children(
-                      table.header.map((cell, position) =>
-                        h.th
-                          .key(String(position))
-                          .class(
-                            "border-b bg-muted/40 px-2 py-1.5 text-left font-medium",
-                          )
-                          .children(inline(cell.tokens) as never),
-                      ) as never,
-                    ),
-                  ),
-                  h.tbody.children(
-                    table.rows.map((row, rowIndex) =>
-                      h.tr.key(String(rowIndex)).children(
-                        row.map((cell, position) =>
-                          h.td
+                h.table
+                  .class("w-full text-xs")
+                  .children(
+                    h.thead.children(
+                      h.tr.children(
+                        table.header.map((cell, position) =>
+                          h.th
                             .key(String(position))
                             .class(
-                              "border-b px-2 py-1.5 align-top last:border-b-0",
+                              "border-b bg-muted/40 px-2 py-1.5 text-left font-medium",
                             )
-                            .children(inline(cell.tokens) as never),
-                        ) as never,
+                            .children(inline(cell.tokens)),
+                        ),
                       ),
-                    ) as never,
+                    ),
+                    h.tbody.children(
+                      table.rows.map((row, rowIndex) =>
+                        h.tr
+                          .key(String(rowIndex))
+                          .children(
+                            row.map((cell, position) =>
+                              h.td
+                                .key(String(position))
+                                .class(
+                                  "border-b px-2 py-1.5 align-top last:border-b-0",
+                                )
+                                .children(inline(cell.tokens)),
+                            ),
+                          ),
+                      ),
+                    ),
                   ),
-                ),
               );
           }
           default:
@@ -190,11 +176,11 @@ export function Markdown<M>(h: Html.H<M>, source: string) {
             return h.p
               .key(key)
               .class("leading-relaxed whitespace-pre-wrap")
-              .children(plain([token]) || token.raw);
+              .children("text" in token ? String(token.text) : token.raw);
         }
       });
 
   return h.div
     .class("flex min-w-0 flex-col gap-2 [overflow-wrap:anywhere]")
-    .children(block(new Lexer({ gfm: true }).lex(source)) as never);
+    .children(block(new Lexer({ gfm: true }).lex(source)));
 }

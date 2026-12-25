@@ -1,19 +1,13 @@
-import { afterEach, expect, it } from "bun:test";
-import { rm, stat } from "node:fs/promises";
+import { expect, it, setDefaultTimeout } from "bun:test";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { renderManifest, scanDefinitionFiles } from "../src/manifest";
 import { runCli, tempProject } from "./helpers";
 
-const roots: string[] = [];
-
-afterEach(async () => {
-  for (const root of roots.splice(0))
-    await rm(root, { recursive: true, force: true });
-});
+setDefaultTimeout(60_000); // The tests start processes.
 
 async function fixture() {
   const root = await tempProject("manifest-test");
-  roots.push(root);
   for (const file of [
     "src/services/orders/orders.service.ts",
     "src/services/orders/orders.events.ts",

@@ -1,15 +1,13 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_DOCS_CHARS } from "../src/dashboard-mcp-docs";
 import { startDevDashboard } from "../src/dev-dashboard";
 import { openDocs, type DevDocs } from "../src/dev-docs";
 import { DevTelemetryStore } from "../src/dev-telemetry-store";
+import { tempDir } from "./helpers";
+import { call, names } from "./mcp-helpers";
 
 const token = "0123456789abcdef-secret";
-const rpc = (method: string, params?: unknown) =>
-  JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
 
 const app = {
   openapi: "3.1.0",
@@ -56,22 +54,15 @@ const auth = {
   paths: { "/auth/sign-in": { post: { operationId: "signIn" } } },
 };
 
-const roots: string[] = [];
 const open: { stop(): void }[] = [];
 afterEach(async () => {
   for (const item of open.splice(0)) item.stop();
-  for (const root of roots.splice(0))
-    await rm(root, { recursive: true, force: true });
 });
 
 async function docsFolder(files: Record<string, string>): Promise<DevDocs> {
-  const root = await mkdtemp(join(tmpdir(), "brick-mcp-docs-"));
-  roots.push(root);
-  for (const [path, content] of Object.entries(files)) {
-    const absolute = join(root, path);
-    await mkdir(join(absolute, ".."), { recursive: true });
-    await writeFile(absolute, content);
-  }
+  const root = tempDir("brick-mcp-docs");
+  for (const [path, content] of Object.entries(files))
+    await Bun.write(join(root, path), content);
   const opened = await openDocs({
     base: root,
     documentation: { dir: "./docs" },
@@ -118,29 +109,10 @@ async function setup(
   open.push({ stop: () => dashboard.stop() });
   const base = `http://127.0.0.1:${dashboard.port}`;
   const headers = production ? { authorization: `Bearer ${token}` } : {};
-  const post = (body: string) =>
-    fetch(`${base}/mcp`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body,
-    });
   return {
-    async names() {
-      const { result } = await (await post(rpc("tools/list"))).json();
-      return result.tools.map(
-        (tool: { name: string }) => tool.name,
-      ) as string[];
-    },
-    async call(name: string, args: Record<string, unknown> = {}) {
-      const { result, error } = await (
-        await post(rpc("tools/call", { name, arguments: args }))
-      ).json();
-      if (error) return { rpcError: error };
-      const body: string = result.content[0].text;
-      return result.isError
-        ? { isError: true as const, text: body }
-        : { isError: false as const, text: body, data: JSON.parse(body) };
-    },
+    names: () => names(base, headers),
+    call: (name: string, args?: Record<string, unknown>) =>
+      call(base, name, args, headers),
   };
 }
 
@@ -180,7 +152,7 @@ describe("get_openapi, list_docs and read_doc: availability", () => {
 describe("get_openapi", () => {
   it("lists a document's operations, the app's own first", async () => {
     const { call } = await setup();
-    const { data } = (await call("get_openapi")) as any;
+    const { data } = await call("get_openapi");
     expect(data.documents).toEqual(["Orders", "Auth"]);
     expect(data.document).toBe("Orders");
     expect(data.info).toEqual({ title: "Orders", version: "1.0.0" });
@@ -200,7 +172,7 @@ describe("get_openapi", () => {
         tags: ["orders"],
       },
     ]);
-    const other = (await call("get_openapi", { document: "auth" })) as any;
+    const other = await call("get_openapi", { document: "auth" });
     expect(other.data.operations).toHaveLength(1);
     expect(await call("get_openapi", { document: "none" })).toMatchObject({
       isError: true,
@@ -209,9 +181,9 @@ describe("get_openapi", () => {
 
   it("returns one operation, by method and path or by id, with the schemas it points to", async () => {
     const { call } = await setup();
-    const byId = (await call("get_openapi", {
+    const byId = await call("get_openapi", {
       operation: "createOrder",
-    })) as any;
+    });
     expect(byId.data).toMatchObject({
       document: "Orders",
       method: "POST",
@@ -226,16 +198,16 @@ describe("get_openapi", () => {
       "GET /api/orders/order/{id}",
       "get /api/orders/order/:id",
     ]) {
-      const byPath = (await call("get_openapi", { operation })) as any;
+      const byPath = await call("get_openapi", { operation });
       expect(byPath.data.operation.operationId).toBe("getOrder");
     }
     // An operation of another document is found by naming that document.
     expect(
       (
-        (await call("get_openapi", {
+        await call("get_openapi", {
           operation: "signIn",
           document: "Auth",
-        })) as any
+        })
       ).data.path,
     ).toBe("/auth/sign-in");
     expect(await call("get_openapi", { operation: "nope" })).toMatchObject({
@@ -261,7 +233,7 @@ describe("get_openapi", () => {
         },
       ],
     });
-    const answer = (await call("get_openapi", { operation: "quoted" })) as any;
+    const answer = await call("get_openapi", { operation: "quoted" });
     expect(answer.text.length).toBeLessThanOrEqual(MAX_DOCS_CHARS);
     expect(answer.data.note).toContain("Cut to fit");
     expect(answer.data.operation.preview).toContain("more characters");
@@ -291,11 +263,11 @@ describe("get_openapi", () => {
         },
       ],
     });
-    const list = (await call("get_openapi")) as any;
+    const list = await call("get_openapi");
     expect(list.data.operations).toHaveLength(300);
     expect(list.data.note).toContain("101 more operations");
 
-    const huge = (await call("get_openapi", { operation: "huge" })) as any;
+    const huge = await call("get_openapi", { operation: "huge" });
     expect(huge.text.length).toBeLessThanOrEqual(MAX_DOCS_CHARS);
     expect(huge.data.note).toContain("Cut to fit");
     expect(huge.data.operation.preview).toContain("more characters");
@@ -307,7 +279,7 @@ describe("list_docs and read_doc", () => {
   it("list the pages with their titles and descriptions, and read one", async () => {
     const docs = await docsFolder(FILES);
     const { call } = await setup({ docs });
-    const { data } = (await call("list_docs")) as any;
+    const { data } = await call("list_docs");
     expect(data.pages).toEqual(
       expect.arrayContaining([
         { path: "", title: "Welcome", description: "Start here" },
@@ -319,7 +291,7 @@ describe("list_docs and read_doc", () => {
         },
       ]),
     );
-    const page = (await call("read_doc", { path: "guide/setup" })) as any;
+    const page = await call("read_doc", { path: "guide/setup" });
     expect(page.data).toMatchObject({
       title: "Setup",
       description: "Install it",
@@ -331,9 +303,7 @@ describe("list_docs and read_doc", () => {
 
     // The home page, written either way.
     for (const path of ["", "/"])
-      expect(((await call("read_doc", { path })) as any).data.title).toBe(
-        "Welcome",
-      );
+      expect((await call("read_doc", { path })).data.title).toBe("Welcome");
     expect(await call("read_doc", { path: "gone" })).toMatchObject({
       isError: true,
     });
@@ -343,7 +313,7 @@ describe("list_docs and read_doc", () => {
   it("cut a long page, and say so", async () => {
     const docs = await docsFolder(FILES);
     const { call } = await setup({ docs });
-    const page = (await call("read_doc", { path: "big" })) as any;
+    const page = await call("read_doc", { path: "big" });
     expect(page.data.content.length).toBeLessThan(MAX_DOCS_CHARS + 100);
     expect(page.data.content).toContain("more characters");
     expect(page.data.note).toContain("was cut to");

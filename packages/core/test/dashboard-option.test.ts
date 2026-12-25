@@ -113,7 +113,7 @@ describe("Brick.App({ dashboard })", () => {
     const build = (dashboard: object) => () =>
       Brick.App({
         services: services(),
-        dashboard: { historyDays: 30, ...dashboard } as never,
+        dashboard: { historyDays: 30, ...dashboard },
       });
     expect(build({ historyDays: 0, peers: [peer] })).toThrow(/historyDays/);
     expect(build({ peers: [peer], peerSyncMinutes: 0 })).toThrow(

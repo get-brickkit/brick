@@ -1,5 +1,13 @@
 import { Database } from "bun:sqlite";
-import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import {
+  afterAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  setDefaultTimeout,
+  spyOn,
+} from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -15,20 +23,14 @@ import { appDatabases, runDbCommand, type DbCommandOptions } from "../src/db";
 import app, { dbApp } from "./fixtures/db-app";
 import { runCli, runsIf, tempProject } from "./helpers";
 
+setDefaultTimeout(60_000); // The tests start processes.
+
 // Other test files leave services in the shared registry; names here repeat.
 beforeEach(Brick.resetGlobalRegistry);
 
 const entry = join(import.meta.dir, "fixtures/db-app.ts");
-const roots: string[] = [];
-afterAll(() =>
-  Promise.all(roots.map((root) => rm(root, { recursive: true, force: true }))),
-);
 
-async function tempRoot() {
-  const root = await tempProject("db-test");
-  roots.push(root);
-  return root;
-}
+const tempRoot = () => tempProject("db-test");
 
 async function brick(
   args: string[],
@@ -175,19 +177,15 @@ describe("brick db on a database without a URL", () => {
 
   it("generates its migrations, and says why it cannot apply them", async () => {
     const out = await tempRoot();
-    const log = spyOn(console, "log").mockImplementation(() => {});
-    try {
-      await runDbCommand("generate", hosted(), { entry, out });
-      expect(await readdir(join(out, "shop"))).toHaveLength(1);
-      for (const command of ["migrate", "push"] as const)
-        await expect(
-          runDbCommand(command, hosted(), { entry, out }),
-        ).rejects.toThrow(
-          `Brick: the database "shop" has no URL (\`engine: "postgres"\` in Brick.Database), so \`brick db ${command}\` cannot connect to it.`,
-        );
-    } finally {
-      log.mockRestore();
-    }
+    spyOn(console, "log").mockImplementation(() => {});
+    await runDbCommand("generate", hosted(), { entry, out });
+    expect(await readdir(join(out, "shop"))).toHaveLength(1);
+    for (const command of ["migrate", "push"] as const)
+      await expect(
+        runDbCommand(command, hosted(), { entry, out }),
+      ).rejects.toThrow(
+        `Brick: the database "shop" has no URL (\`engine: "postgres"\` in Brick.Database), so \`brick db ${command}\` cannot connect to it.`,
+      );
   });
 });
 
@@ -460,15 +458,15 @@ describe("brick db on SQLite", () => {
 });
 
 // fixtures/db-0.16 holds what Brick 0.16 (drizzle-kit 0.31) generated for the v1 fixture.
-describe("brick db on a migrations folder Brick 0.16 wrote", () => {
-  const copy = async (engine: string) => {
-    const out = join(await tempRoot(), "drizzle");
-    await cp(join(import.meta.dir, "fixtures/db-0.16", engine), out, {
-      recursive: true,
-    });
-    return out;
-  };
+const copy = async (engine: string) => {
+  const out = join(await tempRoot(), "drizzle");
+  await cp(join(import.meta.dir, "fixtures/db-0.16", engine), out, {
+    recursive: true,
+  });
+  return out;
+};
 
+describe("brick db on a migrations folder Brick 0.16 wrote", () => {
   it("migrates it, pushes nothing, and generates only the change on SQLite", async () => {
     const out = await copy("sqlite");
     const env = { BRICK_DB_FILE: join(out, "..", "app.db") };
@@ -843,11 +841,8 @@ const url = process.env.TEST_DATABASE_URL;
     const at = new URL(target.href);
     at.pathname = `/${upgraded}`;
     const env = { BRICK_DB_URL: at.href };
-    const out = join(await tempRoot(), "drizzle");
+    const out = await copy("postgres");
     const notes = join(out, "notes");
-    await cp(join(import.meta.dir, "fixtures/db-0.16/postgres"), out, {
-      recursive: true,
-    });
     const db = new SQL(at.href);
     try {
       await db.unsafe(`CREATE SCHEMA drizzle`);

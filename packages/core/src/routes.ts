@@ -21,9 +21,9 @@ export const pathParamNames = (path: string) =>
 export const routeKey = (method: string, path: string) =>
   `${method} ${path.replace(/:[^/]+/g, ":param")}`;
 
-/** Where a plugin route mounts: under the app prefix, its service, or its resource. */
+/** Where a route mounts: under the app prefix, its service, or its resource. */
 export function pluginRoutePath(
-  binding: PluginRouteBinding,
+  binding: Pick<PluginRouteBinding, "scope" | "service" | "resource" | "path">,
   prefix: string,
 ): string {
   const root = prefix.replace(/\/$/, "");
@@ -155,14 +155,12 @@ export function describeRoutes(
       a[1] - b[1] ||
       compare(a[2].action.name, b[2].action.name),
   );
-  const taken = new Set<string>();
+  const taken = new Map<string, RouteIR>();
   const routes: RouteIR[] = [];
   const bindings: RouteBinding[] = [];
   for (const [key, , binding, route] of candidates) {
-    if (taken.has(key)) {
-      const other = routes.find(
-        (claimed) => routeKey(claimed.method, claimed.path) === key,
-      )!;
+    const other = taken.get(key);
+    if (other) {
       if (route.plugin || other.plugin)
         throw new DuplicateNameError(
           `Brick: duplicate plugin route '${route.method} ${route.path}'`,
@@ -171,7 +169,7 @@ export function describeRoutes(
         `Brick: '${route.service}.${route.action}' and '${other.service}.${other.action}' both claim '${key}'${route.kind === "webhook" || other.kind === "webhook" ? ", and a webhook cannot share its route" : ""}`,
       );
     }
-    taken.add(key);
+    taken.set(key, route);
     routes.push(route);
     bindings.push(binding);
   }
@@ -193,25 +191,20 @@ const ownRoute = (
   const { path, method = "POST" } = action.config;
   if (action.webhook?.absolutePath)
     return { method, path: action.webhook.absolutePath };
-  const base = `${prefix.replace(/\/$/, "")}/${kebabCase(service)}`;
+  // A resource action mounts under its resource: `/:id/<name>` for a record action.
   const owned = actionMeta(action).resourceAction;
-  if (owned) {
-    // A resource action mounts under its resource: `/:id/<name>` for a record action.
-    const under = `${base}/${kebabCase(owned.resource)}`;
-    return {
-      method,
-      path:
-        path === undefined
-          ? `${under}${owned.record ? "/:id" : ""}/${kebabCase(owned.name)}`
-          : `${under}${path === "/" ? "" : path}`,
-    };
-  }
+  const own = `${owned?.record ? "/:id" : ""}/${kebabCase(owned?.name ?? action.name)}`;
   return {
     method,
-    path:
-      path === undefined
-        ? `${base}/${kebabCase(action.name)}`
-        : `${base}${path === "/" ? "" : path}`,
+    path: pluginRoutePath(
+      {
+        scope: owned ? "resource" : "service",
+        service,
+        resource: owned?.resource,
+        path: path ?? own,
+      },
+      prefix,
+    ),
   };
 };
 
@@ -253,4 +246,4 @@ export function actionOwners(action: AnyAction): {
 export const isObjectSchema = (schema: unknown): boolean =>
   Schema.isSchema(schema) && schema.ast._tag === "Objects";
 
-export { DEFAULT_PREFIX, inputSource, kebabCase };
+export { DEFAULT_PREFIX, kebabCase };

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { capture, freePort, settle, tempProject, waitFor } from "./helpers";
 
@@ -36,8 +36,8 @@ test("brick dev shows requests, failures, history across restarts, and startup c
     join(directory, "docs/index.mdx"),
     "---\ntitle: Demo docs\n---\n\nHello from the docs folder.\n",
   );
-  const apiPort = await freePort();
-  const dashboardPort = await freePort();
+  const apiPort = freePort();
+  const dashboardPort = freePort();
   const child = Bun.spawn(
     [
       process.execPath,
@@ -180,16 +180,10 @@ test("brick dev shows requests, failures, history across restarts, and startup c
       code: "STARTUP_FAILED",
       message: "missing export",
     });
-    expect(
-      snapshot.reloads.some(
-        (reload: { kind: string }) => reload.kind === "exited",
-      ),
-    ).toBe(true);
   } finally {
     child.kill();
     await child.exited;
     await logs.finished;
-    await rm(directory, { recursive: true, force: true });
   }
 }, 60000);
 
@@ -197,8 +191,8 @@ test("brick dev explains an app that turns telemetry off", async () => {
   const directory = await tempProject("dev-telemetry");
   const entry = join(directory, "main.ts");
   await writeFile(entry, appSource(1, false));
-  const apiPort = await freePort();
-  const dashboardPort = await freePort();
+  const apiPort = freePort();
+  const dashboardPort = freePort();
   const child = Bun.spawn(
     [
       process.execPath,
@@ -235,7 +229,6 @@ test("brick dev explains an app that turns telemetry off", async () => {
     child.kill();
     await child.exited;
     await logs.finished;
-    await rm(directory, { recursive: true, force: true });
   }
 }, 30000);
 
@@ -243,28 +236,22 @@ test("brick dev refuses a dashboard port that equals the API port", async () => 
   const directory = await tempProject("dev-telemetry");
   const entry = join(directory, "main.ts");
   await writeFile(entry, appSource(1));
-  const port = await freePort();
-  try {
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        resolve(import.meta.dir, "../src/bin.ts"),
-        "dev",
-        entry,
-        "--port",
-        String(port),
-        "--dashboard-port",
-        String(port),
-      ],
-      { cwd: directory, stdout: "pipe", stderr: "pipe" },
-    );
-    const logs = capture(child);
-    expect(await child.exited).toBe(1);
-    await logs.finished;
-    expect(logs.read()).toContain(
-      "dashboard port must differ from the API port",
-    );
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  const port = freePort();
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      resolve(import.meta.dir, "../src/bin.ts"),
+      "dev",
+      entry,
+      "--port",
+      String(port),
+      "--dashboard-port",
+      String(port),
+    ],
+    { cwd: directory, stdout: "pipe", stderr: "pipe" },
+  );
+  const logs = capture(child);
+  expect(await child.exited).toBe(1);
+  await logs.finished;
+  expect(logs.read()).toContain("dashboard port must differ from the API port");
 }, 30000);

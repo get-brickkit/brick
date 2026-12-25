@@ -399,10 +399,6 @@ describe("schedule runs", () => {
       attempt: 1,
       slot: "2026-01-01T00:00:00.000Z",
     };
-    const app = buildApp(true);
-    await postJson(app, "/api/users/get-user", { id: "usr_42" });
-    Brick.spanStore.clear();
-
     const failing = Brick.traceScheduleRun(run, Effect.fail("inboxkit down"));
     await Effect.runPromiseExit(Effect.provide(failing, Brick.telemetryLayer));
     const failed = spanNamed("schedule reconcile");

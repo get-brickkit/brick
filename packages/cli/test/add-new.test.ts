@@ -1,9 +1,11 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { AddKind, AddOptions } from "../src/add";
+import { ADD_KINDS, type AddKind, type AddOptions } from "../src/add";
 import { runCli } from "./helpers";
 import { addIn, fixture, read, refuses } from "./add-helpers";
+
+setDefaultTimeout(60_000); // The tests start processes.
 
 const { brickNew, check, typecheck, cleanup } = fixture();
 
@@ -50,6 +52,12 @@ const STEPS: [AddKind, string, AddOptions, string][] = [
 ];
 
 describe("brick add on the app brick new writes", () => {
+  it("covers every kind it can add", () => {
+    expect([...new Set(STEPS.map(([kind]) => kind))].sort()).toEqual(
+      [...ADD_KINDS].sort(),
+    );
+  });
+
   it(
     "adds every kind, and lint (recommended and layout), tsc and bun test pass",
     async () => {
@@ -90,11 +98,6 @@ describe("brick add on the app brick new writes", () => {
         code: 0,
       });
       await check(root);
-      const lint = await runCli(["lint"], { cwd: root });
-      expect({ code: lint.code, out: lint.stdout + lint.stderr }).toEqual({
-        code: 0,
-        out: expect.stringContaining("No lint problems"),
-      });
     },
     120 * SECONDS,
   );

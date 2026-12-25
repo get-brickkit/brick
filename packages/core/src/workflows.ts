@@ -70,15 +70,6 @@ export class WorkflowState extends Context.Service<
   }
 >()("@brickkit/core/WorkflowState") {}
 
-/** The key prefixes of the state: `execution/<workflow>/<id>`, `activity/<id>/<name>/<attempt>` and its `activity-at/` time. */
-export const stateKeys = {
-  execution: (name: string, id: string) => `execution/${name}/${id}`,
-  activity: (id: string, name: string, attempt: number) =>
-    `activity/${id}/${name}/${attempt}`,
-  activityAt: (id: string, name: string, attempt: number) =>
-    `activity-at/${id}/${name}/${attempt}`,
-} as const;
-
 const RetryingExecution = Context.Reference<string | undefined>(
   "effect/workflow/Activity/RetryingExecution",
   { defaultValue: () => undefined },
@@ -194,12 +185,14 @@ export function workflowEngine<TClient = never>(
       ) !== "api";
     // Names the process in the `owner` column of the runs it holds.
     const owner = randomUUID();
-    yield* Effect.addFinalizer(() =>
-      Effect.catchCause(store.release(owner), () => Effect.void),
-    );
+    yield* Effect.addFinalizer(() => Effect.ignoreCause(store.release(owner)));
 
-    const executionKey = stateKeys.execution;
-    const activityKey = stateKeys.activity;
+    const executionKey = (name: string, id: string) =>
+      `execution/${name}/${id}`;
+    const activityKey = (id: string, name: string, attempt: number) =>
+      `activity/${id}/${name}/${attempt}`;
+    const activityAtKey = (id: string, name: string, attempt: number) =>
+      `activity-at/${id}/${name}/${attempt}`;
     const deferredKey = (id: string, name: string) => `deferred/${id}/${name}`;
     const clockKey = (id: string, name: string) => `clock/${id}/${name}`;
     // Durable deferreds of the runs this process runs that it has seen saved, by run: only a new one can wake a suspended run. A run's go when it ends or is lost.
@@ -215,10 +208,19 @@ export function workflowEngine<TClient = never>(
     const sleepKey = (id: string, name: string, attempt: number) =>
       `sleep/${id}/${name}/${attempt}`;
 
+    /** When a sleep ends. Saved on its first attempt, so a replay after a restart sleeps only what was left. */
+    const wakeTime = (key: string, duration: Duration.Duration) =>
+      Effect.gen(function* () {
+        const saved = yield* store.get(key);
+        if (saved !== undefined) return Number(saved);
+        const wakeAt = Date.now() + Duration.toMillis(duration);
+        yield* store.set(key, String(wakeAt));
+        return wakeAt;
+      });
+
     /**
      * `DurableClock.sleep` of at most 60 seconds is an in-memory sleep inside an
-     * activity named `DurableClock/<name>`. Its wake time is saved on the first
-     * attempt, so a replay after a restart sleeps only what was left.
+     * activity named `DurableClock/<name>`.
      */
     const resumableSleep = (key: string) =>
       Effect.updateService(Clock.Clock, (clock) =>
@@ -226,12 +228,7 @@ export function workflowEngine<TClient = never>(
           sleep: {
             value: (duration: Duration.Duration) =>
               Effect.gen(function* () {
-                const saved = yield* store.get(key);
-                const wakeAt =
-                  saved === undefined
-                    ? Date.now() + Duration.toMillis(duration)
-                    : Number(saved);
-                if (saved === undefined) yield* store.set(key, String(wakeAt));
+                const wakeAt = yield* wakeTime(key, duration);
                 return yield* clock.sleep(
                   Duration.millis(Math.max(0, wakeAt - Date.now())),
                 );
@@ -332,6 +329,13 @@ export function workflowEngine<TClient = never>(
           ? Option.none<Run>()
           : Option.some(yield* decodeResult(result));
       });
+
+    /** Whether a run has its result, or no row any more. */
+    const ended = (name: string, executionId: string) =>
+      Effect.map(
+        store.get(executionKey(name, executionId)),
+        (row) => row === undefined || JSON.parse(row).result !== undefined,
+      );
 
     const resume: (executionId: string, mode: WakeMode) => Effect.Effect<void> =
       Effect.fnUntraced(function* (
@@ -488,7 +492,7 @@ export function workflowEngine<TClient = never>(
                 name,
                 parents: new Set([parentId]),
               });
-            return { suspended: true } as const;
+            return { result: new Workflow.Suspended({}) } as const;
           }
           yield* Effect.sleep(delay);
         }
@@ -540,7 +544,6 @@ export function workflowEngine<TClient = never>(
               options.executionId,
               parentId,
             );
-            if ("suspended" in found) return new Workflow.Suspended({}) as any;
             if ("result" in found) return found.result as any;
             state = found.state;
           } else {
@@ -579,8 +582,6 @@ export function workflowEngine<TClient = never>(
                 options.executionId,
                 parentId,
               );
-              if ("suspended" in found)
-                return new Workflow.Suspended({}) as any;
               if ("result" in found) return found.result as any;
               state = found.state;
               continue;
@@ -643,14 +644,7 @@ export function workflowEngine<TClient = never>(
       for (const [executionId, { name, dones }] of lost) {
         const here = executions.get(executionId);
         if (here && !here.finished) continue;
-        if (!here) {
-          const row = yield* store.get(executionKey(name, executionId));
-          if (
-            row !== undefined &&
-            (JSON.parse(row) as { result?: string }).result === undefined
-          )
-            continue;
-        }
+        if (!here && !(yield* ended(name, executionId))) continue;
         lost.delete(executionId);
         for (const done of dones) yield* Deferred.succeed(done, void 0);
       }
@@ -675,12 +669,7 @@ export function workflowEngine<TClient = never>(
      */
     const wake = Effect.gen(function* () {
       for (const [executionId, { name, parents }] of awaitedElsewhere) {
-        const row = yield* store.get(executionKey(name, executionId));
-        if (
-          row !== undefined &&
-          (JSON.parse(row) as { result?: string }).result === undefined
-        )
-          continue;
+        if (!(yield* ended(name, executionId))) continue;
         awaitedElsewhere.delete(executionId);
         for (const parent of parents)
           yield* Effect.forkIn(resume(parent, "automatic"), scope);
@@ -853,7 +842,7 @@ export function workflowEngine<TClient = never>(
                       store.set(key, saved),
                       // When it finished: the dashboard's Workflows view shows it.
                       store.set(
-                        stateKeys.activityAt(
+                        activityAtKey(
                           instance.executionId,
                           activity.name,
                           attempt,
@@ -937,12 +926,7 @@ export function workflowEngine<TClient = never>(
         scheduleClock: (workflow, options) =>
           Effect.gen(function* () {
             const key = clockKey(options.executionId, options.clock.name);
-            const saved = yield* store.get(key);
-            const wakeAt =
-              saved === undefined
-                ? Date.now() + Duration.toMillis(options.clock.duration)
-                : Number(saved);
-            if (saved === undefined) yield* store.set(key, String(wakeAt));
+            const wakeAt = yield* wakeTime(key, options.clock.duration);
             yield* engine
               .deferredDone(options.clock.deferred, {
                 workflowName: workflow._tag,

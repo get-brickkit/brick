@@ -6,7 +6,6 @@ import {
   HistoryFacetsCodec,
   TraceSummaryCodec,
 } from "../dashboard/schema";
-import { initialState, reduce } from "../dashboard/state";
 
 const trace = {
   traceId: "t1",
@@ -51,7 +50,7 @@ const snapshot = {
   extension: null,
 };
 
-const run = <A>(effect: Effect.Effect<A>) => Effect.runPromise(effect);
+const run = Effect.runPromise;
 
 describe("the protocol's Schemas", () => {
   it("decode what the server sends", () => {
@@ -147,7 +146,7 @@ describe("eventStream", () => {
     const source = new FakeSource();
     const events = await Effect.runPromise(
       Effect.gen(function* () {
-        const fiber = yield* eventStream("/api/events", () => source).pipe(
+        const fiber = yield* eventStream(() => source).pipe(
           Stream.take(3),
           Stream.runCollect,
           Effect.forkChild,
@@ -162,20 +161,11 @@ describe("eventStream", () => {
         return yield* Fiber.join(fiber);
       }),
     );
-    expect(events.map((event) => event._tag)).toEqual([
-      "Connection",
-      "Snapshot",
-      "Telemetry",
+    expect(events).toMatchObject([
+      { _tag: "Connection" },
+      { _tag: "Snapshot", snapshot: { traces: [{ traceId: "t1" }] } },
+      { _tag: "Telemetry", event: { trace: { traceId: "t2" } } },
     ]);
     expect(source.closed).toBe(true);
-
-    // Reduced the way the provider reduces them.
-    let state = initialState;
-    for (const event of events) {
-      if (event._tag === "Snapshot")
-        state = reduce(state, { type: "snapshot", snapshot: event.snapshot });
-      if (event._tag === "Telemetry") state = reduce(state, event.event);
-    }
-    expect(state.traces.map((item) => item.traceId)).toEqual(["t2", "t1"]);
   });
 });

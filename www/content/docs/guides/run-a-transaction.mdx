@@ -90,7 +90,7 @@ shop.action({
   },
 });
 
-const notifyWarehouse = shop.listener({
+shop.listener({
   name: "notify-warehouse",
   on: shop.events.orderPlaced,
   run: ({ payload }) => Effect.log(`Ship order ${payload.orderId}`),

@@ -83,7 +83,7 @@ export function Terminal({ text }: { text: string }) {
           {text.split("\n").map((line, i) => {
             if (line.startsWith("$ "))
               return (
-                <span key={i} className="t-cmd">
+                <span key={i}>
                   <span className="t-prompt">$ </span>
                   {line.slice(2)}
                   {"\n"}

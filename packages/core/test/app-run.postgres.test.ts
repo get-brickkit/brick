@@ -50,7 +50,7 @@ suite("app.runPromise on Postgres", () => {
     });
     const write = (label: string, fail: boolean) =>
       app.runPromise(
-        Effect.flatMap(database.Database, (db: any) =>
+        Effect.flatMap(database.Database, (db) =>
           Brick.runInTransaction(db, (tx) =>
             Effect.gen(function* () {
               yield* tx.insert(items).values({ label });

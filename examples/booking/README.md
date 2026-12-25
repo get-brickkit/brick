@@ -76,7 +76,7 @@ The reminder time is worked out from the clock when the workflow starts, not fro
 
 ## Double bookings
 
-`book` looks for a confirmed booking that overlaps the slot and inserts the new one in the same transaction. On SQLite one writer at a time makes that enough. On Postgres two transactions can both find the slot free, so the table also has a partial unique index, `booking_host_confirmed_start` on `(host_id, starts_at) WHERE status = 'confirmed'`. The second insert fails with a unique violation, which `book` answers as the same `SlotTaken` 409.
+`book` looks for a confirmed booking that overlaps the slot and inserts the new one in the same transaction. On SQLite one writer at a time makes that enough. On Postgres two transactions can both find the slot free, so the table also has a partial unique index, `booking_host_confirmed_start` on `(host_id, starts_at) WHERE status = 'confirmed'`. The second insert writes nothing (`onConflictDoNothing`), which `book` answers as the same `SlotTaken` 409.
 
 The index only stops two bookings that start at the same time. Bookings of different lengths on one host can still overlap, since each event type has its own duration. On Postgres, close that with an exclusion constraint, which needs the `btree_gist` extension:
 

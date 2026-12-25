@@ -50,8 +50,7 @@ export function agentResponse<T extends { response: Response }>(
   )
     return markdownNotFound();
   if (path === "/" || result.response.status === 404) {
-    const vary = result.response.headers.get("Vary");
-    result.response.headers.set("Vary", vary ? `${vary}, Accept` : "Accept");
+    result.response.headers.append("Vary", "Accept");
   }
   return result;
 }

@@ -235,7 +235,7 @@ describe("plugin installation", () => {
     expect(service.listSockets()).toEqual([]);
   });
 
-  it("rejects a plugin route that collides with an action, as core does", () => {
+  it("rejects a plugin route that collides with an action", () => {
     const service = makeHost();
     service.use(greeting());
     service.action({
@@ -591,6 +591,13 @@ describe("plugin installation", () => {
       plugin: "@brickkit/core/crud",
       resource: "page",
     });
+    const { services } = track(
+      Brick.App({ services: [service], requestLogging: false }),
+    ).architecture();
+    expect(services[0]!.actions.map((action) => action.name).sort()).toEqual([
+      "page.get",
+      "page.list",
+    ]);
     const spec = Brick.generateOpenApiSpec({ services: [service] });
     const operations = Object.values(spec.paths).flatMap((path) =>
       Object.values(path as Record<string, any>),

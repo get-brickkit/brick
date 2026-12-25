@@ -10,13 +10,6 @@ export interface Logger {
   debug: (...args: any[]) => void;
 }
 
-const PRINT: Record<keyof Logger, (...args: any[]) => void> = {
-  info: (...args) => console.log(...args),
-  warn: (...args) => console.warn(...args),
-  error: (...args) => console.error(...args),
-  debug: (...args) => console.debug(...args),
-};
-
 /**
  * Print `[LEVEL] ...args` to the console. While a dashboard collects logs, a
  * line logged in a traced call also becomes an event on its span, as
@@ -28,18 +21,16 @@ export const printLog = (
   recorded: unknown[] = args,
 ): void =>
   logLine(name, recorded, () =>
-    PRINT[name](`[${name.toUpperCase()}]`, ...args),
+    console[name === "info" ? "log" : name](`[${name.toUpperCase()}]`, ...args),
   );
 
-/** A logger that prints each line with `printLog`. */
-export function createLogger(): Logger {
-  return {
-    info: (...args) => printLog("info", args),
-    warn: (...args) => printLog("warn", args),
-    error: (...args) => printLog("error", args),
-    debug: (...args) => printLog("debug", args),
-  };
-}
+/** The logger of Brick's own code: it prints each line with `printLog`. */
+export const defaultLogger: Logger = {
+  info: (...args) => printLog("info", args),
+  warn: (...args) => printLog("warn", args),
+  error: (...args) => printLog("error", args),
+  debug: (...args) => printLog("debug", args),
+};
 
 /** The fields every action's `ctx` has. */
 export interface BaseContext {
@@ -56,8 +47,6 @@ export interface BaseContext {
 export type CallContext = Partial<BaseContext>;
 
 const DEFAULT_REQUEST = new Request("http://localhost");
-/** The logger of Brick's own code, which `brickLogger` writes through. */
-export const defaultLogger = createLogger();
 const newId = (kind: "tr" | "req") => `${kind}_${crypto.randomUUID()}`;
 
 /**
@@ -150,7 +139,7 @@ export const inCall = <A, E, R>(
               requestId,
               traceId,
             }),
-          ) as Context.Context<R>;
+          );
         })
       : effect;
   return provided ? Effect.provideContext(inside, provided) : inside;

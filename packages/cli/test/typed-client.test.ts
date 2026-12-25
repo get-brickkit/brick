@@ -2,7 +2,7 @@ import { beforeEach, expect, it } from "bun:test";
 import * as Brick from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
 import { Effect, Layer } from "effect";
-// The Effect package builds its tables with drizzle 1.0.
+// The CLI has no drizzle-orm of its own; use the copy @brickkit/core resolves.
 import { sql } from "../../core/node_modules/drizzle-orm";
 import {
   sqliteTable,
@@ -53,8 +53,7 @@ it("uses generated metadata for CRUD routes, namespaced calls and disabled expos
   const api = createBrickClient({
     baseUrl: "http://localhost",
     contract,
-    fetch: ((url: any, options: any) =>
-      app.handle(new Request(url, options))) as typeof fetch,
+    fetch: (url: any, options: any) => app.handle(new Request(url, options)),
   });
   try {
     expect(contract.notes.note.list.config).toEqual({

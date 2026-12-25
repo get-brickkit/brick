@@ -8,7 +8,6 @@ export type Files = Readonly<Record<LearnerPath, string>>;
 export interface Route {
   readonly method: string;
   readonly path: string;
-  readonly summary?: string;
   /** An example JSON body, made from the route's request schema. */
   readonly body?: unknown;
 }
@@ -16,8 +15,6 @@ export interface Route {
 export type CheckResult =
   | { readonly title: string; readonly ok: true }
   | { readonly title: string; readonly ok: false; readonly message: string };
-
-export type ErrorPhase = "transpile" | "evaluate" | "start" | "fetch" | "check";
 
 export type LogLevel = "log" | "info" | "warn" | "error";
 
@@ -56,7 +53,6 @@ export type FromWorker =
   | {
       readonly id: number;
       readonly type: "error";
-      readonly phase: ErrorPhase;
       readonly file?: LearnerPath;
       readonly line?: number;
       readonly message: string;

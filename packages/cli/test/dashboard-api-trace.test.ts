@@ -55,13 +55,9 @@ const scene = <C extends Parameters<typeof HtmlScene.make>[0]>(
   props: Parameters<typeof HtmlScene.make<C>>[1],
   test: (s: any) => void,
 ) =>
-  Effect.runSync(
-    Effect.scoped(
-      Effect.gen(function* () {
-        test(yield* HtmlScene.make(component, props));
-      }),
-    ),
-  );
+  Effect.gen(function* () {
+    test(yield* HtmlScene.make(component, props));
+  }).pipe(Effect.scoped, Effect.runSync);
 
 /** The tree's nodes of one kind, in document order. */
 const nodes = (root: unknown, tag: string): any[] => {

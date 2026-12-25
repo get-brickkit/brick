@@ -1,12 +1,7 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
-
-type Equal<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
-    ? true
-    : false;
-const assert = <_T extends true>() => {};
+import { assert, type Equal } from "./type-assert";
 
 class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 class Origin extends Context.Service<Origin, { url: string }>()(
@@ -66,6 +61,12 @@ service.action({
   name: "undeclared",
   // @ts-expect-error only the standard and declared errors may fail an action
   execute: () => Effect.fail(new Missing({ message: "x" })),
+});
+service.action({
+  name: "guarded",
+  // @ts-expect-error nor a guard
+  guard: () => Effect.fail(new Missing({ message: "x" })),
+  execute: () => Effect.void,
 });
 
 // run takes the schema's type and returns the output's, and needs what the middleware provides.

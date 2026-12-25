@@ -9,7 +9,7 @@ import { ApiError, DashboardApi } from "../api";
 import { ScheduleState, SchedulesTag } from "../schedules";
 
 /** How often a watched list is read again. */
-export const SCHEDULES_REFRESH = "3 seconds";
+const SCHEDULES_REFRESH = "3 seconds";
 
 export class ListSchedules extends Query.Service<ListSchedules>()(
   "dashboard/ListSchedules",

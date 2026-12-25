@@ -55,7 +55,7 @@ export interface ClientContractSource {
 const withoutOpenObjects = (node: unknown): unknown => {
   if (Array.isArray(node)) return node.map(withoutOpenObjects);
   if (!node || typeof node !== "object") return node;
-  const entries = Object.entries(node as Record<string, unknown>)
+  const entries = Object.entries(node)
     .filter(
       ([key, value]) => !(key === "additionalProperties" && value === true),
     )
@@ -64,7 +64,7 @@ const withoutOpenObjects = (node: unknown): unknown => {
 };
 
 /** The JSON form of a schema: what the client sends and receives. */
-export function jsonSchemaOf(schema: AnySchema): JsonSchema {
+function jsonSchemaOf(schema: AnySchema): JsonSchema {
   const { schema: root, definitions } = toJsonSchemaDocument(schema);
   return withoutOpenObjects(
     Object.keys(definitions).length ? { ...root, $defs: definitions } : root,
@@ -73,8 +73,8 @@ export function jsonSchemaOf(schema: AnySchema): JsonSchema {
 
 /**
  * Describe the routes and sockets a client reaches, in service order.
- * `routes` and `bindings` come from `describeRoutes`, so an action a plugin
- * switched off has no route and no entry.
+ * `routes` comes from `describeRoutes`, so an action a plugin switched off has
+ * no route and no entry.
  */
 export function describeClientContract(
   services: readonly AnyService[],

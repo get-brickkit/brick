@@ -16,7 +16,6 @@ const builtins: Record<string, string> = {
   "node:util": "node-util.js",
   "node:async_hooks": "node-async_hooks.js",
   "node:net": "node-net.js",
-  "node:tls": "node-tls.js",
 };
 
 const fromWww = (specifier: string) => Bun.resolveSync(specifier, www);

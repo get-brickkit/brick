@@ -15,7 +15,6 @@ class OutOfStock extends Schema.TaggedError<OutOfStock>()(
 ) {}
 
 function app() {
-  Brick.resetGlobalRegistry();
   const service = Brick.Service("declared");
   const ship = service.action({
     name: "ship",
@@ -171,7 +170,6 @@ it("answers an infrastructure error without declaring it as a 500 with the gener
 });
 
 it("lets an action fail with a storage error without declaring it", async () => {
-  Brick.resetGlobalRegistry();
   const service = Brick.Service("infra");
   service.action({
     name: "put",

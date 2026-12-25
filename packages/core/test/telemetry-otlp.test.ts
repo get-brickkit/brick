@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { Effect, Schema } from "effect";
 import * as Brick from "../src";
+import { waitFor } from "./events-helpers";
 import { postJson } from "./helpers";
 
 type Span = {
@@ -46,11 +47,6 @@ function collector() {
   };
 }
 
-const waitFor = async (condition: () => boolean) => {
-  for (let i = 0; i < 200 && !condition(); i++) await Bun.sleep(25);
-  if (!condition()) throw new Error("Timed out");
-};
-
 function app(telemetry: boolean | Brick.TelemetryOptions) {
   const users = Brick.Service("users");
   users.action({
@@ -81,10 +77,12 @@ describe("telemetry over OTLP", () => {
     expect(
       (await postJson(instance, "/api/users/get-user", { id: "1" })).status,
     ).toBe(200);
-    await waitFor(() =>
-      ["POST /api/users/get-user", "action users.getUser"].every((name) =>
-        sink.spans().some((span) => span.name === name),
-      ),
+    await waitFor(
+      () =>
+        ["POST /api/users/get-user", "action users.getUser"].every((name) =>
+          sink.spans().some((span) => span.name === name),
+        ),
+      5000,
     );
 
     const [request, action] = [
@@ -142,11 +140,12 @@ describe("telemetry over OTLP", () => {
   });
 
   it("is off unless asked for", async () => {
-    const sink = collector();
+    const fetched = spyOn(globalThis, "fetch");
     const instance = app(true);
     await postJson(instance, "/api/users/get-user", { id: "1" });
-    await Bun.sleep(200);
-    expect(sink.spans()).toEqual([]);
+    // Stopping flushes whatever an exporter would hold.
+    await instance.stop();
+    expect(fetched).not.toHaveBeenCalled();
   });
 });
 
@@ -174,8 +173,9 @@ describe("raw socket spans over OTLP", () => {
     const ws = new WebSocket(`ws://localhost:${port}/api/calls/media`);
     await new Promise((resolve) => ws.addEventListener("open", resolve));
     ws.close();
-    await waitFor(() =>
-      sink.spans().some((span) => span.name === "socket calls.media"),
+    await waitFor(
+      () => sink.spans().some((span) => span.name === "socket calls.media"),
+      5000,
     );
   });
 });

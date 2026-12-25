@@ -35,7 +35,6 @@ afterEach(async () => {
 function start(
   service: Brick.Service<any, any, any>,
   options: Partial<Brick.AppOptions> = {},
-  tracked = true,
 ) {
   const app = Brick.App({
     services: [service],
@@ -43,7 +42,7 @@ function start(
     requestLogging: false,
     ...options,
   });
-  if (tracked) apps.push(app);
+  apps.push(app);
   app.listen(0);
   return { app, url: `http://localhost:${app.server!.port}` };
 }
@@ -428,41 +427,33 @@ describe("raw sockets", () => {
   describe("errors", () => {
     it("logs and closes 1011 when a callback fails", async () => {
       const error = spyOn(console, "error").mockImplementation(() => {});
-      try {
-        const service = Brick.Service("calls");
-        service.rawSocket({
-          name: "feed",
-          message: () => Effect.die(new Error("boom")),
-        });
-        const { url } = start(service);
-        const ws = await open(`${url}/api/calls/feed`);
-        const code = closed(ws);
-        ws.send("x");
-        expect(await code).toBe(1011);
-        expect(error).toHaveBeenCalled();
-      } finally {
-        error.mockRestore();
-      }
+      const service = Brick.Service("calls");
+      service.rawSocket({
+        name: "feed",
+        message: () => Effect.die(new Error("boom")),
+      });
+      const { url } = start(service);
+      const ws = await open(`${url}/api/calls/feed`);
+      const code = closed(ws);
+      ws.send("x");
+      expect(await code).toBe(1011);
+      expect(error).toHaveBeenCalled();
     });
 
     it("treats a callback that throws as a failure too", async () => {
-      const error = spyOn(console, "error").mockImplementation(() => {});
-      try {
-        const service = Brick.Service("calls");
-        service.rawSocket({
-          name: "feed",
-          message() {
-            throw new Error("boom");
-          },
-        });
-        const { url } = start(service);
-        const ws = await open(`${url}/api/calls/feed`);
-        const code = closed(ws);
-        ws.send("x");
-        expect(await code).toBe(1011);
-      } finally {
-        error.mockRestore();
-      }
+      spyOn(console, "error").mockImplementation(() => {});
+      const service = Brick.Service("calls");
+      service.rawSocket({
+        name: "feed",
+        message() {
+          throw new Error("boom");
+        },
+      });
+      const { url } = start(service);
+      const ws = await open(`${url}/api/calls/feed`);
+      const code = closed(ws);
+      ws.send("x");
+      expect(await code).toBe(1011);
     });
 
     it("calls the error hook, and stays open on 'continue'", async () => {
@@ -509,27 +500,14 @@ describe("raw sockets", () => {
     function echoApp(options: { drainTimeoutMs?: number } = {}) {
       const service = Brick.Service("calls");
       const events: string[] = [];
-      const handle = service.rawSocket({
+      service.rawSocket({
         name: "feed",
         maxConnections: 5,
         message: ({ data, socket }) =>
           Effect.asVoid(socket.send(`echo ${data}`)),
         close: () => log(events, "close"),
       });
-      const app = Brick.App({
-        services: [service],
-        docs: false,
-        requestLogging: false,
-        ...options,
-      });
-      apps.push(app);
-      app.listen(0);
-      return {
-        app,
-        handle,
-        events,
-        url: `http://localhost:${app.server!.port}`,
-      };
+      return { ...start(service, options), events };
     }
 
     it("reports its routes", async () => {
@@ -744,7 +722,7 @@ describe("raw sockets", () => {
           schema: Schema.String,
           parse: String,
           message: () => Effect.void,
-        } as never),
+        }),
       ).toThrow("schema or a parse");
       expect(() =>
         service.rawSocket({
@@ -849,23 +827,19 @@ describe("raw socket telemetry", () => {
   });
 
   it("marks the span as an error when a callback fails", async () => {
-    const error = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const service = Brick.Service("calls");
-      service.rawSocket({
-        name: "feed",
-        message: () => Effect.die(new Error("boom")),
-      });
-      const { url } = start(service, { telemetry: true });
-      const ws = await open(`${url}/api/calls/feed`);
-      const code = closed(ws);
-      ws.send("x");
-      expect(await code).toBe(1011);
-      await waitFor(() => finished() !== undefined);
-      expect(finished()!.status).toBe("error");
-    } finally {
-      error.mockRestore();
-    }
+    spyOn(console, "error").mockImplementation(() => {});
+    const service = Brick.Service("calls");
+    service.rawSocket({
+      name: "feed",
+      message: () => Effect.die(new Error("boom")),
+    });
+    const { url } = start(service, { telemetry: true });
+    const ws = await open(`${url}/api/calls/feed`);
+    const code = closed(ws);
+    ws.send("x");
+    expect(await code).toBe(1011);
+    await waitFor(() => finished() !== undefined);
+    expect(finished()!.status).toBe("error");
   });
 
   it("ends the span of a refused upgrade with its status", async () => {
@@ -889,22 +863,18 @@ describe("raw socket telemetry", () => {
     ) {}
 
     it("answers 500 to a guard that succeeds with a verdict, never opening the socket", async () => {
-      const error = spyOn(console, "error").mockImplementation(() => {});
-      try {
-        for (const verdict of [false, true, null, 0, ""]) {
-          const service = Brick.Service("calls");
-          service.rawSocket({
-            name: "feed",
-            guard: (() => Effect.succeed(verdict)) as never,
-            message: () => Effect.void,
-          });
-          const { url, app } = start(service);
-          expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(500);
-          await app.stop(true);
-          Brick.resetGlobalRegistry();
-        }
-      } finally {
-        error.mockRestore();
+      spyOn(console, "error").mockImplementation(() => {});
+      for (const verdict of [false, true, null, 0, ""]) {
+        const service = Brick.Service("calls");
+        service.rawSocket({
+          name: "feed",
+          guard: (() => Effect.succeed(verdict)) as never,
+          message: () => Effect.void,
+        });
+        const { url, app } = start(service);
+        expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(500);
+        await app.stop(true);
+        Brick.resetGlobalRegistry();
       }
     });
 

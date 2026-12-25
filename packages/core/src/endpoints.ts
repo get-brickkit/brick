@@ -155,18 +155,18 @@ export function checkEndpointMiddleware(def: EndpointDefinition): void {
     );
 }
 
-const errorContent = (code: string, status: number) => ({
-  "application/json": {
-    schema: {
-      allOf: [
-        { $ref: "#/components/schemas/ErrorEnvelope" },
-        {
-          type: "object",
-          properties: { code: { const: code }, status: { const: status } },
-        },
-      ],
+/** The OpenAPI schema of the error envelope with one `code` and `status`. */
+export const errorSchema = (code: string, status: number) => ({
+  allOf: [
+    { $ref: "#/components/schemas/ErrorEnvelope" },
+    {
+      type: "object",
+      properties: { code: { const: code }, status: { const: status } },
     },
-  },
+  ],
+});
+const errorContent = (code: string, status: number) => ({
+  "application/json": { schema: errorSchema(code, status) },
 });
 
 /** The OpenAPI `paths` of the endpoints. */
@@ -212,9 +212,9 @@ export function endpointPaths(
               content: errorContent("RATE_LIMITED", 429),
             },
           }),
-        ...(([def.rateLimit].flat() as (RateLimit | undefined)[]).some(
-          (limit) => limit?.whenStorageDown === "reject",
-        ) && {
+        ...([def.rateLimit]
+          .flat()
+          .some((limit) => limit?.whenStorageDown === "reject") && {
           503: {
             description: "Rate limit storage is unavailable; retry later",
             headers: { "Retry-After": retryAfterHeader },

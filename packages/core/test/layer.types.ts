@@ -5,12 +5,8 @@ import { type Cause, Context, Effect, Layer, Schema } from "effect";
 import { HttpRouter } from "effect/http";
 import * as Brick from "../src";
 import type { ContextOf, RequirementOf } from "../src/plugin-types";
+import { assert, type Equal } from "./type-assert";
 
-type Equal<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
-    ? true
-    : false;
-const assert = <_T extends true>() => {};
 type Needs<L> = L extends Layer.Layer<any, any, infer R> ? R : never;
 
 class Mailer extends Context.Service<

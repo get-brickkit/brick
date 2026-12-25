@@ -214,7 +214,6 @@ describe("Brick.Database options", () => {
       statementTimeout: "30 seconds",
       applicationName: "my-app",
     });
-    expect(typeof Brick.createPostgresDatabase).toBe("function");
   });
 });
 
@@ -287,7 +286,7 @@ describe("syncSchema on SQLite", () => {
       execute: exec,
       transaction: (body: (tx: unknown) => unknown) => body({ execute: exec }),
     };
-    await Effect.runPromise(Brick.syncSchema({ mood, things }, pg) as any);
+    await Effect.runPromise(Brick.syncSchema({ mood, things }, pg));
     expect(executed.some((s) => s.includes("CREATE TABLE"))).toBe(true);
 
     const sqlite = {
@@ -295,7 +294,7 @@ describe("syncSchema on SQLite", () => {
       run: () => Effect.void,
       transaction: (body: (tx: unknown) => unknown) => body(sqlite),
     };
-    await Effect.runPromise(Brick.syncSchema({ mood, items }, sqlite) as any);
+    await Effect.runPromise(Brick.syncSchema({ mood, items }, sqlite));
   });
 
   it("makes the framework tables, and does nothing without tables", async () => {
@@ -321,26 +320,20 @@ describe("syncSchema on SQLite", () => {
       sqlite: ":memory:",
     });
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await on(
-        database,
-        Effect.gen(function* () {
-          const db: any = yield* database.Database;
-          const broken = sqliteTable("broken", { id: text("id").primaryKey() });
-          Object.defineProperty(broken, Symbol.for("drizzle:Name"), {
-            value: 'bad"name',
-          });
-          yield* Brick.syncSchema([broken, items], db);
-          // The second table was still made.
-          yield* db.insert(items).values({ id: "x", title: "X" });
-        }),
-      );
-      expect(String(warn.mock.calls[0]?.[0])).toContain(
-        "Failed to create table",
-      );
-    } finally {
-      warn.mockRestore();
-    }
+    await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        const broken = sqliteTable("broken", { id: text("id").primaryKey() });
+        Object.defineProperty(broken, Symbol.for("drizzle:Name"), {
+          value: 'bad"name',
+        });
+        yield* Brick.syncSchema([broken, items], db);
+        // The second table was still made.
+        yield* db.insert(items).values({ id: "x", title: "X" });
+      }),
+    );
+    expect(String(warn.mock.calls[0]?.[0])).toContain("Failed to create table");
   });
 });
 
@@ -433,19 +426,15 @@ describe("ensureResourceIndexes", () => {
         }),
     };
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await Effect.runPromise(
-        Brick.ensureResourceIndexes(db, pages, {
-          sortFields: ["createdAt"],
-          searchFields: ["title"],
-        }),
-      );
-      expect(ran[0]).toBe("CREATE EXTENSION IF NOT EXISTS pg_trgm;");
-      expect(ran.at(-1)).toContain("gin_trgm_ops");
-      expect(warn).toHaveBeenCalledTimes(1);
-    } finally {
-      warn.mockRestore();
-    }
+    await Effect.runPromise(
+      Brick.ensureResourceIndexes(db, pages, {
+        sortFields: ["createdAt"],
+        searchFields: ["title"],
+      }),
+    );
+    expect(ran[0]).toBe("CREATE EXTENSION IF NOT EXISTS pg_trgm;");
+    expect(ran.at(-1)).toContain("gin_trgm_ops");
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -528,21 +517,17 @@ describe("full-text search", () => {
       sqlite: ":memory:",
     });
     const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await on(
-        database,
-        Effect.gen(function* () {
-          const db: any = yield* database.Database;
-          // The table was never created, so its triggers can't be.
-          yield* Brick.ensureSQLiteFts(db, items, ["title"]);
-        }),
-      );
-      expect(String(warn.mock.calls[0]?.[0])).toContain(
-        "Skipped full-text search for items",
-      );
-    } finally {
-      warn.mockRestore();
-    }
+    await on(
+      database,
+      Effect.gen(function* () {
+        const db: any = yield* database.Database;
+        // The table was never created, so its triggers can't be.
+        yield* Brick.ensureSQLiteFts(db, items, ["title"]);
+      }),
+    );
+    expect(String(warn.mock.calls[0]?.[0])).toContain(
+      "Skipped full-text search for items",
+    );
   });
 });
 
@@ -719,19 +704,18 @@ describe("columnValue", () => {
     big: bigint("big", { mode: "bigint" }),
     name: pgText("name"),
   });
-  const columns = (events as any)[Symbol.for("drizzle:Columns")];
 
   it("turns an ISO string into a Date and an integer string into a BigInt", () => {
-    expect(Brick.columnValue(columns.at, "2026-01-02T03:04:05.000Z")).toEqual(
+    expect(Brick.columnValue(events.at, "2026-01-02T03:04:05.000Z")).toEqual(
       new Date("2026-01-02T03:04:05.000Z"),
     );
-    expect(Brick.columnValue(columns.big, "-12")).toBe(-12n);
-    expect(Brick.columnValue(columns.name, "text")).toBe("text");
-    expect(Brick.columnValue(columns.name, 5)).toBe(5);
+    expect(Brick.columnValue(events.big, "-12")).toBe(-12n);
+    expect(Brick.columnValue(events.name, "text")).toBe("text");
+    expect(Brick.columnValue(events.name, 5)).toBe(5);
   });
 
   it("is undefined for a string the column cannot hold", () => {
-    expect(Brick.columnValue(columns.at, "not a date")).toBeUndefined();
-    expect(Brick.columnValue(columns.big, "1.5")).toBeUndefined();
+    expect(Brick.columnValue(events.at, "not a date")).toBeUndefined();
+    expect(Brick.columnValue(events.big, "1.5")).toBeUndefined();
   });
 });

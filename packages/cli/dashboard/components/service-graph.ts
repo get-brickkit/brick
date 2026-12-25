@@ -322,9 +322,9 @@ export const ServiceGraphPanel = Html.component({
                             ),
                             layout.edges.flatMap((edge) => {
                               const active =
-                                focus === null
-                                  ? true
-                                  : edge.from === focus || edge.to === focus;
+                                focus === null ||
+                                edge.from === focus ||
+                                edge.to === focus;
                               // Wider than the line it follows, so it is easy to point at.
                               const hit = h.path
                                 .key(`${edge.id}:hit`)

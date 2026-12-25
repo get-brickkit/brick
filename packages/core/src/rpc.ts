@@ -171,7 +171,7 @@ const envelopeOf = (context?: CallContext): CallContext => {
   for (const key of ["caller", "traceId", "requestId", "dashboard"] as const)
     if (context[key] !== undefined) envelope[key] = context[key];
   carryClientRequest(envelope, context);
-  return envelope as CallContext;
+  return envelope;
 };
 
 /**
@@ -188,7 +188,7 @@ export function createRpcEnvelope(
   const envelope = {
     ...envelopeOf(defaultContext),
     ...envelopeOf(callContext),
-  } as { caller?: string };
+  };
   if (from !== undefined) envelope.caller = from;
-  return envelope as CallContext;
+  return envelope;
 }

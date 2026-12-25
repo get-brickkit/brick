@@ -98,11 +98,7 @@ test("the actions are typed by the table and the field policies", async () => {
       got: ["t"],
       total: undefined,
     });
-    const { sent } = await runtime.runPromise(
-      Effect.gen(function* () {
-        return yield* Mailer;
-      }),
-    );
+    const { sent } = await runtime.runPromise(Effect.service(Mailer));
     expect(sent).toEqual(["Hi"]);
   } finally {
     await runtime.dispose();

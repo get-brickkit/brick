@@ -40,7 +40,6 @@ import {
   encodeCursor,
   invalid,
   jsonValue,
-  reject,
 } from "./codec";
 import type {
   BulkOperation,
@@ -103,7 +102,7 @@ export interface CrudModel {
   readable: string[];
   defaultLimit: number;
   /** The hooks plugins installed on the resource and the service, read at each call: a plugin may be installed after `crud`. */
-  hostHooks: () => readonly { hooks: HostHooks; resource?: AnyResource }[];
+  hostHooks: () => readonly { hooks: HostHooks; resource: AnyResource }[];
   /** The engine of the service's database: only SQLite's reads are prepared and kept. */
   engine?: "sqlite" | "postgres" | undefined;
 }
@@ -122,8 +121,8 @@ function prefixItem(failure: Failure, index: number): Failure {
     code: codeOf(failure),
     message: failure.message,
   };
-  // Core passes the error it prefixes as the cause, so the log keeps the trail.
-  const cause = (failure as { cause?: unknown }).cause ?? failure;
+  // The prefixed error keeps the original as its cause, so the log keeps the trail.
+  const cause = failure.cause ?? failure;
   if (failure instanceof BrickError)
     return prefixedFailure(
       failure,
@@ -156,28 +155,23 @@ export function operations(model: CrudModel) {
       ? "public"
       : {
           ...model.access,
-          ...(model.access.guard && {
-            guard: handler(span("guard"), model.access.guard),
-          }),
-          ...(model.access.scope && {
-            scope: handler(span("scope"), model.access.scope),
-          }),
+          guard:
+            model.access.guard && handler(span("guard"), model.access.guard),
+          scope:
+            model.access.scope && handler(span("scope"), model.access.scope),
         };
   const fields = Object.fromEntries(
     Object.entries(model.fields).map(([key, policy]) => [
       key,
       {
         ...policy,
-        ...(policy.scrub && {
-          scrub: handler(span(`${key}.scrub`), policy.scrub),
+        scrub: policy.scrub && handler(span(`${key}.scrub`), policy.scrub),
+        ...(policy.resolve && {
+          resolve: handler(span(`${key}.resolve`), policy.resolve),
         }),
-        ...("resolve" in policy &&
-          policy.resolve && {
-            resolve: handler(span(`${key}.resolve`), policy.resolve),
-          }),
       },
     ]),
-  ) as Fields;
+  );
   const ownHooks = Object.fromEntries(
     Object.entries(model.hooks).map(([name, hook]) => [
       name,
@@ -195,8 +189,7 @@ export function operations(model: CrudModel) {
         ownHooks[name as keyof CrudHooks],
         ...hosted.flatMap(({ hooks, resource: host }) =>
           (hooks[name] ?? []).map(
-            (hook) => (args: any) =>
-              hook(host ? { ...args, resource: host } : args),
+            (hook) => (args: any) => hook({ ...args, resource: host }),
           ),
         ),
       ].filter((hook) => hook !== undefined) as ((
@@ -218,7 +211,7 @@ export function operations(model: CrudModel) {
           : (args) =>
               Effect.forEach(chain, (hook) => hook(args), { discard: true });
     }
-    return merged as CrudHooks<any>;
+    return merged;
   };
   const idColumn = resource.id;
   const eventRow = (row: Record<string, unknown>) =>
@@ -249,7 +242,7 @@ export function operations(model: CrudModel) {
 
   const statement = statements();
   /**
-   * Whether a call's statement is prepared and kept per database, as in core:
+   * Whether a call's statement is prepared and kept per database:
    * SQLite, a read, over the app's own database handle, and no scope (its SQL
    * changes per call). A write builds its statement each time: it runs in a
    * transaction, whose handle is new for every call.
@@ -286,7 +279,7 @@ export function operations(model: CrudModel) {
               // An id its column can't hold names no row.
               columnValue(idColumn, input.id) ??
                 (() => {
-                  throw reject("NOT_FOUND", "Resource not found");
+                  throw new NotFound({ message: "Resource not found" });
                 })(),
               idColumn,
             ),
@@ -728,11 +721,9 @@ export function operations(model: CrudModel) {
           new Error("CRUD requires a configured database"),
         );
       const scope =
-        access === "public"
-          ? undefined
-          : access.scope
-            ? yield* access.scope({ operation, ctx })
-            : undefined;
+        access !== "public" && access.scope
+          ? yield* access.scope({ operation, ctx })
+          : undefined;
       const call: Call = {
         ...(yield* attempt(() => begin(operation, input, scope, outer))),
         db,

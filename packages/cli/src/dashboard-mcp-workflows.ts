@@ -1,5 +1,4 @@
 import {
-  compactJson,
   cut,
   DEFAULT_LIST_LIMIT,
   integer,
@@ -104,7 +103,7 @@ async function listRuns(target: InspectorTarget, args: Args) {
   const to = time(args.to, "to", now) ?? now;
   if (from !== undefined && from > to)
     throw new Error("from must not be after to.");
-  const limit = integer(args, "limit", 1, MAX_LIST_LIMIT, DEFAULT_LIST_LIMIT)!;
+  const limit = integer(args, "limit", 1, MAX_LIST_LIMIT, DEFAULT_LIST_LIMIT);
   const found: any[] = [];
   let cursor: string | undefined;
   let more = false;
@@ -136,21 +135,14 @@ async function listRuns(target: InspectorTarget, args: Args) {
   }
   // The page budget ran out with runs left to read and too few found.
   const cutShort = more && found.length <= limit;
-  return compactJson({
+  return JSON.stringify({
     runs: found.slice(0, limit).map(runRow),
-    ...(found.length > limit ? { hasMore: true } : {}),
-    ...(cutShort
-      ? {
-          truncated: true,
-          note: `Only the newest ${scanned} runs were looked through, and older ones may match. Narrow it with from, status or workflow.`,
-        }
-      : {}),
+    hasMore: found.length > limit || undefined,
+    truncated: cutShort || undefined,
+    note: cutShort
+      ? `Only the newest ${scanned} runs were looked through, and older ones may match. Narrow it with from, status or workflow.`
+      : undefined,
   });
-}
-
-interface Level {
-  value: number;
-  activities: number;
 }
 
 /** A value as it is, or a preview of its JSON when that is longer than `limit`. */
@@ -163,17 +155,12 @@ function bounded(value: unknown, limit: number): unknown {
     : { preview: cut(json, limit), chars: json.length };
 }
 
-function runAnswer(run: any, level: Level) {
+function runAnswer(run: any, level: (typeof RUN_LEVELS_MILDEST_FIRST)[number]) {
   const activities: any[] = run.activities;
   const shown = activities.slice(0, level.activities);
   const cutDown = level !== RUN_LEVELS_MILDEST_FIRST[0];
   return {
-    runId: run.id,
-    workflow: run.workflow,
-    status: run.status,
-    startedAt: when(run.startedAt),
-    completedAt: when(run.completedAt),
-    durationMs: durationMs(run.startedAt, run.completedAt),
+    ...runRow(run),
     payload: bounded(run.payload, level.value),
     result: bounded(run.result, level.value),
     error: run.error && {
@@ -213,11 +200,11 @@ async function getRun(target: InspectorTarget, args: Args) {
   if (!runId) throw new Error("run_id is required.");
   const run = await readRuns(target, workflowRunUrl(runId));
   for (const level of RUN_LEVELS_MILDEST_FIRST) {
-    const answer = compactJson(runAnswer(run, level));
+    const answer = JSON.stringify(runAnswer(run, level));
     if (answer.length <= MAX_RUN_CHARS) return answer;
   }
   // Even the harshest cut is too big: the run's own facts, and how much there is.
-  return compactJson({
+  return JSON.stringify({
     runId: cut(String(run.id), MAX_ID_CHARS),
     workflow: cut(String(run.workflow), MAX_ID_CHARS),
     status: run.status,
@@ -235,7 +222,7 @@ async function listSchedules(target: InspectorTarget) {
   if (!response.ok)
     throw new Error(`The schedules answered ${response.status}.`);
   const schedules = (await response.json()) as any[];
-  return compactJson({
+  return JSON.stringify({
     schedules: schedules.map((schedule) => ({
       name: schedule.name,
       kind: schedule.kind,

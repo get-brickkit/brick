@@ -1,21 +1,17 @@
-import { Database } from "bun:sqlite";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { expect, it, spyOn } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { resolveAll } from "../src/middleware";
-import { get, postJson, track } from "./helpers";
+import { AUDIT_DDL, get, postJson, sqliteFile, track } from "./helpers";
 
 interface Caller {
   readonly id: string;
   readonly role: "admin" | "member";
 }
-class Actor extends Context.Service<Actor, Caller>()("review/Actor") {}
-class Other extends Context.Service<Other, string>()("review/Other") {}
-class Tag extends Context.Service<Tag, string>()("review/Tag") {}
+class Actor extends Context.Service<Actor, Caller>()("middleware/Actor") {}
+class Other extends Context.Service<Other, string>()("middleware/Other") {}
+class Tag extends Context.Service<Tag, string>()("middleware/Tag") {}
 
 const people: Record<string, Caller> = {
   alice: { id: "alice", role: "admin" },
@@ -97,24 +93,14 @@ it("dies, as a 500, on any guard verdict but nothing, and never runs the handler
 
 const DDL = [
   "create table notes (id integer primary key autoincrement, body text not null)",
-  `create table brick_audit (seq integer primary key autoincrement, id text not null unique, at integer not null, service text not null, action text not null, resource text, record_id text, actor_id text, actor_label text, tenant text, trace_id text, request_id text, meta text)`,
+  AUDIT_DDL,
 ];
 const notes = sqliteTable("notes", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   body: text("body").notNull(),
 });
-const sqliteFile = () => {
-  const file = join(mkdtempSync(join(tmpdir(), "review-")), "db.sqlite");
-  const sqlite = new Database(file);
-  for (const statement of DDL) sqlite.run(statement);
-  return {
-    file,
-    count: () => sqlite.query("select * from notes").all().length,
-  };
-};
-
 it("denies a CRUD guard that returns false, on one row and on each item of a batch, and writes nothing", async () => {
-  const { file, count } = sqliteFile();
+  const { file, sqlite } = sqliteFile(DDL);
   const database = Brick.Database("notes", {
     tables: { notes, auditLog: Brick.auditTable("sqlite") },
     sqlite: file,
@@ -149,7 +135,7 @@ it("denies a CRUD guard that returns false, on one row and on each item of a bat
     );
     expect(batch.status).toBe(500);
   });
-  expect(count()).toBe(0);
+  expect(sqlite.query("select * from notes").all()).toEqual([]);
 });
 
 it("runs the target's stricter middleware for a call from another service that provided the same tag, and skips only its own", async () => {
@@ -273,10 +259,6 @@ it("keeps the actor of a call without a request when the target has one more mid
 });
 
 it("counts calls the middleware refuses, in rate limits per ip and per function, and counts per actor after it", async () => {
-  const service = Brick.Service("limits", {
-    middleware: [Authenticated],
-    storage: undefined,
-  });
   const keyed = Brick.Service("keyed", {
     middleware: [Authenticated],
     storage: Brick.Storage({ driver: Brick.memory() }),
@@ -300,7 +282,6 @@ it("counts calls the middleware refuses, in rate limits per ip and per function,
     rateLimit: { per: "actor", max: 1, windowMs: 60_000 },
     execute: () => Effect.succeed("ok"),
   });
-  void service;
   const server = track(
     Brick.App({
       services: [keyed],
@@ -389,9 +370,7 @@ it("resolves only what the middleware provides, with the identity, and nothing e
   );
   expect(Context.getOption(provided, Actor)._tag).toBe("Some");
   expect(Context.getOption(provided, Other)._tag).toBe("None");
-  const identity = Effect.gen(function* () {
-    return yield* Brick.CurrentIdentity;
-  });
+  const identity = Effect.service(Brick.CurrentIdentity);
   expect(
     await Effect.runPromise(Effect.provideContext(identity, provided)),
   ).toEqual({ id: "alice" });
@@ -445,7 +424,7 @@ it("gives a public action no identity, even when an authenticated call runs it i
 });
 
 it("records the dashboard user as the audit actor of a public write tool", async () => {
-  const { file } = sqliteFile();
+  const { file, sqlite } = sqliteFile(DDL);
   const database = Brick.Database("tools", {
     tables: { notes, auditLog: Brick.auditTable("sqlite") },
     sqlite: file,
@@ -464,9 +443,7 @@ it("records the dashboard user as the audit actor of a public write tool", async
     Effect.provide(write.run(undefined, { dashboard }), database.layer),
   );
   expect(
-    new Database(file)
-      .query("select actor_id, actor_label from brick_audit")
-      .all(),
+    sqlite.query("select actor_id, actor_label from brick_audit").all(),
   ).toEqual([{ actor_id: "d1", actor_label: "Dee" }]);
 });
 

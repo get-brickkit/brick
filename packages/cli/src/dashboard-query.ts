@@ -197,7 +197,7 @@ export function matches(
 }
 
 /** Newest first, or slowest first and then newest. */
-export function compareRows(
+function compareRows(
   sort: RowFilters["sort"],
 ): (a: HistoryTrace, b: HistoryTrace) => number {
   return sort === "slowest"
@@ -298,8 +298,8 @@ export function percentile(sorted: number[], fraction: number): number {
 export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
-/** A line with no level, or one this does not know, is `info`, as the Logs view reads it. */
-const levelOf = (value: unknown): LogLevel =>
+/** A line with no level, or one this does not know, is `info`. */
+export const levelOf = (value: unknown): LogLevel =>
   LOG_LEVELS.find((level) => level === value) ?? "info";
 
 /** The line of a log search: which requests, and which of their lines. */

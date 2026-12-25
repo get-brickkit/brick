@@ -207,8 +207,6 @@ const appliedNames = (db: any, table: PatchTable) =>
     >
   ).pipe(Effect.map((rows) => new Set(rows.map((row) => row.name))));
 
-const RECORDED = Symbol("recorded");
-
 /** Runs one patch and records it, unless it returns `Patch.incomplete`. Resolves to whether it finished. */
 const apply = (
   db: any,
@@ -230,7 +228,7 @@ const apply = (
           .select({ name: table.name })
           .from(table)
           .where(eq(table.name, patch.name));
-        if (recorded.length > 0) return RECORDED;
+        if (recorded.length > 0) return false;
         const result = yield* patch.run(handle);
         if (isIncomplete(result)) return result;
         const ended = yield* Clock.currentTimeMillis;
@@ -239,7 +237,7 @@ const apply = (
           appliedAt: new Date(ended),
           durationMs: ended - started,
         });
-        return undefined;
+        return true;
       });
     const result = patch.transaction
       ? yield* runInTransaction(db, (tx) =>
@@ -265,14 +263,13 @@ const apply = (
             Effect.provideService(attempt(lifted), database.Database, lifted),
           )
         : yield* attempt(db);
-    if (result === RECORDED) return false;
     if (isIncomplete(result)) {
       yield* Effect.logWarning(
         `patch ${patch.name}: incomplete, runs again next time: ${result.reason}`,
       );
       return false;
     }
-    return true;
+    return result;
   }) as Effect.Effect<boolean, unknown, any>;
 
 /**
