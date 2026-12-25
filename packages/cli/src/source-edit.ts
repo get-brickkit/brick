@@ -218,7 +218,7 @@ const callsTo = (masked: string, call: string) =>
   [
     ...masked.matchAll(
       new RegExp(
-        `(?<![\\w$.])${call.replace(/[.$]/g, "\\$&")}(?=\\s*\\()`,
+        `(?<![\\w$.])${call.replace(/[\\.$]/g, "\\$&")}(?=\\s*\\()`,
         "g",
       ),
     ),
