@@ -141,7 +141,7 @@ export function crud<
   const F extends Fields<TCtx>,
   // No defaults on these two: one would stand in for the constraint that types the callbacks.
   A extends CrudAccess<F, TCtx>,
-  H extends CrudHooks<TCtx>,
+  H extends CrudHooks<TCtx, T, F, TId>,
   const O extends Operations = {},
   TId extends Column | undefined = undefined,
 >(
@@ -152,7 +152,11 @@ export function crud<
   F,
   O,
   IdOf<TId>,
-  TReq | Supplied<TMiddleware> | Needed<TMiddleware> | CrudRequirements<F, A, H>
+  | TReq
+  | Supplied<TMiddleware>
+  | Needed<TMiddleware>
+  | CrudRequirements<F, A, H>,
+  H
 > {
   const { name, table, access } = options;
   if (!name || name.includes("/") || name.includes("."))
@@ -378,7 +382,7 @@ export function crud<
     service,
     events: options.events !== false,
     access,
-    hooks: options.hooks ?? {},
+    hooks: (options.hooks ?? {}) as CrudHooks,
     resource: { name, table, id: idColumn, idField },
     fields,
     columns,

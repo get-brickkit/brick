@@ -11,9 +11,11 @@ import type {
 import type { AnyAction, AnySchema } from "../action";
 import type { CallContext } from "../context";
 import type { PluginRoutes } from "../plugin-types";
-import type { StandardError } from "../errors";
+import type { InfrastructureError, StandardError } from "../errors";
+import type { TransactionOf } from "../events/transaction";
 import type { Clean } from "../middleware";
 import type { RateLimits } from "../rate-limit";
+import type { PrimaryColumn } from "../resource";
 import type { OPERATORS } from "./where";
 
 export type FilterOperator = keyof typeof OPERATORS;
@@ -76,20 +78,60 @@ export interface CrudResource {
   readonly idField: string;
 }
 
-interface HookBase<TCtx> {
+/** What every hook receives. Exported so that `declaration: true` can write the type of an exported resource. */
+export interface HookBase<TCtx> {
   ctx: TCtx;
-  /** The write's open transaction: write other tables through it. */
-  tx: any;
+  /** The write's open transaction, typed as the service's database: write other tables through it. */
+  tx: TCtx extends { db: infer TDb } ? TransactionOf<TDb> : any;
   resource: CrudResource;
 }
 
+/** The row a hook receives: every column, as the database returns it. */
+type HookRow<T extends Table> = Table extends T
+  ? Record<string, unknown>
+  : Row<T>;
+/** The id of a row, as the database returns it. */
+type RowId<T extends Table, TId> = Table extends T
+  ? unknown
+  : GetColumnData<
+      Extract<TId extends Column ? TId : PrimaryColumn<T>, Column>,
+      "raw"
+    >;
+/** The id the caller sent: a bigint id is a string. */
+type HookId<T extends Table, TId> = JsonOf<RowId<T, TId>>;
+/** A field the caller sent, as JSON. A hook may replace it with the column's own value, such as a `Date`. */
+type SentValue<
+  T extends Table,
+  F,
+  P extends string,
+  K extends WriteKeys<T, F, P>,
+> =
+  | WriteRow<T, F, P>[K]
+  // A nullable or defaulted column may be left out, whatever its `schema` says.
+  | ({} extends Pick<Insert<T>, K> ? undefined : never)
+  | (unknown extends Insert<T>[K] ? never : Insert<T>[K]);
+/** What a write is about to store: the fields the caller may send, and any other column for the hook to set. */
+type HookData<
+  T extends Table,
+  F,
+  P extends "create" | "update",
+> = Table extends T
+  ? Record<string, unknown>
+  : {
+      [K in Exclude<keyof Insert<T>, WriteKeys<T, F, P>>]?:
+        | Insert<T>[K]
+        | JsonOf<Insert<T>[K]>
+        | SQL;
+    } & {
+      [K in WriteKeys<T, F, P>]: SentValue<T, F, P, K>;
+    };
+
 /** What `afterCommit` receives for each written row. */
-export type CrudCommitArgs<TCtx> = {
-  id: unknown;
+export type CrudCommitArgs<TCtx, T extends Table = Table, TId = undefined> = {
   ctx: TCtx;
 } & (
-  | { operation: "create" | "update"; row: Record<string, unknown> }
-  | { operation: "delete"; row?: undefined }
+  | { operation: "create" | "update"; id: RowId<T, TId>; row: HookRow<T> }
+  | { operation: "delete"; id: HookId<T, TId>; row?: undefined }
 );
 
 type HookResult<R> = AnyHandled<unknown> | Effect.Effect<unknown, any, R>;
@@ -99,23 +141,38 @@ type HookResult<R> = AnyHandled<unknown> | Effect.Effect<unknown, any, R>;
  * operations included): a hook that fails rolls the whole operation back.
  * `afterCommit` runs after the commit, for side effects that must not happen
  * when the write is undone; a failure of it is logged, not returned.
+ *
+ * `crud` types `data`, `row` and `id` from the resource's table and `fields`.
+ * `data` also takes the columns that no caller may write, such as an owner.
+ * When a `scrub` or `resolve` of `fields` takes a parameter, TypeScript types
+ * the hooks before it knows `fields`: every column of `data` is then optional.
  */
-export interface CrudHooks<TCtx = any> {
+export interface CrudHooks<
+  TCtx = any,
+  T extends Table = Table,
+  F = any,
+  TId = undefined,
+> {
   beforeCreate?: (
-    args: HookBase<TCtx> & { data: Record<string, unknown> },
+    args: HookBase<TCtx> & { data: HookData<T, F, "create"> },
   ) => HookResult<any>;
-  afterCreate?: (
-    args: HookBase<TCtx> & { row: Record<string, unknown> },
-  ) => HookResult<any>;
+  afterCreate?: (args: HookBase<TCtx> & { row: HookRow<T> }) => HookResult<any>;
   beforeUpdate?: (
-    args: HookBase<TCtx> & { id: unknown; data: Record<string, unknown> },
+    args: HookBase<TCtx> & {
+      id: HookId<T, TId>;
+      data: Partial<HookData<T, F, "update">>;
+    },
   ) => HookResult<any>;
   afterUpdate?: (
-    args: HookBase<TCtx> & { id: unknown; row: Record<string, unknown> },
+    args: HookBase<TCtx> & { id: HookId<T, TId>; row: HookRow<T> },
   ) => HookResult<any>;
-  beforeDelete?: (args: HookBase<TCtx> & { id: unknown }) => HookResult<any>;
-  afterDelete?: (args: HookBase<TCtx> & { id: unknown }) => HookResult<any>;
-  afterCommit?: (args: CrudCommitArgs<TCtx>) => HookResult<any>;
+  beforeDelete?: (
+    args: HookBase<TCtx> & { id: HookId<T, TId> },
+  ) => HookResult<any>;
+  afterDelete?: (
+    args: HookBase<TCtx> & { id: HookId<T, TId> },
+  ) => HookResult<any>;
+  afterCommit?: (args: CrudCommitArgs<TCtx, T, TId>) => HookResult<any>;
 }
 
 type Keys<F, P extends string> = {
@@ -307,7 +364,7 @@ export interface CrudOptions<
   F extends Fields<TCtx>,
   O extends Operations,
   A extends CrudAccess<F, TCtx>,
-  H extends CrudHooks<TCtx>,
+  H extends CrudHooks<TCtx, T, F, TId>,
   TId extends Column | undefined,
 > {
   /** The resource's name: its routes are under `/<service>/<name>` and its actions are `<name>.<operation>`. */
@@ -382,14 +439,39 @@ export type CrudRequirements<F, A, H> =
   | (H extends object ? CallbackReq<H> : never);
 
 type Failure = StandardError;
-type CrudCall<I, O, R> = Omit<AnyAction, "run" | "execute" | "~requires"> & {
+/** What a hook fails with besides the standard errors: its tagged error classes. A type does not show `httpApiStatus`, so a class without one, which answers as a 500, is listed too. */
+type HookError<Ret> =
+  Ret extends Effect.Effect<any, infer E, any>
+    ? Exclude<
+        Extract<NotAny<E>, Error & { readonly _tag: string }>,
+        StandardError | InfrastructureError
+      >
+    : Ret extends Generator<
+          infer Y extends Effect.Effect<any, any, any>,
+          any,
+          any
+        >
+      ? HookError<Y>
+      : never;
+/** The errors of the hooks that run in an operation's transaction. */
+type HookErrors<H, P extends "Create" | "Update" | "Delete"> = {
+  [K in keyof H]-?: K extends `before${P}` | `after${P}`
+    ? NonNullable<H[K]> extends (...args: any[]) => infer Ret
+      ? HookError<Ret>
+      : never
+    : never;
+}[keyof H];
+type CrudCall<I, O, R, E = never> = Omit<
+  AnyAction,
+  "run" | "execute" | "~requires"
+> & {
   readonly "~requires"?: R;
-  run(input: I, ctx?: CallContext): Effect.Effect<O, Failure, Clean<R>>;
+  run(input: I, ctx?: CallContext): Effect.Effect<O, Failure | E, Clean<R>>;
   execute(params: {
     input?: I;
     ctx?: CallContext;
     wire?: "json" | "query";
-  }): Effect.Effect<O, Failure, Clean<R>>;
+  }): Effect.Effect<O, Failure | E, Clean<R>>;
 };
 type ListResult<R> = {
   items: R[];
@@ -456,37 +538,50 @@ export interface GetAction<T extends Table, F, ID, R> extends Omit<
   }): Effect.Effect<Selected<T, F, S, I>, Failure, Clean<R>>;
 }
 
-type AllAPI<T extends Table, F, ID, R> = {
+type AllAPI<T extends Table, F, ID, R, H> = {
   list: QueryAction<T, F, "list", R>;
   findOne: QueryAction<T, F, "findOne", R>;
   get: GetAction<T, F, ID, R>;
-  create: CrudCall<WriteRow<T, F, "create">, ReadRow<T, F>, R>;
+  create: CrudCall<
+    WriteRow<T, F, "create">,
+    ReadRow<T, F>,
+    R,
+    HookErrors<H, "Create">
+  >;
   update: CrudCall<
     { id: ID; data: Partial<WriteRow<T, F, "update">> },
     ReadRow<T, F>,
-    R
+    R,
+    HookErrors<H, "Update">
   >;
-  delete: CrudCall<{ id: ID }, { success: true }, R>;
+  delete: CrudCall<{ id: ID }, { success: true }, R, HookErrors<H, "Delete">>;
   count: CrudCall<{ where?: Where<T, F> }, { count: number }, R>;
   exists: CrudCall<{ where?: Where<T, F> }, { exists: boolean }, R>;
   bulkCreate: CrudCall<
     { items: WriteRow<T, F, "create">[] },
     { items: ReadRow<T, F>[] },
-    R
+    R,
+    HookErrors<H, "Create">
   >;
   bulkUpdate: CrudCall<
     { items: { id: ID; data: Partial<WriteRow<T, F, "update">> }[] },
     { items: ReadRow<T, F>[] },
-    R
+    R,
+    HookErrors<H, "Update">
   >;
-  bulkDelete: CrudCall<{ ids: ID[] }, { count: number }, R>;
+  bulkDelete: CrudCall<
+    { ids: ID[] },
+    { count: number },
+    R,
+    HookErrors<H, "Delete">
+  >;
 };
 
 /** The actions `crud` declares: those `operations` leaves on, batch ones only when asked for. */
-export type CrudAPI<T extends Table, F, O, ID, R> = [O] extends [false]
+export type CrudAPI<T extends Table, F, O, ID, R, H = {}> = [O] extends [false]
   ? {}
   : Pick<
-      AllAPI<T, F, ID, R>,
+      AllAPI<T, F, ID, R, H>,
       | { [K in Operation]: O extends Record<K, false> ? never : K }[Operation]
       | {
           [K in BulkOperation]: O extends Record<K, true> ? K : never;

@@ -226,8 +226,8 @@ it("drives a schedule with the TestClock", async () => {
   });
   await Effect.runPromise(
     Effect.gen(function* () {
-      const { app } = yield* TestApp;
-      const drain = Effect.promise(() => app.events!.schedules!.drain());
+      const { events } = yield* TestApp;
+      const drain = Effect.promise(() => events.schedules.drain());
       yield* drain;
       expect(runs).toBe(1);
       // Not due again for a minute, however long the wall clock runs.
@@ -261,11 +261,11 @@ it("waits out an outbox retry on the TestClock", async () => {
   });
   await Effect.runPromise(
     Effect.gen(function* () {
-      const { app } = yield* TestApp;
+      const { app, events } = yield* TestApp;
       yield* Effect.promise(() =>
         app.runPromise(Brick.emitEvent("mail.queued", {})),
       );
-      const drain = Effect.promise(() => app.events!.drain());
+      const drain = Effect.promise(() => events.drain());
       yield* drain;
       expect(attempts).toBe(1);
       // The retry waits for its backoff, which only the TestClock ends.
@@ -282,6 +282,27 @@ it("waits out an outbox retry on the TestClock", async () => {
           events: { dispatch: { timer: false } },
         }),
       ),
+    ),
+  );
+});
+
+it("says what an app without events or schedules lacks", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const test = yield* TestApp;
+      expect(() => test.events).toThrow("has no events");
+      expect(Object.keys({ ...test })).toEqual(["app", "fetch"]);
+    }).pipe(Effect.provide(TestApp.layer({ services: [] }))),
+  );
+  const { service, migrate } = eventsApp("no_schedules");
+  service.listener({ name: "seen", on: "mail.*", run: () => Effect.void });
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const { events } = yield* TestApp;
+      expect(yield* Effect.promise(() => events.drain())).toBe(0);
+      expect(() => events.schedules).toThrow("has no schedules");
+    }).pipe(
+      Effect.provide(TestApp.layer({ services: [service], layer: migrate })),
     ),
   );
 });
