@@ -218,7 +218,7 @@ const callsTo = (masked: string, call: string) =>
   [
     ...masked.matchAll(
       new RegExp(
-        `(?<![\\w$.])${call.replace(/[.$]/g, "\\$&")}(?=\\s*\\()`,
+        `(?<![\\w$.])${call.replace(/[\\.$]/g, "\\$&")}(?=\\s*\\()`,
         "g",
       ),
     ),
@@ -240,7 +240,7 @@ function optionsOf(masked: string, call: string): number | undefined {
   const name = new RegExp(`${lead}([A-Za-z_$][\\w$]*)\\s*\\)`).exec(rest)?.[1];
   if (!name) return undefined;
   const declaration = new RegExp(
-    `\\b(?:const|let|var)\\s+${name.replace(/\$/g, "\\$")}\\s*(?::[^=;]+?)?=\\s*\\{`,
+    `\\b(?:const|let|var)\\s+${name.replace(/[\\$]/g, "\\$&")}\\s*(?::[^=;]+?)?=\\s*\\{`,
     "g",
   );
   const found = [...masked.matchAll(declaration)];
@@ -389,7 +389,7 @@ export function coreNames(source: string, name: string): string[] {
 export function coreCall(source: string, name: string): string {
   const names = coreNames(source, name);
   return names.length
-    ? `(?<![\\w$.])(?:${names.map((found) => found.replace(/[.$]/g, "\\$&")).join("|")})`
+    ? `(?<![\\w$.])(?:${names.map((found) => found.replace(/[\\.$]/g, "\\$&")).join("|")})`
     : "(?!)";
 }
 
