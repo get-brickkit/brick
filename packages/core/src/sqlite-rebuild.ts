@@ -61,6 +61,18 @@ function adds(migration: MigrationMeta, table: string, column: string) {
       ).test(sql);
 }
 
+/** Whether a migration writes rows with a statement that has the column's name in it. The copy of a rebuild is none. */
+const fills = (migration: MigrationMeta, column: string) =>
+  sqlOf(migration)
+    .toLowerCase()
+    .split(";")
+    .some(
+      (statement) =>
+        /^\s*(update|insert|replace|with)\b/.test(statement) &&
+        !/^\s*insert into\s+[`"]__new_/.test(statement) &&
+        statement.includes(column),
+    );
+
 /** The tables that pending migrations rebuild. */
 export const rebuiltTables = (pending: readonly MigrationMeta[]) =>
   new Set(pending.flatMap((migration) => [...copiesIn(migration).keys()]));
@@ -208,6 +220,12 @@ export function findLostColumns(
       if (copied) {
         const returns = (column: string) =>
           !(filled.has(table) && live.get(table)!.has(column)) &&
+          !migrations.some(
+            (earlier, it) =>
+              it < index &&
+              pending.has(earlier.name!) &&
+              fills(earlier, column),
+          ) &&
           migrations.some(
             (later, it) =>
               it > index &&

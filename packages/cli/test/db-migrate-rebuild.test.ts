@@ -282,6 +282,32 @@ describe("migrate before a SQLite rebuild that would lose a column", () => {
       ]);
     });
 
+    it("stops when an earlier pending migration fills the column, and runs when none does", async () => {
+      const { out } = await settled();
+      const main = join(out, "..", "main-only");
+      const [first] = await folders(out);
+      await cp(join(out, "main", first!), join(main, "main", first!), {
+        recursive: true,
+      });
+      const [plain, filled] = [newDatabase(out), newDatabase(out)];
+      for (const at of [plain, filled]) {
+        await run("migrate", MAIN, main, { at });
+        execute(at, "INSERT INTO notes VALUES ('1', 'b')");
+      }
+      await run("migrate", WANTED, out, { at: plain });
+      expect(contents(plain).rows).toEqual([
+        { id: "1", body: "b", title: null },
+      ]);
+      await edit(
+        await fileOf(out, "a1"),
+        (sql) =>
+          `${sql}\n--> statement-breakpoint\n-- fill it\nupdate notes set title = body;`,
+      );
+      expect(
+        await run("migrate", WANTED, out, { at: filled }).catch(String),
+      ).toContain("does not copy title");
+    });
+
     it("stops on a new database when its SQL does not add it", async () => {
       const { out, again } = await settled();
       await writeFile(again, "SELECT 1;");
