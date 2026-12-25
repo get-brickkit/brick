@@ -1,5 +1,6 @@
 import { Effect, Predicate, Result } from "effect";
 import type { AnySchema } from "./action";
+import { refuseIgnored } from "./guard";
 import { toJsonSchemaDocument } from "./json-schema";
 import type { CallContext } from "./context";
 import {
@@ -73,6 +74,7 @@ const wrapped = (schema: Json): Json =>
 
 /** Collect only explicitly defined tools, without exposing ordinary actions. */
 export function createMcpRegistry(options: McpRegistryOptions): McpRegistry {
+  refuseIgnored("mcp", "createMcpRegistry()", options);
   const described = new WeakMap<AnyTool, McpToolDefinition>();
   const toolsByName = () => {
     const tools = new Map<string, AnyTool>();
@@ -136,6 +138,7 @@ const rpcError = (id: unknown, code: number, message: string) =>
  * `request` is added).
  */
 export function createMcpHandler<R = any>(options: McpHandlerOptions<R>) {
+  refuseIgnored("mcp", "createMcpHandler()", options);
   const versions = options.protocolVersions ?? ["2025-06-18"];
   if (!versions.length)
     throw new Error("At least one MCP protocol version is required");

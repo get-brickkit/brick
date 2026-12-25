@@ -1,4 +1,10 @@
-import { rejectRemoved, type Guarded } from "./guard";
+import {
+  refuseIgnored,
+  refuseIgnoredIn,
+  refuseInherited,
+  type Guarded,
+  type Ignored,
+} from "./guard";
 import type { ErrorCheck, ErrorClasses, StandardError } from "./errors";
 import {
   and,
@@ -97,11 +103,9 @@ type InsertOf<T> = T extends { $inferInsert: infer S } ? S : any;
  */
 export type ResourceActionAccess<TCtx = any> =
   | "public"
-  | {
+  | ({
       scope: (args: { ctx: TCtx }) => AnyHandled<SQL | undefined>;
-      /** Never set: the compiler prints this sentence when a `guard` is here, as `crud` takes it. */
-      guard?: "`guard` goes beside `access`, not inside it";
-    };
+    } & Ignored<"recordAccess">);
 
 /** A record action's input: its own fields and the `id` from the path. */
 export type ResourceActionInput<
@@ -450,7 +454,7 @@ export const idSchema = (column: Column): AnySchema =>
  * place of `ctx.db`. With `lock`, Postgres holds the row until that transaction
  * ends, so what you decide from it still holds when you write.
  * @returns The row, or `undefined` when it is missing or hidden.
- * @throws (as a defect) When `access` is missing.
+ * @throws (as a defect) When `access` is missing, or holds an option that is ignored there, such as `guard`.
  */
 export const loadRecord = (
   resource: AnyResource,
@@ -468,6 +472,12 @@ export const loadRecord = (
         new Error(
           `Resource '${resource.name}' has no access rule for loading records: set \`access\` on the record action`,
         ),
+      );
+    if (args.access !== "public")
+      refuseIgnored(
+        "recordAccess",
+        `loadRecord on resource '${resource.name}', in \`access\``,
+        args.access,
       );
     const db = args.db ?? args.ctx?.db;
     // An id its column can't hold names no row.
@@ -585,10 +595,7 @@ function defineResourceAction(
   const execute = declared && handler(span, declared);
   const access: ResourceActionAccess | undefined =
     declaredAccess && typeof declaredAccess === "object"
-      ? {
-          ...declaredAccess,
-          scope: handler(`${span}.scope`, declaredAccess.scope),
-        }
+      ? { scope: handler(`${span}.scope`, declaredAccess.scope) }
       : declaredAccess;
   const segment = kebabCase(config.name);
   // A plugin route on this resource (crud's `/count`) owns its first segment.
@@ -604,14 +611,19 @@ function defineResourceAction(
     );
   if (!record && access !== undefined)
     throw new Error(`Only record actions take \`access\` ('${name}')`);
-  // `crud` takes its guard inside `access`. Ignored here, it would leave the action open.
-  const inside = declaredAccess?.guard
-    ? "guard"
-    : declaredAccess?.authorize !== undefined && "authorize";
-  if (inside)
-    throw new Error(
-      `${command ? "Command" : "Record action"} '${name}' in service '${service.name}', in \`access\`: \`${inside}\` would be ignored here. Put \`guard\` beside \`access\`, not inside it.`,
-    );
+  const what = command ? "Command" : record ? "Record action" : "Action";
+  const owner = `${what} '${name}' in service '${service.name}'`;
+  if (!command)
+    refuseIgnored(record ? "recordAction" : "action", owner, config);
+  refuseInherited(owner, config, [
+    "guard",
+    "rateLimit",
+    "dashboard",
+    "output",
+    "checkInput",
+  ]);
+  if (declaredAccess && declaredAccess !== "public")
+    refuseIgnored("recordAccess", `${owner}, in \`access\``, declaredAccess);
   if (record && config.path !== undefined && !/\/:id(\/|$)/.test(config.path))
     throw new Error(`Record action '${name}' needs ':id' in its path`);
   let input = config.input as AnySchema | undefined;
@@ -665,7 +677,7 @@ function defineCommand(
   config: any,
 ): AnyAction {
   const where = `Command '${resource.name}.${name}'`;
-  rejectRemoved(where, config, ["authorize"]);
+  refuseIgnored("command", `${where} in service '${service.name}'`, config);
   if (isAuditTable(resource.table))
     throw new Error(
       `${where} is over the audit table, so it could rewrite audit rows. The audit log takes no commands.`,
@@ -878,6 +890,9 @@ export function makeResource<
     ["__proto__", "constructor", "prototype"].includes(config.name)
   )
     throw new Error(`Invalid resource name '${config.name}'`);
+  const owner = `Resource '${config.name}' in service '${service.name}'`;
+  refuseIgnored("resource", owner, config);
+  refuseIgnoredIn("child", `${owner}, child`, config.children ?? {});
   const resource = {
     name: config.name,
     serviceName: service.name,

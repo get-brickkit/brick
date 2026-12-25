@@ -1415,7 +1415,7 @@ describe("startup errors", () => {
 
   it("fails on guard and output, which a webhook would silently ignore", () => {
     expect(define({ guard: () => Effect.void, replay: false })).toThrow(
-      "guard is not an option of a webhook",
+      "`guard` would be ignored here. `verify` is the check of a webhook",
     );
     expect(define({ output: Action, replay: false })).toThrow(
       "output is not an option of a webhook",

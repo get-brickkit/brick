@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
+import { memory } from "../src/storage";
 import { get, postJson, track } from "./helpers";
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
@@ -61,6 +62,33 @@ function rpc(
 }
 
 describe("tools", () => {
+  it("holds a tool to its rateLimit when an agent calls it", async () => {
+    const service = Brick.Service("limited", {
+      storage: Brick.Storage({ driver: memory() }),
+    });
+    service.tool({
+      name: "once",
+      input: Schema.Struct({ key: Schema.String }),
+      rateLimit: { per: ({ input }) => input.key, max: 1, windowMs: 60_000 },
+      execute: () => Effect.succeed("ran"),
+    });
+    const handler = Brick.createMcpHandler({
+      registry: Brick.createMcpRegistry({ services: [service] }),
+      serverInfo: { name: "test", version: "1" },
+    });
+    const call = async (key: string) =>
+      (
+        await (
+          await run(
+            handler(rpc("tools/call", { name: "once", arguments: { key } })),
+          )
+        ).json()
+      ).result.isError;
+    expect(await call("a")).toBeUndefined();
+    expect(await call("a")).toBe(true);
+    expect(await call("b")).toBeUndefined();
+  });
+
   it("lists metadata and schema without registering HTTP actions or OpenAPI", () => {
     const { service, echo, registry } = setup();
     expect(service.listActions()).toEqual([]);

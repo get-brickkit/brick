@@ -138,4 +138,4 @@ export const rename = Effect.gen(function* () {
 ## `access` has two shapes
 
 - `crud` takes `access: { guard, scope }`, with the guard inside.
-- A record action and a command take `access: "public"` or `access: { scope }`, and `guard` and `public` beside it, as an action does. `access` is required on them too.
+- A record action and a command take `access: "public"` or `access: { scope }`, and `guard` and `public` beside it, as an action does. A `guard` inside `access` is for `crud()` only: here it throws. `access` is required on them too.

@@ -179,7 +179,7 @@ describe("brick add writes a project that passes lint, tsc and bun test", () => 
     await check(root);
   });
 
-  it("gives a public tool a guard that refuses, because a tool takes no rateLimit", async () => {
+  it("gives a tool in a service with no middleware a guard that refuses", async () => {
     const root = await app(WITH_STORAGE);
     await addIn(root, "tool", "findOrder");
     const tool = read(root, `${S}/tools/find-order.tool.ts`);
@@ -196,7 +196,7 @@ describe("brick add writes a project that passes lint, tsc and bun test", () => 
     expect(plan.writes[0]!.source).toContain("  public: true,\n");
     expect(plan.notes.join("\n")).toMatch(/storage.*rateLimit/s);
     const tool = await planIn(root, "tool", "findOrder");
-    expect(tool.notes.join("\n")).toMatch(/guard.*rateLimit/s);
+    expect(tool.notes.join("\n")).toMatch(/guard.*no middleware/s);
   });
 
   it("names an acronym the way the lint rules read it", async () => {

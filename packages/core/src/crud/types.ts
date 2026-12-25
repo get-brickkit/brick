@@ -14,6 +14,7 @@ import type { CallContext } from "../context";
 import type { PluginRoutes } from "../plugin-types";
 import type { InfrastructureError, StandardError } from "../errors";
 import type { TransactionOf } from "../events/transaction";
+import type { Ignored } from "../guard";
 import type { Clean } from "../middleware";
 import type { RateLimits } from "../rate-limit";
 import type { PrimaryColumn } from "../resource";
@@ -22,7 +23,7 @@ import type { OPERATORS } from "./where";
 export type FilterOperator = keyof typeof OPERATORS;
 
 /** One column of the table, and what a caller may do with it. Nothing is allowed until it says so. */
-export interface ColumnFieldPolicy<TCtx = any> {
+export interface ColumnFieldPolicy<TCtx = any> extends Ignored<"crudField"> {
   read?: boolean;
   create?: boolean;
   update?: boolean;
@@ -36,7 +37,7 @@ export interface ColumnFieldPolicy<TCtx = any> {
 }
 
 /** A field with no column: computed for the authorized rows, and read only when `include` asks. */
-export interface DerivedFieldPolicy<TCtx = any> {
+export interface DerivedFieldPolicy<TCtx = any> extends Ignored<"crudField"> {
   read: true;
   schema: AnySchema;
   /** One value per authorized parent row, in the same order. */
@@ -333,7 +334,10 @@ export type CrudGuardArgs<F extends Fields = Fields, TCtx = any> = {
 }[Operation];
 
 /** Who may do what: `"public"`, or `guard` (a call is refused unless it succeeds: fail with `Forbidden` or `Unauthorized`) and `scope` (the rows a call can see). Both may read the service's middleware, such as `yield* Actor`. */
-export interface CrudAccess<F extends Fields = Fields, TCtx = any> {
+export interface CrudAccess<
+  F extends Fields = Fields,
+  TCtx = any,
+> extends Ignored<"crudAccess"> {
   guard?: (args: CrudGuardArgs<F, TCtx>) => AnyGuarded;
   /** A condition every statement of the call carries. A create takes none. */
   scope?: (args: {
@@ -373,7 +377,7 @@ export interface CrudOptions<
   /** Most items one bulk call accepts. Default 100. */
   maxBatchSize?: number;
   /** Deny by default: `"public"`, or a `guard` that allows. */
-  access: "public" | A;
+  access: "public" | (A & Record<Exclude<keyof A, keyof CrudAccess>, never>);
   /**
    * At most `max` calls per `windowMs`, per key, counted in the service's or the
    * app's key-value storage, as an action's `rateLimit`. A list or one limit

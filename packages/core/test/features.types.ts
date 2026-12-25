@@ -42,6 +42,29 @@ const limited = service.action({
 // A rate limit counts in the storage of the service or the app: it is not part of the type.
 assert<Equal<Requirement<typeof limited>, Actor>>();
 
+// A tool and a plugin's action take what an action takes.
+service.tool({
+  name: "limitedTool",
+  input: Schema.Struct({ email: Schema.String }),
+  rateLimit: { per: ({ input }) => input.email, max: 1, windowMs: 1000 },
+  audit: { record: ({ input }) => input.email },
+  execute: () => Effect.succeed(1),
+});
+Brick.Plugin({
+  name: "@typed/limited",
+  service: ({ routes }) => {
+    routes.action({
+      name: "limited",
+      path: "/limited",
+      method: "POST",
+      input: Schema.Struct({ email: Schema.String }),
+      rateLimit: { per: ({ input }) => input.email, max: 1, windowMs: 1000 },
+      audit: false,
+      execute: () => Effect.succeed(1),
+    });
+  },
+});
+
 const hook = {
   name: "hook",
   verify: Brick.hmacSignature({ secret: "s", header: "x-signature" }),

@@ -32,7 +32,7 @@ import { formDecoder } from "./file-schema";
 import { rateLimitStages, type RateLimits } from "./rate-limit";
 import {
   runGuard,
-  rejectRemoved,
+  refuseIgnored,
   type AnyGuarded,
   type Guarded,
 } from "./guard";
@@ -529,9 +529,11 @@ export function createAction(
   host: ActionHost,
   config: AnyActionConfig,
 ): AnyAction {
-  rejectRemoved(`Service '${host.name}' action '${config.name}'`, config, [
-    "authorize",
-  ]);
+  refuseIgnored(
+    "action",
+    `Service '${host.name}' action '${config.name}'`,
+    config,
+  );
   checkErrorClasses(
     `Service '${host.name}' action '${config.name}'`,
     config.errors,

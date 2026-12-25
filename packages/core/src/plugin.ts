@@ -3,6 +3,7 @@ import { HTTP_METHODS, type AnyAction } from "./action";
 import { actionMeta, type PluginRouteBinding } from "./action-meta";
 import type { CallContext } from "./context";
 import { DuplicateNameError } from "./errors";
+import { refuseIgnored, refuseIgnoredIn, refuseInherited } from "./guard";
 import { handler } from "./handler";
 import {
   PLUGIN_COMMIT,
@@ -74,7 +75,7 @@ export function ServicePlugin<S extends AnyService = AnyService, A = unknown>(
   validateName(definition.name);
   return Object.freeze({
     ...definition,
-    routes: copyControls(definition.routes),
+    routes: checkRoutes(definition),
     [PLUGIN_KIND]: "service" as const,
   });
 }
@@ -115,7 +116,7 @@ export function ResourcePlugin<
   validateName(definition.name);
   return Object.freeze({
     ...definition,
-    routes: copyControls(definition.routes),
+    routes: checkRoutes(definition),
     [PLUGIN_KIND]: "resource" as const,
   });
 }
@@ -136,10 +137,37 @@ export function validatePath(path: string) {
   )
     throw new Error(`Invalid plugin route path '${path}'`);
 }
+/** Checks what a plugin declares beside its `setup`, and copies its route controls. */
+function checkRoutes<S extends PluginRouteScope>(definition: {
+  name: string;
+  routes?: PluginRoutes<S> | undefined;
+}) {
+  const owner = `Plugin '${definition.name}'`;
+  refuseIgnored("plugin", owner, definition);
+  return copyControls(definition.routes, "pluginRoute", `${owner}, route`);
+}
+/** The names that the classes and prototypes of `value` hold. */
+function inheritedNames(value: object): string[] {
+  const from = Object.getPrototypeOf(value);
+  return from && from !== Object.prototype
+    ? [...Object.getOwnPropertyNames(from), ...inheritedNames(from)]
+    : [];
+}
 export function copyControls<S extends PluginRouteScope>(
   controls: PluginRoutes<S> | undefined,
+  kind: "crudRoute" | "pluginRoute",
+  owner: string,
+  /** The names of the routes, when they are known before the plugin is set up. */
+  names?: readonly string[],
 ): PluginRoutes<S> | undefined {
   if (controls === undefined || controls === false) return controls;
+  refuseInherited(
+    owner,
+    controls,
+    names ?? inheritedNames(controls),
+    (value) => value === false,
+  );
+  refuseIgnoredIn(kind, owner, controls);
   const result: Record<string, false | { path?: string; scope?: S }> =
     Object.create(null);
   for (const [name, value] of Object.entries(controls)) {
@@ -428,6 +456,16 @@ export function installPlugin(
   };
   const routes: PluginRouteRegistrar<any> = {
     action(config: any) {
+      const owner = `Plugin '${descriptor.name}' action '${config.name}' in service '${service.name}'`;
+      refuseIgnored("pluginAction", owner, config);
+      refuseInherited(owner, config, [
+        "guard",
+        "rateLimit",
+        "dashboard",
+        "input",
+        "output",
+        "checkInput",
+      ]);
       const binding = bindingFor(config);
       for (const name of pathParamNames(binding.path))
         if (!declares(config.input, name))
@@ -450,6 +488,11 @@ export function installPlugin(
       return action;
     },
     endpoint(config) {
+      refuseIgnored(
+        "pluginEndpoint",
+        `Plugin '${descriptor.name}' endpoint '${config.name}' in service '${service.name}'`,
+        config,
+      );
       const binding = bindingFor(config);
       state.endpoints.push({
         ...binding,

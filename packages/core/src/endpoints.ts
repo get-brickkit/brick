@@ -159,6 +159,11 @@ export const isGuarded = (def: EndpointDefinition): boolean =>
 /** Refuses a `middleware` that would not run, such as one outside a list: the endpoint would be open to anyone. */
 export function checkEndpointMiddleware(def: EndpointDefinition): void {
   const list: unknown = def.middleware;
+  const listed = list !== undefined && !(Array.isArray(list) && !list.length);
+  if (!listed && (def as { public?: unknown }).public === false)
+    throw new Error(
+      `Endpoint '${def.method} ${def.path}': \`public: false\` would be ignored here, and anyone may call it. List the \`middleware\` that checks the caller: middleware: [Authenticated].`,
+    );
   if (list === undefined) return;
   if (
     !Array.isArray(list) ||

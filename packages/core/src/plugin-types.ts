@@ -12,7 +12,7 @@ import type { PluginInstance } from "./define-plugin";
 import type { ResourcePlugin } from "./plugin";
 import type { AnyHandled, Yielded } from "./handler";
 import type { AnyResource } from "./resource";
-import type { AnyService, Service } from "./service";
+import type { ActionFeatures, AnyService, Service } from "./service";
 
 export type PluginRouteMethod = HttpMethod;
 /** Where a plugin route mounts: under the app prefix, its service, or its resource. */
@@ -74,6 +74,7 @@ export interface PluginRouteRegistrar<
       GG extends Yielded = never,
     >(
       config: ActionConfig<I, O, TErrors, C, A, E, R, G, EG, RG, GG> &
+        ActionFeatures<I, O, C> &
         PluginActionChecks &
         PluginRouteOptions<S>,
     ): Action<

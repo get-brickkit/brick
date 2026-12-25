@@ -4,7 +4,7 @@ description: How service.tool exposes actions to AI agents, and how an MCP endpo
 snippets: checked
 ---
 
-A tool is an action that AI agents call through the [Model Context Protocol](https://modelcontextprotocol.io) (MCP). It takes the same schemas, `guard`, and `errors` as an action, and the service's middleware checks the caller. Brick does not serve a tool over HTTP unless you ask, so a tool and the app's API stay separate.
+A tool is an action that AI agents call through the [Model Context Protocol](https://modelcontextprotocol.io) (MCP). It takes the same schemas, `guard`, `rateLimit`, and `errors` as an action, and the service's middleware checks the caller. Brick does not serve a tool over HTTP unless you ask, so a tool and the app's API stay separate.
 
 ```ts
 import { Context } from "effect";

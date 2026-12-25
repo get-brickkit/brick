@@ -1,4 +1,4 @@
-import { rejectRemoved } from "./guard";
+import { refuseIgnored, refuseInherited } from "./guard";
 import type { ErrorCheck, ErrorClasses } from "./errors";
 import { Cause, Effect, Schema } from "effect";
 import {
@@ -198,7 +198,8 @@ function check(service: string, config: any, hasReplay: boolean): void {
     throw new Error(
       `${where}: method "GET" has no body, and this verifier signs the body, so it would accept one signature for every query. Use twilioSignature (it signs the URL) or a verifier of your own, or method "POST".`,
     );
-  rejectRemoved(where, config, ["authorize"]);
+  refuseIgnored("webhook", where, config);
+  refuseInherited(where, config, ["rateLimit", "input"]);
   if (config.absolutePath !== undefined) {
     const at = config.absolutePath;
     // Each segment is a plain name or `:param`: no empty one (`//`, a trailing `/`, `/:`), no `.` or `..`.
@@ -227,11 +228,10 @@ function check(service: string, config: any, hasReplay: boolean): void {
         `${where}: path and absolutePath cannot both be set. path is relative to the service's route; absolutePath is the whole path.`,
       );
   }
-  for (const option of ["guard", "output"])
-    if (config[option] !== undefined)
-      throw new Error(
-        `${where}: ${option} is not an option of a webhook, and would be ignored. verify is the check.`,
-      );
+  if (config.output !== undefined)
+    throw new Error(
+      `${where}: output is not an option of a webhook, and would be ignored.`,
+    );
   checkBodyLimit(where, config.maxBodyBytes);
   const ttlMs = config.replay?.ttlMs;
   if (ttlMs !== undefined && (!Number.isSafeInteger(ttlMs) || ttlMs < 1))

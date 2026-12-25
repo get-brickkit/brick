@@ -24,7 +24,7 @@ import {
   type CallContext,
 } from "./context";
 import { checkRecord, readRecord, type ConfigRecord } from "./config";
-import { rejectRemoved } from "./guard";
+import { refuseIgnored, rejectRemoved } from "./guard";
 import type { DatabaseHandle, DatabaseService } from "./db";
 import { carryClientRequest, type RateLimits } from "./rate-limit";
 import { getGlobalRegistry } from "./registry";
@@ -528,6 +528,7 @@ export interface Service<
       RG,
       GG
     > &
+      ActionFeatures<TInput, TOutput, TCtx> &
       ToolOptions & { readonly public?: false },
   ): Tool<
     TInput,
@@ -568,6 +569,7 @@ export interface Service<
       GG
     > &
       // Optional so `Parameters<typeof service.tool>[0]`, which reads the last generic overload, does not demand it. A config without `public` always resolves to the overload above.
+      ActionFeatures<TInput, TOutput, TCtx> &
       ToolOptions & { readonly public?: true } & NoneOf<
         R | RG | Effect.Services<G | GG>,
         Provided<TMiddleware>
@@ -663,6 +665,7 @@ export function Service<
   const schedules = new Map<string, Schedule>();
   const resolved = new WeakSet<object>();
   rejectRemoved(`Service "${name}"`, options, ["context", "identity"]);
+  refuseIgnored("service", `Service "${name}"`, options);
   // Its layer may need the host's client: `~client` says so, and nothing in a service builds it.
   const database = options.database as DatabaseHandle<TDb, any> | undefined;
   const config: ConfigRecord = options.config ?? {};
@@ -767,15 +770,16 @@ export function Service<
     return part;
   };
   /** Checks a socket's config, and returns what builds its `ctx`. */
-  const admitSocket = (config: { name: string; public?: boolean }) => {
+  const admitSocket = (
+    kind: "socket" | "rawSocket",
+    config: { name: string; public?: boolean },
+  ) => {
     // A raw and a Brick socket share one name and one route namespace.
     if (sockets.has(config.name) || rawSockets.has(config.name))
       throw new DuplicateNameError(
         `Brick: duplicate socket "${config.name}" in service "${name}"`,
       );
-    rejectRemoved(`Service "${name}" socket '${config.name}'`, config, [
-      "authorize",
-    ]);
+    refuseIgnored(kind, `Service "${name}" socket '${config.name}'`, config);
     // A public socket skips the middleware, so it opens with no actor and its guard decides.
     const resolve = config.public ? resolveContext : resolveRequest;
     return (request: Request) => resolve({ request });
@@ -811,7 +815,7 @@ export function Service<
       const socket = defineServiceSocket(
         name,
         config,
-        admitSocket(config),
+        admitSocket("socket", config),
         !config.public && middleware.length > 0,
       );
       sockets.set(config.name, socket);
@@ -823,7 +827,7 @@ export function Service<
       const socket: RegisteredRawSocket = defineRawSocket(
         name,
         config,
-        admitSocket(config),
+        admitSocket("rawSocket", config),
       );
       rawSockets.set(config.name, socket);
       touch();
