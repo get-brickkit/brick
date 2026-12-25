@@ -190,6 +190,8 @@ export function endpointPaths(
       required: true,
       schema: { type: "string" },
     }));
+    // The path is written in the code of the app, never taken from a request.
+    // codeql[js/prototype-polluting-assignment]
     (paths[path] ??= {})[def.method.toLowerCase()] = {
       ...(def.summary && { summary: def.summary }),
       ...(def.description && { description: def.description }),
