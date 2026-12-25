@@ -4,10 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import type * as Brick from "@brickkit/core";
 import type { BunPlugin } from "bun";
 import { loadBrickApp } from "./app-entry";
-import {
-  missingDriversThrow,
-  optionalDriversAtRunTime,
-} from "./optional-drivers";
+import { missingDriversThrow } from "./optional-drivers";
 import { ownModule } from "./own-module";
 import {
   ConfigError,
@@ -251,7 +248,7 @@ if (import.meta.main) {
         outdir: staging,
         naming: server,
         sourcemap: "external",
-        plugins: [optionalDriversAtRunTime, productionDashboardAtRunTime],
+        plugins: [missingDriversThrow, productionDashboardAtRunTime],
       });
     await Bun.write(
       join(staging, "brick-ir.json"),
