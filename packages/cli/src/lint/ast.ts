@@ -65,6 +65,8 @@ export function defineRule(
 export interface BrickSettings {
   root: string;
   services: string;
+  /** `lint.verbs`, for `naming`. */
+  verbs?: string[];
   entry: string;
   generated: string;
   /** The variables Brick checks at startup, for `declared-config`, which `brick lint` runs on the bundled app. */
@@ -82,6 +84,7 @@ export function brickSettings(context: RuleContext): BrickSettings {
   const root = given.root ?? context.cwd ?? process.cwd();
   const from = (path: string) => posix(relative(root, resolve(root, path)));
   return {
+    verbs: given.verbs,
     root,
     services: from(given.services ?? PROJECT_DEFAULTS.services),
     entry: from(given.entry ?? PROJECT_DEFAULTS.entry),

@@ -54,7 +54,7 @@ export default defineConfig({
 });
 ```
 
-`lint.rules` sets any rule to `"error"`, `"warn"`, or `"off"`, whether or not a preset turns it on. An unknown rule name fails the config check. `brick/no-cross-service-tables` is always an error, and setting it to anything else fails. No rule checks test files, files under `test/`, `tests/`, or `node_modules`, or the `generated` folder.
+`lint.rules` sets any rule to `"error"`, `"warn"`, or `"off"`, whether or not a preset turns it on. An unknown rule name fails the config check. `brick/no-cross-service-tables` is always an error, and setting it to anything else fails. `lint.verbs` adds words that [`brick/naming`](#naming) accepts at the start of an action name. No rule checks test files, files under `test/`, `tests/`, `__tests__/`, or `node_modules`, or the `generated` folder.
 
 ## Layout rules
 
@@ -489,8 +489,18 @@ ordersService.action({
 
 Actions and commands are camelCase names that start with a verb, such as `getUser` or `archive`. Catalog events are camelCase past tense, such as `shipped` or `itemAdded`, and an event name passed to `emitEvent` as a string is `service.pastTense`. Socket rooms are `prefix:value`, such as `doc:42`.
 
+Brick has a closed list of common verbs, and the rule reports a first word that is not in it. When your app has a verb of its own, add it to `lint.verbs`, as a single lowercase word:
+
+```ts title="brick.config.ts"
+import { defineConfig } from "@brickkit/cli/config";
+
+export default defineConfig({
+  lint: { presets: ["strict"], verbs: ["triage"] },
+});
+```
+
 ```ts nocheck="a code sample a rule flags, with names it does not define"
-ordersService.action({ name: "summary" /* ... */ }); // flagged: should be a camelCase verb, such as getUser
+ordersService.action({ name: "summary" /* ... */ }); // flagged: starts with "summary", which is not in Brick's list of verbs
 emitEvent("orders.ship", payload); // flagged: should be service.pastTense, such as orders.shipped
 live.emit("general", "message", payload); // flagged: Room "general" should be prefix:value
 ```

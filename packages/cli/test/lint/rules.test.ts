@@ -715,6 +715,26 @@ describe("lint file rules", () => {
       }
     });
 
+  it("accepts common verbs, and says how to add one it does not know", () => {
+    const names =
+      "analyzeCalls askAboutCall connectCalendar deactivate disconnect rateMessage reactivate reorderStates shareReport sortStates frobnicateCall".split(
+        " ",
+      );
+    const cases = names.map((name) => ({
+      file: `src/${name}.ts`,
+      code: `s.action({ name: "${name}" });\n`,
+      errors: 0,
+    }));
+    expect(lintCases("naming", cases).messages).toMatchObject([
+      {
+        file: "src/frobnicateCall.ts",
+        message: `action "frobnicateCall" starts with "frobnicate", which is not in Brick's list of verbs. Start with one, such as getUser or archive, or add the word to lint.verbs in brick.config.ts.`,
+      },
+    ]);
+    const extended = lintCases("naming", cases, { verbs: ["frobnicate"] });
+    expect(extended.messages).toEqual([]);
+  });
+
   it("points no-global-context at Layers", () => {
     const result = lintCases("no-global-context", [
       {

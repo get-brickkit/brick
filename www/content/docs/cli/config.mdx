@@ -67,6 +67,7 @@ Every key is optional. Paths are relative to the folder that holds `brick.config
 | `lint.presets`         | `["recommended"]`  | none                                                   | `brick lint` and the ESLint and oxlint plugins                                     |
 | `lint.rules`           | `{}`               | none                                                   | the same. Maps a rule to `"error"`, `"warn"`, or `"off"`.                          |
 | `lint.ignore`          | `[]`               | none                                                   | the same. Glob patterns that no rule checks.                                       |
+| `lint.verbs`           | `[]`               | none                                                   | the same. Words that `brick/naming` accepts at the start of an action name.        |
 
 The services manifest is `<generated>/services.gen.ts`. It imports every definition file under `services`, so each one registers itself. See [Project structure](/docs/project-structure) for the file names it looks for.
 
