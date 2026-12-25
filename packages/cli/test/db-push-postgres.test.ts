@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { SQL } from "bun";
 import * as Brick from "@brickkit/core";
 import {
+  customType,
   pgEnum,
   pgSchema,
   pgTable,
@@ -107,6 +108,7 @@ describe("brick db generate on Postgres schemas", () => {
   });
   beforeEach(async () => {
     await db.unsafe("DROP SCHEMA IF EXISTS app CASCADE");
+    await db.unsafe("DROP SCHEMA IF EXISTS ext CASCADE");
     await db.unsafe("DROP SCHEMA public CASCADE");
     await db.unsafe("CREATE SCHEMA public");
   });
@@ -232,6 +234,77 @@ describe("brick db generate on Postgres schemas", () => {
       await db.unsafe("SELECT 1 AS n FROM pg_namespace WHERE nspname = 'app'"),
     ).toEqual([{ n: 1 }]);
     expect(await run("push", plain)).toContain("no schema changes");
+  });
+
+  it("keeps an enum that a column names in a customType, and pushes other changes", async () => {
+    await db.unsafe("CREATE SCHEMA ext");
+    for (const [type, name, home] of [
+      ["mood", "mood", app],
+      ["mood[]", "mood", app],
+      ["ext.mood", "ext.mood", undefined],
+      ["ext.mood[]", "ext.mood", undefined],
+    ] as const) {
+      const make = (home ? home.table : pgTable) as typeof pgTable;
+      await db.unsafe(`CREATE TYPE ${name} AS ENUM ('x')`);
+      const mood = customType<{ data: string }>({ dataType: () => type });
+      const table = (more = {}) => ({
+        t: make("t", { id: id(), m: mood("m"), ...more }),
+      });
+      await run("push", table());
+      const before = await present();
+      expect(await run("push", table())).toContain("no schema changes");
+      const added = table({ note: text("note") });
+      for (const force of [false, true]) {
+        const printed = await run("push", added, { force });
+        expect(printed).toContain(force ? "no schema" : "applied 1 change");
+        expect(printed).not.toContain("left in place");
+      }
+      expect(await present()).toEqual(before);
+      await run("push", { t: make("t", { id: id() }) }, { force: true });
+      await db.unsafe(`DROP TABLE ${home ? "app.t" : "t"}`);
+      await db.unsafe(`DROP TYPE IF EXISTS ${name}`);
+    }
+    // The quoted form, which drizzle-kit takes as another type each time.
+    await db.unsafe(`CREATE TYPE ext.mood AS ENUM ('x')`);
+    const quoted = customType<{ data: string }>({
+      dataType: () => `"ext"."mood"`,
+    });
+    const table = (more = {}) => ({
+      t: pgTable("t", { id: id(), m: quoted("m"), ...more }),
+    });
+    await run("push", table());
+    await run("push", table({ note: text("note") }));
+    expect(await db.unsafe("SELECT note, m FROM t")).toHaveLength(0);
+    expect(
+      await db.unsafe("SELECT 1 AS n FROM pg_type WHERE typname = 'mood'"),
+    ).toHaveLength(1);
+  });
+
+  it("leaves an enum that a function, a view or a default still uses, and says so", async () => {
+    const uses = {
+      function: `CREATE FUNCTION public.f(a public.status) RETURNS int LANGUAGE sql AS 'SELECT 1'`,
+      array: `CREATE FUNCTION public.f(a public.status[]) RETURNS int LANGUAGE sql AS 'SELECT 1'`,
+      view: `CREATE VIEW public.v AS SELECT 'open'::public.status AS a`,
+      materialized: `CREATE MATERIALIZED VIEW public.v AS SELECT 'open'::public.status AS a`,
+      default: `CREATE TABLE public.theirs (a text DEFAULT ('open'::public.status)::text)`,
+    };
+    for (const home of [app, undefined])
+      for (const create of Object.values(uses)) {
+        await db.unsafe("DROP SCHEMA IF EXISTS app CASCADE");
+        await db.unsafe("DROP SCHEMA public CASCADE");
+        await db.unsafe("CREATE SCHEMA public");
+        const make = (home ? home.table : pgTable) as typeof pgTable;
+        await run("push", { t: make("t", { id: id(), s: status("s") }) });
+        await db.unsafe(create);
+        const without = { t: make("t", { id: id() }) };
+        const printed = await run("push", without, { force: true });
+        expect(printed).toContain("applied 1 change");
+        expect(printed).toContain("enum public.status: left in place");
+        expect(await types()).toEqual({ s: [], enums: ["public.status"] });
+        expect(await run("push", without)).toBe(
+          "main (postgres): no schema changes",
+        );
+      }
   });
 
   it("migrates a database whose schema was made by hand", async () => {

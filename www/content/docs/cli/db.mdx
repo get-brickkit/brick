@@ -112,7 +112,7 @@ A database [without a URL](/docs/database#run-on-a-postgres-client-you-already-h
 
 `brick db push` changes the database to match the app's tables with no migration files. Use it on a database whose data you can lose, such as your local one.
 
-It touches only what the app knows: its tables, and on Postgres the enums their columns use. Tables, enums and sequences of other apps are left alone, and so are the SQLite search tables that `ensureSQLiteFts` creates. An enum that the app no longer uses goes with the last column that has its type, unless a table of another app uses it too. A change that would lose data, such as dropping a column, stops the command and names what would be lost:
+It touches only what the app knows: its tables, and on Postgres the enums their columns use. Tables, enums and sequences of other apps are left alone, and so are the SQLite search tables that `ensureSQLiteFts` creates. An enum that the app no longer uses goes with the last column that has its type. When something else still uses it, such as a function or a table of another app, push leaves it and says so. A change that would lose data, such as dropping a column, stops the command and names what would be lost:
 
 ```text
 column public.monitors.notes: its data would be lost

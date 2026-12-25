@@ -33,6 +33,7 @@ interface Column {
   isUnique?: boolean;
   uniqueName?: string;
   enum?: unknown;
+  getSQLType(): string;
 }
 
 const tableName = (table: Table) =>
@@ -803,35 +804,44 @@ function rawText(query: unknown): string {
     .join("");
 }
 
-/**
- * The Postgres enums in use, and arrays of them, each with its labels and the
- * table or composite type that uses it; a domain gives no table.
- */
-const ENUM_USES = `
-  WITH enums AS (
-    SELECT pg_type.oid, typarray, nspname AS "schema", typname AS "name",
-      (SELECT json_agg(enumlabel ORDER BY enumsortorder) FROM pg_catalog.pg_enum WHERE enumtypid = pg_type.oid) AS "values"
-    FROM pg_catalog.pg_type
-    JOIN pg_catalog.pg_namespace ON pg_namespace.oid = typnamespace
-    WHERE typtype = 'e'
-  )
-  SELECT "schema", "name", "values", nspname || '.' || relname AS "table"
-  FROM enums
-  JOIN pg_catalog.pg_attribute ON atttypid IN (enums.oid, typarray)
-  JOIN pg_catalog.pg_class ON pg_class.oid = attrelid
-  JOIN pg_catalog.pg_namespace ON pg_namespace.oid = relnamespace
-  WHERE relkind IN ('r', 'p', 'f', 'c') AND NOT relispartition AND NOT attisdropped
-  UNION ALL
-  SELECT "schema", "name", "values", NULL
-  FROM enums
-  JOIN pg_catalog.pg_type domain ON domain.typtype = 'd' AND domain.typbasetype IN (enums.oid, enums.typarray)`;
+/** The Postgres enums, each with its labels and the tables with a column of it, or of an array of it. */
+const ENUMS = `
+  SELECT nspname AS "schema", typname AS "name",
+    (SELECT json_agg(enumlabel ORDER BY enumsortorder) FROM pg_catalog.pg_enum WHERE enumtypid = pg_type.oid) AS "values",
+    (
+      SELECT coalesce(json_agg(homes.nspname || '.' || relname), '[]')
+      FROM pg_catalog.pg_attribute
+      JOIN pg_catalog.pg_class ON pg_class.oid = attrelid
+      JOIN pg_catalog.pg_namespace homes ON homes.oid = relnamespace
+      WHERE atttypid IN (pg_type.oid, typarray) AND relkind IN ('r', 'p') AND NOT attisdropped
+    ) AS "tables"
+  FROM pg_catalog.pg_type
+  JOIN pg_catalog.pg_namespace ON pg_namespace.oid = typnamespace
+  WHERE typtype = 'e'`;
 
-interface EnumUse {
+interface EnumRow {
   schema: string;
   name: string;
   values: string[];
-  table: string | null;
+  tables: string[];
 }
+
+/** Drops an enum unless something still depends on it, or another role owns it. */
+const dropUnused = ({ schema, name }: EnumRow) => {
+  const type = [schema, name]
+    .map((part) => `"${part.replaceAll('"', '""')}"`)
+    .join(".");
+  return `DO $brick$ BEGIN DROP TYPE ${type}; EXCEPTION WHEN dependent_objects_still_exist OR insufficient_privilege THEN NULL; END $brick$`;
+};
+
+/** The types that columns name themselves, such as a `customType`, as `<schema>.<name>` or a bare name. */
+const typesNamed = (tables: readonly Table[]) =>
+  new Set(
+    tables
+      .flatMap(columnsOf)
+      .filter((column) => typeof column.enum !== "function")
+      .map((column) => column.getSQLType().replace(/"|(\[\d*\])+$/g, "")),
+  );
 
 /**
  * Make the database match the tables with drizzle-kit's push, touching only
@@ -853,29 +863,32 @@ async function push(
     );
     const namespaces = namespacesOf(entry.tables);
     const enums = new Set(enumsOf(entry.tables).keys());
-    const uses = (await connection.rows(ENUM_USES)) as unknown as EnumUse[];
-    const byOthers = new Set(
-      uses
-        .filter((use) => !tables.has(use.table!))
-        .map((use) => `${use.schema}.${use.name}`),
+    const enumRows = async () =>
+      (await connection.rows(ENUMS)) as unknown as EnumRow[];
+    const inUse = ({ tables: users }: EnumRow) =>
+      users.some((table) => tables.has(table));
+    const named = typesNamed(entry.tables);
+    // The enums the app no longer declares, and its tables have. drizzle-kit has
+    // to see one to change its column, and drops what it is not handed: hand it
+    // the enum and its schema. Whether to drop it, Postgres decides at the end.
+    const givenUp = (await enumRows()).filter(
+      (row) =>
+        inUse(row) &&
+        !enums.has(`${row.schema}.${row.name}`) &&
+        !named.has(`${row.schema}.${row.name}`) &&
+        !named.has(row.name),
     );
-    // drizzle-kit has to see the enum a column has now, to change the column or
-    // drop the enum with it. What it sees and is not handed, it drops: hand it
-    // the enums that others use too, and the schemas.
-    for (const use of uses) {
-      if (!tables.has(use.table!)) continue;
-      const type = `${use.schema}.${use.name}`;
-      if (!namespaces.has(use.schema) && use.schema !== "public")
-        schema[`schema:${use.schema}`] = new PgSchema(use.schema);
-      namespaces.add(use.schema);
-      if (!enums.has(type) && byOthers.has(type))
-        schema[`enum:${type}`] = Object.assign(() => {}, {
-          [IS_PG_ENUM]: true,
-          enumName: use.name,
-          enumValues: use.values,
-          schema: use.schema === "public" ? undefined : use.schema,
-        });
-      enums.add(type);
+    for (const { schema: home, name, values } of givenUp) {
+      if (!namespaces.has(home) && home !== "public")
+        schema[`schema:${home}`] = new PgSchema(home);
+      namespaces.add(home);
+      enums.add(`${home}.${name}`);
+      schema[`enum:${home}.${name}`] = Object.assign(() => {}, {
+        [IS_PG_ENUM]: true,
+        enumName: name,
+        enumValues: values,
+        schema: home === "public" ? undefined : home,
+      });
     }
     // drizzle-kit filters tables by name alone, and enums and sequences only by
     // schema, and drops those it is not handed: hide what is not the app's.
@@ -914,7 +927,18 @@ async function push(
       ...result.hints.flatMap(({ statement }) => statement ?? []),
       ...result.sqlStatements,
     ];
-    if (statements.length) await connection.transaction(statements);
+    if (!statements.length) return 0;
+    await connection.transaction([...statements, ...givenUp.map(dropUnused)]);
+    if (givenUp.length) {
+      const left = await enumRows();
+      for (const { schema: home, name } of givenUp) {
+        const row = left.find((it) => it.schema === home && it.name === name);
+        if (row && !inUse(row))
+          console.log(
+            `enum ${home}.${name}: left in place, as something else still uses it or another role owns it`,
+          );
+      }
+    }
     return result.sqlStatements.length;
   }
   const { pushSchema } = await import("drizzle-kit/payload/sqlite");
