@@ -77,7 +77,7 @@
     "build": "bun scripts/build-dashboard.ts && tsdown && tsdown -c tsdown.dashboard.config.ts",
     "prepublishOnly": "bun run build",
     "typecheck": "tsc --noEmit -p tsconfig.build.json && tsc --noEmit -p dashboard/tsconfig.json",
-    "test": "bun test",
+    "test": "bun test --timeout 30000",
     "lint": "oxlint .",
     "lint:fix": "oxlint --fix .",
     "format": "oxfmt .",

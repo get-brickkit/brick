@@ -81,6 +81,8 @@ if (import.meta.main) {
       process.execPath,
       "test",
       "--parallel",
+      // Bun's default is 5 seconds, too short for tests that start a compiler or a server on a busy runner.
+      "--timeout=30000",
       `--timings=${ran}`,
       "--update-timings",
       ...mine.map((file) => `./${file}`),

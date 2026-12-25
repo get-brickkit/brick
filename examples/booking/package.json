@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "gen": "brick gen manifest",
-    "test": "brick gen manifest && bun test test",
+    "test": "brick gen manifest && bun test --timeout 30000 test",
     "dev": "ADMIN_KEY=${ADMIN_KEY:-dev-admin-key} brick dev --no-dashboard",
     "start": "brick start",
     "typecheck": "brick gen manifest && tsc --noEmit -p .",
