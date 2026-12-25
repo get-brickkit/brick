@@ -417,8 +417,87 @@ suite("cursor pagination on Postgres", () => {
       } while (cursor && seen.length < 10);
       return seen;
     };
-    expect(await walk("asc")).toEqual(["a", "b", "c"]);
+    // The order of a list without a cursor, to the microsecond.
+    expect(await walk("asc")).toEqual(["b", "a", "c"]);
     expect(await walk("desc")).toEqual(["c", "a", "b"]);
+
+    // A cursor of 0.18.3 held milliseconds, and still names a place in the list.
+    const cursor = (at: unknown) =>
+      Buffer.from(JSON.stringify(["at:asc", [at, "a"]])).toString("base64url");
+    const after = (at: unknown) =>
+      api.list.run({
+        orderBy: [{ field: "at", direction: "asc" }],
+        select: ["id"],
+        cursor: cursor(at),
+      });
+    expect(
+      ((await f.run(after("2026-01-01T00:00:01.500Z"))) as any).items,
+    ).toEqual([{ id: "c" }]);
+    // A forged one is a 400, never an error of the database.
+    for (const forged of [
+      "2026-02-30T00:00:00+00:00",
+      "2026-13-01T00:00:00+00:00",
+      "2026-01-01T25:00:00+00:00",
+      "2026-01-01T00:00:00+99:00",
+      "2026-01-01T24:30:00Z",
+      "99999-99-99T00:00:00Z",
+      "12026-02-30T00:00:00Z",
+      "0000-01-01T00:00:00Z",
+      "999999-01-01T00:00:00Z",
+      "1; drop table x",
+      "now",
+      7,
+      null,
+    ]) {
+      const error: any = await f.run(Effect.flip(after(forged)) as any);
+      expect(error.message).toBe("Invalid cursor for this orderBy");
+    }
+  });
+
+  it("pages past times that a Date cannot hold", async () => {
+    const name = `far_${unique()}`;
+    const far = pgTable(name, {
+      id: integer("id").primaryKey(),
+      at: timestamp("at", { withTimezone: true, mode: "string" }).notNull(),
+    });
+    const f = postgresFixture(url!, { far });
+    const api: any = Brick.crud(f.service, {
+      name: "event",
+      table: far,
+      access: "public",
+      fields: { id: { read: true }, at: { read: true, sort: true } },
+    } as any);
+    const times = [
+      "-infinity",
+      "4712-01-02 00:00:00+00 BC",
+      "0005-02-29 10:00:00.5+00 BC",
+      "0001-01-02 00:00:00+00",
+      "12024-02-29 00:00:00.000001+00",
+      "294275-12-30 00:00:00+00",
+      "infinity",
+    ];
+    await f.db((db) =>
+      db.execute(
+        sql.raw(
+          `insert into "${name}" values ${times.map((at, i) => `(${i}, '${at}')`).join(", ")}`,
+        ),
+      ),
+    );
+    const seen: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: any = await f.run(
+        api.list.run({
+          limit: 1,
+          orderBy: [{ field: "at", direction: "asc" }],
+          select: ["id"],
+          cursor,
+        }),
+      );
+      seen.push(page.items[0].id);
+      cursor = page.nextCursor;
+    } while (cursor && seen.length < 10);
+    expect(seen).toEqual(times.map((_, index) => index));
   });
 
   const moments = (year: number) => [

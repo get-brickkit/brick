@@ -274,6 +274,36 @@ export const idSchema = (column: Column, wire: boolean): AnySchema =>
       : Schema.Finite
     : Schema.String;
 
+/**
+ * Whether a column holds times finer than a `Date` does. A cursor carries such
+ * a value as Postgres writes it, so its tie matches its row.
+ */
+export const isMicrosecondTime = (column: Column): boolean =>
+  ["PgTimestamp", "PgTimestampString"].includes(column.columnType) &&
+  ((column as { precision?: number }).precision ?? 6) > 3;
+
+const microsecondTime =
+  /^(\d{4,6})-(0[1-9]|1[0-2])-(\d\d)[T ](?:[01]\d|2[0-3])(?::[0-5]\d){2}(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-5])(?::[0-5]\d){0,2})?( BC)?$/;
+
+/** Whether Postgres can read a text as a time. It answers any other with an error, and a client can send what it likes. */
+function isMicrosecondText(text: string): boolean {
+  if (/^-?infinity$/.test(text)) return true;
+  const [, year, month, day, bc] = microsecondTime.exec(text) ?? [];
+  if (!year) return false;
+  // The years Postgres holds, less one at each end for the time zone.
+  if (+year < 1 || +year > (bc ? 4712 : 294_275)) return false;
+  // The calendar repeats every 400 years, and `Date` ends before Postgres does.
+  const cycle = 2000 + ((bc ? 1 - +year : +year) % 400);
+  const days = new Date(Date.UTC(cycle, +month!, 0)).getUTCDate();
+  return +day! >= 1 && +day! <= days;
+}
+
+/** Whether a cursor's value is one its column could have given. */
+const isCursorValue = (column: Column, value: unknown): boolean =>
+  isMicrosecondTime(column)
+    ? typeof value === "string" && isMicrosecondText(value)
+    : Schema.is(Schema.toType(columnSchema(column)))(value);
+
 /** An opaque list cursor: the orderBy it was made for, and the last row's sort values. */
 export function encodeCursor(spec: string, values: unknown[]): string {
   return Buffer.from(JSON.stringify([spec, values.map(jsonValue)])).toString(
@@ -300,9 +330,7 @@ export function decodeCursor(
     parsed[1].length !== keyset.length ||
     keyset.some(
       ({ column }, index) =>
-        !Schema.is(Schema.toType(columnSchema(column)))(
-          (parsed as unknown[][])[1][index],
-        ),
+        !isCursorValue(column, (parsed as unknown[][])[1]![index]),
     )
   )
     return invalid("Invalid cursor for this orderBy");

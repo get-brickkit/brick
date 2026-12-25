@@ -122,7 +122,7 @@ A filter or write value of 30 February, a malformed UUID or a malformed number a
 
 `list` returns `{ items, limit, offset }`, with `total` when you pass `includeTotal: true`. `limit` defaults to `defaultLimit` (20) and is capped at `maxLimit` (100).
 
-For a long or changing list, pass `cursor: null` for the first page, then the `nextCursor` of the previous page. A cursor page starts after the last row of the previous one, so it stays fast deep into the list and never skips or repeats a row. The sort fields must be `NOT NULL`, readable and unscrubbed, and every page must send the same `orderBy`. [Paginate results](/docs/guides/paginate-results) has the full recipe.
+For a long or changing list, pass `cursor: null` for the first page, then the `nextCursor` of the previous page. A cursor page starts after the last row of the previous one, so it stays fast deep into the list and never skips or repeats a row. On a large table, add an index on the sort field and then the id, such as `index().on(table.createdAt, table.id)`. It serves both directions, and a page then reads little more than its own rows. The sort fields must be `NOT NULL`, readable and unscrubbed, and every page must send the same `orderBy`. [Paginate results](/docs/guides/paginate-results) has the full recipe.
 
 ## Switch operations off, or bulk writes on
 
