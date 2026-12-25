@@ -1,3 +1,5 @@
+import { formatDate } from "@/lib/date";
+
 export function BlogMeta({
   date,
   category,
@@ -12,14 +14,7 @@ export function BlogMeta({
       <span className="border border-border px-2 py-1 font-sans text-foreground">
         {category === "release" ? "Framework update" : "Building with BrickKit"}
       </span>
-      <time dateTime={date}>
-        {new Intl.DateTimeFormat("en", {
-          month: "short",
-          day: "numeric",
-          year: "numeric",
-          timeZone: "UTC",
-        }).format(new Date(`${date}T00:00:00Z`))}
-      </time>
+      <time dateTime={date}>{formatDate(date)}</time>
       {version && <span>v{version}</span>}
     </div>
   );

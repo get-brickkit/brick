@@ -12,6 +12,8 @@ if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
   changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
   documents='[A-Z_]+\.md|banner-(dark|light)\.svg|packages/[a-z]+/(README|DESIGN)\.md|\.github/(ISSUE_TEMPLATE/.*|PULL_REQUEST_TEMPLATE\.md|FUNDING\.yml)'
   rest=$(grep -vE "^($documents)$" <<< "$changed" || true)
+  # A document that is also code: a test and the site read it.
+  if grep -qxF CHANGELOG.md <<< "$changed"; then rest+=$'\n'CHANGELOG.md; fi
   [ -n "$rest" ] || { www=false; packages=false; }
   # Only the site, without the docs pages and the scripts: tests outside www read and import those.
   grep -qvE '^www/' <<< "$rest" || grep -qE '^www/(content/docs|scripts)/' <<< "$rest" || packages=false

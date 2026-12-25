@@ -17,6 +17,11 @@ export const marketingPages = {
     description:
       "Release notes for Brick and guides to building TypeScript backends on Bun: REST APIs, typed clients, events and the dev dashboard.",
   },
+  "/changelog": {
+    title: "Brick changelog: what changed in each release",
+    description:
+      "What is new, fixed and different in each release of Brick, what to do before you upgrade, and who made it.",
+  },
   "/examples": {
     title: "Brick examples: TypeScript backend apps you can run",
     description:
