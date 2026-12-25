@@ -241,11 +241,10 @@ const isHttpStatus = (status: unknown): status is number =>
 export const classStatus = (cls: ErrorClass): number | undefined =>
   annotationsOf(cls)?.httpApiStatus;
 
-/** The tag of an error class. */
 export const classTag = (cls: ErrorClass): string =>
   String(
-    (cls as unknown as { fields?: { _tag?: { ast?: { literal?: unknown } } } })
-      .fields?._tag?.ast?.literal,
+    (cls as { fields?: { _tag?: { ast?: { literal?: unknown } } } }).fields
+      ?._tag?.ast?.literal,
   );
 
 /** What OpenAPI says of an error class: its `description` annotation, else its tag. */
@@ -287,18 +286,15 @@ export function checkErrorClasses(
 }
 
 /** Whether `value` is an instance of an error class with an `httpApiStatus`. */
-export const isTagged = (value: unknown): value is TaggedFailure =>
+const isTagged = (value: unknown): value is TaggedFailure =>
   value instanceof Error &&
   typeof (value as { _tag?: unknown })._tag === "string" &&
   typeof classStatus(value.constructor as ErrorClass) === "number";
 
-/** The HTTP status of a failure. */
 export const statusOf = (failure: Failure): number =>
-  failure instanceof ValidationError
+  failure instanceof ValidationError || failure instanceof BrickError
     ? failure.status
-    : failure instanceof BrickError
-      ? failure.status
-      : classStatus(failure.constructor as ErrorClass)!;
+    : classStatus(failure.constructor as ErrorClass)!;
 
 /** Whether `error` refuses the caller: a failure that answers 401 or 403, `Unauthorized` and `Forbidden` or an error class a middleware declared with that status. */
 export const isRefusal = (error: unknown): error is Failure => {
@@ -327,16 +323,7 @@ export function detailsOf(failure: Failure): unknown {
 
 /** The error a failure stands for, kept for the log: what a `cause` field or property holds. */
 export const causeOf = (failure: unknown): unknown =>
-  failure instanceof Error || failure instanceof BrickError
-    ? (failure as { cause?: unknown }).cause
-    : undefined;
-
-/** A copy of `error` that remembers `cause`, which stays out of the body. */
-function withCause<E extends Error>(error: E, cause: unknown): E {
-  if (cause !== undefined)
-    Object.defineProperty(error, "cause", { value: cause, configurable: true });
-  return error;
-}
+  failure instanceof Error ? failure.cause : undefined;
 
 /** The failure `value` stands for: a `BrickError` or an instance of a declared error class, else `undefined`. */
 export const asFailure = (value: unknown): Failure | undefined =>
@@ -359,7 +346,7 @@ export function failureOfCause(
   return undefined;
 }
 
-/** The 500s `toFailure` built: named `InternalServerError`, as core names its own. */
+/** The 500s `toFailure` built: named `InternalServerError`, as 0.16 named its own. */
 const built = new WeakSet<object>();
 
 /** The 5xx failures already logged, so they are logged once. */
@@ -397,7 +384,7 @@ export function redactedCopy<F extends Failure>(
       details,
     });
   else if (failure instanceof ValidationError)
-    // As core does, a validation failure's message is redacted and its issues are kept; the cause is left out, since it holds the secret.
+    // As in 0.16, a validation failure's message is redacted and its issues are kept; the cause is left out, since it holds the secret.
     copy = new ValidationError({
       message,
       status: failure.status,
@@ -424,7 +411,7 @@ export function redactedCopy<F extends Failure>(
 }
 
 /**
- * `prefixed` stands for `failure` with a longer message. Core logs the error a nested action passes through
+ * `prefixed` stands for `failure` with a longer message. As in 0.16, the log holds the error a nested action passes through
  * once, when it is answered, and the one it built after an unexpected throw twice, so only the first
  * carries its log over.
  */
@@ -437,7 +424,7 @@ export function prefixedFailure<F extends Failure>(
   return prefixed;
 }
 
-/** Logs a recognised failure with status 500 or more, as core does, once. */
+/** Logs a recognised failure with status 500 or more, once. */
 function logServerFailure(
   failure: Failure,
   cause: Cause.Cause<unknown>,
@@ -503,8 +490,10 @@ export function toFailure(
     return known;
   }
   logger.error("Unexpected action error", { requestId }, Cause.pretty(cause));
-  // For `Brick.App({ onError })`; the answer never carries the cause.
-  const failure = withCause(new InternalServerError(), Cause.squash(cause));
+  // For `Brick.App({ onError })`; not enumerable, so the answer never carries the cause.
+  const failure = Object.defineProperty(new InternalServerError(), "cause", {
+    value: Cause.squash(cause),
+  });
   built.add(failure);
   logged.add(failure);
   return failure;
@@ -530,13 +519,9 @@ export function toErrorResponse(
   cause: Cause.Cause<unknown>,
   context: FailureContext,
 ): ErrorEnvelope {
-  const known = failureOfCause(cause);
-  if (known) logServerFailure(known, cause, context);
   // A cause of interrupts alone: the client left, or a shared run it waited on was interrupted. Nobody is left to read the answer.
-  const failure =
-    known ??
-    (Cause.hasInterruptsOnly(cause)
-      ? new BrickError(CLIENT_CLOSED_REQUEST)
-      : toFailure(cause, context));
+  const failure = Cause.hasInterruptsOnly(cause)
+    ? new BrickError(CLIENT_CLOSED_REQUEST)
+    : toFailure(cause, context);
   return { ...toWireError(failure), requestId: context.requestId ?? "" };
 }

@@ -295,11 +295,7 @@ export function scoped(
     });
   const sign = (
     key: string,
-    options: {
-      expiresInMs?: number;
-      download?: string;
-      disposition?: "attachment" | "inline";
-    },
+    options: NonNullable<Parameters<ScopedFiles["url"]>[1]>,
   ) =>
     Effect.flatMap(
       Effect.all([settled(given), Clock.currentTimeMillis]),
@@ -325,8 +321,8 @@ export function scoped(
           );
         }),
     );
-  return Object.freeze({
-    put: (file: Blob, options?: { contentType?: string; id?: string }) =>
+  return Object.freeze<ScopedFiles>({
+    put: (file, options) =>
       Effect.flatMap(settled(given), (driver) =>
         attempt(async () => {
           if (!(file instanceof Blob))
@@ -352,7 +348,7 @@ export function scoped(
             Effect.suspend(() => {
               const controller = new AbortController();
               const done = (async () => {
-                const maxBytes = options?.maxBytes as number;
+                const maxBytes = options?.maxBytes;
                 if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)
                   throw new Error(
                     `File storage: putStream needs maxBytes, a positive integer, got ${maxBytes}`,
@@ -416,14 +412,7 @@ export function scoped(
             }),
           ),
       ),
-    url: (
-      id: string,
-      options: {
-        expiresInMs?: number;
-        download?: string;
-        disposition?: "attachment" | "inline";
-      } = {},
-    ) => {
+    url: (id, options = {}) => {
       const key = keyOf(id);
       return key
         ? sign(key, options)
@@ -431,14 +420,14 @@ export function scoped(
             new NotFound({ message: `${JSON.stringify(id)} is not a file id` }),
           );
     },
-    get: (id: string) =>
+    get: (id) =>
       Effect.flatMap(settled(given), (driver) =>
         attempt(async () => {
           const key = keyOf(id);
           return key ? driver.read(key) : undefined;
         }),
       ),
-    delete: (id: string) =>
+    delete: (id) =>
       Effect.flatMap(settled(given), (driver) =>
         attempt(async () => {
           const key = keyOf(id);
@@ -737,7 +726,7 @@ function configured(options: S3StorageOptions): FileDriver {
     prefix: options.prefix ?? "",
     // A bucket in a `Config` is checked with the rest of the config, at start.
     ...(!Config.isConfig(options.bucket) && {
-      check: s3({ bucket: options.bucket }).check!,
+      check: s3({ bucket: options.bucket }).check,
     }),
     write: async (...args) => (await now()).write(...args),
     writeStream: async (...args) => (await now()).writeStream!(...args),

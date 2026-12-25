@@ -94,7 +94,7 @@ export function auditTable(
 ): AuditTable {
   const name = options.name ?? "brick_audit";
   const table = engine === "sqlite" ? sqliteAudit(name) : postgresAudit(name);
-  Object.defineProperty(table, AUDIT, { value: { engine } });
+  Object.defineProperty(table, AUDIT, { value: true });
   return table;
 }
 
@@ -133,8 +133,6 @@ interface Call {
   readonly action: string | undefined;
   /** The action records itself in its own transaction, so the stage writes no row. */
   readonly inline: boolean;
-  /** Where the row goes: the service and its audit table. */
-  readonly target: { service: string; table: AuditTable };
   /** The ids of rows `recordAudit` wrote with a transaction of the caller's. */
   readonly inTransaction: string[];
 }
@@ -168,12 +166,7 @@ const auditActor = Effect.gen(function* () {
   const identity = yield* CurrentIdentity;
   if (identity) return identity;
   const user = (yield* DashboardIdentity)?.user;
-  return user
-    ? ({
-        id: user.id,
-        ...(user.name !== undefined && { label: user.name }),
-      } satisfies Identity)
-    : null;
+  return user ? ({ id: user.id, label: user.name } satisfies Identity) : null;
 });
 
 function auditRow(
@@ -241,7 +234,6 @@ export function auditStage(
         const mine: Call = {
           action: recorded ? config.name : undefined,
           inline,
-          target: { service: service.name, table },
           inTransaction: [],
         };
         calls.set(ctx, mine);
@@ -372,7 +364,7 @@ export const recordInline = (
   entry: { action: string; resource?: string; recordId?: unknown },
 ): Effect.Effect<void, unknown> =>
   Effect.gen(function* () {
-    const { target } = calls.get(ctx)!;
+    const target = targets.get(ctx)!;
     const actor = yield* auditActor;
     yield* tx
       .insert(target.table)

@@ -26,12 +26,12 @@ export function pluginOwner(table: unknown): string | undefined {
     : undefined;
 }
 
-const sqliteBuilders = {
+const sqliteBuilders = (tableName: (name: string) => string) => ({
   /** A table. Its name gets the plugin's prefix (`page_comments`). */
   table: <C extends Record<string, ColumnBuilderBase>>(
     name: string,
     columns: C,
-  ) => sqliteTable(name, columns),
+  ) => sqliteTable(tableName(name), columns),
   text: (name: string) => sqliteText(name),
   integer: (name: string) => sqliteInteger(name, { mode: "number" }),
   real: (name: string) => sqliteReal(name),
@@ -39,14 +39,14 @@ const sqliteBuilders = {
   /** A `Date`, stored as epoch milliseconds or `timestamptz`. */
   timestamp: (name: string) => sqliteInteger(name, { mode: "timestamp_ms" }),
   json: (name: string) => sqliteText(name, { mode: "json" }),
-};
+});
 
 /**
  * Engine-neutral column builders for `tables`. Brick passes the SQLite or
  * Postgres ones to match the host database; the types follow SQLite's, and the
  * JavaScript values are the same on both (a `Date` for `timestamp`).
  */
-export type PluginTableBuilders = typeof sqliteBuilders & {
+export type PluginTableBuilders = ReturnType<typeof sqliteBuilders> & {
   /** The host database's engine. */
   readonly engine: "sqlite" | "postgres";
 };
@@ -68,9 +68,5 @@ export function builders(
         pgTimestamp(name, { mode: "date", withTimezone: true }) as never,
       json: (name) => jsonb(name) as never,
     };
-  return {
-    ...sqliteBuilders,
-    engine,
-    table: (name, columns) => sqliteTable(tableName(name), columns),
-  };
+  return { ...sqliteBuilders(tableName), engine };
 }

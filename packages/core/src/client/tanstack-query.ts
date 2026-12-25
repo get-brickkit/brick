@@ -24,16 +24,10 @@ type ActionKey = readonly [
   ...unknown[],
 ];
 // The input may be left out exactly where the plain caller lets it be.
-type InputOptional<A> =
-  [] extends Parameters<BrickActionCaller<A>> ? true : false;
-type InputOptions<A> =
-  InputOptional<A> extends true
-    ? { input?: InferActionInput<A>; request?: BrickCallOptions }
-    : { input: InferActionInput<A>; request?: BrickCallOptions };
 type InputArgs<A> =
-  InputOptional<A> extends true
-    ? [options?: InputOptions<A>]
-    : [options: InputOptions<A>];
+  [] extends Parameters<BrickActionCaller<A>>
+    ? [options?: { input?: InferActionInput<A>; request?: BrickCallOptions }]
+    : [options: { input: InferActionInput<A>; request?: BrickCallOptions }];
 
 export type BrickQueryAction<A> = BrickActionCaller<A> & {
   /** Omit options for an action-wide invalidation key. */
@@ -56,7 +50,7 @@ export type BrickQueryAction<A> = BrickActionCaller<A> & {
 };
 
 export type BrickQueryClient<T> = T extends
-  | BrickClientAction<infer _I, infer _O, infer _E>
+  | BrickClientAction<any, any, any>
   | ((...args: never[]) => unknown)
   ? BrickQueryAction<T>
   : { [K in keyof T]: BrickQueryClient<T[K]> };

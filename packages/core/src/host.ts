@@ -27,7 +27,7 @@ export const needsOf = (app: App<any, any>): AppNeeds => hostingOf(app).needs;
 export const withOptions = <ROut, TNeeds>(
   app: App<ROut, TNeeds>,
   change: (options: AppOptions) => AppOptions,
-): App<ROut, TNeeds> => createApp(change(definedBy(app))).app as never;
+): App<ROut, TNeeds> => createApp(change(definedBy(app))).app;
 
 // Run these through `RunningApp.run` in the fiber of the platform event, so they see its services and share no fiber
 // with another event.

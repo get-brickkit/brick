@@ -74,5 +74,5 @@ export function emitEvent(
       (_tx, record) =>
         record(name, json, { encoded: typeof event !== "string" }),
     );
-  }).pipe(Effect.catch((error) => Effect.die(error)));
+  }).pipe(Effect.orDie);
 }

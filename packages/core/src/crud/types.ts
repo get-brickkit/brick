@@ -219,11 +219,9 @@ type WriteKeys<T extends Table, F, P extends string> = Extract<
   keyof Insert<T>
 >;
 type WriteRow<T extends Table, F, P extends string> = {
-  [K in WriteKeys<T, F, P>]: K extends keyof F
-    ? F[K] extends { schema: infer S extends AnySchema }
-      ? S["Type"]
-      : JsonOf<Insert<T>[K]>
-    : never;
+  [K in WriteKeys<T, F, P>]: F[K] extends { schema: infer S extends AnySchema }
+    ? S["Type"]
+    : JsonOf<Insert<T>[K]>;
 };
 type Operand<V, O extends FilterOperator> = {
   none: {};
@@ -272,19 +270,13 @@ export type ListQuery<
   /** `null` for the first page, then the previous page's `nextCursor`. */
   cursor?: string | null;
 };
-type KindQuery<T extends Table, F, S, I, Kind> = Kind extends "list"
-  ? ListQuery<
-      T,
-      F,
-      Extract<S, readonly ReadKeys<T, F>[] | undefined>,
-      Extract<I, readonly IncludeKeys<F>[] | undefined>
-    >
-  : Query<
-      T,
-      F,
-      Extract<S, readonly ReadKeys<T, F>[] | undefined>,
-      Extract<I, readonly IncludeKeys<F>[] | undefined>
-    >;
+type KindQuery<
+  T extends Table,
+  F,
+  S extends readonly ReadKeys<T, F>[] | undefined,
+  I extends readonly IncludeKeys<F>[] | undefined,
+  Kind,
+> = Kind extends "list" ? ListQuery<T, F, S, I> : Query<T, F, S, I>;
 
 type AuthorizeKeys<F, P extends string> = string extends keyof F
   ? keyof F
@@ -295,7 +287,7 @@ type AuthorizeValues<F> = {
     : unknown;
 };
 type AuthorizeWrite<F, P extends string> = {
-  [K in Extract<AuthorizeKeys<F, P>, keyof F>]?: AuthorizeValues<F>[K];
+  [K in AuthorizeKeys<F, P>]?: AuthorizeValues<F>[K];
 };
 type AuthorizeQuery<F> = {
   select?: readonly Exclude<AuthorizeKeys<F, "read">, IncludeKeys<F>>[];
@@ -316,10 +308,10 @@ type AuthorizeQuery<F> = {
 };
 /** Validated authorization inputs, indexed by CRUD operation. */
 export type CrudInputs<F extends Fields = Fields> = {
-  list: { [K in keyof AuthorizeQuery<F>]: AuthorizeQuery<F>[K] } & {
+  list: AuthorizeQuery<F> & {
     cursor?: string | null;
   };
-  findOne: { [K in keyof AuthorizeQuery<F>]: AuthorizeQuery<F>[K] };
+  findOne: AuthorizeQuery<F>;
   get: {
     id: unknown;
     select?: readonly Exclude<AuthorizeKeys<F, "read">, IncludeKeys<F>>[];
@@ -482,12 +474,7 @@ type ListResult<R> = {
   nextCursor?: string | null;
 };
 type QueryResult<Kind, R> = Kind extends "list" ? ListResult<R> : R | null;
-type Selected<
-  T extends Table,
-  F,
-  S,
-  I = undefined,
-> = (S extends readonly (infer K)[]
+type Selected<T extends Table, F, S, I> = (S extends readonly (infer K)[]
   ? Pick<ReadRow<T, F>, Extract<K, keyof ReadRow<T, F>>>
   : ReadRow<T, F>) &
   IncludedRow<T, F, I>;

@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { handler } from "./handler";
 import { readable, type ConfigRecord } from "./config";
 import type {
@@ -25,16 +25,12 @@ export interface Internals {
   order?: number;
 }
 
-export function isPluginInstance(value: unknown): value is PluginInstance {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    INTERNALS in (value as object)
-  );
+function isPluginInstance(value: unknown): value is PluginInstance {
+  return Predicate.hasProperty(value, INTERNALS);
 }
 const internalsOf = (value: unknown): Internals | undefined =>
   isPluginInstance(value)
-    ? ((value as unknown as Record<symbol, Internals>)[INTERNALS] ?? undefined)
+    ? (value as unknown as Record<symbol, Internals>)[INTERNALS]
     : undefined;
 
 type Hook = (context: any) => Effect.Effect<unknown, unknown, any>;

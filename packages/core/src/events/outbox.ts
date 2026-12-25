@@ -85,9 +85,7 @@ function postgresOutbox(name: string) {
   );
 }
 
-/** The outbox table of a SQLite database. */
 export type SQLiteOutboxTable = ReturnType<typeof sqliteOutbox>;
-/** The outbox table of a Postgres database. */
 export type PostgresOutboxTable = ReturnType<typeof postgresOutbox>;
 /** An outbox table, made by `outboxTable`. */
 export type OutboxTable = SQLiteOutboxTable | PostgresOutboxTable;
@@ -105,7 +103,6 @@ export type OutboxTable = SQLiteOutboxTable | PostgresOutboxTable;
  *
  * @param engine - The database engine, `"sqlite"` or `"postgres"`.
  * @param options - `name` to call the table something other than `brick_outbox`.
- * @returns A Drizzle table.
  * @example
  * import * as Brick from "@brickkit/core";
  *
@@ -133,12 +130,7 @@ export function outboxTable(
   return table;
 }
 
-/**
- * Whether a value is an outbox table made by `outboxTable`.
- *
- * @param value - Anything.
- * @returns `true` for an outbox table, narrowing its type.
- */
+/** Whether a value is an outbox table made by `outboxTable`. */
 export function isOutboxTable(value: unknown): value is OutboxTable {
   return typeof value === "object" && value !== null && OUTBOX in value;
 }
@@ -179,10 +171,4 @@ export function deliveryOf(row: OutboxRow): EventDelivery {
     deliveryId: row.id,
     attempt: row.attempts,
   };
-}
-
-export function outboxEngine(table: OutboxTable): "sqlite" | "postgres" {
-  return (
-    table as unknown as Record<symbol, { engine: "sqlite" | "postgres" }>
-  )[OUTBOX].engine;
 }

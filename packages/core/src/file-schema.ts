@@ -17,7 +17,6 @@ export interface FileOptions {
 const MARK = "brickFile";
 interface Mark {
   maxSize?: number | undefined;
-  accept?: readonly string[] | undefined;
   maxItems?: number | undefined;
   description?: string | undefined;
 }
@@ -59,8 +58,8 @@ function make(options: FileOptions, maxItems?: number) {
       ...(options.description && { description: options.description }),
       toCodecJson: passthrough,
       toCodecStringTree: passthrough,
-      [MARK]: { maxSize, accept, maxItems, description: options.description },
-    } as never,
+      [MARK]: { maxSize, maxItems, description: options.description },
+    },
   );
 }
 
@@ -88,8 +87,9 @@ export function UploadedFiles(
   return files;
 }
 
-const markOf = (ast: any): Mark | undefined => {
-  if (ast._tag === "Declaration") return ast.annotations?.[MARK];
+const markOf = (ast: SchemaAST.AST): Mark | undefined => {
+  if (ast._tag === "Declaration")
+    return ast.annotations?.[MARK] as Mark | undefined;
   if (ast._tag === "Union")
     for (const type of ast.types) {
       const mark = markOf(type);
@@ -141,7 +141,7 @@ export function formDecoder(input: Schema.ConstraintCodec<any, any>): Decode {
 }
 
 /** The array a field is, however it is made optional. */
-const arraysOf = (ast: any): any =>
+const arraysOf = (ast: SchemaAST.AST): SchemaAST.Arrays | undefined =>
   ast._tag === "Arrays"
     ? ast
     : ast._tag === "Union"
@@ -158,8 +158,9 @@ export interface FileField {
 
 /** The file fields of an input schema (a `Schema.Struct`): `UploadedFile` and `UploadedFiles` fields, optional or not. */
 export function fileFields(schema: unknown): FileField[] {
-  const fields = (schema as { fields?: Record<string, { ast: any }> } | null)
-    ?.fields;
+  const fields = (
+    schema as { fields?: Record<string, { ast: SchemaAST.AST }> } | null
+  )?.fields;
   const found: FileField[] = [];
   for (const [key, { ast }] of Object.entries(fields ?? {})) {
     const array = arraysOf(ast);

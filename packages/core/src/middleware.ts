@@ -19,11 +19,7 @@ export type AnyMiddleware = Middleware<any, any, any>;
 
 /** The services a list of middleware provides. */
 export type Provided<M extends readonly AnyMiddleware[]> =
-  M[number] extends infer X
-    ? X extends Middleware<infer Id, any, any>
-      ? Id
-      : never
-    : never;
+  Context.Service.Identifier<M[number]["provides"]>;
 
 declare const via: unique symbol;
 /**
@@ -50,11 +46,7 @@ export type Supplied<M extends readonly AnyMiddleware[]> = [
 
 /** What a list of middleware needs of the app's layer: what each `resolve` requires, less what an earlier one provides. */
 export type Needed<M extends readonly AnyMiddleware[]> = Exclude<
-  M[number] extends infer X
-    ? X extends Middleware<any, any, infer R>
-      ? R
-      : never
-    : never,
+  Effect.Services<ReturnType<M[number]["resolve"]>>,
   Provided<M>
 >;
 
@@ -112,12 +104,8 @@ export function Middleware<
   const error = config.error;
   return {
     provides: config.provides,
-    error: (error === undefined
-      ? []
-      : Array.isArray(error)
-        ? error
-        : [error]) as ErrorClasses,
-    resolve: (request) => resolve({ request }) as never,
+    error: error === undefined ? [] : Array.isArray(error) ? error : [error],
+    resolve: (request) => resolve({ request }),
     identity: config.identity,
   };
 }

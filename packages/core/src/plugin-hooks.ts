@@ -3,7 +3,7 @@ import type { AnyHandled } from "./handler";
 import type { AnyResource } from "./resource";
 
 /** Where `hooks.*` stores a plugin's hooks on its host; `crud` runs them. */
-export const HOST_HOOKS = Symbol.for("brickkit.core.plugin.hooks");
+const HOST_HOOKS = Symbol.for("brickkit.core.plugin.hooks");
 
 interface HookBase<C> {
   ctx: C;

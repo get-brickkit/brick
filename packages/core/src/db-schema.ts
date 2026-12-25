@@ -24,8 +24,6 @@ import { isDatabaseHandle } from "./db";
 
 const warn = (message: string) =>
   Effect.sync(() => console.warn(`[Brick DB] ${message}`));
-const reason = (error: unknown) =>
-  error instanceof Error ? error.message : String(error);
 
 /** Runs one raw statement on a drizzle database, whatever its engine. */
 const run = (db: any, statement: string): Effect.Effect<unknown, SqlError> =>
@@ -413,7 +411,7 @@ export function generateSQLiteTableDdl(table: any): string {
     if (col.isUnique) def += " UNIQUE";
     if (col.hasDefault) {
       if (typeof col.default === "string") {
-        def += ` DEFAULT '${col.default.replace(/'/g, "''")}'`;
+        def += ` DEFAULT ${literal(col.default)}`;
       } else if (typeof col.default === "boolean") {
         def += ` DEFAULT ${col.default ? 1 : 0}`;
       } else if (typeof col.default === "number") {
@@ -426,7 +424,7 @@ export function generateSQLiteTableDdl(table: any): string {
         def +=
           typeof stored === "number" || typeof stored === "bigint"
             ? ` DEFAULT ${stored}`
-            : ` DEFAULT '${String(stored).replace(/'/g, "''")}'`;
+            : ` DEFAULT ${literal(String(stored))}`;
       }
     }
     colDefs.push(def);
@@ -438,18 +436,15 @@ export function generateSQLiteTableDdl(table: any): string {
 /** The database name of the column a table field is known by, or `undefined` when it has none. */
 function columnNameOf(table: any, field: string): string | undefined {
   const columns = getTableColumns(table) as Record<string, any>;
-  if (columns[field]) return columns[field].name ?? field;
-  for (const col of Object.values(columns)) {
-    if (col.name === field) return col.name;
-  }
-  return undefined;
+  return (
+    columns[field] ?? Object.values(columns).find((col) => col.name === field)
+  )?.name;
 }
 
 /**
- * Generates idempotent secondary index DDL for a Drizzle table.
- * Covers owner scoping, sort columns, and exact-match filters.
- * UNIQUE columns already carry an implicit index, so they are skipped here.
- * FTS and trigram indexes are handled separately by the search layer.
+ * Generates idempotent secondary index DDL for a Drizzle table: the owner
+ * column, each sort column (`updated_at` and `created_at` by default), and the
+ * owner with the first sort column.
  */
 export function generateSQLiteIndexDdl(
   table: any,
@@ -457,14 +452,8 @@ export function generateSQLiteIndexDdl(
 ): string[] {
   const tableName = getTableName(table);
   const stmts: string[] = [];
-  const seen = new Set<string>();
   const push = (name: string, cols: string[]) => {
-    const clean = cols.filter(Boolean);
-    if (clean.length === 0) return;
-    const key = `${name}(${clean.join(",")})`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    const colList = clean.map((c) => `"${c}"`).join(", ");
+    const colList = cols.map((c) => `"${c}"`).join(", ");
     stmts.push(
       `CREATE INDEX IF NOT EXISTS "${name}" ON "${tableName}" (${colList});`,
     );
@@ -480,7 +469,7 @@ export function generateSQLiteIndexDdl(
     }
   }
 
-  // Sort column indexes (updated_at / created_at drive default ORDER BY).
+  // Sort column indexes.
   const sortCols: string[] = [];
   for (const f of opts.sortFields ?? ["updated_at", "created_at"]) {
     const c = columnNameOf(table, f);
@@ -498,7 +487,8 @@ export function generateSQLiteIndexDdl(
     ]);
   }
 
-  return stmts;
+  // The owner may also be a sort field.
+  return [...new Set(stmts)];
 }
 
 /**
@@ -542,20 +532,18 @@ export function ensureResourceIndexes(
     for (const stmt of stmts)
       yield* run(db, stmt).pipe(
         Effect.catchCause((cause) =>
-          warn(`Skipped an index: ${stmt} (${reason(cause)})`),
+          warn(`Skipped an index: ${stmt} (${cause})`),
         ),
       );
   });
 }
 
 /*
- * SQLite FTS5 search layer for resource list (?search=).
+ * SQLite FTS5 search for the text columns of a table.
  * B-tree indexes cannot serve LIKE '%term%' (a leading wildcard forces a full
  * scan). FTS5 gives indexed substring and prefix search on title-scale text.
  * Postgres uses ilike + pg_trgm GIN indexes instead (see ensureResourceIndexes).
  */
-
-const quoteIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
 /**
  * Creates the FTS5 sidecar table + sync triggers + backfills existing rows.
@@ -586,25 +574,25 @@ export function ensureSQLiteFts(
       Object.values(columns).find((c) => c.primary)?.name ??
       "id";
     const fts = `${tableName}_fts`;
-    const ftsCols = [`"id" UNINDEXED`, ...dbCols.map(quoteIdent)].join(", ");
-    const colList = dbCols.map(quoteIdent).join(", ");
-    const newVals = dbCols.map((c) => `new.${quoteIdent(c)}`).join(", ");
-    const insert = `INSERT INTO ${quoteIdent(fts)}("id", ${colList}) VALUES (new.${quoteIdent(idCol)}, ${newVals});`;
-    const removeOld = `DELETE FROM ${quoteIdent(fts)} WHERE "id" = old.${quoteIdent(idCol)};`;
+    const ftsCols = [`"id" UNINDEXED`, ...dbCols.map(quote)].join(", ");
+    const colList = dbCols.map(quote).join(", ");
+    const newVals = dbCols.map((c) => `new.${quote(c)}`).join(", ");
+    const insert = `INSERT INTO ${quote(fts)}("id", ${colList}) VALUES (new.${quote(idCol)}, ${newVals});`;
+    const removeOld = `DELETE FROM ${quote(fts)} WHERE "id" = old.${quote(idCol)};`;
     yield* Effect.forEach(
       [
-        `CREATE VIRTUAL TABLE IF NOT EXISTS ${quoteIdent(fts)} USING fts5(${ftsCols}, tokenize='porter');`,
-        `CREATE TRIGGER IF NOT EXISTS ${quoteIdent(`${fts}_ai`)} AFTER INSERT ON ${quoteIdent(tableName)} BEGIN ${insert} END;`,
-        `CREATE TRIGGER IF NOT EXISTS ${quoteIdent(`${fts}_ad`)} AFTER DELETE ON ${quoteIdent(tableName)} BEGIN ${removeOld} END;`,
-        `CREATE TRIGGER IF NOT EXISTS ${quoteIdent(`${fts}_au`)} AFTER UPDATE ON ${quoteIdent(tableName)} BEGIN ${removeOld} ${insert} END;`,
+        `CREATE VIRTUAL TABLE IF NOT EXISTS ${quote(fts)} USING fts5(${ftsCols}, tokenize='porter');`,
+        `CREATE TRIGGER IF NOT EXISTS ${quote(`${fts}_ai`)} AFTER INSERT ON ${quote(tableName)} BEGIN ${insert} END;`,
+        `CREATE TRIGGER IF NOT EXISTS ${quote(`${fts}_ad`)} AFTER DELETE ON ${quote(tableName)} BEGIN ${removeOld} END;`,
+        `CREATE TRIGGER IF NOT EXISTS ${quote(`${fts}_au`)} AFTER UPDATE ON ${quote(tableName)} BEGIN ${removeOld} ${insert} END;`,
         // Backfill rows predating the FTS table (dedupe via NOT IN).
-        `INSERT INTO ${quoteIdent(fts)}("id", ${colList}) SELECT ${quoteIdent(idCol)}, ${colList} FROM ${quoteIdent(tableName)} WHERE ${quoteIdent(idCol)} NOT IN (SELECT "id" FROM ${quoteIdent(fts)});`,
+        `INSERT INTO ${quote(fts)}("id", ${colList}) SELECT ${quote(idCol)}, ${colList} FROM ${quote(tableName)} WHERE ${quote(idCol)} NOT IN (SELECT "id" FROM ${quote(fts)});`,
       ],
       (statement) => run(db, statement),
       { discard: true },
     ).pipe(
       Effect.catchCause((cause) =>
-        warn(`Skipped full-text search for ${tableName}: ${reason(cause)}`),
+        warn(`Skipped full-text search for ${tableName}: ${cause}`),
       ),
     );
   });
@@ -615,13 +603,9 @@ export function ensureSQLiteFts(
  * Returns null when the term has no usable tokens; the caller falls back to LIKE.
  */
 export function buildFtsMatchQuery(search: string): string | null {
-  const terms = search
-    .split(/\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, 10);
+  const terms = search.split(/\s+/).filter(Boolean).slice(0, 10);
   const escaped = terms
-    .map((term) => term.replace(/"/g, "").trim())
+    .map((term) => term.replace(/"/g, ""))
     .filter(Boolean)
     .map((clean) => `"${clean}"*`);
   return escaped.length === 0 ? null : escaped.join(" AND ");
@@ -711,7 +695,7 @@ function pgTableDdl(table: PgTable) {
   const create = `CREATE TABLE ${target} (\n  ${parts.join(",\n  ")}\n)`;
   const foreignKeys = config.foreignKeys.map((key) => {
     const { columns: from, foreignColumns: to, foreignTable } = key.reference();
-    const foreign = getTableConfig(foreignTable as PgTable);
+    const foreign = getTableConfig(foreignTable);
     const action = (verb: string, value: string | undefined) =>
       value && value !== "no action"
         ? ` ON ${verb} ${value.toUpperCase()}`
@@ -750,6 +734,7 @@ const missingTables = (db: any, tables: Table[]) => {
   );
 };
 
+/** Runs inside the transaction of `exclusively`, so a failed statement leaves nothing half-made. */
 const createMissingPostgresTables = (db: any, tables: PgTable[]) =>
   Effect.gen(function* () {
     const names = (result: { rows: { name: string }[] }) =>
@@ -784,12 +769,9 @@ const createMissingPostgresTables = (db: any, tables: PgTable[]) =>
       ...made.flatMap((table) => table.foreignKeys),
       ...made.flatMap((table) => table.indexes),
     );
-    // One transaction: a failed statement leaves nothing half-made.
-    yield* db.transaction((tx: any) =>
-      Effect.forEach(statements, (statement) => run(tx, statement), {
-        discard: true,
-      }),
-    );
+    yield* Effect.forEach(statements, (statement) => run(db, statement), {
+      discard: true,
+    });
   });
 
 /**
@@ -830,7 +812,7 @@ export function syncSchema(
     const tables = (
       Array.isArray(source)
         ? source
-        : Object.values(handle ? handle.tables : (source as object))
+        : Object.values(handle ? handle.tables : source)
     ).filter((value) => is(value, Table)) as Table[];
     if (!target || tables.length === 0) return;
     const postgres = is(tables[0], PgTable);
@@ -847,7 +829,7 @@ export function syncSchema(
             (table) =>
               run(target, generateSQLiteTableDdl(table)).pipe(
                 Effect.catchCause((cause) =>
-                  warn(`Failed to create table: ${reason(cause)}`),
+                  warn(`Failed to create table: ${cause}`),
                 ),
               ),
             { discard: true },

@@ -43,12 +43,11 @@ type NeededBy<R> =
       : Exclude<R, Via<any> | ViaOf<R>>;
 
 /** What running the listed actions needs of the layer, action by action. */
-export type RequirementsOf<A extends readonly AnyAction[]> =
-  A[number] extends infer X
-    ? X extends { readonly "~requires"?: infer R }
-      ? NeededBy<Exclude<R, undefined>>
-      : never
-    : never;
+type RequirementsOf<A extends readonly AnyAction[]> = A[number] extends infer X
+  ? X extends { readonly "~requires"?: infer R }
+    ? NeededBy<Exclude<R, undefined>>
+    : never
+  : never;
 
 /** The services the actions need that neither the layer, Brick nor the action's own middleware provides. */
 export type MissingFromLayer<A extends readonly AnyAction[], L> = Exclude<
@@ -81,7 +80,7 @@ type UsesOf<S extends readonly AnyService[]> = S[number] extends infer X
   : never;
 
 /** The services the services' `uses` name that neither the layer nor Brick provides. */
-export type MissingUses<S extends readonly AnyService[], L> = Exclude<
+type MissingUses<S extends readonly AnyService[], L> = Exclude<
   UsesOf<S>,
   LayerOut<L> | Infrastructure
 >;
@@ -116,7 +115,7 @@ export type AppCheck<
 > = [L] extends [undefined] ? unknown : LayerCheck<A, L> & UsesLayerCheck<S, L>;
 
 /** `LayerCheck` for the services' `uses`. */
-export type UsesLayerCheck<S extends readonly AnyService[], L> = [
+type UsesLayerCheck<S extends readonly AnyService[], L> = [
   MissingUses<S, L>,
 ] extends [never]
   ? unknown

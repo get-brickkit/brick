@@ -20,7 +20,12 @@ import {
   setPluginOwner,
   type PluginTableBuilders,
 } from "./plugin-tables";
-import { hasPlugin, type ResourcePlugin, type ServicePlugin } from "./plugin";
+import {
+  hasPlugin,
+  validateName,
+  type ResourcePlugin,
+  type ServicePlugin,
+} from "./plugin";
 import {
   PLUGIN_COMMIT,
   PLUGIN_KIND,
@@ -263,10 +268,7 @@ export function Plugin<
 >(manifest: PluginManifest<O, S, T, E, RA, SA>): PluginFactory<O, RA, SA> {
   const { name } = manifest;
   rejectRemoved(`Plugin "${name}"`, manifest, ["secrets"]);
-  if (!name || name.trim() !== name)
-    throw new Error(
-      "Plugin and route names must be nonempty and have no surrounding whitespace",
-    );
+  validateName(name);
   if (!manifest.resource && !manifest.service && !manifest.app)
     throw new Error(
       `Plugin "${name}" needs a resource, service or app part to install`,
@@ -439,13 +441,8 @@ export function Plugin<
             (added[hook] ??= []).push(run);
           },
         ]),
-      ) as unknown as PluginHooks<any>;
+      ) as PluginHooks<any>;
 
-      const routes: PluginRouteRegistrar<any> = {
-        action: (config: any) => context.routes.action(config),
-        endpoint: (config) => context.routes.endpoint(config),
-        claim: (segment) => context.routes.claim(segment),
-      };
       const api = part({
         options: options as never,
         config: readable(manifest.config) as PluginConfig<S>,
@@ -453,7 +450,7 @@ export function Plugin<
         events: events as EventRefs<E>,
         service: service as never,
         resource: resource as never,
-        routes,
+        routes: context.routes,
         hooks,
       });
       context[PLUGIN_COMMIT]?.(() => {
@@ -487,7 +484,7 @@ export function Plugin<
       info,
       setup,
       [INTERNALS]: internals,
-    }) as unknown as PluginInstance<RA, SA>;
+    }) as PluginInstance<RA, SA>;
   };
   return Object.assign(factory, { info }) as never;
 }
@@ -512,13 +509,7 @@ function checkOptions(
       error.issue,
     ).issues;
     const option = (first?.path ?? [])
-      .map((item) =>
-        String(
-          typeof item === "object" && item !== null && "key" in item
-            ? item.key
-            : item,
-        ),
-      )
+      .map((item) => String(typeof item === "object" ? item.key : item))
       .join(".");
     throw new Error(
       `${plugin}: option ${option ? `"${option}"` : ""} ${first?.message ?? "is invalid"}`.replace(

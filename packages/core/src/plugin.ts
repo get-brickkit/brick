@@ -94,7 +94,7 @@ export interface ResourcePlugin<
  * Define a plugin that installs onto a resource (a table and its entity) with
  * `resource.use(plugin)`. Its `setup` receives the service, the resource, and a
  * `routes` registrar, whose routes mount under `${prefix}/${service}/${resource}`, and
- * returns the typed API that `resource.use` hands back. `crud` is built this way.
+ * returns the typed API that `resource.use` hands back.
  *
  * @param definition - A unique `name`, optional `routes` controls, and `setup`,
  * which must be synchronous.
@@ -288,7 +288,7 @@ export function getPluginActionRoute(
 /** Whether `input` is a schema with a field named `name`. */
 const declares = (input: unknown, name: string) => {
   if (!Schema.isSchema(input)) return false;
-  const ast = Schema.toType(input as Schema.Top).ast;
+  const ast = Schema.toType(input).ast;
   return (
     ast._tag === "Objects" &&
     ast.propertySignatures.some((property) => property.name === name)
@@ -382,8 +382,6 @@ export function installPlugin(
   let active = true;
   const claim = (segment: string) => {
     if (!resource) throw new Error("Only resource plugins claim URL segments");
-    const claims = state.claims.get(resource) ?? new Map<string, string>();
-    state.claims.set(resource, claims);
     claimSegment(service, resource, segment, descriptor.name);
   };
   const bindingFor = (config: {

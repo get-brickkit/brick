@@ -1,4 +1,3 @@
-import type { ErrorClasses } from "./errors";
 import { type Config, type Context, Effect } from "effect";
 import type { RunCheck, UsesCheck, WorkflowRunCheck } from "./app-requirements";
 import { type Handled, type Yielded } from "./handler";
@@ -8,13 +7,15 @@ import {
   type ActionConfig,
   type AnyAction,
   type AnySchema,
+  type InputOf,
 } from "./action";
-import type {
-  AnyMiddleware,
-  Needed,
-  NoneOf,
-  Provided,
-  Supplied,
+import {
+  resolveAll,
+  type AnyMiddleware,
+  type Needed,
+  type NoneOf,
+  type Provided,
+  type Supplied,
 } from "./middleware";
 import {
   baseContext,
@@ -24,11 +25,10 @@ import {
 } from "./context";
 import { checkRecord, readRecord, type ConfigRecord } from "./config";
 import { rejectRemoved } from "./guard";
-import { resolveAll } from "./middleware";
 import type { DatabaseHandle, DatabaseService } from "./db";
-import { carryClientRequest } from "./rate-limit";
+import { carryClientRequest, type RateLimits } from "./rate-limit";
 import { getGlobalRegistry } from "./registry";
-import { DuplicateNameError } from "./errors";
+import { DuplicateNameError, type ErrorClasses } from "./errors";
 import { claimName, definitionSite } from "./definition-site";
 import { auditTableOf, bindAuditTarget, type AuditOptions } from "./audit";
 import { makeEvents, type EventRef, type EventRefs } from "./events/catalog";
@@ -43,7 +43,6 @@ import {
   type Schedule,
   type ScheduleConfig,
 } from "./schedules/schedule";
-import type { RateLimits } from "./rate-limit";
 import type { Reveal } from "./sensitive";
 import { createWebhook, isWebhook, type WebhookConfig } from "./webhook";
 import type { KeyValueStorage } from "./storage";
@@ -102,11 +101,9 @@ type EventPayload<TOn> = [TOn] extends [
 
 type AnyKey = Context.Key<any, any>;
 /** The identifiers of the listed service classes; `any` without a list. */
-type UsedBy<TUses extends readonly AnyKey[]> = TUses[number] extends infer K
-  ? K extends Context.Key<infer Id, any>
-    ? Id
-    : never
-  : never;
+type UsedBy<TUses extends readonly AnyKey[]> = Context.Service.Identifier<
+  TUses[number]
+>;
 
 /** The keys of the listed files' drivers. */
 type FilesOf<TFiles extends readonly AnyFiles[]> =
@@ -177,19 +174,17 @@ export interface ServiceOptions<
   readonly files?: TFiles;
 }
 
-type InputType<S> = S extends AnySchema ? S["Type"] : undefined;
-
 /** The options of an action that sit beside what `ActionConfig` declares. */
 export interface ActionFeatures<TInput, TOutput, TCtx> {
   /** At most `max` calls per `windowMs`, per key, counted in the service's or the app's key-value storage. A call over it fails with `RATE_LIMITED` (429). */
-  readonly rateLimit?: RateLimits<InputType<TInput>, TCtx>;
+  readonly rateLimit?: RateLimits<InputOf<TInput>, TCtx>;
   /** Whether a call may see the output's `Sensitive` fields: `true`, or a check per field. */
-  readonly reveal?: Reveal<InputType<TInput>, TCtx>;
+  readonly reveal?: Reveal<InputOf<TInput>, TCtx>;
   /** What the audit row says of the call, or `false` for no row. */
   readonly audit?:
     | false
     | AuditOptions<
-        InputType<TInput>,
+        InputOf<TInput>,
         TOutput extends AnySchema ? TOutput["Type"] : any
       >;
 }
@@ -692,19 +687,19 @@ export function Service<
     if (auditTable) bindAuditTarget(ctx, name, auditTable);
     return ctx;
   };
+  const databaseAndConfig = Effect.gen(function* () {
+    return {
+      ...(database && { db: yield* database.Database }),
+      ...(hasConfig && { config: yield* readRecord(config) }),
+    };
+  });
   const resolveContext = (
     call?: CallContext,
   ): Effect.Effect<unknown, unknown, any> =>
     call && resolved.has(call)
       ? Effect.succeed(call)
       : database || hasConfig
-        ? Effect.gen(function* () {
-            const db = database && (yield* database.Database);
-            return contextOf(call, {
-              ...(database && { db }),
-              ...(hasConfig && { config: yield* readRecord(config) }),
-            });
-          })
+        ? Effect.map(databaseAndConfig, (parts) => contextOf(call, parts))
         : Effect.sync(() => contextOf(call, {}));
   // A socket's callbacks run long after the upgrade: they run with what the middleware provided then.
   const resolveRequest = (call: CallContext & { request: Request }) =>
@@ -716,11 +711,10 @@ export function Service<
       );
       return ctx;
     });
-  // Where each action was defined: the same file again replaces it (a dev reload), another file throws, as in core.
+  // Where each action was defined: the same file again replaces it (a dev reload), another file throws.
   const sites = new Map<string, string | undefined>();
-  const place = (action: AnyAction, site: string | undefined) => {
+  const keep = <T extends AnyAction>(action: T): T => {
     const previous = actions.get(action.name);
-    if (previous === action) return;
     if (previous && isWebhook(previous) !== isWebhook(action))
       throw new DuplicateNameError(
         `Brick: duplicate action "${action.name}" in service "${name}": it is defined both as a webhook and as an action. Give one of them another name: an action of the same name would answer in place of the webhook, without its check.`,
@@ -729,11 +723,8 @@ export function Service<
       sites,
       `action "${action.name}" in service "${name}"`,
       action.name,
-      site,
+      definitionSite(),
     );
-  };
-  const keep = <T extends AnyAction>(action: T): T => {
-    place(action, definitionSite());
     actions.set(action.name, action);
     touch();
     return action;
@@ -769,17 +760,25 @@ export function Service<
     const part = Object.freeze({
       ...made,
       run: (given: object) =>
-        Effect.gen(function* () {
-          const ctx = {
-            ...(database && { db: yield* database.Database }),
-            ...(hasConfig && { config: yield* readRecord(config) }),
-          };
-          return yield* made.run({ ...given, ctx });
-        }),
+        Effect.flatMap(databaseAndConfig, (ctx) => made.run({ ...given, ctx })),
     });
     parts.set(part.name, part);
     touch();
     return part;
+  };
+  /** Checks a socket's config, and returns what builds its `ctx`. */
+  const admitSocket = (config: { name: string; public?: boolean }) => {
+    // A raw and a Brick socket share one name and one route namespace.
+    if (sockets.has(config.name) || rawSockets.has(config.name))
+      throw new DuplicateNameError(
+        `Brick: duplicate socket "${config.name}" in service "${name}"`,
+      );
+    rejectRemoved(`Service "${name}" socket '${config.name}'`, config, [
+      "authorize",
+    ]);
+    // A public socket skips the middleware, so it opens with no actor and its guard decides.
+    const resolve = config.public ? resolveContext : resolveRequest;
+    return (request: Request) => resolve({ request });
   };
   const service = {
     name,
@@ -809,21 +808,10 @@ export function Service<
     getAction: (actionName: string) => actions.get(actionName),
     listActions: () => [...actions.values()],
     socket(config: SocketConfig<any, any, any, any>) {
-      if (sockets.has(config.name) || rawSockets.has(config.name))
-        throw new DuplicateNameError(
-          `Brick: duplicate socket "${config.name}" in service "${name}"`,
-        );
-      rejectRemoved(`Service "${name}" socket '${config.name}'`, config, [
-        "authorize",
-      ]);
-      // A public socket skips the middleware, so it opens with no actor and its guard decides.
       const socket = defineServiceSocket(
         name,
         config,
-        (request) =>
-          config.public
-            ? resolveContext({ request })
-            : resolveRequest({ request }),
+        admitSocket(config),
         !config.public && middleware.length > 0,
       );
       sockets.set(config.name, socket);
@@ -832,21 +820,10 @@ export function Service<
     },
     listSockets: () => [...sockets.values()],
     rawSocket(config: RawSocketConfig<any, any, any, any, any>) {
-      // A raw and a Brick socket share one name and one route namespace.
-      if (sockets.has(config.name) || rawSockets.has(config.name))
-        throw new DuplicateNameError(
-          `Brick: duplicate socket "${config.name}" in service "${name}"`,
-        );
-      rejectRemoved(`Service "${name}" socket '${config.name}'`, config, [
-        "authorize",
-      ]);
       const socket: RegisteredRawSocket = defineRawSocket(
         name,
         config,
-        (request) =>
-          config.public
-            ? resolveContext({ request })
-            : resolveRequest({ request }),
+        admitSocket(config),
       );
       rawSockets.set(config.name, socket);
       touch();
@@ -872,7 +849,7 @@ export function Service<
         throw new DuplicateNameError(
           `Brick: duplicate resource "${config.name}" in service "${name}"`,
         );
-      const resource = makeResource(service as any, config);
+      const resource = makeResource(service, config);
       resources.set(config.name, resource);
       touch();
       return resource;
@@ -880,7 +857,7 @@ export function Service<
     getResource: (resourceName: string) => resources.get(resourceName),
     listResources: () => [...resources.values()],
     use: (plugin: ServicePlugin<any, any>) =>
-      installPlugin(service as any, undefined, plugin),
+      installPlugin(service, undefined, plugin),
     resolveContext,
     resolveRequest,
   };
@@ -928,6 +905,6 @@ export function Service<
       };
     },
   });
-  getGlobalRegistry().register(service as any);
+  getGlobalRegistry().register(service);
   return service as any;
 }

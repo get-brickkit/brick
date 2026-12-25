@@ -123,7 +123,7 @@ export function clientAddress(ctx: { request?: Request }): string | undefined {
     (ctx as Record<symbol, Request | undefined>)[CLIENT_REQUEST] ?? ctx.request;
   const source = request && sourceOf(request);
   if (!request || !source) return undefined;
-  const peer = source.server?.()?.requestIP(request)?.address ?? undefined;
+  const peer = source.server?.()?.requestIP(request)?.address;
   const ip: unknown = source.clientIp
     ? source.clientIp({ request, peer })
     : peer;
@@ -131,7 +131,7 @@ export function clientAddress(ctx: { request?: Request }): string | undefined {
     throw new Error(
       `clientIp must return a non-empty string, or undefined when there is no address; it returned ${ip === "" ? "an empty string" : ip instanceof Promise ? "a promise (it must not be async)" : String(ip)}`,
     );
-  return ip === undefined ? undefined : addressKey(ip as string);
+  return ip === undefined ? undefined : addressKey(ip);
 }
 
 function addressKey(address: string): string {
@@ -145,7 +145,7 @@ function addressKey(address: string): string {
   const groups = (part: string[]) =>
     part.flatMap((group) => {
       if (!group.includes(".")) return [parseInt(group, 16)];
-      const [a, b, c, d] = group.split(".").map(Number) as number[];
+      const [a, b, c, d] = group.split(".").map(Number);
       return [(a! << 8) | b!, (c! << 8) | d!];
     });
   const l = groups(left);
@@ -154,7 +154,7 @@ function addressKey(address: string): string {
   // Mapped (::ffff:a.b.c.d) and translated (64:ff9b::a.b.c.d, RFC 6052) IPv4.
   const head6 = all.slice(0, 6).join(":");
   if (head6 === "0:0:0:0:0:65535" || head6 === "100:65435:0:0:0:0")
-    return [all[6]! >> 8, all[6]! & 255, all[7]! >> 8, all[7]! & 255].join(".");
+    return [all[6] >> 8, all[6] & 255, all[7] >> 8, all[7] & 255].join(".");
   return `${all
     .slice(0, 4)
     .map((g) => g.toString(16))
@@ -162,7 +162,7 @@ function addressKey(address: string): string {
 }
 
 /** The limits of an action's or endpoint's `rateLimit`, checked. */
-export function rateLimitsOf(config: {
+function rateLimitsOf(config: {
   name: string;
   /** What owns the limit, for the error messages. Default `"Action"`. */
   kind?: string;
@@ -173,7 +173,7 @@ export function rateLimitsOf(config: {
   if (rateLimit === undefined) return undefined;
   const limits: readonly RateLimit[] = Array.isArray(rateLimit)
     ? rateLimit
-    : [rateLimit as RateLimit];
+    : [rateLimit];
   if (!limits.length)
     throw new Error(
       `${kind} '${config.name}': rateLimit is an empty list, which limits nothing. Give it at least one limit, or remove it.`,
@@ -252,8 +252,8 @@ function probe(
   key: string,
   windowMs: number,
 ): void {
-  const answered = Effect.flatMap(Clock.currentTimeMillis, (now) =>
-    Effect.sync(() => markHealthy(fallback, now)),
+  const answered = Effect.map(Clock.currentTimeMillis, (now) =>
+    markHealthy(fallback, now),
   );
   Effect.runFork(
     storage.increment(key, windowMs).pipe(

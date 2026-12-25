@@ -73,11 +73,8 @@ function secretsOf<R, Y extends Yielded>(
   request: WebhookRequest,
 ) => Effect.Effect<string[] | undefined, unknown, R | Effect.Services<Y>> {
   if (typeof secret !== "function") return () => valuesOf(secret);
-  const lookup = secret as (request: WebhookRequest) => unknown;
-  const traced = Effect.fn("webhook.secret")(function* (
-    request: WebhookRequest,
-  ) {
-    const result = lookup(request);
+  return Effect.fn("webhook.secret")(function* (request: WebhookRequest) {
+    const result = secret(request);
     // A generator body runs here, under the span, as `Effect.fn` runs any iterator.
     const effect = (
       Effect.isEffect(result) ? result : Effect.gen(() => result as never)
@@ -93,7 +90,6 @@ function secretsOf<R, Y extends Yielded>(
       ),
     );
   });
-  return traced;
 }
 
 function same(a: string, b: string): boolean {
@@ -105,10 +101,7 @@ function same(a: string, b: string): boolean {
 const hasBody = (method: string) => method === "POST";
 
 /** A lookup that finds no secret still pays one HMAC over the signed bytes, so timing does not tell an unknown tenant from a wrong signature. */
-function refuseUnknown(
-  data: Uint8Array | string,
-  algorithm: string = "sha256",
-): false {
+function refuseUnknown(data: Uint8Array | string, algorithm = "sha256"): false {
   createHmac(algorithm, "brick-no-such-secret").update(data).digest();
   return false;
 }
@@ -355,34 +348,32 @@ export function twilioSignature<R = never, Y extends Yielded = never>(
         return false;
       const found = yield* tokens(request);
       if (!found) return refuseUnknown(url, "sha1");
-      return yield* Effect.sync(() => {
-        let signed = url;
-        const claimed = new URL(url).searchParams.get("bodySHA256");
-        // A signed bodySHA256 binds the body whatever content-type the delivery claims.
-        if (
-          request.headers.get("content-type")?.includes("json") ||
-          (request.method === "POST" && claimed !== null)
-        ) {
-          const actual = createHash("sha256")
-            .update(request.rawBody)
-            .digest("hex");
-          if (!claimed || !same(claimed.toLowerCase(), actual)) return false;
-        } else if (request.method === "POST") {
-          const form = new URLSearchParams(
-            Buffer.from(request.rawBody).toString(),
-          );
-          for (const name of [...new Set(form.keys())].sort())
-            // As Twilio's own libraries do: a repeated name adds each distinct value, sorted.
-            for (const value of [...new Set(form.getAll(name))].sort())
-              signed += name + value;
-        }
-        return matchesAnyWithoutShortCircuit(
-          given,
-          found.map((token) =>
-            createHmac("sha1", token).update(signed).digest("base64"),
-          ),
+      let signed = url;
+      const claimed = new URL(url).searchParams.get("bodySHA256");
+      // A signed bodySHA256 binds the body whatever content-type the delivery claims.
+      if (
+        request.headers.get("content-type")?.includes("json") ||
+        (request.method === "POST" && claimed !== null)
+      ) {
+        const actual = createHash("sha256")
+          .update(request.rawBody)
+          .digest("hex");
+        if (!claimed || !same(claimed.toLowerCase(), actual)) return false;
+      } else if (request.method === "POST") {
+        const form = new URLSearchParams(
+          Buffer.from(request.rawBody).toString(),
         );
-      });
+        for (const name of [...new Set(form.keys())].sort())
+          // As Twilio's own libraries do: a repeated name adds each distinct value, sorted.
+          for (const value of [...new Set(form.getAll(name))].sort())
+            signed += name + value;
+      }
+      return matchesAnyWithoutShortCircuit(
+        given,
+        found.map((token) =>
+          createHmac("sha1", token).update(signed).digest("base64"),
+        ),
+      );
     });
   return holding(options.authToken, verify);
 }

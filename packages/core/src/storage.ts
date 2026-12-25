@@ -288,7 +288,7 @@ export function Storage<D extends StorageDriver>(options: {
     layer: Layer.effectDiscard(
       Effect.addFinalizer(() => Effect.promise(() => driver.close())),
     ),
-  } as KeyValueStorage;
+  };
   frameworkSides.set(handle, {
     ...side(driver, BRICK_PREFIX),
     compareAndDelete: (key: string, expected: string) =>
@@ -327,7 +327,7 @@ const UNAVAILABLE_REPLY =
   /^(LOADING|READONLY|OOM|BUSY|MASTERDOWN|CLUSTERDOWN|NOREPLICAS|MISCONF|TRYAGAIN)\b/;
 
 // From the global, as @types/bun doesn't export RedisClient from "bun" for the .d.ts build.
-type RedisClient = InstanceType<typeof Bun.RedisClient>;
+export type RedisClient = InstanceType<typeof Bun.RedisClient>;
 
 /**
  * Key-value storage in Redis, through Bun's built-in client. Connects on first

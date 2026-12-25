@@ -84,8 +84,8 @@ export interface WorkflowRuns {
   get(id: string): Promise<RunDetail | undefined>;
 }
 
-export const DEFAULT_RUN_LIMIT = 50;
-export const MAX_RUN_LIMIT = 500;
+const DEFAULT_RUN_LIMIT = 50;
+const MAX_RUN_LIMIT = 500;
 
 type Row = {
   payload: unknown;
@@ -196,9 +196,7 @@ export function workflowRuns(
           Number(value),
         ]),
       );
-      const rows = (yield* state.list(prefix)).filter(({ key }) =>
-        key.startsWith(prefix),
-      );
+      const rows = yield* state.list(prefix);
       const found = yield* Effect.forEach(rows, ({ key, value }) =>
         Effect.map(outcome(value), (result) => {
           const [name, attempt] = lastSlash(key, prefix);
@@ -229,9 +227,7 @@ export function workflowRuns(
   const deferreds = (id: string) =>
     Effect.gen(function* () {
       const prefix = `deferred/${id}/`;
-      const rows = (yield* state.list(prefix)).filter(({ key }) =>
-        key.startsWith(prefix),
-      );
+      const rows = yield* state.list(prefix);
       return yield* Effect.forEach(rows, ({ key, value }) =>
         Effect.map(outcome(value), (result): RunDeferred => ({
           name: key.slice(prefix.length),
@@ -242,12 +238,10 @@ export function workflowRuns(
 
   const clocks = (id: string) =>
     Effect.map(state.list(`clock/${id}/`), (rows) =>
-      rows
-        .filter(({ key }) => key.startsWith(`clock/${id}/`))
-        .map(({ key, value }): RunClock => ({
-          name: key.slice(`clock/${id}/`.length),
-          wakeAt: Number(value),
-        })),
+      rows.map(({ key, value }): RunClock => ({
+        name: key.slice(`clock/${id}/`.length),
+        wakeAt: Number(value),
+      })),
     );
 
   const newestFirst = (a: Execution, b: Execution) =>
@@ -295,7 +289,7 @@ export function workflowRuns(
             activities: yield* attempts(id, found.row.startedAt ?? 0),
             deferreds: yield* deferreds(id),
             clocks: yield* clocks(id),
-          } as RunDetail;
+          };
         }),
       ),
   };

@@ -43,7 +43,7 @@ const pointer = (segments: Segment[]) =>
   segments.map((key) => `/${typeof key === "string" ? key : "*"}`).join("") ||
   "/";
 
-export const holdsMark = (
+const holdsMark = (
   ast: SchemaAST.AST,
   seen = new Set<SchemaAST.AST>(),
 ): boolean => {
@@ -155,8 +155,7 @@ export function sensitivePointer(schema: Schema.Top): string | undefined {
 
 /** Whether any part of a schema is marked `Sensitive`. */
 export const hasSensitive = (schema: unknown): boolean =>
-  Schema.isSchema(schema) &&
-  sensitivePointer(schema as Schema.Top) !== undefined;
+  Schema.isSchema(schema) && sensitivePointer(schema) !== undefined;
 
 const admits = (segment: Segment, key: string): boolean =>
   segment === null ||
@@ -285,7 +284,7 @@ const LEAF_DEPTH = 5;
 const REVEAL_CONCURRENCY = 10;
 
 /** The secrets of one call, which its logs and errors have replaced with `[REDACTED]`. */
-export interface Redactions {
+interface Redactions {
   readonly values: Set<string>;
   count: number;
   sorted?: string[] | undefined;
@@ -293,7 +292,7 @@ export interface Redactions {
 }
 
 /** The redactions of the running call; nothing outside a call with sensitive fields. */
-export const Redactions = Context.Reference<Redactions | undefined>(
+const Redactions = Context.Reference<Redactions | undefined>(
   "@brickkit/core/Redactions",
   { defaultValue: () => undefined },
 );
@@ -347,7 +346,7 @@ export const redact = (value: unknown): Effect.Effect<void> =>
     if (set) register(set, value, new Set());
   });
 
-export function redactText(set: Redactions, text: string): string {
+function redactText(set: Redactions, text: string): string {
   if (set.full) return WITHHELD;
   set.sorted ??= [...set.values]
     .filter((value) => value.length >= MIN_REDACTED_LENGTH)
@@ -385,11 +384,11 @@ function publicFieldsCopy(
 }
 
 /** A copy of `value` with every secret replaced, as far as a log line shows it; `value` itself when it holds none. */
-export function redactValues<T>(set: Redactions, value: T): T {
+function redactValues<T>(set: Redactions, value: T): T {
   if (!set.full && !set.values.size) return value;
   const walking = new Set<object>();
   const done = new Map<object, unknown>();
-  const visit = (value: any, depth: number): any => {
+  const visit = (value: unknown, depth: number): any => {
     if (typeof value === "function")
       return Object.keys(value).length ? "[Function]" : value;
     if (!value || typeof value !== "object") return redactLeaf(set, value);
@@ -436,7 +435,7 @@ export function redactValues<T>(set: Redactions, value: T): T {
         if (more) next.push(`... ${more} more items not shown`);
         return new Set(next);
       }
-      const map = new Map(next as [unknown, unknown][]);
+      const map = new Map(next);
       if (more) map.set("...", `${more} more entries not shown`);
       return map;
     }
@@ -473,7 +472,7 @@ export function redactValues<T>(set: Redactions, value: T): T {
 }
 
 /** An error's `details`, with every secret in its keys and values replaced; withheld once the set is full. */
-export function redactDetails(set: Redactions, details: unknown): unknown {
+function redactDetails(set: Redactions, details: unknown): unknown {
   if (details === undefined || (!set.full && !set.values.size)) return details;
   if (set.full) return WITHHELD;
   try {
@@ -545,7 +544,7 @@ export function sensitiveStage(
   },
   owner: string,
   /** The span of a generator `reveal`. */
-  span = `${owner}.reveal`,
+  span: string,
 ): Stage | undefined {
   const { input, output, reveal = false } = config;
   const check =
