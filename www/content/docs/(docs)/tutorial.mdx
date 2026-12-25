@@ -662,7 +662,7 @@ import { expect, test } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
 import { Effect, Layer } from "effect";
 import { Actor } from "./auth";
-import { logCreated } from "./jobs";
+import "./jobs";
 import { create, get, list, Migrated, notesService } from "./notes";
 
 const app = TestApp.layer({

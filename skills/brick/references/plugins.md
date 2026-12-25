@@ -35,5 +35,5 @@ cms.use(activity());
 - A plugin's `ctx.db` has SQLite's types on either engine, as its tables do. Its queries need no `Effect.orDie`, and its setup `service` goes to `crud()` without a cast.
 - `requires: ["@brickkit/core/crud"]` passes on a resource once `crud()` ran on it.
 - A plugin with `events` needs an `outboxTable()` in the host's database. `use()` throws without it.
-- It also needs an app that delivers events: one with a listener or a schedule on a service, or with the `events` option. `Brick.App()` throws otherwise.
+- The app needs no listener for them: Brick then records nothing. With the role `api` and no listener, schedule or `events` option, `Brick.App()` throws.
 - `routes.endpoint` runs behind the service's middleware, unless it is `public: true`.

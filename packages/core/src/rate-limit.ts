@@ -21,7 +21,8 @@ export interface RateLimit<TInput = any, TCtx = any> {
   /**
    * Whose calls count together: `"actor"` (the `identity` of the service's
    * middleware; an anonymous caller counts by IP), `"ip"` (the client address;
-   * skipped when there is none, as in-process), or a function of the validated
+   * skipped when there is none, as in-process, with one warning when the call
+   * came as a request: set the app's `clientIp`), or a function of the validated
    * input and the context. A function that returns `null` or `undefined` skips
    * this limit for the call.
    *
@@ -109,6 +110,15 @@ export function markAddressSource(
   else apart.set(request, source);
 }
 
+const clientRequest = (ctx: { request?: Request }) =>
+  (ctx as Record<symbol, Request | undefined>)[CLIENT_REQUEST] ?? ctx.request;
+
+/** Whether the call came over HTTP: an in-process one, such as `action.run`, has no request that the app was handed. */
+const isServed = (ctx: { request?: Request }): boolean => {
+  const request = clientRequest(ctx);
+  return request !== undefined && sourceOf(request) !== undefined;
+};
+
 /**
  * The client address of a call as rate limits count it, or `undefined` when it
  * has none: in-process without a request, or `app.handle` without `clientIp`.
@@ -119,8 +129,7 @@ export function markAddressSource(
  * @throws When `clientIp` returns anything but a non-empty string or `undefined`.
  */
 export function clientAddress(ctx: { request?: Request }): string | undefined {
-  const request =
-    (ctx as Record<symbol, Request | undefined>)[CLIENT_REQUEST] ?? ctx.request;
+  const request = clientRequest(ctx);
   const source = request && sourceOf(request);
   if (!request || !source) return undefined;
   const peer = source.server?.()?.requestIP(request)?.address;
@@ -414,8 +423,8 @@ function countLimits(args: {
   input: unknown;
   ctx: any;
   identity: Identity | null;
-  /** Names the owner in a one-time warning when a `per: "ip"` limit finds no address. Without it the limit is skipped silently. */
-  warnWithoutAddress?: string;
+  /** Names the owner in the one-time warning when a `per: "ip"` limit finds no address on a request. */
+  owner: string;
 }): Effect.Effect<number | undefined, StorageError | BrickError> {
   const { limits, mine, storage, scope, input, ctx, identity } = args;
   return Effect.gen(function* () {
@@ -423,8 +432,7 @@ function countLimits(args: {
       if (!mine(limit)) continue;
       const key = yield* Effect.sync(() => keyOf(limit, input, ctx, identity));
       if (!key) {
-        if (limit.per === "ip" && args.warnWithoutAddress)
-          warnWithoutAddress(args.warnWithoutAddress);
+        if (limit.per === "ip" && isServed(ctx)) warnWithoutAddress(args.owner);
         continue;
       }
       const { count, expiresInMs } = yield* increment(
@@ -490,6 +498,7 @@ export function rateLimitStages(
         mine,
         storage,
         scope: [service.name, "action", config.name],
+        owner: `action '${config.name}' of service "${service.name}"`,
         input: call.input,
         ctx: call.ctx,
         identity: yield* CurrentIdentity,
@@ -547,7 +556,7 @@ export function endpointRateLimit(
           mine: () => true,
           storage: frameworkStorage,
           scope: ["endpoint", name],
-          warnWithoutAddress: `endpoint '${name}'`,
+          owner: `endpoint '${name}'`,
           ...call,
           identity: null,
         }),

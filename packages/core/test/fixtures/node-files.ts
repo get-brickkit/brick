@@ -159,7 +159,33 @@ crm.webhook({
   eventId: () => Effect.succeed("1"),
   execute: () => Effect.void,
 });
-const app = Brick.App({ services: [crm], telemetry: true });
+const app = Brick.App({
+  services: [crm],
+  telemetry: true,
+  endpoints: [
+    {
+      method: "POST",
+      path: "/up",
+      streamBody: true,
+      handler: ({ request, query }) =>
+        uploads
+          .in("acme")
+          .putStream(
+            Stream.fromReadableStream({
+              evaluate: () => request.body!,
+              onError: String,
+            }),
+            { maxBytes: Number(query.max) },
+          )
+          .pipe(
+            Effect.map(({ size }) => ({ size })),
+            Effect.catchTag("StorageError", () =>
+              Effect.succeed(new Response(null, { status: 413 })),
+            ),
+          ),
+    },
+  ],
+});
 await app.start();
 const form = new FormData();
 form.append("file", new Blob(["hello"], { type: "text/plain" }), "a.txt");
@@ -182,9 +208,10 @@ assert.doesNotMatch(
 );
 // A request's body as Node servers make it, with more waiting than the web stream takes. Cancelled in the turn of a
 // read, it throws where nothing catches it, and ends this process.
-const received = async () => {
+const received = async (ends = false) => {
   const source = new Readable({ read() {} });
   for (let i = 0; i < 8; i++) source.push(Buffer.alloc(64 * 1024));
+  if (ends) source.push(null);
   const stream = Readable.toWeb(
     source,
   ) as unknown as ReadableStream<Uint8Array>;
@@ -212,6 +239,21 @@ const refused = await app.fetch(
   } as RequestInit),
 );
 assert.equal(refused.status, 413);
+for (const [max, status] of [
+  [MiB, 200],
+  [1000, 413],
+] as const) {
+  const answered = await app.fetch(
+    new Request(`http://app/up?max=${max}`, {
+      method: "POST",
+      body: await received(max === MiB),
+      duplex: "half",
+    } as RequestInit),
+  );
+  assert.equal(answered.status, status);
+  if (status === 200)
+    assert.deepEqual(await answered.json(), { size: 512 * 1024 });
+}
 await new Promise((resolve) => setTimeout(resolve, 50));
 await app.stop();
 console.log("done");
