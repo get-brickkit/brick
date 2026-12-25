@@ -126,7 +126,31 @@ crm.action({
     return yield* mine.url((yield* mine.put(input.file)).id);
   },
 });
-const app = Brick.App({ services: [crm] });
+// Node's fetch quotes a header it cannot send in its error, and the app traces fetch.
+crm.action({
+  name: "traced",
+  public: true,
+  execute: function* () {
+    const failures: string[] = [];
+    for (const options of [
+      {},
+      { sessionToken: "s3cret\nvalue" },
+      { accessKeyId: "s3cret\n" },
+      { region: "s3cret\n" },
+      { secretAccessKey: "s3cret\n" },
+    ])
+      yield* Brick.Storage({ driver: s3(endpoint, options) })
+        .in("acme")
+        .put(new Blob(["x"]))
+        .pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => void failures.push(error.message)),
+          ),
+        );
+    return failures;
+  },
+});
+const app = Brick.App({ services: [crm], telemetry: true });
 await app.start();
 const form = new FormData();
 form.append("file", new Blob(["hello"], { type: "text/plain" }), "a.txt");
@@ -136,5 +160,16 @@ const answer = await app.fetch(
 assert.equal(answer.status, 200);
 const file = await app.fetch(new Request(`http://app${await answer.text()}`));
 assert.equal(await file.text(), "hello");
+const traced = await app.fetch(
+  new Request("http://app/api/crm/traced", { method: "POST" }),
+);
+const failures = await traced.json();
+assert.equal(failures.length, 4);
+const spans = Brick.spanStore.spans();
+assert.ok(spans.some((span) => span.name.startsWith("PUT localhost")));
+assert.doesNotMatch(
+  JSON.stringify([failures, spans]),
+  /s3cret|a\/b\+c==|a%2Fb%2Bc|Signature=/,
+);
 await app.stop();
 console.log("done");

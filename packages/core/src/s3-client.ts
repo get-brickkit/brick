@@ -185,6 +185,16 @@ export function fetchS3Client(settings: S3Settings): S3Client {
   // The value stays out of the error: it may hold a password.
   if (url?.protocol !== "http:" && url?.protocol !== "https:")
     throw new Error("s3(): endpoint must be an http or https URL");
+  // Node's fetch quotes a header it refuses in its error, which traces record.
+  for (const [name, value] of Object.entries({
+    accessKeyId,
+    sessionToken,
+    region,
+  }))
+    if (value && /[^\x21-\x7e]/.test(value))
+      throw new Error(
+        `s3(): ${name} holds a space, a line break or another character that a header cannot carry`,
+      );
   const { origin, host, pathname } = url;
   const root =
     pathname.replace(/\/+$/, "") +
@@ -235,7 +245,9 @@ export function fetchS3Client(settings: S3Settings): S3Client {
     } catch (error) {
       if (call.signal?.aborted) throw call.signal.reason;
       const { code, cause } = error as { code?: unknown; cause?: any };
-      throw new S3Failure(codeOr(cause?.code ?? code, "NetworkError"), true);
+      const name = codeOr(cause?.code ?? code, "NetworkError");
+      // Node gives up on an answer after 5 minutes: another try would take as long.
+      throw new S3Failure(name, !/_(HEADERS|BODY)_TIMEOUT$/.test(name));
     }
     // Completing an upload can fail with a 200 that holds an error.
     if (response.ok && !text.includes("<Error>"))
@@ -282,21 +294,13 @@ export function fetchS3Client(settings: S3Settings): S3Client {
       await send("PUT", key, { type, body: piece, signal, retry });
       return piece.byteLength;
     }
-    // Not aborted by `signal`: S3 may have begun the upload, and only its answer names it.
-    const { text } = await send("POST", key, {
-      query: { uploads: "" },
-      type,
-      retry,
-      signal: AbortSignal.timeout(ABORT_TIMEOUT_MS),
-    });
-    const uploadId = tag(text, "UploadId");
-    if (!uploadId) throw new S3Failure("NoUploadId", false);
+    let uploadId: string | undefined;
     const etags: string[] = [];
     const flying = new Set<Promise<void>>();
     const sendPart = (body: Uint8Array<ArrayBuffer>) => {
       const number = etags.push("");
       const part = send("PUT", key, {
-        query: { partNumber: String(number), uploadId },
+        query: { partNumber: String(number), uploadId: uploadId! },
         body,
         signal: stop,
         retry,
@@ -308,6 +312,15 @@ export function fetchS3Client(settings: S3Settings): S3Client {
       part.catch((error) => failed.abort(error));
     };
     try {
+      // Not aborted by `signal`: S3 may have begun the upload, and only its answer names it.
+      const { text } = await send("POST", key, {
+        query: { uploads: "" },
+        type,
+        retry,
+        signal: AbortSignal.timeout(ABORT_TIMEOUT_MS),
+      });
+      uploadId = tag(text, "UploadId");
+      if (!uploadId) throw new S3Failure("NoUploadId", false);
       let size = 0;
       while (piece.byteLength) {
         size += piece.byteLength;
@@ -323,22 +336,27 @@ export function fetchS3Client(settings: S3Settings): S3Client {
         (etag, at) =>
           `<Part><PartNumber>${at + 1}</PartNumber><ETag>${etag}</ETag></Part>`,
       );
-      await send("POST", key, {
+      const done = await send("POST", key, {
         query: { uploadId },
         type: "application/xml",
         body: `<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${list.join("")}</CompleteMultipartUpload>`,
         signal,
         retry,
       });
+      if (!done.text.includes("<CompleteMultipartUploadResult"))
+        throw new S3Failure("NoCompleteResult", false);
       return size;
     } catch (error) {
       failed.abort(error);
+      // Closes the caller's stream, which waits here between two pieces.
+      void pieces.return(undefined);
       // A part that lands after the abort would stay in the bucket.
       await Promise.allSettled(flying);
-      await send("DELETE", key, {
-        query: { uploadId },
-        signal: AbortSignal.timeout(ABORT_TIMEOUT_MS),
-      }).catch(() => {});
+      if (uploadId)
+        await send("DELETE", key, {
+          query: { uploadId },
+          signal: AbortSignal.timeout(ABORT_TIMEOUT_MS),
+        }).catch(() => {});
       throw error;
     }
   };

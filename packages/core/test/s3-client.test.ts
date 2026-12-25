@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   authorization,
@@ -266,29 +266,73 @@ describe("the requests", () => {
     expect(calls).toBe(1);
   });
 
-  it("aborts the upload when completing it answers 200 with an error", async () => {
-    const calls: string[] = [];
-    using s3 = serve(async (request) => {
-      await request.arrayBuffer();
-      const query = new URL(request.url).searchParams;
-      calls.push(`${request.method} ${query.get("partNumber") ?? ""}`.trim());
-      if (query.has("uploads"))
-        return new Response("<UploadId>a+/=b</UploadId>");
-      expect(query.get("uploadId")).toBe("a+/=b");
-      return request.method === "POST"
-        ? new Response("<Error><Code>InternalError</Code></Error>")
-        : new Response(null, { headers: { etag: '"x"' } });
+  it("does not send a call again when S3 never answered it", async () => {
+    // What Node's fetch throws after 5 minutes.
+    const fetched = spyOn(globalThis, "fetch").mockRejectedValue(
+      Object.assign(new TypeError("fetch failed"), {
+        cause: { code: "UND_ERR_HEADERS_TIMEOUT" },
+      }),
+    );
+    try {
+      const client = fetchS3Client({ ...keys, endpoint: "http://localhost" });
+      expect(await code(client.delete("k"))).toBe("UND_ERR_HEADERS_TIMEOUT");
+      expect(fetched).toHaveBeenCalledTimes(1);
+    } finally {
+      fetched.mockRestore();
+    }
+  });
+
+  it.each([
+    ["an error", "<Error><Code>InternalError</Code></Error>", "InternalError"],
+    ["nothing", "", "NoCompleteResult"],
+  ])(
+    "aborts the upload when completing it answers 200 with %s",
+    async (_, answer, failure) => {
+      const calls: string[] = [];
+      using s3 = serve(async (request) => {
+        await request.arrayBuffer();
+        const query = new URL(request.url).searchParams;
+        calls.push(`${request.method} ${query.get("partNumber") ?? ""}`.trim());
+        if (query.has("uploads"))
+          return new Response("<UploadId>a+/=b</UploadId>");
+        expect(query.get("uploadId")).toBe("a+/=b");
+        return request.method === "POST"
+          ? new Response(answer)
+          : new Response(null, { headers: { etag: '"x"' } });
+      });
+      expect(
+        await code(
+          s3.client.write("k", bodyOf(1), {
+            ...streamed,
+            queueSize: 1, // Parts sent at once arrive in any order.
+            retry: 0,
+          }),
+        ),
+      ).toBe(failure);
+      expect(calls).toEqual(["POST", "PUT 1", "PUT 2", "POST", "DELETE"]);
+    },
+  );
+
+  it.each([
+    ["a part fails", "PUT"],
+    ["the upload cannot begin", "POST"],
+  ])("cancels the stream it reads when %s", async (_, refused) => {
+    using s3 = serve((request) =>
+      request.method === "POST" && refused !== "POST"
+        ? new Response("<UploadId>u</UploadId>")
+        : new Response(null, { status: 403 }),
+    );
+    const cancelled = Promise.withResolvers<void>();
+    const endless = new ReadableStream({
+      pull: (controller) => controller.enqueue(new Uint8Array(PART)),
+      cancel: () => cancelled.resolve(),
     });
-    expect(
-      await code(
-        s3.client.write("k", bodyOf(1), {
-          ...streamed,
-          queueSize: 1, // Parts sent at once arrive in any order.
-          retry: 0,
-        }),
-      ),
-    ).toBe("InternalError");
-    expect(calls).toEqual(["POST", "PUT 1", "PUT 2", "POST", "DELETE"]);
+    const write = s3.client.write("k", new Response(endless), {
+      ...streamed,
+      queueSize: 1,
+    });
+    expect(await code(write)).toBe("HTTP_403");
+    await cancelled.promise;
   });
 
   it("stops an upload that is waiting for a part when its signal aborts, and aborts it before it ends", async () => {
@@ -324,17 +368,11 @@ describe("the requests", () => {
     expect(error.code).toBe("HTTP_307");
     expect(reached).toBe(false);
 
-    const secret = "s3cret\nvalue";
-    const client = fetchS3Client({
-      ...keys,
-      endpoint: "http://localhost:1",
-      sessionToken: secret,
-      secretAccessKey: secret,
-    });
-    const failed = await client.delete("k").catch((error) => error);
-    expect(Bun.inspect(failed)).not.toContain("s3cret");
     for (const settings of [
       { bucket: "b" },
+      { ...keys, accessKeyId: "s3cret\n" },
+      { ...keys, sessionToken: "s3cret\r\nx: y" },
+      { ...keys, region: "s3cret é" },
       { ...keys, endpoint: "ftp://user:s3cret@host" },
     ]) {
       const env = { ...process.env };

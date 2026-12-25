@@ -939,16 +939,12 @@ const outsideDir = () =>
   );
 
 function localDriver(dir: string, prefix: string, origin: string): FileDriver {
-  return {
+  const driver: FileDriver = {
     kind: "file",
     prefix,
     local: dir,
     write: async (key, file, contentType) => {
-      await makeFolder(dir, dirname(join(dir, key)));
-      const path = await localPath(dir, key);
-      if (!path) throw outsideDir();
-      await writeFile(`${path}.type`, contentType);
-      await writeFile(path, file.stream());
+      await driver.writeStream!(key, file.stream(), contentType);
     },
     writeStream: async (key, chunks, contentType, signal) => {
       await makeFolder(dir, dirname(join(dir, key)));
@@ -990,6 +986,7 @@ function localDriver(dir: string, prefix: string, origin: string): FileDriver {
     sign: async (key, expiresInMs, contentDisposition, now = Date.now()) =>
       `${origin}${LOCAL_FILES_ROUTE}?token=${await signFileLink(dir, { dirDigest: sha256(dir), key, expiresAt: now + expiresInMs, disposition: contentDisposition })}`,
   };
+  return driver;
 }
 
 /** Answers `/_brick/files?token=…`: a signed link the local driver made, until it expires. */

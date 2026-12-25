@@ -1260,6 +1260,36 @@ describe("keys on the wire and on disk", () => {
     expect((await run(acme.get(longest)))?.size).toBe(1);
   });
 
+  it("keeps the old file when the source of a local put cannot be read, and takes a stored file as the source", async () => {
+    const files = localFiles();
+    const folder = join(root, `store-${dirs}`, "files", digest("acme"));
+    const acme = files.in("acme", { ids: "key" });
+    await run(acme.put(new Blob(["old content"]), { id: "k" }));
+    await failure(acme.put(Bun.file(join(root, "missing.png")), { id: "k" }));
+    expect(await (await run(acme.get("k")))?.text()).toBe("old content");
+    const itself = Bun.file(join(folder, "k"));
+    expect((await run(acme.put(itself, { id: "k" }))).size).toBe(11);
+    expect(await (await run(acme.get("k")))?.text()).toBe("old content");
+    expect(readdirSync(folder).sort()).toEqual(["k", "k.type"]);
+  });
+
+  it("keeps one whole file when two local puts to an id overlap", async () => {
+    const acme = localFiles().in("acme", { ids: "key" });
+    for (let round = 0; round < 10; round++) {
+      await run(
+        Effect.all(
+          [1, 2].map((n) =>
+            acme.put(new Blob([new Uint8Array(3 * MiB).fill(n)]), { id: "k" }),
+          ),
+          { concurrency: "unbounded" },
+        ),
+      );
+      const stored = await (await run(acme.get("k")))!.arrayBuffer();
+      const bytes = Buffer.from(stored);
+      expect(bytes.equals(Buffer.alloc(3 * MiB, bytes[0]))).toBe(true);
+    }
+  });
+
   it("keeps the old file and its type when a local putStream cannot write the type", async () => {
     const files = localFiles();
     const folder = join(root, `store-${dirs}`, "files", digest("acme"));
