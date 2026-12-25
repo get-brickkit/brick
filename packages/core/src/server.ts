@@ -563,6 +563,12 @@ const toHttp = (answer: Answer) =>
           headers: answer.headers,
         });
 
+/**
+ * How long a `streamBody` request may stay idle under `app.listen`. Bun's 10 s also counts while the handler reads
+ * nothing, as `putStream` does when a slow S3 holds its parts. Not 0: a client that sends nothing must be cut.
+ */
+const STREAM_IDLE_SECONDS = 60;
+
 const isBunServer = (value: unknown): value is BunServer =>
   typeof (value as BunServer | undefined)?.requestIP === "function";
 
@@ -1053,6 +1059,10 @@ export function createApp(
   const mountEndpoint = (def: EndpointDefinition, plugin = false) => {
     checkEndpointMiddleware(def);
     checkBodyLimit(`Endpoint '${def.method} ${def.path}'`, def.maxBodyBytes);
+    if (def.streamBody && def.maxBodyBytes !== undefined)
+      throw new Error(
+        `Endpoint '${def.method} ${def.path}' sets streamBody and maxBodyBytes, but Brick does not read the body it would cap. Remove maxBodyBytes and cap the stream in the handler, as putStream does with maxBytes.`,
+      );
     endpointRateLimit(def, undefined);
     if (def.onRateLimited && !def.rateLimit)
       throw new Error(
@@ -1635,7 +1645,11 @@ export function createApp(
                   ),
                 ).pipe(inApp)
               : Context.empty();
-            const body = yield* readBody(web, def.maxBodyBytes);
+            // Only for a caller that got this far: the others keep Bun's 10 s.
+            if (def.streamBody) server?.timeout(web, STREAM_IDLE_SECONDS);
+            const body = def.streamBody
+              ? undefined
+              : yield* readBody(web, def.maxBodyBytes);
             const result = yield* Effect.gen(function* () {
               const db = database && (yield* database.Database);
               return yield* run({
@@ -2260,6 +2274,7 @@ export function createApp(
     | (ListeningServer & {
         stop(force?: boolean): unknown;
         requestIP(request: Request): { address: string } | null;
+        timeout(request: Request, seconds: number): void;
       })
     | undefined;
   // Delivery and schedules start once; a failure is for the caller, who may try again.
