@@ -26,7 +26,7 @@ uptime (sqlite): no schema changes
 - The table of every resource and every `crud()` call.
 - The tables that plugins own.
 
-A table you define but never hand to the app is not part of any database. Postgres schemas made with `pgSchema()` and the enums your columns use are created with the tables.
+A table you define but never hand to the app is not part of any database. The enums your columns use are created with the tables, and so are the Postgres schemas of both, made with `pgSchema()`.
 
 ## Each database has its own migrations folder
 
@@ -112,7 +112,7 @@ A database [without a URL](/docs/database#run-on-a-postgres-client-you-already-h
 
 `brick db push` changes the database to match the app's tables with no migration files. Use it on a database whose data you can lose, such as your local one.
 
-It touches only the tables that the app knows. Tables of other apps and the SQLite search tables that `ensureSQLiteFts` creates are left alone. A change that would lose data, such as dropping a column, stops the command and names what would be lost:
+It touches only what the app knows: its tables, and on Postgres the enums their columns use. Tables, enums and sequences of other apps are left alone, and so are the SQLite search tables that `ensureSQLiteFts` creates. An enum that the app no longer uses goes with the last column that has its type. When something else still uses it, such as a function or a table of another app, push leaves it and says so. A change that would lose data, such as dropping a column, stops the command and names what would be lost:
 
 ```text
 column public.monitors.notes: its data would be lost
