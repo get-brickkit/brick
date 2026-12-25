@@ -175,7 +175,7 @@ One check is new at run time: an app does not start when nothing provides a serv
 
 ## Fix the CRUD hooks that no longer compile
 
-This part also applies to an app that upgrades from 0.18.0, 0.18.1 or 0.18.2.
+This part also applies to an app that upgrades from 0.18.0 to 0.18.3.
 
 The hooks of `crud()` now have types. `tx` is the open transaction of the service's database, and `data`, `row` and `id` come from the table and its `fields`. Before, `tx` was `any`. Hooks run as before, so an app that compiles needs no change. `tsc` reports the rest:
 

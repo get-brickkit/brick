@@ -15,6 +15,12 @@ export interface Release {
 
 const HEADING = /^(?:(Unreleased)|(\d+\.\d+\.\d+) \((\d{4}-\d\d-\d\d)\))$/;
 
+/** False for 2026-13-01 and 2026-02-30. */
+const isDay = (date: string) => {
+  const time = Date.parse(date);
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(date);
+};
+
 /** Every `## ` section, in the order of the file. Throws for a heading or a section that a release could not use. */
 export function parseChangelog(markdown: string): Release[] {
   const releases = markdown
@@ -23,7 +29,7 @@ export function parseChangelog(markdown: string): Release[] {
     .map((section) => {
       const [heading = "", ...lines] = section.split("\n");
       const match = HEADING.exec(heading.trim());
-      if (!match || (match[3] && Number.isNaN(Date.parse(match[3]))))
+      if (!match || (match[3] && !isDay(match[3])))
         throw new Error(
           `CHANGELOG.md: "## ${heading}" must be "## Unreleased" or "## 1.2.3 (2026-12-31)"`,
         );
