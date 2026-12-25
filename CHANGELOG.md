@@ -126,13 +126,13 @@ Now a process that leaves delivery to another one (the role `api`, or `events: {
 
 You added a column on one branch, and a colleague changed the schema on another. After the merge, `brick db generate` wrote your column a second time, as if you had not been clear enough the first time.
 
-Now it reads the migrations of both branches. If their changes have nothing to do with each other, the next migration holds only what is new. If they touch, for example in the same table, `generate` stops, writes nothing, and tells you how to go on. [The db page](https://www.brickkit.dev/docs/cli/db) has the steps. ([#394](https://github.com/get-brickkit/brick/pull/394) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#340](https://github.com/get-brickkit/brick/issues/340))
+Now it reads the migrations of both branches. If their changes have nothing to do with each other, the next migration holds only what is new. If they touch, for example in the same table, `generate` stops, writes nothing, and tells you how to go on. Often that is `brick db generate --merge`, which writes one migration that follows both branches. [The db page](https://www.brickkit.dev/docs/cli/db) has the steps. ([#394](https://github.com/get-brickkit/brick/pull/394) and [#416](https://github.com/get-brickkit/brick/pull/416) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#340](https://github.com/get-brickkit/brick/issues/340))
 
 ### 🛟 A SQLite migration no longer drops a column that it never saw
 
 Drizzle Kit makes some SQLite changes, such as dropping `NOT NULL`, by rebuilding the table. The rebuild copies the columns that its own git branch knew. If you merged it with a branch that added a column, `brick db migrate` and `migrateDatabase` could drop that column with all its values, and report success. Version 0.18.4 does this.
 
-Now they stop before anything is applied, and name the migration, the table and the column. A rebuild that drops a column on purpose still runs. The check reads the `snapshot.json` files beside your migrations. [Migrations](https://www.brickkit.dev/docs/migrations#each-migration-runs-once-per-database) says how to go on. ([#416](https://github.com/get-brickkit/brick/pull/416) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#413](https://github.com/get-brickkit/brick/issues/413))
+Now the rebuild keeps it. Brick reads the table at the moment the rebuild runs, and copies every column that the rebuild did not know, with its values and its index. A column that the rebuild drops on purpose still goes. There is nothing for you to edit. Brick tells the two apart by the `snapshot.json` files beside your migrations, so deploy them too. [Migrations](https://www.brickkit.dev/docs/migrations#each-migration-runs-once-per-database) has the details. ([#416](https://github.com/get-brickkit/brick/pull/416) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#413](https://github.com/get-brickkit/brick/issues/413))
 
 ### 🧷 `brick db push` leaves other apps alone
 
@@ -237,8 +237,8 @@ layer: Layer.merge(Migrated, provider),
 layer: Layer.provideMerge(Migrated, provider),
 ```
 
-- `brick db generate` can stop on branches that you merged long ago, once for each pair that changed the same thing, even if you corrected the migration by hand. The message has the steps, and each pair is settled for good.
-- If you deploy your SQLite migrations without their `snapshot.json` files, add them. Without them, the new check for lost columns does nothing. If you ever merged two branches that changed one SQLite table, look whether each database still has every column. A column that is already gone comes back only from a backup.
+- `brick db generate` can stop on branches that you merged long ago, once for each pair that changed the same thing, even if you corrected the migration by hand. The message has the steps, and a merge that you settled does not stop it again.
+- If you deploy your SQLite migrations without their `snapshot.json` files, add them. Without them, a rebuild can still drop a column that came from another branch. If you ever merged two branches that changed one SQLite table, look whether each database still has every column. A column that is already gone comes back only from a backup.
 - On Postgres, `brick db push` no longer drops an enum or a sequence that no table of your app uses. Drop a leftover one by hand.
 - If a Postgres schema of yours holds only enums, you made it by hand, and the next `brick db generate` can write a `CREATE SCHEMA IF NOT EXISTS` for it. Keep the statement: it changes nothing where the schema exists.
 - If two of your Postgres enums share a name in different schemas, and you created one of them by hand, the next `brick db generate` writes a `CREATE TYPE` for it. Delete that statement if your databases have the type.

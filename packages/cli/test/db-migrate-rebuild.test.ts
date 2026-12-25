@@ -13,45 +13,58 @@ import { join } from "node:path";
 import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 import {
+  index,
+  integer,
   sqliteTable,
   text,
 } from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { runDbCommand } from "../src/db";
 import { tempProject } from "./helpers";
 
-// A SQLite rebuild copies the columns its git branch knew. `migrate` stops before
-// it drops one that came from another branch.
+// A SQLite rebuild that drizzle-kit wrote copies the columns its git branch knew.
+// `migrate` completes the copy, so a column from another branch stays.
 
-setDefaultTimeout(60_000);
+setDefaultTimeout(120_000);
 
 beforeEach(Brick.resetGlobalRegistry);
 
 const entry = join(import.meta.dir, "fixtures/db-app.ts");
 
-/** Columns of the table `notes`; one that ends with `!` is NOT NULL. */
+/** Columns of the table `notes`: `!` is NOT NULL, `#` an integer. Or the app's tables. */
 type Columns = string[];
+type Schema = Columns | Record<string, unknown>;
 
-const databaseOf = (columns: Columns, at = ":memory:") =>
+const nameOf = (column: string) => column.replace(/[!#]/g, "");
+const notes = (columns: Columns, name = "notes") =>
+  sqliteTable(name, {
+    id: text("id").primaryKey(),
+    ...Object.fromEntries(
+      columns.map((column) => {
+        const type = column.includes("#")
+          ? integer(nameOf(column))
+          : text(nameOf(column));
+        return [nameOf(column), column.includes("!") ? type.notNull() : type];
+      }),
+    ),
+  });
+
+const databaseOf = (schema: Schema, at = ":memory:") =>
   Brick.Database("main", {
     sqlite: at,
-    tables: {
-      notes: sqliteTable("notes", {
-        id: text("id").primaryKey(),
-        ...Object.fromEntries(
-          columns.map((column) => {
-            const name = column.replace("!", "");
-            return [name, name === column ? text(name) : text(name).notNull()];
-          }),
-        ),
-      }),
-    },
+    tables: (Array.isArray(schema) ? { notes: notes(schema) } : schema) as any,
   });
+
+interface Options {
+  name?: string;
+  at?: string;
+  merge?: boolean;
+}
 
 async function run(
   command: "generate" | "migrate" | "push",
-  columns: Columns,
+  schema: Schema,
   out: string,
-  options: { name?: string; at?: string } = {},
+  { name, at, merge }: Options = {},
 ) {
   Brick.resetGlobalRegistry();
   const lines: string[] = [];
@@ -59,10 +72,10 @@ async function run(
     (...args) => void lines.push(args.join(" ")),
   );
   try {
-    const database = databaseOf(columns, options.at);
+    const database = databaseOf(schema, at);
     const service = Brick.Service("main", { database });
     const app = Brick.App({ services: [service], requestLogging: false });
-    await runDbCommand(command, app, { entry, out, name: options.name });
+    await runDbCommand(command, app, { entry, out, name, merge });
     return lines.join("\n");
   } finally {
     log.mockRestore();
@@ -72,7 +85,7 @@ async function run(
 /** Applies the folder as an app does at startup. */
 const startup = (out: string, at: string) => {
   Brick.resetGlobalRegistry();
-  const handle = databaseOf([], at);
+  const handle = databaseOf(["body"], at);
   return Effect.runPromise(
     Brick.migrateDatabase(handle, join(out, "main")).pipe(
       Effect.provide(handle.layer),
@@ -92,340 +105,517 @@ const fileOf = async (out: string, name: string, file = "migration.sql") =>
 const edit = async (file: string, change: (text: string) => string) =>
   writeFile(file, change(await readFile(file, "utf8")));
 
-/** What a database holds: its rows, columns and applied migrations. */
-function contents(at: string) {
+const query = (at: string, sql: string) => {
   const db = new Database(at);
-  const rows = db.query("SELECT * FROM notes ORDER BY id").all();
-  const schema = db.query("SELECT sql FROM sqlite_master ORDER BY name").all();
-  const applied = db
-    .query("SELECT name FROM __drizzle_migrations ORDER BY name")
-    .all()
-    .map((row) => (row as { name: string }).name);
+  const rows = db.query(sql).all() as Record<string, unknown>[];
   db.close();
-  return { rows, schema, applied };
-}
-const execute = (at: string, sql: string) => {
-  const db = new Database(at);
-  db.run(sql);
-  db.close();
+  return rows;
 };
 const newDatabase = (out: string) => join(out, "..", `${randomUUID()}.db`);
+
+/** A step of a branch: the columns after it, and what a person changes in its SQL. */
+interface Step {
+  schema: Schema;
+  sql?: (written: string) => string;
+}
+const steps = (all: (Schema | Step)[]): Step[] =>
+  all.map((it) =>
+    !Array.isArray(it) && "schema" in it ? (it as Step) : { schema: it },
+  );
 
 const MAIN = ["body!"];
 const TITLE = ["body!", "title"];
 const REBUILT = ["body"];
 
 /** A folder after a merge: `a` sorts before `b`, and each came from `main`. */
-async function merged(a: Columns[], b: Columns[]) {
+async function merged(
+  a: (Schema | Step)[],
+  b: (Schema | Step)[],
+  main: Schema = MAIN,
+) {
   const root = await tempProject("db-rebuild");
   const out = join(root, "drizzle");
-  await run("generate", MAIN, out, { name: "main" });
-  for (const [name, steps] of Object.entries({ a, b })) {
+  await run("generate", main, out, { name: "main" });
+  const base = join(root, "base");
+  await cp(out, base, { recursive: true });
+  for (const [name, branch] of Object.entries({ a, b })) {
     await cp(out, join(root, name), { recursive: true });
-    for (const [index, columns] of steps.entries())
-      await run("generate", columns, join(root, name), {
-        name: `${name}${index + 1}`,
-      });
+    for (const [number, step] of steps(branch).entries()) {
+      const migration = `${name}${number + 1}`;
+      await run("generate", step.schema, join(root, name), { name: migration });
+      if (step.sql)
+        await edit(await fileOf(join(root, name), migration), step.sql);
+    }
   }
   for (const name of ["a", "b"])
     await cp(join(root, name), out, { recursive: true });
-  return { out, a: join(root, "a"), b: join(root, "b") };
+  return { out, base, a: join(root, "a"), b: join(root, "b") };
 }
 
-describe("migrate before a SQLite rebuild that would lose a column", () => {
+const clean = async (schema: Schema, out: string, at: string) =>
+  expect(await run("push", schema, out, { at })).toContain("no schema changes");
+
+describe("a merge of two branches that changed one SQLite table", () => {
+  // Each side has columns of its own to drop and to rename, and shares `body` and `count`.
+  const main = ["body!", "count#", "drop_a", "drop_b", "old_a", "old_b"];
+  type Side = "a" | "b";
+  const to = (column: string, next: string) => (columns: Columns) =>
+    columns.map((it) => (it === column ? next : it));
+  const without = (column: string) => (columns: Columns) =>
+    columns.filter((it) => it !== column);
+  const and = (column: string) => (columns: Columns) => [...columns, column];
+  const both =
+    (...changes: ((columns: Columns) => Columns)[]) =>
+    (columns: Columns) =>
+      changes.reduce((now, change) => change(now), columns);
+  interface Change {
+    change: (columns: Columns) => Columns;
+    sql?: (written: string) => string;
+  }
+  const rename = (side: Side): Change => ({
+    change: to(`old_${side}`, `new_${side}`),
+    // drizzle-kit writes a drop and an add; a person makes a rename of it.
+    sql: () =>
+      `ALTER TABLE \`notes\` RENAME COLUMN \`old_${side}\` TO \`new_${side}\`;`,
+  });
+
+  const SHAPES: Record<string, (side: Side) => Change[]> = {
+    "adds a column": (side) => [{ change: and(`more_${side}`) }],
+    "rebuilds and adds a column": (side) => [
+      { change: both(to("body!", "body"), and(`more_${side}`)) },
+    ],
+    "drops a column": (side) => [{ change: without(`drop_${side}`) }],
+    "rebuilds and drops a column": (side) => [
+      { change: both(to("body!", "body"), without(`drop_${side}`)) },
+    ],
+    "renames a column": (side) => [rename(side)],
+    "renames a column, then rebuilds": (side) => [
+      rename(side),
+      { change: to("body!", "body") },
+    ],
+    "changes a type": () => [{ change: to("count#", "count") }],
+    "rebuilds twice, with a column in between": (side) => [
+      { change: to("body!", "body") },
+      { change: and(`more_${side}`) },
+      { change: to("count#", "count") },
+    ],
+  };
+
+  /** The value a row has in a column, under the name that the column had first. */
+  const valueOf = (column: string) =>
+    column === "count" ? "7" : `value of ${column.replace("new_", "old_")}`;
+
+  for (const [first, shapeA] of Object.entries(SHAPES))
+    it(`keeps every value when one ${first}, whatever the other does`, async () => {
+      for (const [second, shapeB] of Object.entries(SHAPES)) {
+        const branch = (changes: Change[]) => {
+          let columns = main;
+          return changes.map(({ change, sql }) => {
+            columns = change(columns);
+            return { schema: columns, sql };
+          });
+        };
+        const a = branch(shapeA("a"));
+        const b = branch(shapeB("b"));
+        const wanted = [...shapeA("a"), ...shapeB("b")].reduce(
+          (columns, { change }) => change(columns),
+          main,
+        );
+        const folder = await merged(a, b, main);
+        const { out } = folder;
+
+        // Databases that ran nothing, main alone, one branch, or all of it.
+        const kept: { at: string; had: Columns }[] = [];
+        for (const [ran, schema] of [
+          [folder.base, main],
+          [folder.a, a.at(-1)!.schema],
+          [folder.b, b.at(-1)!.schema],
+          [out, wanted],
+        ] as const) {
+          const at = newDatabase(out);
+          await run("migrate", schema, ran, { at });
+          const had = query(at, "SELECT name FROM pragma_table_info('notes')")
+            .map((row) => row.name as string)
+            .filter((name) => name !== "id");
+          const values = had.map((name) => `'${valueOf(name)}'`);
+          query(
+            at,
+            `INSERT INTO notes (id, ${had.join(", ")}) VALUES ('1', ${values.join(", ")})`,
+          );
+          kept.push({
+            at,
+            had: had.map((name) => name.replace("new_", "old_")),
+          });
+        }
+        const empty = newDatabase(out);
+
+        // What the message says, word for word: one command, and no edit.
+        const message = await run("generate", wanted, out).catch(String);
+        expect(message).toContain("cannot be combined safely");
+        const commands = message.split("\n")[2]!.match(/`brick db [^`]+`/g);
+        expect(commands).toEqual(["`brick db generate --merge`"]);
+        await run("generate", wanted, out, { merge: true, name: "merge" });
+        expect(await run("generate", wanted, out)).toContain(
+          "no schema changes",
+        );
+
+        const what = `${first} / ${second}`;
+        for (const { at, had } of [...kept, { at: empty, had: [] }]) {
+          await run("migrate", wanted, out, { at });
+          expect({
+            what,
+            push: await run("push", wanted, out, { at }),
+          }).toMatchObject({
+            push: expect.stringContaining("no schema changes"),
+          });
+          const [row] = query(at, "SELECT * FROM notes");
+          if (at === empty) expect(row).toBeUndefined();
+          else
+            expect({ what, had, row }).toEqual({
+              what,
+              had,
+              row: {
+                id: "1",
+                ...Object.fromEntries(
+                  wanted.map((column) => {
+                    const name = nameOf(column);
+                    const there = had.includes(name.replace("new_", "old_"));
+                    const value = there ? valueOf(name) : null;
+                    return [name, column === "count#" ? Number(value) : value];
+                  }),
+                ),
+              },
+            });
+        }
+      }
+    });
+});
+
+describe("migrate completes a SQLite rebuild", () => {
   for (const [how, migrate] of Object.entries({
     "brick db migrate": (out: string, at: string) =>
       run("migrate", MAIN, out, { at }),
     migrateDatabase: startup,
   }))
-    it(`stops ${how}, and changes nothing`, async () => {
+    it(`with a column from another branch, through ${how}`, async () => {
       const { out, b } = await merged([REBUILT], [TITLE]);
       const at = newDatabase(out);
       await run("migrate", TITLE, b, { at });
-      execute(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
-      const before = contents(at);
-      const [, rebuild, title] = await folders(out);
-      const error = await Promise.resolve(migrate(out, at)).then(
-        () => "",
-        String,
-      );
-      expect(error).toContain(
-        `the migration ${rebuild} rebuilds the table notes and does not copy title`,
-      );
-      expect(error).toContain(`${title} added title in another git branch`);
-      expect(error).toContain("No migration was applied");
-      expect(contents(at)).toEqual(before);
-
-      // What it says: the rebuild goes to the end of a later migration, with the column.
-      const from = await fileOf(out, "a1");
-      const sql = await readFile(from, "utf8");
-      await writeFile(from, "SELECT 1;");
-      const later = join(out, "main", "29990101000000_later");
-      await mkdir(later);
-      await writeFile(
-        join(later, "migration.sql"),
-        sql
-          .replace("`body` text", "`body` text,\n\t`title` text")
-          .replaceAll("`id`, `body`", "`id`, `body`, `title`"),
-      );
+      query(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
       await migrate(out, at);
-      expect(contents(at).rows).toEqual([
+      expect(query(at, "SELECT * FROM notes")).toEqual([
         { id: "1", body: "b", title: "kept" },
       ]);
-      const empty = newDatabase(out);
-      await migrate(out, empty);
-      expect(
-        await run("push", ["body", "title"], out, { at: empty }),
-      ).toContain("no schema changes");
+      await clean(["body", "title"], out, at);
     });
 
-  it("stops on a new database when the rebuild sorts after the column, and applies no earlier migration", async () => {
-    const { out } = await merged([TITLE], [REBUILT]);
-    const at = newDatabase(out);
-    const [, title, rebuild] = await folders(out);
-    const error = await run("migrate", MAIN, out, { at }).catch(String);
-    expect(error).toContain(`the migration ${rebuild} rebuilds`);
-    expect(error).toContain(`${title} added title`);
-    const db = new Database(at);
-    expect(db.query("SELECT name FROM sqlite_master").all()).toEqual([]);
-    db.close();
-
-    // What it says: the rebuild copies the column.
-    await edit(await fileOf(out, "b1"), (sql) =>
-      sql
-        .replace("`body` text", "`body` text,\n\t`title` text")
-        .replaceAll("`id`, `body`", "`id`, `body`, `title`"),
+  it("in a folder that adds the column again, as `generate` settled a merge before", async () => {
+    // main, the title, a rebuild without it, and the title again.
+    const { out, a } = await merged([TITLE], [REBUILT, ["body", "title"]]);
+    expect(await readFile(await fileOf(out, "b2"), "utf8")).toBe(
+      "ALTER TABLE `notes` ADD `title` text;",
     );
-    await run("migrate", MAIN, out, { at });
-    expect(await run("push", ["body", "title"], out, { at })).toContain(
-      "no schema changes",
-    );
-  });
-
-  it("stops when a branch that never had the table migrates in between", async () => {
-    const { out } = await merged([TITLE], [REBUILT]);
-    // Another first migration, of a branch with one other table.
-    const other = join(out, "main", "20000101000000_other");
-    await cp(join(await fileOf(out, "main"), ".."), other, { recursive: true });
-    await writeFile(
-      join(other, "migration.sql"),
-      "CREATE TABLE other (id text);",
-    );
-    await edit(join(other, "snapshot.json"), (json) =>
-      JSON.stringify({ ...JSON.parse(json), id: randomUUID(), ddl: [] }),
-    );
-    const between = join(
-      out,
-      "main",
-      (await fileOf(out, "b1")).split("/").at(-2)!.replace("_b1", "_a9"),
-    );
-    await cp(other, between, { recursive: true });
-    const { id } = JSON.parse(
-      await readFile(join(other, "snapshot.json"), "utf8"),
-    );
-    await writeFile(join(between, "migration.sql"), "SELECT 1;");
-    await edit(join(between, "snapshot.json"), (json) =>
-      JSON.stringify({ ...JSON.parse(json), id: randomUUID(), prevIds: [id] }),
-    );
-    expect(
-      await run("migrate", MAIN, out, { at: newDatabase(out) }).catch(String),
-    ).toContain("does not copy title");
-  });
-
-  describe("in a folder where a later migration adds the column back", () => {
-    const WANTED = ["body", "title"];
-    /** As `generate` settled such a merge before it saw both branches: it added the title again. */
-    async function settled() {
-      const { out, a } = await merged([TITLE], [REBUILT]);
-      const from = join(out, "..", "from");
-      await run("generate", REBUILT, from, { name: "from" });
-      await run("generate", WANTED, from, { name: "again" });
-      const again = join(out, "main", "29990101000000_again");
-      await cp(join(await fileOf(from, "again"), ".."), again, {
-        recursive: true,
-      });
-      const { id } = JSON.parse(
-        await readFile(await fileOf(out, "b1", "snapshot.json"), "utf8"),
-      );
-      await edit(join(again, "snapshot.json"), (json) =>
-        JSON.stringify({ ...JSON.parse(json), prevIds: [id] }),
-      );
-      expect(await readFile(join(again, "migration.sql"), "utf8")).toBe(
-        "ALTER TABLE `notes` ADD `title` text;",
-      );
-      return { out, a, again: join(again, "migration.sql") };
+    const kept = newDatabase(out);
+    await run("migrate", TITLE, a, { at: kept });
+    query(kept, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
+    for (const at of [kept, newDatabase(out)]) {
+      await run("migrate", MAIN, out, { at });
+      await clean(["body", "title"], out, at);
     }
+    expect(query(kept, "SELECT title FROM notes")).toEqual([{ title: "kept" }]);
+  });
 
-    it("runs on a new database and on one without rows", async () => {
-      const { out, a } = await settled();
-      const empty = newDatabase(out);
-      await startup(out, empty);
-      const kept = newDatabase(out);
-      await run("migrate", TITLE, a, { at: kept });
-      await run("migrate", WANTED, out, { at: kept });
-      for (const at of [empty, kept])
-        expect(await run("push", WANTED, out, { at })).toContain(
-          "no schema changes",
-        );
+  it("after both branches added, dropped or indexed the same", async () => {
+    const table = (columns: Columns, indexed: boolean) => ({
+      notes: sqliteTable(
+        "notes",
+        {
+          id: text("id").primaryKey(),
+          ...Object.fromEntries(columns.map((name) => [name, text(name)])),
+        },
+        (it: any) => (indexed ? [index("notes_body").on(it.body)] : []),
+      ),
     });
+    for (const [main, change] of [
+      [table(["body"], false), table(["body", "title"], true)],
+      [table(["body", "title"], true), table(["body"], false)],
+    ] as const) {
+      const { out, a, b } = await merged([change], [change], main);
+      await run("generate", change, out, { merge: true, name: "merge" });
+      for (const ran of [undefined, a, b]) {
+        const at = newDatabase(out);
+        if (ran) {
+          await run("migrate", change, ran, { at });
+          query(at, "INSERT INTO notes (id, body) VALUES ('1', 'kept')");
+        }
+        await run("migrate", change, out, { at });
+        await clean(change, out, at);
+        if (ran)
+          expect(query(at, "SELECT id, body FROM notes")).toEqual([
+            { id: "1", body: "kept" },
+          ]);
+      }
+    }
+  });
 
-    it("stops when the table has rows, whose values would not come back", async () => {
-      const { out, a } = await settled();
-      const at = newDatabase(out);
-      await run("migrate", TITLE, a, { at });
-      execute(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
-      expect(await run("migrate", WANTED, out, { at }).catch(String)).toContain(
-        "does not copy title",
+  it("and drops a column that has an index only in the other branch", async () => {
+    const table = (columns: Columns, indexed: string[] = []) => ({
+      notes: sqliteTable(
+        "notes",
+        {
+          id: text("id").primaryKey(),
+          ...Object.fromEntries(columns.map((name) => [name, text(name)])),
+        },
+        (it: any) => indexed.map((name) => index(`notes_${name}`).on(it[name])),
+      ),
+    });
+    const main = table(["body", "gone"]);
+    const drops = [table(["body"])];
+    const indexes = [table(["body", "gone"], ["gone"])];
+    // Here the other branch drops the column too, after it made the index.
+    const both = [...indexes, table(["body"])];
+    for (const [first, second] of [
+      [drops, indexes],
+      [indexes, drops],
+      [drops, both],
+      [both, drops],
+    ] as const) {
+      const { out, a, b } = await merged([...first], [...second], main);
+      const wanted = table(["body"]);
+      await run("generate", wanted, out, { merge: true, name: "merge" });
+      for (const ran of [undefined, a, b]) {
+        const at = newDatabase(out);
+        if (ran) {
+          await run("migrate", wanted, ran, { at });
+          query(at, "INSERT INTO notes (id, body) VALUES ('1', 'kept')");
+        }
+        await run("migrate", wanted, out, { at });
+        await clean(wanted, out, at);
+        if (ran)
+          expect(query(at, "SELECT * FROM notes")).toEqual([
+            { id: "1", body: "kept" },
+          ]);
+      }
+    }
+  });
+
+  it("with a column that `brick db push` added before the rebuild did", async () => {
+    const out = join(await tempProject("db-rebuild"), "drizzle");
+    await run("generate", MAIN, out, { name: "main" });
+    const at = newDatabase(out);
+    await run("migrate", MAIN, out, { at });
+    await run("push", TITLE, out, { at });
+    query(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
+    await run("generate", ["body", "title"], out, { name: "rebuild" });
+    await run("migrate", ["body", "title"], out, { at });
+    expect(query(at, "SELECT * FROM notes")).toEqual([
+      { id: "1", body: "b", title: "kept" },
+    ]);
+  });
+
+  it("that makes the column itself and does not copy it", async () => {
+    const tables = (columns: Columns, tags: Columns) => ({
+      notes: notes(columns),
+      tags: notes(tags, "tags"),
+    });
+    const { out, a } = await merged(
+      [tables(TITLE, [])],
+      // The next `generate` of 0.18.4 compared with the last snapshot alone.
+      [tables(MAIN, ["color"]), tables(["body", "title"], ["color"])],
+      tables(MAIN, []),
+    );
+    expect(await readFile(await fileOf(out, "b2"), "utf8")).toContain(
+      "INSERT INTO `__new_notes`(`id`, `body`) SELECT",
+    );
+    const kept = newDatabase(out);
+    await run("migrate", TITLE, a, { at: kept });
+    query(kept, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
+    for (const at of [kept, newDatabase(out)]) {
+      await run("migrate", MAIN, out, { at });
+      await clean(tables(["body", "title"], ["color"]), out, at);
+    }
+    expect(query(kept, "SELECT title FROM notes")).toEqual([{ title: "kept" }]);
+  });
+
+  it("of a table that its branch renamed by hand", async () => {
+    const posts = (columns: Columns) => ({ posts: notes(columns, "posts") });
+    const renamed = "ALTER TABLE `notes` RENAME TO `posts`;";
+    for (const inOne of [false, true]) {
+      const { out, b } = await merged(
+        inOne
+          ? [
+              { schema: posts(["body!", "gone"]), sql: () => renamed },
+              posts(REBUILT),
+            ]
+          : [
+              { schema: posts(["body!", "gone"]), sql: () => renamed },
+              posts(REBUILT),
+            ],
+        [["body!", "gone", "title"]],
+        ["body!", "gone"],
       );
-      expect(contents(at).rows).toEqual([
+      if (inOne) {
+        // The rename and the rebuild in one migration, which knows only the old name.
+        const rebuild = await readFile(await fileOf(out, "a2"), "utf8");
+        const snapshot = JSON.parse(
+          await readFile(await fileOf(out, "a2", "snapshot.json"), "utf8"),
+        );
+        await rm(join(await fileOf(out, "a2"), ".."), { recursive: true });
+        await writeFile(
+          await fileOf(out, "a1"),
+          `${renamed}\n--> statement-breakpoint\n${rebuild}`,
+        );
+        await edit(await fileOf(out, "a1", "snapshot.json"), (json) =>
+          JSON.stringify({ ...JSON.parse(json), ddl: snapshot.ddl }),
+        );
+      }
+      const at = newDatabase(out);
+      await run("migrate", TITLE, b, { at });
+      query(at, "INSERT INTO notes VALUES ('1', 'b', 'x', 'kept')");
+      await run("migrate", MAIN, out, { at });
+      // `gone` was dropped on purpose.
+      expect(query(at, "SELECT * FROM posts")).toEqual([
         { id: "1", body: "b", title: "kept" },
       ]);
-    });
+    }
+  });
 
-    it("stops when an earlier pending migration fills the column, and runs when none does", async () => {
-      const { out } = await settled();
-      const main = join(out, "..", "main-only");
-      const [first] = await folders(out);
-      await cp(join(out, "main", first!), join(main, "main", first!), {
-        recursive: true,
-      });
-      const [plain, filled] = [newDatabase(out), newDatabase(out)];
-      for (const at of [plain, filled]) {
-        await run("migrate", MAIN, main, { at });
-        execute(at, "INSERT INTO notes VALUES ('1', 'b')");
-      }
-      await run("migrate", WANTED, out, { at: plain });
-      expect(contents(plain).rows).toEqual([
-        { id: "1", body: "b", title: null },
-      ]);
-      await edit(
-        await fileOf(out, "a1"),
-        (sql) =>
-          `${sql}\n--> statement-breakpoint\n-- fill it\nupdate notes set title = body;`,
-      );
-      expect(
-        await run("migrate", WANTED, out, { at: filled }).catch(String),
-      ).toContain("does not copy title");
-    });
-
-    it("stops on a new database when its SQL does not add it", async () => {
-      const { out, again } = await settled();
-      await writeFile(again, "SELECT 1;");
-      expect(
-        await run("migrate", WANTED, out, { at: newDatabase(out) }).catch(
-          String,
+  it("with the index, the default and the reference of the column", async () => {
+    const users = sqliteTable("users", { id: text("id").primaryKey() });
+    const main = { users, notes: notes(MAIN) };
+    const owned = {
+      users,
+      notes: sqliteTable(
+        "notes",
+        {
+          id: text("id").primaryKey(),
+          body: text("body").notNull(),
+          owner: text("owner").references(() => users.id, {
+            onDelete: "cascade",
+          }),
+          state: text("state").notNull().default("it's"),
+        },
+        (table) => [index("notes_owner").on(table.owner)],
+      ),
+    };
+    const { out, b } = await merged(
+      [{ users, notes: notes(REBUILT) }],
+      [owned],
+      main,
+    );
+    const at = newDatabase(out);
+    await run("migrate", owned, b, { at });
+    query(at, "INSERT INTO users VALUES ('u')");
+    query(at, "INSERT INTO notes VALUES ('1', 'b', 'u', 's')");
+    for (const each of [at, newDatabase(out)]) {
+      await run("migrate", main, out, { at: each });
+      const wanted = {
+        users,
+        notes: sqliteTable(
+          "notes",
+          {
+            id: text("id").primaryKey(),
+            body: text("body"),
+            owner: text("owner").references(() => users.id, {
+              onDelete: "cascade",
+            }),
+            state: text("state").notNull().default("it's"),
+          },
+          (table) => [index("notes_owner").on(table.owner)],
         ),
-      ).toContain("does not copy title");
-    });
-
-    it("runs on a new database when a later rebuild makes it again", async () => {
-      const { out, again } = await settled();
-      await writeFile(
-        again,
-        "PRAGMA foreign_keys=OFF;\n--> statement-breakpoint\nCREATE TABLE `__new_notes` (\n\t`id` text PRIMARY KEY,\n\t`body` text,\n\t`title` text\n);\n--> statement-breakpoint\nINSERT INTO `__new_notes`(`id`, `body`) SELECT `id`, `body` FROM `notes`;\n--> statement-breakpoint\nDROP TABLE `notes`;\n--> statement-breakpoint\nALTER TABLE `__new_notes` RENAME TO `notes`;\n--> statement-breakpoint\nPRAGMA foreign_keys=ON;",
-      );
-      const at = newDatabase(out);
-      await run("migrate", WANTED, out, { at });
-      expect(await run("push", WANTED, out, { at })).toContain(
-        "no schema changes",
-      );
-    });
+      };
+      await clean(wanted, out, each);
+    }
+    expect(query(at, "SELECT * FROM notes")).toEqual([
+      { id: "1", body: "b", owner: "u", state: "s" },
+    ]);
   });
 
-  it("names the rebuild that loses the column, not a later one that copies it", async () => {
-    const { out } = await merged([TITLE, ["body", "title"]], [REBUILT]);
-    const [, , b1, a2] = await folders(out);
-    expect(a2).toContain("_a2");
-    expect(
-      await run("migrate", MAIN, out, { at: newDatabase(out) }).catch(String),
-    ).toContain(`the migration ${b1} rebuilds the table notes`);
-  });
-
-  it("names a column that only this database has", async () => {
-    const { out } = await merged([REBUILT], [REBUILT]);
+  it("with a column that somebody added to one database by hand", async () => {
+    const { out, base } = await merged([REBUILT], [REBUILT]);
     await rm(join(await fileOf(out, "b1"), ".."), { recursive: true });
     const at = newDatabase(out);
-    const main = join(out, "..", "main-only");
-    await cp(
-      join(await fileOf(out, "main"), ".."),
-      join(main, "main", (await folders(out))[0]!),
-      { recursive: true },
-    );
-    await run("migrate", MAIN, main, { at });
-    execute(at, "ALTER TABLE notes ADD COLUMN byHand text");
-    execute(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
-    const before = contents(at);
-    expect(await run("migrate", REBUILT, out, { at }).catch(String)).toContain(
-      "does not copy byHand, so byHand would be lost with the values. No migration was applied. No migration in the folder adds byHand",
-    );
-    expect(contents(at)).toEqual(before);
-    execute(at, "ALTER TABLE notes DROP COLUMN byHand");
+    await run("migrate", MAIN, base, { at });
+    query(at, "ALTER TABLE notes ADD COLUMN byHand text");
+    query(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
     await run("migrate", REBUILT, out, { at });
-    expect(contents(at).rows).toEqual([{ id: "1", body: "b" }]);
+    expect(query(at, "SELECT * FROM notes")).toEqual([
+      { id: "1", body: "b", byHand: "kept" },
+    ]);
+  });
+
+  it("applies nothing when a migration fails after it", async () => {
+    const { out, b } = await merged([REBUILT], [TITLE]);
+    const at = newDatabase(out);
+    await run("migrate", TITLE, b, { at });
+    query(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
+    const schema = "SELECT name, sql FROM sqlite_master ORDER BY name";
+    const before = query(at, schema);
+    const late = join(out, "main", "29990101000000_late");
+    await mkdir(late);
+    await writeFile(join(late, "migration.sql"), "DROP TABLE nope;");
+    await expect(run("migrate", MAIN, out, { at })).rejects.toThrow(
+      "no such table: nope",
+    );
+    expect(query(at, schema)).toEqual(before);
+    expect(query(at, "SELECT title FROM notes")).toEqual([{ title: "kept" }]);
   });
 });
 
-describe("migrate runs a rebuild", () => {
+describe("migrate leaves a SQLite rebuild as it is", () => {
   /** A folder of one line of history, one migration for each schema. */
-  async function line(...steps: Columns[]) {
+  async function line(...schemas: Columns[]) {
     const out = join(await tempProject("db-rebuild"), "drizzle");
-    for (const [index, columns] of steps.entries())
-      await run("generate", columns, out, { name: `s${index}` });
+    for (const [number, schema] of schemas.entries())
+      await run("generate", schema, out, { name: `s${number}` });
     return out;
   }
   /** Applies a folder at once, and one migration at a time with a row from the start. */
   async function applies(out: string, last: Columns) {
     const at = newDatabase(out);
     await run("migrate", last, out, { at });
-    expect(await run("push", last, out, { at })).toContain("no schema changes");
+    await clean(last, out, at);
     const step = join(out, "..", `step-${randomUUID()}`);
     const slow = newDatabase(out);
-    for (const [index, name] of (await folders(out)).entries()) {
+    for (const [number, name] of (await folders(out)).entries()) {
       await cp(join(out, "main", name), join(step, "main", name), {
         recursive: true,
       });
       await run("migrate", last, step, { at: slow });
-      if (!index)
-        execute(slow, "INSERT INTO notes (id, body) VALUES ('1', 'b')");
+      if (!number)
+        query(slow, "INSERT INTO notes (id, body) VALUES ('1', 'b')");
     }
-    expect(await run("push", last, out, { at: slow })).toContain(
-      "no schema changes",
-    );
-    expect(contents(slow).rows).toHaveLength(1);
+    await clean(last, out, slow);
+    expect(query(slow, "SELECT id FROM notes")).toEqual([{ id: "1" }]);
   }
 
+  // Rebuilds that also drop a column and add one.
   const LINE = [
     ["body!"],
     ["body!", "title"],
-    // A rebuild that also drops a column and adds one.
     ["body", "note"],
     ["body!", "note", "more"],
-    ["body!", "more!"],
+    ["body!", "more"],
     ["body"],
   ];
 
-  it("that drops a column on purpose, in one line of history", async () => {
-    const steps = LINE.map((step) =>
-      // A NOT NULL column without a default cannot be added to a table with rows.
-      step.map((column) => (column === "more!" ? "more" : column)),
-    );
-    await applies(await line(...steps), steps.at(-1)!);
-  });
+  it("when it drops a column on purpose, in one line of history", async () =>
+    applies(await line(...LINE), LINE.at(-1)!));
 
-  it("without snapshots, as before", async () => {
+  it("without snapshots", async () => {
     const out = await line(...LINE.slice(0, 3));
     for (const name of await folders(out))
       await rm(join(out, "main", name, "snapshot.json"));
     await applies(out, LINE[2]!);
   });
 
-  it("that a branch without the snapshot it follows wrote, as before", async () => {
+  it("without the snapshot that it follows", async () => {
     const out = await line(...LINE.slice(0, 3));
     await rm(await fileOf(out, "s1", "snapshot.json"));
     await applies(out, LINE[2]!);
   });
 
-  it("in a folder whose snapshots have no prevIds, as drizzle-kit 0.31 wrote them", async () => {
+  it("with snapshots of drizzle-kit 0.31, which have no prevIds", async () => {
     const out = await line(...LINE.slice(0, 3));
     for (const name of ["s0", "s1", "s2"])
       await edit(await fileOf(out, name, "snapshot.json"), (json) => {
@@ -450,53 +640,33 @@ describe("migrate runs a rebuild", () => {
     await applies(out, LINE[2]!);
   });
 
-  it("after a merge that follows both branches", async () => {
-    const root = await tempProject("db-rebuild");
-    const { out } = await merged([TITLE], [["body!", "note"]]);
-    // Written by hand to follow both, as `generate` does for branches it combines.
-    await edit(await fileOf(out, "b1", "snapshot.json"), (json) => json);
-    const ids = await Promise.all(
-      ["a1", "b1"].map(
-        async (name) =>
-          JSON.parse(
-            await readFile(await fileOf(out, name, "snapshot.json"), "utf8"),
-          ).id,
-      ),
-    );
-    const from = join(root, "from");
-    await run("generate", ["body!", "title", "note"], from, { name: "from" });
-    await run("generate", ["body"], from, { name: "merge" });
-    const merge = join(out, "main", "29990101000000_merge");
-    await cp(join(await fileOf(from, "merge"), ".."), merge, {
+  it("and still fails when one line of history adds a column that is there", async () => {
+    const out = await line(...LINE.slice(0, 2));
+    const first = join(out, "..", "first");
+    const [name] = await folders(out);
+    await cp(join(out, "main", name!), join(first, "main", name!), {
       recursive: true,
     });
-    await edit(join(merge, "snapshot.json"), (json) =>
-      JSON.stringify({ ...JSON.parse(json), prevIds: ids }),
-    );
-    // It drops title and note on purpose: it knew both.
     const at = newDatabase(out);
-    await run("migrate", REBUILT, out, { at });
-    expect(await run("push", REBUILT, out, { at })).toContain(
-      "no schema changes",
+    await run("migrate", MAIN, first, { at });
+    query(at, "ALTER TABLE notes ADD COLUMN title text");
+    await expect(run("migrate", TITLE, out, { at })).rejects.toThrow(
+      "duplicate column name: title",
     );
   });
 
-  it("but not one whose snapshot was made to follow the other branch by hand", async () => {
-    const { out, a } = await merged([TITLE], [REBUILT]);
-    const { id } = JSON.parse(
-      await readFile(await fileOf(out, "a1", "snapshot.json"), "utf8"),
-    );
-    await edit(await fileOf(out, "b1", "snapshot.json"), (json) => {
-      const snapshot = JSON.parse(json);
-      snapshot.prevIds.push(id);
-      return JSON.stringify(snapshot);
-    });
+  it("when a database lacks a column that no branch dropped", async () => {
+    const out = await line(...LINE.slice(0, 2), ["body", "title"]);
+    const first = join(out, "..", "first");
+    for (const name of (await folders(out)).slice(0, 2))
+      await cp(join(out, "main", name), join(first, "main", name), {
+        recursive: true,
+      });
     const at = newDatabase(out);
-    await run("migrate", TITLE, a, { at });
-    execute(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
-    expect(await run("migrate", MAIN, out, { at }).catch(String)).toContain(
-      "does not copy title",
+    await run("migrate", TITLE, first, { at });
+    query(at, "ALTER TABLE notes DROP COLUMN title");
+    await expect(run("migrate", TITLE, out, { at })).rejects.toThrow(
+      "no such column: title",
     );
-    expect(contents(at).rows).toEqual([{ id: "1", body: "b", title: "kept" }]);
   });
 });
