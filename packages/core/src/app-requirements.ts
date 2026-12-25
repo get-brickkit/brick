@@ -196,10 +196,12 @@ type EndpointUnmet<R, M, P> =
           >
       : never;
 
-/** Refuses an `app.endpoint()` whose `middleware` does not provide what its handler reads. */
-export type EndpointCheck<R, M, P> = [EndpointUnmet<R, M, P>] extends [never]
+/** Refuses an `app.endpoint()` whose `middleware` does not provide what its handler reads. Without a `layer` the host may provide the rest, so nothing is checked. */
+export type EndpointCheck<R, M, TOut, TNeeds> = [TOut] extends [never]
   ? unknown
-  : { readonly "no middleware provides": EndpointUnmet<R, M, P> };
+  : [EndpointUnmet<R, M, TOut | TNeeds>] extends [never]
+    ? unknown
+    : { readonly "no middleware provides": EndpointUnmet<R, M, TOut | TNeeds> };
 
 type EndpointUnmetOf<D, P> = D extends {
   readonly middleware: infer M;
@@ -208,7 +210,7 @@ type EndpointUnmetOf<D, P> = D extends {
   ? EndpointUnmet<Effect.Services<Run<H>>, M, P>
   : never;
 
-/** The same for `Brick.App({ layer, endpoints })`. Without a `layer` the host may provide the rest, so nothing is checked. */
+/** The same for `Brick.App({ layer, endpoints })`. */
 export type EndpointsCheck<D, L> = [L] extends [undefined]
   ? unknown
   : [EndpointUnmetOf<D, LayerOut<L>>] extends [never]

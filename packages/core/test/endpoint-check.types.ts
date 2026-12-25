@@ -55,3 +55,13 @@ app.endpoint({
     return (yield* Actor).id;
   },
 });
+
+// Without a `layer`, the host of `Brick.layer(app)` may provide it.
+Brick.App({}).endpoint({
+  ...route,
+  middleware: [InTeam],
+  handler: readsActor,
+});
+Brick.App({
+  endpoints: [{ ...route, middleware: [InTeam], handler: readsActor }],
+});

@@ -471,7 +471,7 @@ export interface App<ROut = any, TNeeds = never> {
   >(
     def: EndpointDefinition<any, R, G> & {
       middleware?: M;
-    } & EndpointCheck<R | Effect.Services<G>, M, ROut | TNeeds>,
+    } & EndpointCheck<R | Effect.Services<G>, M, ROut, TNeeds>,
   ): void;
   /** Every endpoint registered, plugins' first, in declaration order. */
   listEndpoints(): EndpointDefinition[];
