@@ -21,15 +21,16 @@ export type AnyMiddleware = Middleware<any, any, any>;
 export type Provided<M extends readonly AnyMiddleware[]> =
   Context.Service.Identifier<M[number]["provides"]>;
 
-declare const via: unique symbol;
 /**
  * Marks `T` in an action's requirements as provided by its service's
  * middleware. `run` does not require it (see `Clean`); `Brick.App({ actions })`
  * reads it to know the layer need not provide `T`.
+ *
+ * A `type` with a plain key, not an `interface`: the type of every action
+ * behind middleware holds it, and an app's declarations write it out, as it has
+ * no public name.
  */
-export interface Via<T> {
-  readonly [via]: T;
-}
+export type Via<T> = { readonly "~via": T };
 
 /** The requirements of an action as a caller provides them: without the markers. */
 export type Clean<R> = Exclude<R, Via<any>>;

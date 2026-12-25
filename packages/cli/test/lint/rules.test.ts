@@ -845,6 +845,95 @@ describe("lint file rules", () => {
     expect(extended.messages).toEqual([]);
   });
 
+  it("asks no output of an action whose every result is a Response", () => {
+    const results = {
+      // An Effect of one.
+      "() => Effect.succeed(new Response(stream))": 0,
+      "() => Effect.succeed(Response.json({}))": 0,
+      "() => Effect.sync(() => new Response())": 0,
+      "() => Effect.map(load, (body) => new Response(body))": 0,
+      "() => load.pipe(Effect.map((body) => new Response(body)))": 0,
+      "() => load.pipe(Effect.flatMap((x) => Effect.succeed(new Response(x))))": 0,
+      "() => Effect.gen(function* () { yield* load; return new Response(); })": 0,
+      "() => { const body = make(); return Effect.succeed(new Response(body)); }": 0,
+      "() => Effect.succeed(ok ? new Response() : Response.error())": 0,
+      "() => { if (x) return Effect.fail(e); return Effect.succeed(new Response()); }": 0,
+      // A generator, which may refuse the call.
+      "function* () { return new Response(new ReadableStream({ start() { return 1; } })); }": 0,
+      "function* () { if (!x) return yield* new Brick.NotFound({}); return new Response(); }": 0,
+      "function* () { if (!x) return yield* Effect.fail(e); return new Response(); }": 0,
+      "function* () { const r = new Response(); r.headers.set('a', 'b'); return r; }": 0,
+      // What the source types, the compiler checks.
+      "function* () { const r: Response = yield* proxy(); return r; }": 0,
+      "(): Effect.Effect<Response, Error> => proxy()": 0,
+      // A result that is not one, or may not be.
+      "() => Effect.succeed({ response: new Response() })": 1,
+      "() => proxy()": 1,
+      "() => new Response()": 1,
+      "(): Effect.Effect<{ a: Response }> => proxy()": 1,
+      "() => Effect.succeed(ok ? new Response() : { ok })": 1,
+      "function* () { if (x) return { x }; return new Response(); }": 1,
+      "function* () { if (x) return; return new Response(); }": 1,
+      "function* () { if (x) return Effect.fail(e); return new Response(); }": 1,
+      "function* () { if (x) return new Response(); }": 1,
+      "function* () { return yield* new Brick.NotFound({}); }": 1,
+      "function* () { const r = yield* proxy(); return r; }": 1,
+      "function* () { let r: Response; r = yield* proxy(); return r; }": 0,
+      "function* () { let r = new Response(); r = {}; return r; }": 1,
+      "function* () { const { r } = { r: new Response() }; return r; }": 1,
+      "function* () { const r = new Response(); return yield* Effect.map(a, (r) => r); }": 1,
+      "function* () { const f = () => { return new Response(); }; return f; }": 1,
+      "function* () { { const r = new Response(); } return r; }": 1,
+      "function* () { const f = () => { const r = new Response(); }; return r; }": 1,
+      "function* () { const r = new Response(); try { a(); } catch (r) { return r; } return r; }": 1,
+      "() => make().pipe(Effect.map(() => new Response()), Effect.orElseSucceed(() => 1))": 1,
+      handler: 1,
+    };
+    const config = (execute: string, name = "a") =>
+      `{ name: "${name}", input: x, execute: ${execute} }`;
+    const cases = Object.keys(results).map((execute, index) => ({
+      file: `src/a${index}.ts`,
+      code: `s.action(${config(execute)});\n`,
+    }));
+    const made = config("() => Effect.succeed(new Response())");
+    const result = lintCases("action-schemas", [
+      ...cases,
+      { file: "src/tool.ts", code: `s.tool(${made});\n` },
+      {
+        file: "src/no-input.ts",
+        code: `s.action(${made.replace("input: x, ", "")});\n`,
+      },
+      {
+        file: "src/imported.ts",
+        code: `import { Response } from "./model";\ns.action(${made});\n`,
+      },
+      {
+        file: "src/declared.ts",
+        code: `export class Response {}\ns.action(${made});\n`,
+      },
+    ]);
+    expect(
+      Object.fromEntries(
+        Object.keys(results).map((execute, index) => [
+          execute,
+          result.count(cases[index]!.file),
+        ]),
+      ),
+    ).toEqual(results);
+    for (const file of ["tool", "imported", "declared", "no-input"])
+      expect([file, result.count(`src/${file}.ts`)]).toEqual([file, 1]);
+    const said = (file: string) =>
+      result.messages.find((m) => m.file === file)?.message;
+    expect(said("src/no-input.ts")).toBe('action "a" declares no input.');
+    // The hint is for an action that has a Response somewhere, and no other.
+    const at = (execute: string) =>
+      said(cases[Object.keys(results).indexOf(execute)]!.file);
+    expect(at("function* () { if (x) return new Response(); }")).toContain(
+      "a variable of the type Response",
+    );
+    expect(at("() => proxy()")).toBe('action "a" declares no output.');
+  });
+
   it("points no-global-context at Layers", () => {
     const result = lintCases("no-global-context", [
       {
