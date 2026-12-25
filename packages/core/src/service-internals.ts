@@ -15,3 +15,6 @@ export const setInternals = (service: object, own: ServiceInternals) =>
 
 export const internalsOf = (service: object): ServiceInternals =>
   internals.get(service)!;
+
+/** Whether another installed copy of this package made the service: what this copy keeps beside its own services and handles is missing for it. */
+export const isForeignService = (service: object) => !internals.has(service);

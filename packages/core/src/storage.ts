@@ -3,6 +3,7 @@ import { Clock, Context, Effect, Layer, Option } from "effect";
 import { configsOf, holdConfigs, readSetting, type Setting } from "./config";
 import { fileStorage, type FileDriver, type FileStorage } from "./file-storage";
 import { StorageError, StorageUnavailableError } from "./storage-errors";
+import { oneCopyHelp } from "./version";
 
 export { StorageError, StorageUnavailableError };
 
@@ -130,6 +131,12 @@ export const requireStorage = (
       service.storage ??
       Option.getOrUndefined(yield* Effect.serviceOption(AppStorage));
     const side = handle && frameworkStorage(handle);
+    if (handle && !side)
+      return yield* Effect.die(
+        new Error(
+          `${needer} cannot use the key-value storage it was given: this copy of @brickkit/core did not make it. Make it with Brick.Storage(). If you did, two copies are installed. ${oneCopyHelp}`,
+        ),
+      );
     if (!side)
       return yield* Effect.die(
         new Error(

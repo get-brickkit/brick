@@ -152,6 +152,8 @@ import {
   type RouteIR,
 } from "./routes";
 import type { AnyService } from "./service";
+import { isForeignService } from "./service-internals";
+import { brickVersion, oneCopyHelp } from "./version";
 import type { AnyTool } from "./tool";
 import {
   createEvents,
@@ -930,6 +932,11 @@ export function createApp(
   checkRecord("Brick.App()", options.config ?? {});
   const services: readonly AnyService[] =
     options.services ?? getGlobalRegistry().list();
+  const foreign = services.filter(isForeignService);
+  if (foreign.length)
+    console.warn(
+      `[Brick] Two copies of @brickkit/core are installed. This app runs ${brickVersion() || "one copy"}, and another copy made ${foreign.length === 1 ? "the service" : "the services"} ${foreign.map(({ name }) => `"${name}"`).join(", ")}. Storage, rate limits, webhooks and audit can fail between them. ${oneCopyHelp}`,
+    );
   const role = resolveRole(options.role);
   const dashboard = normalizeDashboard(options.dashboard);
   // A dashboard shows what is traced, so having one, or a dev dashboard listening, means tracing.
