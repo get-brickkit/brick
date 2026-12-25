@@ -108,7 +108,7 @@ Anything else is an attachment, even when you ask for `inline`: HTML, XHTML, XML
 - **Local links** read the stored type when the link is opened, and always send `X-Content-Type-Options: nosniff`.
 - **S3 links** cost one `HEAD` request when you ask for `inline`: `url` reads the stored type, and presigns an inline link that sets `response-content-type` to the checked type, or an attachment link when the type is not on the list or the object is not there. S3 sends no `nosniff` header, and a presigned link cannot add one, which is why the type is named in the link. A link for an attachment, the default, makes no request.
 
-Over HTTP, a client's file gets the type of its file name's extension, so a client that uploads `x.html` stores `text/html` and its link is an attachment. Store user uploads with a content type you chose, not the one the client sent.
+Over HTTP, the client sends a file's type, so a file sent as `text/html` is stored with that type and its link is an attachment. Store user uploads with a content type you chose, not the one the client sent.
 
 ## Existing keys and ids you choose
 
@@ -223,7 +223,7 @@ Use local mode for development and tests. Brick warns at startup when it sees lo
 
 `UploadedFile({ maxSize, accept })` and `UploadedFiles({ maxSize, maxItems, accept })` are schemas for top-level input fields of a `multipart/form-data` call. A file over `maxSize`, or of a type `accept` does not list, fails with `VALIDATION_FAILED` (400) before `execute` runs. `maxSize` also caps the request body before Bun reads it.
 
-Over HTTP, Bun takes a file's type from the extension of its file name, not from the part's `Content-Type`. A client must send a name whose extension matches: `form.append("file", blob, "photo.png")`. The name and the bytes both come from the client, so this is not content inspection. Links download as attachments unless you ask for `inline`, so a mislabeled file is not rendered in the browser by default. [Upload a file](/docs/guides/upload-a-file) builds the form and the action end to end.
+Over HTTP, a file's type is the `Content-Type` of its part, or the type of its file name's extension when the part has none. A client must send the right type: `form.append("file", new Blob([bytes], { type: "image/png" }), "photo.png")`. The type, the name and the bytes all come from the client, so this is not content inspection. Links download as attachments unless you ask for `inline`, so a mislabeled file is not rendered in the browser by default. [Upload a file](/docs/guides/upload-a-file) builds the form and the action end to end.
 
 ## Key-value storage holds counters and markers
 
