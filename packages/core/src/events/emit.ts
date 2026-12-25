@@ -1,7 +1,8 @@
 import { Effect, Option } from "effect";
 import { CurrentCall } from "../context";
 import { encodePayload, type EventRef } from "./catalog";
-import { Events } from "./hub";
+import { ProcessRole } from "../role";
+import { API_WITHOUT_LISTENERS, Events } from "./hub";
 
 /**
  * Record an event of your own from an action, a tool, a hook or a listener.
@@ -21,8 +22,9 @@ import { Events } from "./hub";
  * Nothing is recorded when no listener wants the event.
  *
  * It fails as a defect when no database with an outbox table can take the event,
- * when the app has no listener, schedule or `events` option, or when the payload
- * does not match the schema of a declared event.
+ * when it runs outside an app, when the app has the role `api` and no listener,
+ * schedule or `events` option, or when the service that records it declares
+ * events and the name or the payload does not match one of them.
  *
  * @param event - A declared event, such as `orderEvents.shipped`, whose payload
  * is typed and checked against its schema; or an event name such as
@@ -58,12 +60,14 @@ export function emitEvent(
     const hub = Option.getOrUndefined(yield* Effect.serviceOption(Events));
     const call = yield* Effect.service(CurrentCall);
     const db = hub?.records(call?.db) ? call?.db : hub?.recorderFor(name);
-    if (!hub || db === undefined)
+    if (!hub || db === undefined) {
+      const role = yield* Effect.serviceOption(ProcessRole);
       return yield* Effect.die(
         new Error(
-          `Cannot emit '${name}': ${hub ? "no database with an outbox table takes it (the service's database needs outboxTable(), and with several databases the event name must start with the service that owns it)" : "the app has no events"}`,
+          `Cannot emit '${name}': ${hub ? "no database with an outbox table takes it (the service's database needs outboxTable(), and with several databases the event name must start with the service that owns it)" : Option.contains(role, "api") ? API_WITHOUT_LISTENERS : "the app has no events (a service's database needs outboxTable(), and outside a call the Effect must run in app.runPromise)"}`,
         ),
       );
+    }
     const json =
       typeof event === "string"
         ? payload

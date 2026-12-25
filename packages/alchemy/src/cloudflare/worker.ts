@@ -119,6 +119,20 @@ export const checkCache = (
     );
 };
 
+/**
+ * What the object of the sockets changes in the app: it serves, and leaves delivery to the Worker.
+ * The Worker runs the same app, so when nothing listens there, nothing is lost: `events: {}` says so to an app
+ * that would otherwise fail its emits under the role `api`. It starts no delivery in that role.
+ */
+export const inSocketsObject = (
+  app: Brick.App<any, any>,
+  broker: Brick.SocketBroker,
+): Partial<Brick.AppOptions> => ({
+  role: "api",
+  sockets: { broker },
+  ...(!app.definition.events && app.role !== "api" && { events: {} }),
+});
+
 /** How long a run's claim is held by default. Under a longer one the look finds the claim, and comes back for its end. */
 const CLAIM_MS = 60_000;
 
@@ -282,7 +296,7 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
     const sockets = needs.sockets
       ? yield* SocketsObject(id, (broker) =>
           Effect.map(
-            start({ role: "api", sockets: { broker } }),
+            start(inSocketsObject(app, broker)),
             (built) => Context.get(built, Brick.RunningApp).app,
           ),
         )

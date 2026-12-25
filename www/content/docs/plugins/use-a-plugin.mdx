@@ -80,7 +80,7 @@ A plugin reads its credentials from its `config`, not from its options. Set them
 
 `requires` names other plugins installed on the same resource or service. Install those first.
 
-A plugin that emits events also needs an app that delivers them. An app whose services have a listener or a schedule does, and so does one with the `events` option. In any other app, `Brick.App()` throws `@acme/brick-notes emits events on service "cms", so the app needs events`. Add a listener, or pass `events: {}`.
+A plugin can emit events that no listener in your app wants. Brick then records nothing. An app with the role `api` and no listener, schedule or `events` option is the exception: `Brick.App()` throws, because another process may have a listener that this one did not load.
 
 ## Plugin tables join your database
 
