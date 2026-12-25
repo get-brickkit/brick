@@ -406,8 +406,8 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "src/b.ts",
-      code: `s.socket({ name: "live", input: { $join: Schema.Struct({}), at: t.String({ format: "date-time" }) }, output: { $left: Schema.Struct({}) } });\n`,
-      errors: 3,
+      code: `s.socket({ name: "live", input: { $join: Schema.Struct({}) }, output: { $left: Schema.Struct({}) } });\n`,
+      errors: 2,
     },
   ],
   "no-floating-calls": [

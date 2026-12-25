@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { formatWithOptions } from "node:util";
 import { Cause, Context, Effect, Exit, Layer, Option, Tracer } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, Headers, HttpTraceContext } from "effect/http";
 import { OtlpSerialization, OtlpTracer } from "effect/observability";
 import { Statement } from "effect/sql";
 import { codeOf, failureOfCause, statusOf } from "./errors";
@@ -400,21 +400,13 @@ export const telemetryLayerOf = (
   );
 };
 
-const TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
-
 /** The caller's span, from a W3C `traceparent` header. */
-function externalParent(
-  header: string | null,
-): Tracer.ExternalSpan | undefined {
-  const match = header ? TRACEPARENT.exec(header) : null;
-  if (!match || /^0+$/.test(match[1]!) || /^0+$/.test(match[2]!))
-    return undefined;
-  return Tracer.externalSpan({
-    traceId: match[1]!,
-    spanId: match[2]!,
-    sampled: (parseInt(match[3]!, 16) & 1) === 1,
-  });
-}
+const externalParent = (header: string | null) =>
+  Option.getOrUndefined(
+    HttpTraceContext.w3c(
+      Headers.fromRecordUnsafe(header ? { traceparent: header } : {}),
+    ),
+  );
 
 /** The `traceparent` a response carries, so the caller can continue the trace. */
 export const traceparentOf = (span: Tracer.Span) =>

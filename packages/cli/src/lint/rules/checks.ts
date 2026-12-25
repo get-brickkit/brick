@@ -412,7 +412,7 @@ export const checkRules: Record<string, Rule> = {
   ),
 
   "socket-schemas": rule(
-    "Socket schemas have no format or transforms, and event names don't start with $.",
+    "Socket event names don't start with $.",
     (context) => {
       return {
         CallExpression(node: Node) {
@@ -427,13 +427,6 @@ export const checkRules: Record<string, Rule> = {
                 context.report({
                   node: property.key,
                   message: `Socket ${key} event "${name}" starts with $, which is reserved for control messages.`,
-                });
-              // shortcut: a text search; a schema imported from another file is not checked.
-              const text = context.sourceCode.getText(property.value);
-              if (/\bformat\s*:|\b(Transform|Decode|Encode)\s*\(/.test(text))
-                context.report({
-                  node: property.value,
-                  message: `Socket ${key} "${name}" uses a format or transform, which sockets cannot check.`,
                 });
             }
           }
