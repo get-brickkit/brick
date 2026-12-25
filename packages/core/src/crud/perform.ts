@@ -6,7 +6,9 @@ import {
   or,
   eq,
   gt,
+  gte,
   lt,
+  lte,
   asc,
   desc,
   sql,
@@ -38,6 +40,7 @@ import {
   databaseValue,
   decodeCursor,
   encodeCursor,
+  isMicrosecondTime,
   invalid,
   jsonValue,
   reject,
@@ -316,19 +319,12 @@ export function operations(model: CrudModel) {
     // A paging read selects the sort values too, so it is another statement.
     if (paging) query.shape.push("paging");
     const sorts: { field: string; direction: string }[] = input.orderBy ?? [];
-    // Page on a value the driver reads exactly, so the cursor's tie matches its
-    // row: a timestamp to the millisecond, and a `real` as the double it reads as.
-    const sortKey = (column: Column): SQL => {
-      if (paging && column.columnType === "PgReal")
-        return sql`${column}::float8`;
-      if (
-        paging &&
-        ["PgTimestamp", "PgTimestampString"].includes(column.columnType) &&
-        ((column as { precision?: number }).precision ?? 6) > 3
-      )
-        return sql`date_trunc('milliseconds', ${column})`;
-      return sql`${column}`.mapWith(column);
-    };
+    // The sort is on the column itself where it can be: an index does not serve an
+    // expression on it. A `real` pages as the double it reads as.
+    const sortKey = (column: Column): SQL =>
+      paging && column.columnType === "PgReal"
+        ? sql`${column}::float8`
+        : sql`${column}`.mapWith(column);
     const keyset = sorts.map((sort) => ({
       column: columns[sort.field] as Column,
       key: sortKey(columns[sort.field] as Column),
@@ -355,14 +351,24 @@ export function operations(model: CrudModel) {
     if (paging && input.cursor !== null) {
       const values = decodeCursor(input.cursor, cursorSpec, keyset);
       query.shape.push("after");
+      const bound = (index: number) => {
+        const { column } = keyset[index]!;
+        return isMicrosecondTime(column)
+          ? sql`${values[index]}::${sql.raw(column.getSQLType())}`
+          : // Encoded by the column, also when the key is a SQL expression on it.
+            query.bind(databaseValue(column, values[index]), column);
+      };
       // (a, b) after (x, y): a > x OR (a = x AND b > y), per direction.
       for (let index = keyset.length - 1; index >= 0; index--) {
-        const { column, key, desc: down } = keyset[index]!;
-        // Encoded by the column, also when the key is a SQL expression on it.
-        const value = () =>
-          query.bind(databaseValue(column, values[index]), column);
-        const past = down ? lt(key, value()) : gt(key, value());
-        after = after ? or(past, and(eq(key, value()), after)) : past;
+        const { key, desc: down } = keyset[index]!;
+        const past = down ? lt(key, bound(index)) : gt(key, bound(index));
+        after = after ? or(past, and(eq(key, bound(index)), after)) : past;
+      }
+      // It follows from the rest that a >= x. Said on its own, it lets an index
+      // start at the cursor; from the `or` alone, it reads every row before it.
+      if (keyset.length > 1) {
+        const { key, desc: down } = keyset[0]!;
+        after = and(down ? lte(key, bound(0)) : gte(key, bound(0)), after);
       }
     }
     const selectedProjection = Object.fromEntries(
@@ -380,7 +386,13 @@ export function operations(model: CrudModel) {
       // The next cursor needs the sort values, even when not selected.
       ...(paging
         ? Object.fromEntries(
-            keyset.map(({ key }, index) => [`__brickKey${index}`, key]),
+            keyset.map(({ column, key }, index) => [
+              `__brickKey${index}`,
+              // As JSON, Postgres writes a time in full, whatever the session's DateStyle.
+              isMicrosecondTime(column)
+                ? sql`to_json(${column}) #>> '{}'`
+                : key,
+            ]),
           )
         : {}),
     };

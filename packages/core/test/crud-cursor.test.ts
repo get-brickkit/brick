@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { expect, spyOn, test } from "bun:test";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import * as Brick from "../src";
@@ -197,4 +198,36 @@ test("a cursor holds only values the caller can read unscrubbed", async () => {
     expect(() =>
       fixture({ id: { read: true }, rank: { read: true, scrub, ...policy } }),
     ).toThrow(`has \`scrub\` and cannot have \`${option}\``);
+});
+
+test("a page starts at its cursor in the index, and reads no row before it", async () => {
+  const f = fixture(undefined, ["create index by_rank on posts (rank, id)"]);
+  for (const direction of ["asc", "desc"]) {
+    const input = { limit: 2, orderBy: [{ field: "rank", direction }] };
+    const first: any = await f.run(f.api.list.run({ ...input, cursor: null }));
+    const seen: string[] = [];
+    const query = Database.prototype.query;
+    const spy = spyOn(Database.prototype, "query").mockImplementation(function (
+      this: Database,
+      text: string,
+    ) {
+      if (text.startsWith("select")) {
+        seen.push(text);
+        const plan = this.prepare(`explain query plan ${text}`).all() as {
+          detail: string;
+        }[];
+        // An index range from the cursor's rank on, where `scan` starts at the first row.
+        expect(plan[0]!.detail).toMatch(
+          /^SEARCH posts USING (COVERING )?INDEX by_rank \(rank[<>]\?\)$/,
+        );
+      }
+      return query.call(this, text);
+    } as any);
+    try {
+      await f.run(f.api.list.run({ ...input, cursor: first.nextCursor }));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(seen).toHaveLength(1);
+  }
 });
