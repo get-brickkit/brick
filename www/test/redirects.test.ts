@@ -3,8 +3,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { docsPagePaths } from "../scripts/docs-pages";
 import { ENTRY_POINTS } from "../scripts/api-reference/entries";
+import redirectMiddleware from "../server/redirects";
 import {
   apiReference,
+  canonicalRedirect,
   redirectFor,
   redirects,
   removedPosts,
@@ -75,4 +77,28 @@ test("markdown twins follow their page", () => {
   expect(redirectFor("/docs/tools.md")).toBe("/docs/tools-and-mcp.md");
   expect(redirectFor("/docs/tools")).toBe("/docs/tools-and-mcp");
   expect(redirectFor("/docs/quickstart")).toBeUndefined();
+});
+
+test("a redirect never leaves the site", () => {
+  const locationOf = (path: string) => {
+    const url = new URL(`https://www.brickkit.dev${path}`);
+    const location = redirectMiddleware({ url })?.headers.get("location");
+    return location ? new URL(location, url).href : undefined;
+  };
+  for (const path of [
+    "//evil.com/",
+    "/\\evil.com/",
+    "///evil.com//",
+    "/x/..//evil.com/",
+  ])
+    expect(locationOf(path)).toBe("https://www.brickkit.dev/evil.com");
+  expect(canonicalRedirect("/\\evil.com/")).toBe("/evil.com");
+  expect(locationOf("//docs/tools/?q=1")).toBe(
+    "https://www.brickkit.dev/docs/tools-and-mcp?q=1",
+  );
+  expect(locationOf("/")).toBeUndefined();
+  expect(locationOf("//")).toBe("https://www.brickkit.dev/");
+  expect(locationOf("/docs/quickstart/")).toBe(
+    "https://www.brickkit.dev/docs/quickstart",
+  );
 });
