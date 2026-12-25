@@ -232,6 +232,80 @@ describe("migrate before a SQLite rebuild that would lose a column", () => {
     ).toContain("does not copy title");
   });
 
+  describe("in a folder where a later migration adds the column back", () => {
+    const WANTED = ["body", "title"];
+    /** As `generate` settled such a merge before it saw both branches: it added the title again. */
+    async function settled() {
+      const { out, a } = await merged([TITLE], [REBUILT]);
+      const from = join(out, "..", "from");
+      await run("generate", REBUILT, from, { name: "from" });
+      await run("generate", WANTED, from, { name: "again" });
+      const again = join(out, "main", "29990101000000_again");
+      await cp(join(await fileOf(from, "again"), ".."), again, {
+        recursive: true,
+      });
+      const { id } = JSON.parse(
+        await readFile(await fileOf(out, "b1", "snapshot.json"), "utf8"),
+      );
+      await edit(join(again, "snapshot.json"), (json) =>
+        JSON.stringify({ ...JSON.parse(json), prevIds: [id] }),
+      );
+      expect(await readFile(join(again, "migration.sql"), "utf8")).toBe(
+        "ALTER TABLE `notes` ADD `title` text;",
+      );
+      return { out, a, again: join(again, "migration.sql") };
+    }
+
+    it("runs on a new database and on one without rows", async () => {
+      const { out, a } = await settled();
+      const empty = newDatabase(out);
+      await startup(out, empty);
+      const kept = newDatabase(out);
+      await run("migrate", TITLE, a, { at: kept });
+      await run("migrate", WANTED, out, { at: kept });
+      for (const at of [empty, kept])
+        expect(await run("push", WANTED, out, { at })).toContain(
+          "no schema changes",
+        );
+    });
+
+    it("stops when the table has rows, whose values would not come back", async () => {
+      const { out, a } = await settled();
+      const at = newDatabase(out);
+      await run("migrate", TITLE, a, { at });
+      execute(at, "INSERT INTO notes VALUES ('1', 'b', 'kept')");
+      expect(await run("migrate", WANTED, out, { at }).catch(String)).toContain(
+        "does not copy title",
+      );
+      expect(contents(at).rows).toEqual([
+        { id: "1", body: "b", title: "kept" },
+      ]);
+    });
+
+    it("stops on a new database when its SQL does not add it", async () => {
+      const { out, again } = await settled();
+      await writeFile(again, "SELECT 1;");
+      expect(
+        await run("migrate", WANTED, out, { at: newDatabase(out) }).catch(
+          String,
+        ),
+      ).toContain("does not copy title");
+    });
+
+    it("runs on a new database when a later rebuild makes it again", async () => {
+      const { out, again } = await settled();
+      await writeFile(
+        again,
+        "PRAGMA foreign_keys=OFF;\n--> statement-breakpoint\nCREATE TABLE `__new_notes` (\n\t`id` text PRIMARY KEY,\n\t`body` text,\n\t`title` text\n);\n--> statement-breakpoint\nINSERT INTO `__new_notes`(`id`, `body`) SELECT `id`, `body` FROM `notes`;\n--> statement-breakpoint\nDROP TABLE `notes`;\n--> statement-breakpoint\nALTER TABLE `__new_notes` RENAME TO `notes`;\n--> statement-breakpoint\nPRAGMA foreign_keys=ON;",
+      );
+      const at = newDatabase(out);
+      await run("migrate", WANTED, out, { at });
+      expect(await run("push", WANTED, out, { at })).toContain(
+        "no schema changes",
+      );
+    });
+  });
+
   it("names a column that only this database has", async () => {
     const { out } = await merged([REBUILT], [REBUILT]);
     await rm(join(await fileOf(out, "b1"), ".."), { recursive: true });

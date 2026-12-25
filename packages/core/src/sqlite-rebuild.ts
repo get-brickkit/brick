@@ -22,10 +22,25 @@ export type Columns = ReadonlyMap<string, string>;
 export const columnsNamed = (names: readonly string[]): Columns =>
   new Map(names.map((name) => [key(name), name]));
 
+/** A migration's SQL without its comment lines. */
+const sqlOf = (migration: MigrationMeta) =>
+  migration.sql.join("\n").replace(/^\s*--.*$/gm, "");
+
+/** Whether a migration adds a column to a table: with `ADD`, or in the new table of a rebuild. */
+function adds(migration: MigrationMeta, table: string, column: string) {
+  const name = (text: string) =>
+    `[\`"]?${text.replace(/[^\w\s]/g, "\\$&")}(?![\\w$])[\`"]?`;
+  return new RegExp(
+    `\\bALTER TABLE\\s+${name(table)}\\s+ADD\\s+(COLUMN\\s+)?${name(column)}|` +
+      `\\bCREATE TABLE\\s+${name(`__new_${table}`)}\\s*\\((?:(?!\\bINSERT INTO\\b)[^])*[\`"]${name(column)}`,
+    "i",
+  ).test(sqlOf(migration));
+}
+
 /** The tables a migration rebuilds, each with the columns it copies. */
 function copiesIn(migration: MigrationMeta): Map<string, Columns> {
   const copies = new Map<string, Columns>();
-  const sql = migration.sql.join("\n").replace(/^\s*--.*$/gm, "");
+  const sql = sqlOf(migration);
   for (const [, table, list] of sql.matchAll(COPY))
     copies.set(
       key(table!),
@@ -155,12 +170,17 @@ export interface LostColumns {
  * the table has at that moment, and that the migration did not know. `live` holds the columns that the
  * rebuilt tables have now. What earlier pending migrations add or drop comes
  * from their snapshots; one without a snapshot counts as changing nothing.
+ *
+ * Without values to lose, a column that a later pending migration adds again is
+ * no loss: `brick db generate` once settled a merge that way. `filled` holds the
+ * rebuilt tables that have rows now.
  */
 export function findLostColumns(
   folder: string,
   migrations: readonly MigrationMeta[],
   pending: ReadonlySet<string>,
   live: ReadonlyMap<string, Columns>,
+  filled: ReadonlySet<string>,
 ): LostColumns[] {
   const names = migrations.map((migration) => migration.name!);
   const snapshots = new Snapshots(folder, names);
@@ -176,9 +196,19 @@ export function findLostColumns(
       const after = snapshot && columnsIn(snapshot, table);
       const copied = copies.get(table);
       if (copied) {
+        const returns = (column: string) =>
+          !(filled.has(table) && live.get(table)!.has(column)) &&
+          migrations.some(
+            (later, it) =>
+              it > index &&
+              pending.has(later.name!) &&
+              adds(later, table, column),
+          );
         const lost =
           known &&
-          [...now.keys()].filter((it) => !copied.has(it) && !known.has(it));
+          [...now.keys()].filter(
+            (it) => !copied.has(it) && !known.has(it) && !returns(it),
+          );
         if (lost?.length) {
           const added = names.findIndex((_, it) => {
             const found = snapshots.at(it);

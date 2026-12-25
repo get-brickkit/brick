@@ -70,7 +70,9 @@ A rebuild copies only the columns that its git branch knew. After you merge two 
 - **The rebuild sorts before the new column.** Move the rebuild to the end of a later migration that the database has not run, and add the column there in the same way. Leave `SELECT 1;` in the old file when nothing remains. `brick db generate` makes the later migration when the [branches are not settled yet](/docs/cli/db#after-two-git-branches-are-merged).
 - **No migration adds the column.** Somebody added it to this database by hand. Drop it, and save its values first if you need them.
 
-A rebuild that drops a column its own branch knew runs, as you asked for it. Brick tells the two apart by the `snapshot.json` files, so commit and deploy them with the SQL. Without the snapshot of a rebuild or of the migration it follows, the rebuild runs without this check. So does a rebuild that you wrote by hand in another form than Drizzle Kit's.
+A rebuild that drops a column its own branch knew runs, as you asked for it. Brick tells the two apart by the `snapshot.json` files, so commit and deploy them with the SQL. Without the snapshot of a rebuild or of the migration it follows, the rebuild runs without this check. So does a rebuild that you wrote by hand in another form than Drizzle Kit's, and one on a database that only Brick 0.16 has migrated.
+
+A folder that adds the column again after the rebuild runs on a new database, and on one whose table has no rows. No value is lost there.
 
 ## A database without a URL migrates from a script
 

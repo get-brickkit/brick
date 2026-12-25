@@ -220,11 +220,23 @@ const checkRebuilds = (
     for (const table of rebuiltTables(pending))
       live.set(table, columnsNamed(yield* columnsOf(table)));
     if (!live.size) return;
+    const filled = new Set<string>();
+    for (const [table, columns] of live)
+      if (
+        columns.size &&
+        (yield* rows(
+          db,
+          false,
+          sql`select 1 from ${sql.identifier(table)} limit 1`,
+        )).length
+      )
+        filled.add(table);
     const lost = findLostColumns(
       folder,
       migrations,
       new Set(pending.map(({ name }) => name!)),
       live,
+      filled,
     );
     if (lost.length)
       yield* Effect.fail(new Error(lost.map(lostColumnsMessage).join("\n")));
@@ -339,7 +351,9 @@ const readMigrations = (
  * a column from another branch, the migrations fail before any is applied, with
  * the migration, the table and the column. A rebuild that drops a column its
  * branch knew runs. This reads the `snapshot.json` files beside the migrations:
- * without them, or for a rebuild written by hand, nothing is checked.
+ * without them, for a rebuild written by hand, or when the record of the
+ * database is still from Brick 0.16, nothing is checked. A new or empty table
+ * may lose a column that a later pending migration adds again.
  *
  * Processes that start together take turns: the second waits for the first to
  * finish, then finds the migrations applied. On Postgres an advisory lock holds
