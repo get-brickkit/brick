@@ -146,8 +146,24 @@ The `docker-compose.yml` that it wrote mounted the volume where the Postgres 19 
 
 ([#389](https://github.com/get-brickkit/brick/pull/389) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#337](https://github.com/get-brickkit/brick/issues/337), [#357](https://github.com/get-brickkit/brick/issues/357) and [#364](https://github.com/get-brickkit/brick/issues/364))
 
+### 📡 A stream is a fine answer
+
+An action may return a `Response`, such as a stream of events. `brick lint` then asked for an `output`, and with an `output` the call answered 500. You could please one of them, but not both.
+
+Now an action needs no `output` when lint can see that every result is a `Response`:
+
+```ts
+execute: () =>
+  Effect.succeed(
+    new Response(events, { headers: { "content-type": "text/event-stream" } }),
+  ),
+```
+
+When lint cannot see it, such as for a helper from another file, the message tells you what to write. The generated client does not read event streams, so call such an action with `fetch` or `EventSource`. ([#405](https://github.com/get-brickkit/brick/pull/405) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#399](https://github.com/get-brickkit/brick/issues/399))
+
 ### 🔧 Small repairs
 
+- With `declaration: true`, you can export a `Brick.PromiseDatabase`, an action of a service with middleware, or a `TestApp.layer`. TypeScript used to stop because a type "cannot be named". It could be, but we had kept the name to ourselves. ([#405](https://github.com/get-brickkit/brick/pull/405) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#386](https://github.com/get-brickkit/brick/issues/386))
 - A handler that returns `Response.error()` gets a 500 with the usual JSON body, and a line in the log. The request used to hang. ([#396](https://github.com/get-brickkit/brick/pull/396) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 - A resource that you declare after its `crud` gets an error that tells you to swap the two. ([#385](https://github.com/get-brickkit/brick/pull/385) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#362](https://github.com/get-brickkit/brick/issues/362))
 - `syncSchema` on Postgres writes a default of `null`, a `jsonb` default and a literal `$1` correctly. `null` used to become the text `'null'`. ([#378](https://github.com/get-brickkit/brick/pull/378) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
