@@ -31,6 +31,7 @@ export function returnsResponse(execute: Node, scopeManager: Node): boolean {
   // A file with a `Response` of its own may not mean the platform's.
   if (
     !isFunction(execute) ||
+    execute.async ||
     scopes.some((scope) => scope.set.get("Response")?.defs.length)
   )
     return false;
@@ -87,6 +88,8 @@ export function returnsResponse(execute: Node, scopeManager: Node): boolean {
     if (node.callee.property?.name === "pipe") return givesResponse(last);
     if (call?.object !== "Effect") return false;
     if (call.property === "succeed") return isResponse(last);
+    // An async function gives a promise, which only this one waits for.
+    if (last?.async && call.property !== "promise") return false;
     if (["gen", "map", "promise", "sync"].includes(call.property))
       return answers(last, isResponse);
     return (
