@@ -96,14 +96,22 @@ function report(messages: LintMessage[]): number {
   return errors > 0 ? 1 : 0;
 }
 
-/** Project source files, from the root, without tests, ignored and generated files. */
-function sourceFiles(check: AppCheck, under = check.root): string[] {
+/** Project source files, from the root, without tests, ignored and generated files. A service's own folder is no test folder, whatever its name. */
+function sourceFiles(
+  check: AppCheck,
+  app: Brick.App,
+  under = check.root,
+): string[] {
   if (!existsSync(under)) return [];
   return [...SOURCE.scanSync({ cwd: under, onlyFiles: true })]
     .map((file) => resolve(under, file))
     .filter((file) => {
       const rel = posix(relative(check.root, file));
-      return !check.ignored(rel) && !isTest(rel) && !rel.startsWith("dist/");
+      const [folder, ...rest] = posix(relative(check.services, file)).split(
+        "/",
+      );
+      const tested = serviceOfFolder(app, folder!) ? rest.join("/") : rel;
+      return !check.ignored(rel) && !isTest(tested) && !rel.startsWith("dist/");
     });
 }
 
@@ -163,9 +171,9 @@ async function checkApp(check: AppCheck): Promise<LintMessage[]> {
   return messages;
 }
 
-function singleAppEntry(check: AppCheck, _app: Brick.App, add: Add) {
+function singleAppEntry(check: AppCheck, app: Brick.App, add: Add) {
   let calls = 0;
-  for (const file of sourceFiles(check)) {
+  for (const file of sourceFiles(check, app)) {
     const source = readFileSync(file, "utf8");
     // shortcut: a text search for the calls of what the file imports as App.
     for (const match of code(source).matchAll(
@@ -213,7 +221,7 @@ const IMPORT =
 
 async function noCrossServiceTables(check: AppCheck, app: Brick.App, add: Add) {
   const owners = tableOwners(app);
-  for (const file of sourceFiles(check, check.services)) {
+  for (const file of sourceFiles(check, app, check.services)) {
     const folder = posix(relative(check.services, file)).split("/")[0]!;
     const service = serviceOfFolder(app, folder);
     if (!service) continue;
@@ -238,12 +246,12 @@ async function noCrossServiceTables(check: AppCheck, app: Brick.App, add: Add) {
         otherFolder !== folder &&
         DEFINITION_FILE.exec(basename(target))?.[2] === "table"
       ) {
+        const owner = serviceOfFolder(app, otherFolder);
         add(
           file,
-          message(
-            basename(target),
-            serviceOfFolder(app, otherFolder) ?? otherFolder,
-          ),
+          owner
+            ? message(basename(target), owner)
+            : `Service "${service}" imports ${basename(target)} from ${otherFolder}/, which is not a service of this app. Move the table into the service that owns it, and call an action of that service from the others.`,
           line,
         );
         continue;
@@ -293,7 +301,7 @@ function declaredEvents(check: AppCheck, app: Brick.App, add: Add) {
     const folder = serviceFolders(service.name)
       .map((name) => resolve(check.services, name))
       .find(existsSync);
-    for (const file of folder ? sourceFiles(check, folder) : []) {
+    for (const file of folder ? sourceFiles(check, app, folder) : []) {
       const source = readFileSync(file, "utf8");
       for (const match of source.matchAll(
         /emitEvent\s*\(\s*["'`]([^"'`]+)["'`]/g,
@@ -361,7 +369,7 @@ async function declaredConfig(check: AppCheck, app: Brick.App, add: Add) {
   if (names.size === 0) return;
   const { sources } = (await output.sourcemap.json()) as { sources: string[] };
   const bundled = new Set(sources.map((source) => resolve(source)));
-  const files = sourceFiles(check).filter((file) => bundled.has(file));
+  const files = sourceFiles(check, app).filter((file) => bundled.has(file));
   for (const name of names)
     for (const file of files) {
       const source = readFileSync(file, "utf8");
@@ -376,8 +384,8 @@ async function declaredConfig(check: AppCheck, app: Brick.App, add: Add) {
     }
 }
 
-function testColocated(check: AppCheck, _app: Brick.App, add: Add) {
-  for (const file of sourceFiles(check, check.services)) {
+function testColocated(check: AppCheck, app: Brick.App, add: Add) {
+  for (const file of sourceFiles(check, app, check.services)) {
     const match = DEFINITION_FILE.exec(basename(file));
     if (match?.[2] !== "action" && match?.[2] !== "command") continue;
     const tested = readdirSync(dirname(file)).some(

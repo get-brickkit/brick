@@ -154,7 +154,7 @@ These rules keep services apart and keep server code out of the browser.
 
 ### no-cross-service-tables
 
-An app rule, and always an error. A service never imports a table that another service owns, even when both use one database. A service owns the tables of its resources, and the tables of a database that it alone uses. Call the other service's action or listen to its events instead. If no action returns what you need, add one to the service that owns the table.
+An app rule, and always an error. A service never imports a table that another service owns, even when both use one database. A service owns the tables of its resources, and the tables of a database that it alone uses. Call the other service's action or listen to its events instead. If no action returns what you need, add one to the service that owns the table. A table in a folder that is not a service, such as `services/shared/`, has no owner: move it into the service that owns its rows.
 
 ```ts title="src/services/billing/actions/charge.action.ts" nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Service "billing" imports orders.table.ts, which "orders" owns. Call an action of "orders" instead ...
