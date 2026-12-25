@@ -352,6 +352,7 @@ export const runPatches = <TDb, R = never>(
           "runPatches: a Postgres pool of one connection cannot hold the run's lock and run a patch; set `max` (`maxConnections` on a client you provide) to 2 or more",
         ),
       );
+    const check = yield* BeforeSchemaChange;
     return yield* Effect.scoped(
       Effect.gen(function* () {
         if (postgres) yield* lockRun(db);
@@ -359,15 +360,15 @@ export const runPatches = <TDb, R = never>(
           patches.length &&
           !(yield* tableExists(db, postgres, getTableName(table)))
         )
-          yield* Effect.flatten(BeforeSchemaChange);
+          yield* check(true);
         // Under the lock, so two runners never race to create it.
         yield* syncSchema([table], db);
         const applied = yield* appliedNames(db, table);
         yield* stray(applied);
+        yield* check(patches.some(({ name }) => !applied.has(name)));
         const ran: string[] = [];
         for (const patch of patches) {
           if (applied.has(patch.name)) continue;
-          yield* Effect.flatten(BeforeSchemaChange);
           yield* Effect.log(`patch ${patch.name}: running`);
           const finished = yield* apply(db, table, database, patch).pipe(
             Effect.catchCause((cause) => {

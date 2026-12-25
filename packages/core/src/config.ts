@@ -308,14 +308,22 @@ export const checkConfigs = (
       : Effect.void,
   );
 
+/** Where a `ConfigProvider` goes in the app's `layer`, for the errors about one that is beside it. */
+export const PROVIDE_AROUND =
+  "around the whole of it, as Layer.provideMerge(layer, ConfigProvider.layer(...)): a layer beside it is built without it.";
+
 /**
- * What pending migrations and patches run first. While the app's own layer is built at a
- * start it is the app's config check, so a start that cannot succeed leaves the
- * database as it was. Anywhere else it does nothing.
+ * What migrations and patches run before they apply anything, told whether
+ * there is something to apply. While the app's own layer is built at a start it
+ * is the app's config check, so a start that cannot succeed leaves the database
+ * as it was. With nothing to apply it only warns, once per app. Anywhere else it
+ * does nothing.
  */
 export const BeforeSchemaChange = Context.Reference<
-  Effect.Effect<void, ConfigProblem>
->("@brickkit/core/BeforeSchemaChange", { defaultValue: () => Effect.void });
+  (pending: boolean) => Effect.Effect<void, ConfigProblem>
+>("@brickkit/core/BeforeSchemaChange", {
+  defaultValue: () => () => Effect.void,
+});
 
 /**
  * The check for `BeforeSchemaChange`. Nobody can tell whether a layer holds a
@@ -325,19 +333,29 @@ export const BeforeSchemaChange = Context.Reference<
 export const schemaChangeCheck = (
   configs: () => readonly AnyConfig[],
   readers: ConfigReaders,
-): Effect.Effect<Effect.Effect<void, ConfigProblem>> =>
+): Effect.Effect<(pending: boolean) => Effect.Effect<void, ConfigProblem>> =>
   Effect.map(ConfigProvider.ConfigProvider, (around) => {
+    let warned = false;
     const checkWith = (provider: ConfigProvider.ConfigProvider) =>
       Effect.provideService(
         checkConfigs(configs()),
         AppConfig,
         readerOf(readers, provider),
       );
-    return Effect.flatMap(ConfigProvider.ConfigProvider, (provider) =>
+    const check = Effect.flatMap(ConfigProvider.ConfigProvider, (provider) =>
       provider === around
         ? checkWith(around)
         : Effect.catch(checkWith(around), () => checkWith(provider)),
     );
+    const warn = (problem: ConfigProblem) =>
+      Effect.sync(() => {
+        if (warned) return;
+        warned = true;
+        console.warn(
+          `[Brick] The migrations and patches in the app's \`layer\` do not see all of the app's config, so the next pending one will stop the start. ${problem.message}. If a ConfigProvider in that \`layer\` has the value, provide it ${PROVIDE_AROUND}`,
+        );
+      });
+    return (pending) => (pending ? check : Effect.catch(check, warn));
   });
 
 /**

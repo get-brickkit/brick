@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { Cause, Effect } from "effect";
 import { BeforeSchemaChange } from "./config";
 import {
@@ -235,7 +235,7 @@ const readMigrations = (
 ): MigrationMeta[] => {
   if (!existsSync(migrationsFolder))
     throw new Error(
-      `migrateDatabase: the migrations folder '${migrationsFolder}' does not exist. Write it with \`brick db generate\`, or start the app in the folder that the path is relative to: it is ${process.cwd()} now. \`brick build\` does not include it, so ship it with the build.`,
+      `migrateDatabase: the migrations folder '${migrationsFolder}' does not exist. Write it with \`brick db generate\`${isAbsolute(migrationsFolder) ? "" : `, or start the app in the folder that the path is relative to: it is ${process.cwd()} now`}. \`brick build\` does not include it, so ship it with the build.`,
     );
   if (!existsSync(join(migrationsFolder, "meta", "_journal.json")))
     return readMigrationFiles({ migrationsFolder });
@@ -359,7 +359,9 @@ export const migrateDatabase = <TDb>(
       }),
       Effect.orElseSucceed(() => migrations),
     );
-    if (unapplied.length) yield* Effect.flatten(BeforeSchemaChange);
+    yield* Effect.flatMap(BeforeSchemaChange, (check) =>
+      check(unapplied.length > 0),
+    );
     // A SQLite table rebuild turns foreign keys off around its `DROP TABLE`,
     // which SQLite ignores inside the transaction drizzle runs it in, so the
     // drop would fire the children's ON DELETE actions. Turn them off on the

@@ -553,6 +553,12 @@ describe("migrateDatabase", () => {
     );
     expect(String(error)).toContain(`it is ${process.cwd()} now`);
     expect(String(error)).toContain("`brick build` does not include it");
+    const absolute = await on(
+      database,
+      Effect.flip(Brick.migrateDatabase(database, join(dir, "gone"))),
+    );
+    expect(String(absolute)).toContain("does not exist");
+    expect(String(absolute)).not.toContain("relative to");
   });
 
   it("applies the migrations that have not run, in order, once", async () => {

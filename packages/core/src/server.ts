@@ -118,6 +118,7 @@ import {
   AppConfig,
   BeforeSchemaChange,
   EarlyReads,
+  PROVIDE_AROUND,
   checkConfigs,
   checkRecord,
   configNames,
@@ -897,8 +898,6 @@ const ownLayer = (
   configs: () => readonly AnyConfig[],
   beforeSchemaChange: Layer.Layer<never>,
 ): Layer.Layer<never, any, never> => {
-  const how =
-    "around the whole of it, as Layer.provideMerge(layer, ConfigProvider.layer(...)): a layer beside it is built without it.";
   const reads: NonNullable<Context.Service.Shape<typeof EarlyReads>> = [];
   return Layer.effectDiscard(
     Effect.gen(function* () {
@@ -907,7 +906,7 @@ const ownLayer = (
       if (other.length)
         yield* Effect.fail(
           new Error(
-            `Brick: ${[...new Set(other.flatMap(({ config }) => configNames(config)))].join(", ")} was read before the app's ConfigProvider was in place. A ConfigProvider in the app's \`layer\` has to be provided ${how}`,
+            `Brick: ${[...new Set(other.flatMap(({ config }) => configNames(config)))].join(", ")} was read before the app's ConfigProvider was in place. A ConfigProvider in the app's \`layer\` has to be provided ${PROVIDE_AROUND}`,
           ),
         );
     }),
@@ -920,7 +919,7 @@ const ownLayer = (
           withOtherProblems(
             Cause.squash(cause),
             configs(),
-            `. If a ConfigProvider in the app's \`layer\` has the value, provide it ${how}`,
+            `. If a ConfigProvider in the app's \`layer\` has the value, provide it ${PROVIDE_AROUND}`,
           ),
           (problem) =>
             problem ? Effect.fail(problem) : Effect.failCause(cause),

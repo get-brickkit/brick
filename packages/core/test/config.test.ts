@@ -587,6 +587,26 @@ describe("the check at start, before the schema changes", () => {
     expect(tables()).toEqual([]);
   });
 
+  it("warns once about a provider beside the migrations and patches when none is pending", async () => {
+    const { services, migrated, patched } = setup();
+    const provider = env({ HOOK_SECRET: "s" });
+    const applied = Layer.provideMerge(patched([]), migrated);
+    const around = Layer.provideMerge(applied, provider);
+    await (await started({ services, layer: around })).stop();
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await (await started({ services, layer: around })).stop();
+      expect(warn).not.toHaveBeenCalled();
+      await started({ services, layer: Layer.merge(applied, provider) });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls.join()).toMatch(
+        /HOOK_SECRET.*provide it around the whole of it/,
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("does not check in TestApp", async () => {
     const { services, migrated, tables } = setup();
     await Effect.runPromise(
