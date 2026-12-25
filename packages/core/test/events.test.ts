@@ -31,7 +31,7 @@ import { DashboardIdentity } from "../src/dashboard-identity";
 import { createEvents } from "../src/events/hub";
 import { disposeAfter, OUTBOX_DDL, sync, waitFor } from "./events-helpers";
 import { claimSuite, type ListenerConfig } from "./events-suite";
-import { track } from "./helpers";
+import { postJson, track } from "./helpers";
 
 const items = sqliteTable("items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -1790,6 +1790,84 @@ describe("emitEvent", () => {
     await expect(
       Effect.runPromise(Brick.emitEvent("item.refunded", {})),
     ).rejects.toThrow("the app has no events");
+  });
+});
+
+describe("emitting in an app without listeners", () => {
+  /** An app whose `emit` action records an event; `outboxed` puts the outbox table in the database's tables. */
+  function quiet(emit: () => Effect.Effect<void>, outboxed = true) {
+    const name = `quiet${++serial}`;
+    const database = Brick.Database(name, {
+      tables: { items, ...(outboxed ? { outbox } : {}) },
+      sqlite: ":memory:",
+    });
+    const service = Brick.Service(name, {
+      database,
+      events: { created: Schema.Struct({ id: Schema.String }) },
+    });
+    service.action({
+      name: "emit",
+      public: true,
+      output: Schema.Struct({ ok: Schema.Boolean }),
+      execute: function* () {
+        yield* emit();
+        return { ok: true };
+      },
+    });
+    const app = track(
+      Brick.App({ services: [service], docs: false, requestLogging: false }),
+    );
+    const call = () => postJson(app, `/api/${name}/emit`);
+    return { app, call, service };
+  }
+
+  it("records nothing for a declared event, and never touches the outbox", async () => {
+    // The outbox table does not exist in this database, so a poll or an insert would fail.
+    const logged = spyOn(console, "error");
+    const warned = spyOn(console, "warn");
+    try {
+      const { app, call, service } = quiet(() =>
+        Brick.emitEvent(service.events.created, { id: "1" }),
+      );
+      const response = await call();
+      expect(await response.json()).toEqual({ ok: true });
+      expect(response.status).toBe(200);
+      await app.start();
+      // Nothing to deliver, so the app has no more of an events API than before.
+      expect(app.events).toBeUndefined();
+      expect(app.definition.events).toBeUndefined();
+      expect(logged).not.toHaveBeenCalled();
+      expect(warned).not.toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+      warned.mockRestore();
+    }
+  });
+
+  it("still checks the payload, the name and the outbox", async () => {
+    const dies = async (
+      emit: () => Effect.Effect<void>,
+      message: string,
+      outboxed = true,
+    ) => {
+      const { app, call } = quiet(emit, outboxed);
+      expect((await call()).status).toBe(500);
+      await expect(app.runPromise(emit())).rejects.toThrow(message);
+    };
+    const created = () => `quiet${serial}.created`;
+    await dies(
+      () => Brick.emitEvent(created(), { id: 1 }),
+      "payload does not match its schema",
+    );
+    await dies(
+      () => Brick.emitEvent(`quiet${serial}.creatd`, {}),
+      "is not in the event catalog",
+    );
+    await dies(
+      () => Brick.emitEvent(created(), { id: "1" }),
+      "needs outboxTable()",
+      false,
+    );
   });
 });
 

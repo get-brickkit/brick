@@ -172,11 +172,13 @@ import { isForeignService } from "./service-internals";
 import { brickVersion, oneCopyHelp } from "./version";
 import type { AnyTool } from "./tool";
 import {
+  API_WITHOUT_LISTENERS,
   createEvents,
   Events,
   type AppEvents,
   type EventsDefinition,
 } from "./events/hub";
+import { isOutboxTable } from "./events/outbox";
 import type { EventsOptions } from "./events/types";
 import {
   mountSockets,
@@ -1308,16 +1310,27 @@ export function createApp(
     options.events || listeners.length || schedules.length
       ? { ...options.events, listeners, schedules }
       : undefined;
-  if (!eventsOptions)
+  const events =
+    eventsOptions && createEvents(eventsOptions, services, telemetry, role);
+  if (!events && role === "api")
     for (const service of services) {
       const ref = Object.values(service.events).find((event) => event.plugin);
       if (ref)
         throw new Error(
-          `${ref.plugin} emits events on service "${service.name}", so the app needs events: Brick.App({ events: { ... } })`,
+          `${ref.plugin} emits events on service "${service.name}", but ${API_WITHOUT_LISTENERS}.`,
         );
     }
-  const events =
-    eventsOptions && createEvents(eventsOptions, services, telemetry, role);
+  // With an outbox and nothing to deliver, `emitEvent` still checks the event, and records nothing as no listener wants it.
+  // Internal: `app.events` stays undefined, and nothing polls a table that may not exist yet.
+  // Not with the role `api`: there `emitEvent` fails, see API_WITHOUT_LISTENERS.
+  const eventsLayer =
+    events?.layer ??
+    (role !== "api" &&
+    services.some((service) =>
+      Object.values(service.database?.tables ?? {}).some(isOutboxTable),
+    )
+      ? createEvents({ dispatch: false }, services).layer
+      : undefined);
   const definition = Object.freeze({
     services: Object.freeze([...services]),
     prefix,
@@ -1337,8 +1350,8 @@ export function createApp(
     telemetry,
     dashboard,
   });
-  const appLayer: Layer.Layer<never, any, never> = events
-    ? events.layer.pipe(Layer.provideMerge(base))
+  const appLayer: Layer.Layer<never, any, never> = eventsLayer
+    ? eventsLayer.pipe(Layer.provideMerge(base))
     : base;
   // What the app itself provides, which the services of a host never replace.
   let own: Context.Context<never> = Context.empty();

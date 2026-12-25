@@ -208,7 +208,7 @@ When the database has an `outboxTable`, a create, update, or delete also records
 
 ## A resource holds your own actions too
 
-`service.resource({ name, table })` declares the resource that `crud` fills. Declare it with the same `name` to add actions next to the CRUD actions:
+`service.resource({ name, table })` declares the resource that `crud` fills. Declare it with the same `name` to add actions next to the CRUD actions. The resource must come before the `crud` of the same name. In the other order, `service.resource` throws a `DuplicateNameError`:
 
 ```ts
 import * as Brick from "@brickkit/core";

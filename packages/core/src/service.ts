@@ -847,7 +847,7 @@ export function Service<
     resource(config: any) {
       if (resources.has(config.name))
         throw new DuplicateNameError(
-          `Brick: duplicate resource "${config.name}" in service "${name}"`,
+          `Brick: duplicate resource "${config.name}" in service "${name}". Declare it once. To add actions beside a crud of the same name, declare the resource before the crud.`,
         );
       const resource = makeResource(service, config);
       resources.set(config.name, resource);
