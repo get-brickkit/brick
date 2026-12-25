@@ -182,10 +182,19 @@ describe("brick db generate on Postgres schemas", () => {
     expect(await present()).toEqual(["public.next", "public.t"]);
     expect(await db.unsafe("SELECT s FROM t")).toEqual([{ s: "done" }]);
 
-    // Another app's table uses the enum that this one gives up.
-    await db.unsafe("CREATE TABLE theirs (n next)");
+    // Another app uses the enum that this one gives up.
     const without = { t: pgTable("t", { id: id() }) };
-    await run("push", without, { force: true });
+    for (const [create, drop] of [
+      ["CREATE DOMAIN d AS next", "DROP DOMAIN d"],
+      ["CREATE TYPE c AS (n next)", "DROP TYPE c"],
+      ["CREATE TABLE theirs (n next)", "SELECT 1"],
+    ] as const) {
+      await run("push", to);
+      await db.unsafe(create);
+      await run("push", without, { force: true });
+      expect(await present()).toContain("public.next");
+      await db.unsafe(drop);
+    }
     expect(await present()).toEqual([
       "public.next",
       "public.t",

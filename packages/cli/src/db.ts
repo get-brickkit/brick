@@ -530,7 +530,7 @@ function rawText(query: unknown): string {
     .join("");
 }
 
-/** The Postgres enums that table columns use, arrays of them too, each with the table. */
+/** The Postgres enums in use, arrays of them too, each with the table or composite type; a domain gives none. */
 const ENUM_USES = `
   SELECT types.nspname || '.' || type.typname AS "type", homes.nspname || '.' || relname AS "table"
   FROM pg_catalog.pg_attribute
@@ -539,7 +539,12 @@ const ENUM_USES = `
   JOIN pg_catalog.pg_type own ON own.oid = atttypid
   JOIN pg_catalog.pg_type type ON type.oid IN (own.oid, own.typelem) AND type.typtype = 'e'
   JOIN pg_catalog.pg_namespace types ON types.oid = type.typnamespace
-  WHERE relkind IN ('r', 'p') AND NOT relispartition AND attnum > 0 AND NOT attisdropped`;
+  WHERE relkind IN ('r', 'p', 'f', 'c') AND NOT relispartition AND attnum > 0 AND NOT attisdropped
+  UNION ALL
+  SELECT types.nspname || '.' || type.typname, NULL
+  FROM pg_catalog.pg_type domain
+  JOIN pg_catalog.pg_type type ON type.oid = domain.typbasetype AND type.typtype = 'e'
+  JOIN pg_catalog.pg_namespace types ON types.oid = type.typnamespace`;
 const typeOf = (use: Record<string, unknown>) => use.type;
 
 /**
