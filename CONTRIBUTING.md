@@ -63,7 +63,7 @@ Format with `bun run format` from the package directory or the root. Shared conf
 
 ## Know what the hooks run
 
-The hooks are defined in `lefthook.yml` and run on pre-commit. They check staged whitespace, run `bun run check` (lint, format check, build, typecheck and tests, the same pipeline CI runs), and, when site files change, run `bun run check:www`. There is no pre-push hook.
+The hooks are defined in `lefthook.yml` and run on pre-commit. They check whitespace, lint and format on the staged files, which takes a few seconds. They do not build, typecheck or test: run `bun run check` once before you push, and `bun run check:www` too when site files change. There is no pre-push hook. CI runs all of it on the pull request.
 
 ## Send the pull request
 

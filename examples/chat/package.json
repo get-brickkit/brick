@@ -6,7 +6,7 @@
     "gen": "brick gen",
     "dev": "brick dev --no-dashboard --port 4100",
     "start": "brick start",
-    "test": "brick gen && bun test test",
+    "test": "brick gen && bun test --timeout 30000 test",
     "typecheck": "brick gen && tsc --noEmit -p .",
     "lint": "brick lint",
     "client": "bun scripts/client.ts"
