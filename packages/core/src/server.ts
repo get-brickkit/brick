@@ -537,6 +537,17 @@ const plain = (text: string, type: string, status: number): Plain => ({
 const isPlain = (answer: Answer): answer is Plain =>
   !HttpServerResponse.isHttpServerResponse(answer);
 
+/** Whether a `Response` can be made with this status: not with the 0 of `Response.error()`, and with a 101 on Bun but not on Node. */
+const canAnswer = (status: number) => {
+  if (status >= 200 && status <= 599) return true;
+  try {
+    new Response(null, { status });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** A `Response` the action returns is answered as it is, whatever `status` says. */
 const success = (result: unknown, status = 200): Answer =>
   result instanceof Response
@@ -1377,7 +1388,16 @@ export function createApp(
     const answered = (
       answer: Answer,
       failure?: ReturnType<typeof toErrorResponse>,
-    ) => {
+    ): Answer => {
+      // Effect's router never answers a request whose response it cannot make.
+      if (!canAnswer(answer.status))
+        return failed(
+          Cause.die(
+            new Error(
+              `Brick: no response can have the status ${answer.status}`,
+            ),
+          ),
+        );
       const echoed = {
         "x-trace-id": ids.traceId,
         "x-request-id": ids.requestId,
@@ -1389,7 +1409,7 @@ export function createApp(
       Object.assign(answer.headers, echoed);
       return answer;
     };
-    const failed = (cause: Cause.Cause<unknown>) => {
+    const failed = (cause: Cause.Cause<unknown>): Answer => {
       const envelope = toErrorResponse(cause, {
         logger,
         requestId: ids.requestId,

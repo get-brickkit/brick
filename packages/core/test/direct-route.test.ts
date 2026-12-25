@@ -376,6 +376,52 @@ describe("the scope of a request", () => {
     expect(events).toEqual(["open read", "close read"]);
   });
 
+  it.each([
+    ["an action's first call", "/api/none/response"],
+    ["an endpoint", "/none"],
+    ["an endpoint that fails with status 0", "/failed"],
+  ])("answers 500 when no response can be made: %s", async (_, path) => {
+    const none = Brick.Service("none");
+    none.action({
+      name: "response",
+      method: "GET",
+      execute: () => Effect.succeed(Response.error()),
+    });
+    const app = track(
+      Brick.App({
+        services: [none],
+        endpoints: [
+          {
+            method: "GET",
+            path: "/none",
+            handler: () => Effect.succeed(Response.error()),
+          },
+          {
+            method: "GET",
+            path: "/failed",
+            handler: () =>
+              Effect.fail(
+                new Brick.BrickError({
+                  code: "NONE",
+                  message: "none",
+                  status: 0,
+                }),
+              ),
+          },
+        ],
+        requestLogging: false,
+      }),
+    );
+    // Not started, so the router answers the first request.
+    for (const _ of ["first", "second"]) {
+      const response = await app.fetch(new Request(`http://localhost${path}`));
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({
+        code: "INTERNAL_SERVER_ERROR",
+      });
+    }
+  });
+
   it("closes, and interrupts the call, when the client leaves", async () => {
     const left = Brick.Service("left");
     const seen: string[] = [];
