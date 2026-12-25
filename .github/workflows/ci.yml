@@ -28,6 +28,9 @@ jobs:
       - run: bun run lint
       - if: ${{ !cancelled() }}
         run: bun run format:check
+      # The Postgres that `brick new --db postgres` tells people to start.
+      - if: ${{ !cancelled() }}
+        run: docker compose -f packages/cli/templates/postgres/docker-compose.yml up -d --wait --wait-timeout 120
 
   types:
     runs-on: ubuntu-24.04
