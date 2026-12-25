@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from "bun:test";
+import { expect, it, onTestFinished, spyOn } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -139,4 +139,41 @@ it("refuses maxBodyBytes beside streamBody", () => {
   expect(() => uploads({ maxBodyBytes: 10 })).toThrow(
     "Endpoint 'POST /up' sets streamBody and maxBodyBytes",
   );
+});
+
+it("keeps an upload whose handler stops reading for longer than Bun's 10 seconds", async () => {
+  const { app } = uploads({
+    handler: ({ request }) =>
+      Effect.promise(async () => {
+        let size = 0;
+        for await (const chunk of request.body!) {
+          if (size === 0) await Bun.sleep(13_000);
+          size += chunk.byteLength;
+        }
+        return { size };
+      }),
+  });
+  const { port } = track(app).listen(0);
+  const size = 20 * 1024 * 1024;
+  const response = await fetch(`http://localhost:${port}/up`, {
+    method: "POST",
+    body: new Uint8Array(size),
+  });
+  expect(await response.json()).toEqual({ size });
+}, 30_000);
+
+it("gives 60 idle seconds only to a caller that reaches a streamBody handler", async () => {
+  const { app } = uploads({ middleware: [Signed] });
+  const server = track(app).listen(0) as unknown as Bun.Server<unknown>;
+  const timeout = spyOn(server, "timeout");
+  const send = (headers: Record<string, string>) =>
+    fetch(`http://localhost:${server.port}/up`, {
+      method: "POST",
+      body: "bytes",
+      headers,
+    });
+  expect((await send({})).status).toBe(401);
+  expect(timeout).not.toHaveBeenCalled();
+  expect((await send({ "x-user": "u1" })).status).toBe(200);
+  expect(timeout.mock.calls.map(([, seconds]) => seconds)).toEqual([60]);
 });

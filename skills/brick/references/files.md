@@ -52,7 +52,7 @@ export default Brick.App({ services: [documents] });
 - `maxSize` is checked before `execute` runs, and also caps the request body. The upload is in memory while the action runs.
 - The name and the type come from the client. `accept` does not look at the bytes.
 - **50 MB:** set `maxSize`, as above. Nothing else is needed.
-- **More than 128 MiB:** Bun refuses the request body. Serve the app with `Bun.serve({ maxRequestBodySize, fetch: (request) => app.fetch(request) })`, after `await app.start()`. Sockets and event delivery do not start that way: see `hosting.md`.
+- **More than 128 MiB:** Bun refuses the request body. Serve the app with `Bun.serve({ maxRequestBodySize, idleTimeout: 60, fetch: (request) => app.fetch(request) })`, after `await app.start()`. Sockets and event delivery do not start that way: see `hosting.md`.
 
 ## Store and link
 
@@ -92,6 +92,7 @@ export const importVideo = (team: string, source: Response) =>
 - It fails with the stream's own `E`, or with `StorageError` past `maxBytes`.
 - When the stream fails or the fiber is interrupted, no partial file stays, and the old file at the id does.
 - To stream an upload, set `streamBody: true` on the raw endpoint and pass `request.body`. Without it, Brick reads the whole body into memory before the handler runs. An action always does.
+- `request.body` is `null` when the client sent no body. Answer 400 then.
 - A `StorageError` answers 500, also past `maxBytes`. To answer another status, catch it in the handler.
 
 ## S3 and Node

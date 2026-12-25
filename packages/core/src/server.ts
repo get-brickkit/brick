@@ -557,6 +557,12 @@ const toHttp = (answer: Answer) =>
           headers: answer.headers,
         });
 
+/**
+ * How long a `streamBody` request may stay idle under `app.listen`. Bun's 10 s also counts while the handler reads
+ * nothing, as `putStream` does when a slow S3 holds its parts. Not 0: a client that sends nothing must be cut.
+ */
+const STREAM_IDLE_SECONDS = 60;
+
 const isBunServer = (value: unknown): value is BunServer =>
   typeof (value as BunServer | undefined)?.requestIP === "function";
 
@@ -1602,6 +1608,8 @@ export function createApp(
                   ),
                 ).pipe(inApp)
               : Context.empty();
+            // Only for a caller that got this far: the others keep Bun's 10 s.
+            if (def.streamBody) server?.timeout(web, STREAM_IDLE_SECONDS);
             const body = def.streamBody
               ? undefined
               : yield* readBody(web, def.maxBodyBytes);
@@ -2229,6 +2237,7 @@ export function createApp(
     | (ListeningServer & {
         stop(force?: boolean): unknown;
         requestIP(request: Request): { address: string } | null;
+        timeout(request: Request, seconds: number): void;
       })
     | undefined;
   // Delivery and schedules start once; a failure is for the caller, who may try again.

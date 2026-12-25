@@ -57,6 +57,7 @@ export default Brick.App({
 - Use one for a redirect, a page or a format that an action cannot answer. Its path is outside the `/api` prefix. It has no schemas and is not in the typed client.
 - Set `maxBodyBytes` on one that reads a body. Brick reads the whole body before the handler runs, with no limit unless you set one.
 - `streamBody: true` starts the handler before the body has arrived. Read it from `request.body`; `body` is `undefined`. Use it for a large upload with `putStream`: see `files.md`. It does not go with `maxBodyBytes`: cap the stream in the handler. Endpoints of plugins do not have it.
+- Under `app.listen`, a `streamBody` request is cut after 60 seconds in which no byte of the body moved. In your own `Bun.serve`, set `idleTimeout`: its default is 10 seconds. A middleware there must not read `request.clone()`.
 - An endpoint on `/*` takes only what no other route answers.
 - It uses `Brick.Files` that any service of the app lists: see `files.md`.
 - A plugin mounts one with `routes.endpoint`: see `plugins.md`. For a signed provider callback, use a webhook: see `webhooks.md`.

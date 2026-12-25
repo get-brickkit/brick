@@ -194,6 +194,8 @@ export default Brick.App({
       middleware: [Authenticated],
       streamBody: true,
       handler: function* ({ request }) {
+        if (!request.body)
+          return yield* new Brick.BadRequest({ message: "Send a file" });
         const { id } = yield* saveUpload((yield* Actor).team, request);
         return { id };
       },
@@ -224,6 +226,7 @@ await app.start();
 Bun.serve({
   port: 3000,
   maxRequestBodySize: 4 * 1024 ** 3, // 4 GiB; keep it at or over your maxBytes
+  idleTimeout: 60, // seconds; Bun's 10 can cut an upload while S3 is slow
   fetch: (request) => app.fetch(request),
 });
 ```

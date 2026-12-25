@@ -76,7 +76,9 @@ export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
    * handler gets what they provide (`yield* Actor`). A failure answers the error
    * JSON an action behind them would. Without it anyone may call the endpoint:
    * the middleware of `service` does not apply. A `resolve` that reads the body
-   * must read `request.clone()`, or the handler's `body` cannot be read.
+   * must read `request.clone()`, or the handler's `body` cannot be read. With
+   * `streamBody`, do not read the body there at all: a clone holds in memory what
+   * the handler has not read yet.
    *
    * In a definition written in place, a handler that reads a service which
    * neither the list nor the app's `layer` provides does not compile. An app
@@ -106,6 +108,10 @@ export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
    * `body` is then `undefined`. Without it Brick reads the whole body into memory
    * first. The handler caps what it reads, as `putStream` does with `maxBytes`:
    * `maxBodyBytes` beside it is refused at startup.
+   *
+   * Under `app.listen` the request is cut after 60 seconds in which no byte of the
+   * body moved, because the client sent none or the handler read none. In your own
+   * `Bun.serve`, its `idleTimeout` decides, 10 seconds by default.
    */
   streamBody?: boolean;
   /**
