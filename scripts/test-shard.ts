@@ -71,9 +71,9 @@ if (import.meta.main) {
   ).files;
   const mine = split(testFiles(), times, n!)[k! - 1]!;
   // bun records the time of every file it ran here, which proves what ran.
-  const ran =
-    process.env.TEST_SHARD_TIMINGS ||
-    join(mkdtempSync(join(tmpdir(), "test-shard-")), "ran.json");
+  const temp = mkdtempSync(join(tmpdir(), "test-shard-"));
+  process.once("exit", () => rmSync(temp, { recursive: true, force: true }));
+  const ran = process.env.TEST_SHARD_TIMINGS || join(temp, "ran.json");
   // bun merges into a file it finds, so start from none.
   rmSync(ran, { force: true });
   const { exitCode } = Bun.spawnSync(

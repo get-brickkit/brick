@@ -45,9 +45,10 @@ beforeAll(() => {
     );
   }
 });
-// rm is several times faster than rmSync on the installed node_modules folders.
-// Detached: removing the installed node_modules folders takes longer than a hook may.
-afterAll(() => void Bun.spawn(["rm", "-rf", scratch]).unref());
+// rm is several times faster than rmSync on the installed node_modules folders. It can take longer than a hook may by default.
+afterAll(async () => {
+  await Bun.spawn(["rm", "-rf", scratch]).exited;
+}, 120_000);
 
 /** Start `brick dev` in `dir` and call the app; stop it with SIGINT. */
 async function callDevServer(dir: string, env: Record<string, string>) {
@@ -223,7 +224,7 @@ describe("brick new: the api template from packed tarballs", () => {
     "runs on Postgres",
     async () => {
       const database = `brick_create_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-      const admin = new SQL(TEST_DATABASE_URL!);
+      const admin = new SQL(TEST_DATABASE_URL!, { max: 1 });
       await admin.unsafe(`CREATE DATABASE ${database}`);
       try {
         const url = new URL(TEST_DATABASE_URL!);
