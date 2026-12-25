@@ -15,7 +15,7 @@
     ·
     <a href="./CONTRIBUTING.md">Contributing</a>
     ·
-    <a href="https://github.com/get-brickkit/brick/releases">Releases</a>
+    <a href="./CHANGELOG.md">Changelog</a>
   </p>
 </div>
 
