@@ -159,6 +159,34 @@ service.socket({ ...socket, name: "socket-ok", guard: generator });
 service.socket({ ...socket, name: "socket-fails", guard: () => fails });
 service.rawSocket({ ...rawSocket, name: "raw-ok", guard: branch });
 
+// A guard may delegate to another, in whichever form that one returns.
+type CrudGuard = NonNullable<Brick.CrudAccess["guard"]>;
+type SocketGuard = NonNullable<
+  Parameters<typeof service.socket<{}, {}>>[0]["guard"]
+>;
+type RawSocketGuard = NonNullable<
+  Parameters<typeof service.rawSocket>[0]["guard"]
+>;
+declare const crudGuard: CrudGuard;
+declare const socketGuard: SocketGuard;
+declare const rawSocketGuard: RawSocketGuard;
+const wrapCrud: CrudGuard = function* (args) {
+  const result = crudGuard(args);
+  if (Effect.isEffect(result)) yield* result;
+  else yield* result;
+};
+const wrapSocket: SocketGuard = function* (args) {
+  const result = socketGuard(args);
+  if (Effect.isEffect(result)) yield* result;
+  else yield* result;
+};
+const wrapRawSocket: RawSocketGuard = function* (args) {
+  const result = rawSocketGuard(args);
+  if (Effect.isEffect(result)) yield* result;
+  else yield* result;
+};
+void [wrapCrud, wrapSocket, wrapRawSocket];
+
 // ── errors and requirements are inferred as before ─────────────────────
 const plain = Brick.Service("guard_types_plain");
 const effectForm = plain.action({

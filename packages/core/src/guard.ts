@@ -7,17 +7,18 @@ import type { Handled, Yielded } from "./handler";
  * `void` accepts only its members. No value has the second member's type: it is
  * the sentence the compiler shows, so the union has no name that would hide it.
  */
-export type Guarded<E, R, G extends Yielded = never> = Handled<
+export type Guarded<E, R, G extends Yielded = never, N = never> = Handled<
   void | {
     readonly "a guard fails to refuse the call and succeeds with nothing": never;
   },
   E,
   R,
-  G
+  G,
+  N
 >;
 
-/** `Guarded` for a guard whose errors and requirements are not tracked. */
-export type AnyGuarded = Guarded<unknown, any, Yielded>;
+/** `Guarded` for a guard whose errors and requirements are not tracked. A guard may delegate to one. */
+export type AnyGuarded = Guarded<unknown, any, Yielded, any>;
 
 /**
  * Runs a `guard`: it passes when the effect succeeds with nothing, and refuses
