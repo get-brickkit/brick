@@ -1,0 +1,100 @@
+# Files
+
+Docs: `https://www.brickkit.dev/docs/files-and-storage.md`, `/docs/guides/upload-a-file.md`
+
+```ts title="src/documents.ts"
+import * as Brick from "@brickkit/core";
+import { Context, Effect, Schema } from "effect";
+
+class Actor extends Context.Service<Actor, { id: string; team: string }>()(
+  "app/Actor",
+) {}
+const Authenticated = Brick.Middleware({
+  provides: Actor,
+  // A demo check. Look up a session here.
+  resolve: ({ request }) =>
+    request.headers.get("authorization") === "Bearer demo"
+      ? Effect.succeed({ id: "u1", team: "acme" })
+      : Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
+});
+
+export const files = Brick.Files("documents", {
+  driver: Brick.s3({ local: "./uploads" }), // s3({ bucket }) in production
+});
+const documents = Brick.Service("documents", {
+  middleware: [Authenticated],
+  files: [files],
+});
+
+// multipart/form-data, with the file in the field `file`
+export const upload = documents.action({
+  name: "upload",
+  input: Schema.Struct({
+    file: Brick.UploadedFile({
+      maxSize: 50 * 1024 * 1024,
+      accept: ["image/*", "application/pdf"],
+    }),
+  }),
+  output: Schema.Struct({ id: Schema.String, url: Schema.String }),
+  execute: function* ({ input }) {
+    const mine = files.in((yield* Actor).team);
+    const { id } = yield* mine.put(input.file); // keep the id in your own table
+    return { id, url: yield* mine.url(id, { download: input.file.name }) };
+  },
+});
+
+export default Brick.App({ services: [documents] });
+```
+
+## Take an upload
+
+- `UploadedFile({ maxSize, accept })` and `UploadedFiles({ maxSize, maxItems, accept })` are top-level fields of `input`. The call is then `multipart/form-data`. Tools cannot take files.
+- `maxSize` is checked before `execute` runs, and also caps the request body. The upload is in memory while the action runs.
+- The name and the type come from the client. `accept` does not look at the bytes.
+- **50 MB:** set `maxSize`, as above. Nothing else is needed.
+- **More than 128 MiB:** Bun refuses the request body. Serve the app with `Bun.serve({ maxRequestBodySize, fetch: (request) => app.fetch(request) })`, after `await app.start()`. Sockets and event delivery do not start that way: see `hosting.md`.
+
+## Store and link
+
+- List the files on the service: `Brick.Service(name, { files: [documents] })`. A handler that uses files not listed is a type error. No layer is needed.
+- `files.in(tenant)` names the owner, and one tenant never reaches another's files. It has `put`, `putStream`, `get`, `url` and `delete`.
+- Without a `driver`, the host places the files, as Cloudflare does.
+- `url(id, { expiresInMs, download, disposition })` presigns a link on S3 and signs a local link otherwise. One call works on both.
+- A link downloads the file. `disposition: "inline"` shows it in the browser only when the stored type is PNG, JPEG, GIF, WebP or AVIF, PDF, plain text, audio or video. Every other type stays an attachment. On S3, an inline link costs one `HEAD` request.
+- A handle from `Brick.Storage({ driver: s3() })` has the same `in(tenant)`. Provide it as a service in a layer, and pass it to `Brick.App({ files: [files] })` to serve its local links.
+
+## Ids and keys
+
+- An id is a UUID that `put` makes.
+- `files.in(tenant, { ids: "key" })` takes keys that you choose, or that are in the bucket already, relative to `<prefix><tenant>/`. `put(blob, { id })` replaces the file there.
+- A key is refused when it has an empty, `.` or `..` segment, a leading or trailing `/`, a backslash, a control character or a lone surrogate, or is over 1024 bytes.
+- For a refused id, `url` fails with `NotFound`, `get` answers `undefined` and `put` fails with `StorageError`.
+
+## Stream with `putStream`
+
+```ts title="src/import.ts"
+import { Stream } from "effect";
+import { files } from "./documents";
+
+export const importVideo = (team: string, source: Response) =>
+  files.in(team).putStream(
+    Stream.fromReadableStream({
+      evaluate: () => source.body!,
+      onError: (cause) => new Error("The download broke off", { cause }),
+    }),
+    { maxBytes: 2 * 1024 ** 3, contentType: "video/mp4" },
+  );
+```
+
+- `putStream(stream, { maxBytes, contentType, id })` takes an Effect `Stream<Uint8Array, E>`. `maxBytes` is required.
+- It uploads to S3 in parts of 8 MiB, and streams to disk locally, so memory stays bounded.
+- It fails with the stream's own `E`, or with `StorageError` past `maxBytes`.
+- When the stream fails or the fiber is interrupted, no partial file stays, and the old file at the id does.
+- A raw endpoint reads its whole body into memory before the handler runs. So `putStream` of `request.body` in an endpoint saves no memory. It does for a `fetch` response, a file on disk, or a request that you handle before `app.fetch`.
+
+## Local files
+
+- `s3({ local })` writes to a folder, for development and tests.
+- A local link is a path. It is absolute only with `s3({ local, publicUrl })`.
+- A local link expires on the Effect `Clock`.
+- The folder's `.brick-link-key` is a secret. Brick writes a `.gitignore` there, unless one exists: for the whole folder when Brick made it, or only for the key when the folder was there.

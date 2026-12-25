@@ -1,0 +1,114 @@
+# Database, migrations and patches
+
+Docs: `https://www.brickkit.dev/docs/database.md`, `/docs/migrations.md`, `/docs/patches.md`, `/docs/audit-log.md`, `/docs/guides/run-a-transaction.md`
+
+```ts title="src/bank.ts"
+import * as Brick from "@brickkit/core";
+import { eq, sql } from "drizzle-orm";
+import { integer, pgTable, text } from "drizzle-orm/pg-core";
+import { Config, Effect, Layer, Schema } from "effect";
+
+const accounts = pgTable("accounts", {
+  id: text("id").primaryKey(),
+  balance: integer("balance").notNull(),
+});
+
+export const database = Brick.Database("bank", {
+  postgres: Config.Redacted("DATABASE_URL"), // or sqlite: "./app.db"
+  tables: { accounts },
+});
+const bank = Brick.Service("bank", { database });
+
+bank.action({
+  name: "transfer",
+  public: true,
+  input: Schema.Struct({
+    from: Schema.String,
+    to: Schema.String,
+    amount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  }),
+  output: Schema.Struct({ ok: Schema.Boolean }),
+  execute: ({ input, ctx }) =>
+    Brick.runInTransaction(ctx.db, (tx) =>
+      Effect.gen(function* () {
+        const add = (id: string, amount: number) =>
+          tx
+            .update(accounts)
+            .set({ balance: sql`${accounts.balance} + ${amount}` })
+            .where(eq(accounts.id, id));
+        yield* add(input.from, -input.amount);
+        yield* add(input.to, input.amount);
+        return { ok: true };
+      }),
+    ),
+});
+
+const Migrated = Layer.effectDiscard(
+  Brick.migrateDatabase(database, "./drizzle/bank"),
+).pipe(Layer.provide(database.layer));
+
+export default Brick.App({ services: [bank], layer: Migrated });
+```
+
+## Declare and query
+
+- Tables come from `drizzle-orm/sqlite-core` or `drizzle-orm/pg-core`. Brick does not re-export them. They need `drizzle-orm@1.0.0-rc.6`.
+- `Brick.Database(name, { tables, sqlite | postgres })` returns a handle. Nothing connects until the app builds its layer.
+- Queries are Effects: `yield*` them. `ctx.db` is the database in an action, a listener and a schedule. Elsewhere, use `yield* database.Database`.
+- `runInTransaction(ctx.db, (tx) => ...)` commits all or nothing. A nested one is a savepoint. `onTransactionCommit(effect)` runs work after the commit.
+- `db.$client` is the typed `@effect/sql` client, a `PgClient` or a `SqliteClient`. A `tx` has none, and `ctx.db.$client` inside a transaction joins it.
+- A raw `execute` returns `{ rows }`, with `Date`s and `bigint`s.
+- For a `timestamptz` column that is read as text, use `timestamptzText(name)`.
+- `createSQLiteDatabase({ filename, tables })` and `createPostgresDatabase({ url, tables })` open a database without a handle or an app, until the scope closes. Use one in a script: `Effect.scoped(Effect.gen(function* () { const db = yield* createSQLiteDatabase({ tables }); ... }))`. `filename` is `":memory:"` unless set. In an app or a test of one, use `Brick.Database`.
+
+## Tables that Brick needs
+
+- `outboxTable`, `scheduleTable`, `auditTable` and `patchTable` come from `@brickkit/core`. Each takes `"sqlite"` or `"postgres"`. Add it to `tables`, and your migrations create it.
+- With an `auditTable`, Brick writes a row for each change that the service makes. The service then needs a middleware with an `identity`: see `auth.md`.
+
+## Migrations
+
+- After a table changes, run `brick db generate` and read the SQL. A rename can come out as a drop and an add, which loses the data.
+- `brick db migrate` applies the folder in a deploy step. `migrateDatabase(database, folder)` does it in a layer when the app starts. The folder holds one `<timestamp>_<name>/migration.sql` per migration.
+- Processes that migrate at the same time take turns, with a Postgres advisory lock or the SQLite write lock. An API and a worker that start together may both migrate.
+- `syncSchema(database)` creates the missing tables. Use it in tests, not in production.
+- Follow the project's own scripts when it has them.
+
+## Patches change rows once
+
+```ts title="src/migrate.ts"
+import * as Brick from "@brickkit/core";
+import { sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { database } from "./bank";
+
+const removeEmptyAccounts = Brick.Patch({
+  name: "2026-12-25 remove empty accounts", // never rename a shipped patch
+  run: (tx) => tx.execute(sql`delete from accounts where balance = 0`),
+});
+
+await Effect.runPromise(
+  Effect.gen(function* () {
+    yield* Brick.migrateDatabase(database, "./drizzle/bank");
+    yield* Brick.runPatches(database, [removeEmptyAccounts]);
+  }).pipe(Effect.provide(database.layer)),
+);
+```
+
+- A backfill, a set of installed records or a one-off fix is a `Brick.Patch`, not a migration. `runPatches` runs each one once per database, after `migrateDatabase`.
+- Each patch runs in a transaction. `transaction: false` turns that off, for `create index concurrently` or a batched backfill.
+- Return `Brick.Patch.incomplete(reason)` when the patch cannot finish yet. It runs again next time.
+- `runPatches` fails when an applied name is missing from the list. List a deleted patch in `retired`. `dryRun: true` only names what would run.
+
+## A library that awaits its queries
+
+- `yield* Brick.PromiseDatabase(database)` is the same database with promises, for a library such as Better Auth's Drizzle adapter. It uses the same connections, so never open a second pool.
+- Yielded inside `runInTransaction`, it joins that transaction.
+- Yielded in a layer, it joins none. Do not query that one inside a transaction: it needs a second connection, and fails after 10 seconds without one.
+- `auth.md` has Better Auth on Postgres.
+
+## A database without a URL
+
+- `Brick.Database("shop", { engine: "postgres", tables })` runs on the `PgClient` that the host provides under `database.Client`: `Layer.effect(database.Client)(PgClient.PgClient)`.
+- It works only where a host or the app's `layer` provides that client. Without it, the app is a type error.
+- `brick db generate` works on it. `brick db migrate` and `push` refuse it, so run `migrateDatabase` in a script: `/docs/migrations.md` has one.

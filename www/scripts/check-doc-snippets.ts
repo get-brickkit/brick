@@ -1,6 +1,7 @@
 // Typechecks the ts and tsx code blocks of docs pages that opt in with
-// `snippets: checked` in their frontmatter, against the built workspace
-// packages (`bun run build` first).
+// `snippets: checked` in their frontmatter, and those of every file of the agent
+// skill (`skills/brick`), against the built workspace packages (`bun run build`
+// first).
 //
 // A block without a `title` is its own module, so a reader can copy it.
 // Blocks with a `title` are the files of one project: the title is the file's
@@ -61,12 +62,14 @@ function titleOf(meta: string | null | undefined): string | undefined {
   return title?.[1] ?? title?.[2] ?? title?.[3];
 }
 
-/** The ts and tsx blocks of one page, or none when the page has not opted in. */
+/** The ts and tsx blocks of one page, or none when the page has not opted in. A plain Markdown file (the agent skill) is always in. */
 export function extractSnippets(file: string, mdx: string): Snippet[] {
   const { data, content } = matter(mdx);
-  if (data.snippets !== "checked" || data.draft === true) return [];
+  const isMdx = !file.endsWith(".md");
+  if (isMdx && (data.snippets !== "checked" || data.draft === true)) return [];
   const snippets: Snippet[] = [];
-  visit(remark().use(remarkMdx).parse(content), "code", (node) => {
+  const markdown = isMdx ? remark().use(remarkMdx) : remark();
+  visit(markdown.parse(content), "code", (node) => {
     if (node.lang !== "ts" && node.lang !== "tsx") return;
     const { setup, shown } = splitSetup(node.value);
     snippets.push({
@@ -215,9 +218,13 @@ if (import.meta.main) {
   const started = Date.now();
   const snippets: Snippet[] = [];
   let pages = 0;
-  for (const dir of ["content/docs", "content/blog"]) {
+  for (const [dir, pattern] of [
+    ["content/docs", "**/*.mdx"],
+    ["content/blog", "**/*.mdx"],
+    ["../skills/brick", "**/*.md"],
+  ] as const) {
     const root = join(wwwRoot, dir);
-    for await (const path of new Bun.Glob("**/*.mdx").scan(root)) {
+    for await (const path of new Bun.Glob(pattern).scan(root)) {
       const file = join(root, path);
       const found = extractSnippets(file, readFileSync(file, "utf8"));
       if (found.length > 0) pages++;
