@@ -619,16 +619,9 @@ const qualified = (schema: string | undefined, name: string) =>
 const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 const dialect = /* @__PURE__ */ new PgDialect();
-/** An SQL fragment as text, its parameters written in. */
-function render(fragment: SQL): string {
-  const { sql: text, params } = dialect.sqlToQuery(fragment);
-  return text.replace(/\$(\d+)/g, (_, n) => {
-    const value = params[Number(n) - 1];
-    return typeof value === "number" || typeof value === "boolean"
-      ? String(value)
-      : literal(String(value));
-  });
-}
+/** An SQL fragment as text, its parameters written in. Wrapped, since `inlineParams` marks the SQL it is called on. */
+const render = (fragment: SQL): string =>
+  dialect.sqlToQuery(sql`${fragment}`.inlineParams()).sql;
 
 /** The SQL type of a Postgres column: enums by their qualified name, arrays with their brackets. */
 function pgType(col: any): string {

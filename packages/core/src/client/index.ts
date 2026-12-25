@@ -299,31 +299,18 @@ function planRequest(
       "[Brick-TS client] No action selected: call a leaf such as `api.page.list(input)`.",
     );
   }
-  const actionTarget = isClientAction(target) ? target : undefined;
-  const actionConfig = actionTarget?.config;
   if (path.length < 2) {
     throw new Error(
       `[Brick-TS client] Cannot address '${path.join(".")}': custom actions need a service segment, e.g. \`api.${path[0]}.<action>(input)\`.`,
     );
   }
-  // Exact mode: the runtime contract reveals the bound service/action names,
-  // so contract keys can differ from backend names.
-  const service =
-    typeof actionTarget?.serviceName === "string" && actionTarget.serviceName
-      ? actionTarget.serviceName
-      : path[0]!;
-  const action =
-    typeof actionTarget?.name === "string" && actionTarget.name
-      ? actionTarget.name
-      : path.slice(1).join(".");
-  const method = actionConfig?.method ?? "POST";
-  const configuredPath = actionConfig?.path;
-  let actionPath =
-    configuredPath ??
-    `${prefix}/${encodeURIComponent(kebabCase(service))}/${action
-      .split(".")
-      .map((part) => encodeURIComponent(kebabCase(part)))
-      .join(".")}`;
+  const config = isClientAction(target) ? target.config : undefined;
+  const method = config?.method ?? "POST";
+  const configuredPath = config?.path;
+  const [service, ...action] = path.map((part) =>
+    encodeURIComponent(kebabCase(part)),
+  );
+  let actionPath = configuredPath ?? `${prefix}/${service}/${action.join(".")}`;
   let remaining = input;
   if (configuredPath !== undefined) {
     if (!configuredPath.startsWith("/")) {

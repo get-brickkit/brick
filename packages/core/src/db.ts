@@ -319,21 +319,6 @@ export function createPostgresDatabase<
   });
 }
 
-const postgresOptionKeys = [
-  "ssl",
-  "max",
-  "min",
-  "idleTimeout",
-  "maxLifetime",
-  "connectTimeout",
-  "statementTimeout",
-  "applicationName",
-  "prepare",
-] as const satisfies readonly (keyof PostgresOptions)[];
-
-const postgresOptionsOf = (config: PostgresOptions): PostgresOptions =>
-  Object.fromEntries(postgresOptionKeys.map((key) => [key, config[key]]));
-
 /** The key of the client that the host provides for the database `name`. */
 const clientOf = <TName extends string>(name: TName) =>
   Context.Service<PostgresClient<TName>, PgClient>(
@@ -452,15 +437,17 @@ export function Database(
   // A `Config` that cannot be read is a mistake in the setup, not an error of the database.
   const connection = Effect.map(
     Effect.orDie(readSetting(given)),
-    (text): DatabaseConnection =>
-      "sqlite" in config
-        ? {
-            engine: "sqlite",
-            filename: text,
-            foreignKeys: config.foreignKeys,
-            wal: config.wal,
-          }
-        : { engine: "postgres", url: text, ...postgresOptionsOf(config) },
+    (text): DatabaseConnection => {
+      if ("sqlite" in config)
+        return {
+          engine: "sqlite",
+          filename: text,
+          foreignKeys: config.foreignKeys,
+          wal: config.wal,
+        };
+      const { tables: _tables, postgres: _postgres, ...options } = config;
+      return { ...options, engine: "postgres", url: text };
+    },
   );
   const open = Effect.flatMap(
     connection,
