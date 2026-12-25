@@ -10,6 +10,9 @@ import { unstable_startWorker } from "wrangler";
 const { values } = parseArgs({
   options: { port: { type: "string" }, host: { type: "string" } },
 });
+// `vite build` stops this server with SIGTERM. Wrangler would exit with 143,
+// which the build prints as an error. Its cleanup also runs on this exit.
+process.once("SIGTERM", () => process.exit(0));
 await unstable_startWorker({
   dev: {
     watch: false,
