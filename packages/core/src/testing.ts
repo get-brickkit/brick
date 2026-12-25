@@ -2,7 +2,6 @@ import { Context, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import type { AnyAction } from "./action";
 import type { LayerCheck, LayerOut } from "./app-requirements";
-import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
 import type { AppEvents, ScheduleControl } from "./events/hub";
 import type { ProcessRole } from "./role";
@@ -79,8 +78,8 @@ export class TestApp extends Context.Service<
    * timed by the database's `now()`, which `TestClock` does not move.
    *
    * It takes the options of `Brick.App`, `actions` included. It provides the
-   * services Brick always provides (the databases, `ProcessRole`,
-   * `BackgroundScope`); `Events`, `AppStorage` and `Telemetry` are in the
+   * services Brick always provides (the databases and `ProcessRole`);
+   * `Events`, `AppStorage` and `Telemetry` are in the
    * context when their option is set, but not in the type: read the events as
    * `events` of `TestApp`.
    *
@@ -108,11 +107,7 @@ export class TestApp extends Context.Service<
   >(
     options: AppOptions<TActions, TLayer> & LayerCheck<TActions, TLayer> = {},
   ): Layer.Layer<
-    | TestApp
-    | LayerOut<TLayer>
-    | DatabaseService<any>
-    | ProcessRole
-    | BackgroundScope,
+    TestApp | LayerOut<TLayer> | DatabaseService<any> | ProcessRole,
     unknown
   > {
     return Layer.effectContext(
