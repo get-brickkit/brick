@@ -132,7 +132,7 @@ Now it reads the migrations of both branches. If their changes have nothing to d
 
 Drizzle Kit makes some SQLite changes, such as dropping `NOT NULL`, by rebuilding the table. The rebuild copies the columns that its own git branch knew. If you merged it with a branch that added a column, `brick db migrate` and `migrateDatabase` could drop that column with all its values, and report success. Version 0.18.4 does this.
 
-Now they stop before anything is applied, and name the migration, the table and the column. A rebuild that drops a column on purpose still runs. The check reads the `snapshot.json` files beside your migrations. [Migrations](https://www.brickkit.dev/docs/migrations#each-migration-runs-once-per-database) says how to go on. ([#PRNUM](https://github.com/get-brickkit/brick/pull/PRNUM) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#413](https://github.com/get-brickkit/brick/issues/413))
+Now they stop before anything is applied, and name the migration, the table and the column. A rebuild that drops a column on purpose still runs. The check reads the `snapshot.json` files beside your migrations. [Migrations](https://www.brickkit.dev/docs/migrations#each-migration-runs-once-per-database) says how to go on. ([#416](https://github.com/get-brickkit/brick/pull/416) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported [#413](https://github.com/get-brickkit/brick/issues/413))
 
 ### 🧷 `brick db push` leaves other apps alone
 
