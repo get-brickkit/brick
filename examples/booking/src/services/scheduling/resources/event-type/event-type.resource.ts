@@ -28,10 +28,10 @@ export const eventType = Brick.crud(scheduling, {
   },
   hooks: {
     beforeCreate: function* ({ data, tx }) {
-      const found: { id: string }[] = yield* tx
+      const found = yield* tx
         .select({ id: hosts.id })
         .from(hosts)
-        .where(eq(hosts.id, String(data.hostId)))
+        .where(eq(hosts.id, data.hostId))
         .limit(1);
       if (found.length === 0)
         return yield* new Brick.NotFound({ message: "No such host" });

@@ -73,7 +73,7 @@ export type ResourceTypeOptions = Pick<
   "name" | "id" | "children"
 >;
 
-type PrimaryColumn<T> = T extends { _: { columns: infer C } }
+export type PrimaryColumn<T> = T extends { _: { columns: infer C } }
   ? {
       [K in keyof C]: C[K] extends { _: { isPrimaryKey: true } } ? C[K] : never;
     }[keyof C]
