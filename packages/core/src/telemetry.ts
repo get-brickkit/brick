@@ -7,6 +7,7 @@ import { Statement } from "effect/sql";
 import { codeOf, failureOfCause, statusOf } from "./errors";
 import { ATTR, GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
 import { shownCause } from "./validation-issues";
+import { shared } from "./shared";
 
 const MAX_TEXT_LENGTH = 500;
 const MAX_STATEMENT_LENGTH = 2000;
@@ -71,9 +72,9 @@ export interface FinishedSpan {
 
 /** The span listeners `brick dev` or the Vite plugin registered by name for their dashboard. */
 export const cliListeners = () =>
-  (globalThis as Record<symbol, unknown>)[
-    Symbol.for(GLOBAL_SYMBOL.spanListeners)
-  ] as Set<(records: TelemetryRecord[]) => void> | undefined;
+  shared[Symbol.for(GLOBAL_SYMBOL.spanListeners)] as
+    | Set<(records: TelemetryRecord[]) => void>
+    | undefined;
 
 /**
  * The spans of this process, in memory: the finished ones (the newest 10,000)
@@ -130,10 +131,9 @@ export class SpanStore {
   }
 }
 
-/** Shared through `globalThis`, because the CLI and the app may each hold their own copy of Brick. */
-export const spanStore: SpanStore = ((globalThis as Record<symbol, unknown>)[
-  Symbol.for(GLOBAL_SYMBOL.spans)
-] ??= new SpanStore()) as SpanStore;
+/** Shared by name, because the CLI and the app may each hold their own copy of Brick. */
+export const spanStore: SpanStore = (shared[Symbol.for(GLOBAL_SYMBOL.spans)] ??=
+  new SpanStore()) as SpanStore;
 
 const truncate = (text: string, limit = MAX_TEXT_LENGTH) =>
   text.length > limit ? `${text.slice(0, limit)}…` : text;
@@ -738,12 +738,7 @@ const render = (args: unknown[]) =>
  * `GLOBAL_SYMBOL.logsCapture`).
  */
 function recordLog(level: string, args: unknown[]): boolean {
-  if (
-    (globalThis as Record<symbol, unknown>)[
-      Symbol.for(GLOBAL_SYMBOL.logsCapture)
-    ] !== true
-  )
-    return false;
+  if (shared[Symbol.for(GLOBAL_SYMBOL.logsCapture)] !== true) return false;
   const span = running.getStore();
   if (!span) return false;
   span.log(level, render(args));
@@ -773,11 +768,8 @@ export function logLine(
 
 // The CLI's console capture calls this by name; another copy of this package may have set one first, so both record.
 const LOGS_RECORD = Symbol.for(GLOBAL_SYMBOL.logsRecord);
-const recordBefore = (globalThis as Record<symbol, unknown>)[LOGS_RECORD] as
+const recordBefore = shared[LOGS_RECORD] as
   | ((level: string, args: unknown[]) => boolean)
   | undefined;
-(globalThis as Record<symbol, unknown>)[LOGS_RECORD] = (
-  level: string,
-  args: unknown[],
-) =>
+shared[LOGS_RECORD] = (level: string, args: unknown[]) =>
   (!printing && recordLog(level, args)) || recordBefore?.(level, args) === true;

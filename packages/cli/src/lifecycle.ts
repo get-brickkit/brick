@@ -15,7 +15,10 @@ export const onProcess = (
   options: { keep?: () => boolean } = {},
 ) =>
   Effect.acquireRelease(
-    Effect.sync(() => process.on(event, listener)),
+    // Returns nothing: an effect that held `process` would make the compiler keep every API of Bun.
+    Effect.sync(() => {
+      process.on(event, listener);
+    }),
     () =>
       Effect.sync(() => {
         if (!options.keep?.()) process.off(event, listener);

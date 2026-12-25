@@ -14,6 +14,7 @@ import type { AnyDatabaseHandle } from "../db";
 import { DuplicateNameError } from "../errors";
 import { increment } from "../rate-limit";
 import { requireStorage, storageKey } from "../storage";
+import { compareText } from "../compare-text";
 import { checkEvent, type EventChecker } from "./catalog";
 import { makeScheduler, type Scheduler } from "../schedules/scheduler";
 import type { ScheduleState } from "../schedules/scheduler";
@@ -53,6 +54,7 @@ import {
   runInTransaction,
 } from "./transaction";
 import type { Role } from "../role";
+import { shared } from "../shared";
 import type { EventListener, EventsOptions } from "./types";
 
 export function matchesEvent(pattern: string, name: string): boolean {
@@ -129,9 +131,8 @@ export class Events extends Context.Service<Events, EventsHub>()(
 ) {}
 
 // Shared by name: the CLI that stops the hubs may hold another copy of this package.
-const startedHubs = ((globalThis as Record<symbol, unknown>)[
-  Symbol.for(GLOBAL_SYMBOL.eventsStarted)
-] ??= new Set()) as Set<{ stop(): Promise<void> }>;
+const startedHubs = (shared[Symbol.for(GLOBAL_SYMBOL.eventsStarted)] ??=
+  new Set()) as Set<{ stop(): Promise<void> }>;
 
 /**
  * Stop every events hub started in this process, by any copy of Brick, and
@@ -381,7 +382,9 @@ export function createEvents(
             // The runs belong to the app's scope, whichever fiber registers first.
             return Effect.tap(
               Effect.provideService(
-                registerWorkflow(part, () => context),
+                typeof BRICK_WITHOUT_WORKFLOWS !== "undefined"
+                  ? (Effect.void as never)
+                  : registerWorkflow(part, () => context),
                 Scope.Scope,
                 scope,
               ),
@@ -393,7 +396,9 @@ export function createEvents(
         if (part.workflow)
           yield* dispatch !== false
             ? starter(part)
-            : requireEngine(part, context);
+            : typeof BRICK_WITHOUT_WORKFLOWS !== "undefined"
+              ? Effect.void
+              : requireEngine(part, context);
       const pacers = new Map<string, Pacer>();
       for (const listener of byName.values()) {
         if (!listener.rateLimit) continue;
@@ -455,7 +460,8 @@ export function createEvents(
                           cause,
                         ),
                   );
-                  return telemetry
+                  return typeof BRICK_WITHOUT_TELEMETRY === "undefined" &&
+                    telemetry
                     ? traceListenerDelivery(delivery, logged)
                     : logged;
                 },
@@ -565,7 +571,9 @@ export function createEvents(
                     cause,
                   ),
             );
-            return telemetry ? traceScheduleRun(run, logged) : logged;
+            return typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry
+              ? traceScheduleRun(run, logged)
+              : logged;
           },
           options: resolveDispatchOptions(dispatch || {}),
           unsynced: new Set(scheduleNames),
@@ -726,7 +734,7 @@ export function createEvents(
             for (const dispatcher of dispatchers)
               found.push(...(yield* dispatcher.listDead(limit)));
             // ISO timestamps sort as text.
-            found.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+            found.sort((a, b) => compareText(b.occurredAt, a.occurredAt));
             return found.slice(0, limit);
           }),
         retryDead: (deliveryId) =>

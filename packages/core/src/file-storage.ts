@@ -22,6 +22,8 @@ import { NotFound } from "./errors";
 import { holdConfigs, configsOf, readSetting, type Setting } from "./config";
 import { fetchS3Client, type S3Client, type S3Settings } from "./s3-client";
 import { StorageError } from "./storage-errors";
+import { useFeature } from "./features";
+import { shared } from "./shared";
 
 /** What `put` returns: the id to keep, and what was stored. */
 export interface StoredFile {
@@ -438,7 +440,7 @@ export function scoped(
 }
 
 /** The driver behind each handle `fileStorage` made. Global, so a second copy of this package finds them. */
-const drivers: WeakMap<object, FileDriver> = ((globalThis as any)[
+const drivers: WeakMap<object, FileDriver> = ((shared as any)[
   Symbol.for("brickkit.core.storage.files")
 ] ??= new WeakMap());
 
@@ -459,15 +461,19 @@ export function holdDriver<T extends object>(handle: T, driver: FileDriver): T {
   return holdConfigs(handle, configsOf(driver));
 }
 
-export const fileStorage = (driver: FileDriver): FileStorage =>
-  holdDriver(
-    Object.freeze({
-      kind: "file",
-      in: (tenant: string, options?: FileIdOptions) =>
-        scoped(driver, tenant, idsOf(tenant, options)),
-    }),
-    driver,
-  );
+export const fileStorage = (driver: FileDriver): FileStorage => {
+  useFeature("files");
+  return typeof BRICK_WITHOUT_FILES !== "undefined"
+    ? (undefined as never)
+    : holdDriver(
+        Object.freeze({
+          kind: "file",
+          in: (tenant: string, options?: FileIdOptions) =>
+            scoped(driver, tenant, idsOf(tenant, options)),
+        }),
+        driver,
+      );
+};
 
 const warned = new WeakSet<FileDriver>();
 

@@ -275,6 +275,22 @@ export interface RawSocketMount {
   dispose(): void;
 }
 
+/** What `mountRawSockets` returns to an app without raw sockets. */
+export function noRawSockets(): RawSocketMount {
+  let draining = false;
+  return {
+    paths: [],
+    maxPayloadBytes: 0,
+    matches: () => false,
+    upgrade: async () => undefined,
+    dispose: () => {},
+    drain: async () => {
+      draining = true;
+    },
+    stats: () => ({ draining, live: 0, routes: [] }),
+  };
+}
+
 /**
  * Mounts the raw routes of the services: each answers a plain WebSocket upgrade
  * (no subprotocol, no `brick.v1`) and hands its callbacks the frames exactly as

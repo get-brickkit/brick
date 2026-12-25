@@ -505,6 +505,10 @@ const build = Command.make(
         port: Option.getOrUndefined(opts.port),
         compile: Option.getOrUndefined(opts.compile) ?? build?.compile,
         trim: build?.trim,
+        bundle: build?.bundle,
+        plugins: build?.plugins,
+        order: fromRoot(project, build?.order),
+        recordOrder: build?.recordOrder,
         dashboard: configDashboard(
           project,
           Option.getOrUndefined(opts.dashboardExtension),

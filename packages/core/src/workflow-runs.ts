@@ -1,6 +1,7 @@
 import { Cause, Effect, Exit } from "effect";
 import { decodeResult, type WorkflowState } from "./workflows";
 import { prettyCause } from "./validation-issues";
+import { compareText } from "./compare-text";
 
 /** Where a run is: still going, finished with a result, or finished with an error. */
 export type RunStatus = "running" | "completed" | "failed";
@@ -220,7 +221,7 @@ export function workflowRuns(
       found.sort(
         (a, b) =>
           a.completedAt - b.completedAt ||
-          a.name.localeCompare(b.name) ||
+          compareText(a.name, b.name) ||
           a.attempt - b.attempt,
       );
       let previous = started;
@@ -254,7 +255,7 @@ export function workflowRuns(
     );
 
   const newestFirst = (a: Execution, b: Execution) =>
-    (b.row.startedAt ?? 0) - (a.row.startedAt ?? 0) || a.id.localeCompare(b.id);
+    (b.row.startedAt ?? 0) - (a.row.startedAt ?? 0) || compareText(a.id, b.id);
 
   return {
     list: ({ workflow, status, cursor, limit = DEFAULT_RUN_LIMIT } = {}) =>
