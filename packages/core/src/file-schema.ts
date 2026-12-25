@@ -6,8 +6,9 @@ export interface FileOptions {
   maxSize?: number;
   /**
    * The content types accepted, such as `"application/pdf"` or `"image/*"`;
-   * `"*\/*"` accepts any. Over HTTP, Bun takes a file's type from the
-   * extension of its file name, not from the part's `Content-Type`.
+   * `"*\/*"` accepts any. Over HTTP, a file's type is the `Content-Type` of its part,
+   * or the type of its file name's extension when the part has none. The client
+   * sets both, so do not trust it.
    */
   accept?: readonly string[];
   description?: string;
