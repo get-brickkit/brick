@@ -1,0 +1,29 @@
+# The rules of gitleaks, and the made-up values that tests and docs use. A value is listed, never a file or a commit:
+# a real key in the same test is still found, and a squash merge, which makes a new commit, changes nothing.
+# A real key is revoked, not listed here.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up values, each matched whole"
+regexes = [
+  # Words that say what they are, in the docs and examples.
+  '''^YOUR_[A-Z_]+$''',
+  '''^(ada|alice|author|demo)-token$''',
+  '''^ada@example\.com$''',
+  # Tokens cut with "..." in the docs.
+  '''^eyJ[A-Za-z0-9]+\.\.\.[A-Za-z0-9]*$''',
+  # The Sec-WebSocket-Key of RFC 6455.
+  '''^dGhlIHNhbXBsZSBub25jZQ==$''',
+  # The example secret of the Standard Webhooks specification.
+  '''^whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw$''',
+  # Test values.
+  '''^0123456789abcdef-secret$''',
+  '''^(sk|tok)_live_(4f9a8b7c6d5e|123456)$''',
+  '''^(owner-key|secret-c)-123456$''',
+  '''^union-secret-123$''',
+  '''^pw-123456789$''',
+  '''^hunter2-SECRET-9f3a$''',
+  # The test queue key of a package that was deleted.
+  '''^PFZaRa4dQzhgPdrVUNW-sHdEMFov59egd9dqo6Td2no$''',
+]

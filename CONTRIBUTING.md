@@ -65,8 +65,18 @@ Format with `bun run format` from the package directory or the root. Shared conf
 
 The hooks are defined in `lefthook.yml` and run on pre-commit. They check whitespace, lint and format on the staged files, which takes a few seconds. They do not build, typecheck or test: run `bun run check` once before you push, and `bun run check:www` too when site files change. There is no pre-push hook. CI runs all of it on the pull request.
 
+## Know what the supply chain checks want
+
+`supply-chain.yml` runs on every pull request, on `main` and `beta`, and once a week. Each check names the file and the reason when it fails.
+
+- **A known hole** of severity high or critical in `bun.lock` fails. Run `bun audit fix`. When no fix exists, add the advisory's id and a reason to `ACCEPTED` in `scripts/ci/audit.ts`.
+- **A new version** waits 3 days before it can enter `bun.lock`: `minimumReleaseAge` in `bunfig.toml`. The review also fails on a licence that does not fit and on a package from outside npm. The lists are in `scripts/ci/review-dependencies.ts`.
+- **An install script** of a dependency does not run, because `trustedDependencies` is empty.
+- **A made-up key** in a test or a docs page goes in `.gitleaks.toml`, by its value. Revoke a real key at once, and tell the maintainer privately.
+- **A new kind of file** in an npm package goes in `FILES` in `scripts/ci/check-package.ts`.
+
 ## Send the pull request
 
 - Describe what changes and how you verified it. Link the run output or the command you used.
 - Keep generated files out of the diff. `_brick/` contract output is ignored by Git.
-- Do not run `bun run release`. Releases run from a clean `main` (stable) or `beta` checkout through `scripts/release.ts` and the `publish-npm.yml` workflow.
+- Do not run `bun run release`. Releases run from a clean `main` (stable) or `beta` checkout through `scripts/release.ts` and the `publish-npm.yml` workflow, which starts only when CI and the supply chain checks are green for the commit.

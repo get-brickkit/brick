@@ -92,7 +92,10 @@ const ITEM_SECTIONS = new Set([
   "Commands",
 ]);
 
+// The text is the help of our own commands. A backslash in it stays one, as inside a code span.
+// codeql[js/incomplete-sanitization]
 const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/</g, "&lt;");
+// codeql[js/incomplete-sanitization]
 const code = (text: string) => `\`${text.replace(/\|/g, "\\|")}\``;
 
 function table(headers: string[], rows: string[][]): string {

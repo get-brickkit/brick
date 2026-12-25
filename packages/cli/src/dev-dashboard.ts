@@ -593,6 +593,8 @@ export function startDevDashboard(
     const abort = new AbortController();
     response.on("close", () => abort.abort());
     try {
+      // Every caller builds `target` on the origin of the app or checks that it has it.
+      // codeql[js/request-forgery]
       const upstream = await fetch(target, {
         method: request.method,
         headers,
@@ -951,6 +953,8 @@ function send(
   },
 ): void {
   response.writeHead(status, headers);
+  // The dashboard is there to show the errors of an app to the people who run it.
+  // codeql[js/stack-trace-exposure]
   response.end(body);
 }
 
