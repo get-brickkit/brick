@@ -66,15 +66,7 @@ export function SiteFooter() {
           >
             GitHub
           </a>
-          <a
-            href={`${site.repo}/releases`}
-            target="_blank"
-            rel="noreferrer"
-            data-umami-event="github-click"
-            data-umami-event-location="footer-releases"
-          >
-            Releases
-          </a>
+          <Link to="/changelog">Changelog</Link>
           <a
             href={`${site.repo}/issues`}
             target="_blank"

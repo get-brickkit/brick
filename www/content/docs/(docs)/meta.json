@@ -52,6 +52,7 @@
     "openapi",
     "deploy",
     "upgrade-from-0-17",
-    "upgrade-from-0-16"
+    "upgrade-from-0-16",
+    "[Changelog](/changelog)"
   ]
 }

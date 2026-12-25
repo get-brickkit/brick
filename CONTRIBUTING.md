@@ -88,12 +88,16 @@ The secret scan reads every commit, so a key that is on `beta` or `main` fails e
 ## Send the pull request
 
 - Describe what changes and how you verified it. Link the run output or the command you used.
+- If users notice the change, add it to "Unreleased" in `CHANGELOG.md`. The "Changelog" part of `CLAUDE.md` says how.
+- Your GitHub name goes into the changelog, with a link to your profile and your picture on brickkit.dev/changelog. This also counts when you report a bug, review or give an idea. If you do not want that, say so in the issue or the pull request, now or later, and we leave you out.
 - Keep generated files out of the diff. `_brick/` contract output is ignored by Git.
 - Do not run `bun run release`. Releases run from a clean `main` (stable) or `beta` checkout through `scripts/release.ts` and the `publish-npm.yml` workflow, which starts only when CI and the supply chain checks are green for the commit.
 
 ## Release
 
-For maintainers. `scripts/release.ts` starts `publish-npm.yml`, which publishes every package from one commit and then pushes the release commit and its tag. Start it when CI is green. It waits for CI, but it stops before it publishes when the branch gets a new commit in the meantime. Then start it again.
+For maintainers. A stable release needs its section in `CHANGELOG.md`. Rename `## Unreleased` to `## 0.19.0 (2026-12-31)`, with the version and the day, and commit it first: a release without its section stops before it publishes. A beta takes "Unreleased" as it stands.
+
+`scripts/release.ts` starts `publish-npm.yml`, which publishes every package from one commit and then pushes the release commit and its tag. Start it when CI is green. It waits for CI, but it stops before it publishes when the branch gets a new commit in the meantime. Then start it again.
 
 When `@brickkit/core` is published and `@brickkit/cli` or `@brickkit/alchemy` fails, open the failed run and choose **Re-run failed jobs**. It publishes the tarballs that this run already checked, and then makes the commit and the tag.
 
