@@ -41,6 +41,7 @@ import {
   type NavItem,
   type SlotContext,
 } from "./extension-registry";
+import { storeChoice, stored, storedChoice } from "./history";
 import { AppRoute, pathOf, viewHref, viewOf } from "./routes";
 import {
   Badge,
@@ -77,7 +78,7 @@ const builtIn = (view: ViewName, label: string, node: IconNode): NavItem => ({
 
 /** The dashboard's own pages; an extension's join them (`mergeNav`). */
 // A function: hrefs print under the Router base, which is set when the app mounts.
-export const builtInNav = (): NavItem[] => [
+const builtInNav = (): NavItem[] => [
   builtIn("overview", "Overview", LayoutGrid),
   builtIn("requests", "Requests", Activity),
   builtIn("logs", "Logs", ScrollText),
@@ -94,23 +95,6 @@ type Theme = typeof Theme.Type;
 
 const SIDEBAR_KEY = "brick-dashboard-sidebar";
 
-/** localStorage, which a private window or blocked site data can refuse. */
-const stored = (key: string): string | null => {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-};
-const store = (key: string, value: string | null): void => {
-  try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
-  } catch {
-    // The choice just is not kept.
-  }
-};
-
 // shortcut: localStorage and the document class are written directly; a
 // service would make the theme testable, which nothing needs yet.
 const PersistTheme = Command.make(
@@ -118,7 +102,7 @@ const PersistTheme = Command.make(
   { args: { theme: Theme, systemDark: Schema.Boolean } },
   ({ theme, systemDark }) =>
     Effect.sync(() => {
-      store(THEME_STORAGE_KEY, theme === "system" ? null : theme);
+      storeChoice(THEME_STORAGE_KEY, theme === "system" ? null : theme);
       document.documentElement.classList.toggle(
         "dark",
         theme === "dark" || (theme === "system" && systemDark),
@@ -131,7 +115,7 @@ const PersistSidebar = Command.make(
   { args: { expanded: Schema.Boolean } },
   ({ expanded }) =>
     Effect.sync(() =>
-      store(SIDEBAR_KEY, expanded ? "expanded" : "collapsed"),
+      storeChoice(SIDEBAR_KEY, expanded ? "expanded" : "collapsed"),
     ).pipe(Effect.as(Component.noop)),
 );
 
@@ -150,7 +134,6 @@ export const ShellMessage = UiSchema.TaggedEnum({
   PressedSearchShortcut: {},
   ClickedErrors: {},
   ClickedRestart: {},
-  CompletedRestart: {},
 });
 
 /** The id of the Requests view's filter, which "/" and the search button focus. */
@@ -167,23 +150,20 @@ const FocusRequestFilter = Command.make("FocusRequestFilter", {}, () =>
 );
 
 /** Ask the host to restart the app (the button shows only when it can). */
-export class RestartApp extends Command.Service<RestartApp>()(
+class RestartApp extends Command.Service<RestartApp>()(
   "dashboard/RestartApp",
-  { success: ShellMessage },
+  {},
 ) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* DashboardApi;
       return () =>
         api.restart.pipe(
-          Effect.tap(() => Effect.sync(() => toast("Restarting the app"))),
-          Effect.tapError(() =>
-            Effect.sync(() => toast.error("Could not restart the app")),
-          ),
           Effect.match({
-            onSuccess: () => ShellMessage.CompletedRestart(),
-            onFailure: () => ShellMessage.CompletedRestart(),
+            onSuccess: () => toast("Restarting the app"),
+            onFailure: () => toast.error("Could not restart the app"),
           }),
+          Effect.as(Component.noop),
         );
     }),
   );
@@ -203,11 +183,6 @@ const ShellModel = Schema.Struct({
   apisPath: Schema.Array(Schema.String),
 });
 
-const initialTheme = (): Theme => {
-  const value = stored(THEME_STORAGE_KEY);
-  return value === "light" || value === "dark" ? value : "system";
-};
-
 const media = (query: string) =>
   typeof matchMedia === "function" && matchMedia(query).matches;
 
@@ -221,7 +196,7 @@ const ShellDef = Html.component({
 }).make({
   init: ($) => ({
     route: $.props.route,
-    theme: initialTheme(),
+    theme: storedChoice(THEME_STORAGE_KEY, Theme.literals, "system"),
     systemDark: media("(prefers-color-scheme: dark)"),
     desktop: media("(min-width: 768px)"),
     expanded: stored(SIDEBAR_KEY) === "expanded",
@@ -280,14 +255,12 @@ const ShellDef = Html.component({
       ClickedSidebar: () => toggledSidebar(),
       PressedSidebarShortcut: () => toggledSidebar(),
       ClickedSidebarBackdrop: () => $.evolve({ overlay: false }),
-      ClickedSidebarLink: () =>
-        $.model.desktop ? $.model : $.evolve({ overlay: false }),
+      ClickedSidebarLink: () => $.evolve({ overlay: false }),
       ClickedSearch: () => focusedSearch(),
       PressedSearchShortcut: () => focusedSearch(),
       ClickedErrors: () =>
         $.run(AppNavigation.Errors.push().pipe(Command.asNoop)),
       ClickedRestart: () => $.run(RestartApp.make({})),
-      CompletedRestart: () => $.model,
     });
   },
   subscriptions: ({ model }) => [
@@ -343,7 +316,7 @@ const ShellDef = Html.component({
     const current = nav.find((item) => item.key === routeKey(context.route));
     const newest = state.failures[0]?.id ?? 0;
     const hasNewErrors = view !== "errors" && newest > model.seenFailure;
-    // Shown for any app that runs workflows, so the view can say which apps it shows runs for.
+    // Also shown before the inspector is up, for an app that declares a workflow listener.
     const hasWorkflows =
       state.inspector ||
       (state.architecture?.schema.events?.listeners.some(
@@ -560,12 +533,9 @@ const ShellDef = Html.component({
       );
 
     // The page the route names.
-    const extensionPage =
-      route._tag === "Extension" || route._tag === "ExtensionPath"
-        ? current?.page
-        : undefined;
+    const extensionPage = current?.page;
     const fills = view === "apis" || view === "docs" || extensionPage?.url;
-    const traceId = route._tag === "Request" ? route.params.traceId : undefined;
+    const { traceId } = context.route;
     const main = h.main
       .class("flex flex-col gap-4", fills ? "p-0" : "p-6 max-sm:p-4")
       .children(
@@ -587,7 +557,7 @@ const ShellDef = Html.component({
                 )
             : Empty(
                 h,
-                `No page named "${(route as { params: { page?: string } }).params.page ?? ""}"`,
+                `No page named "${context.route.page ?? ""}"`,
                 "The dashboard extension does not have it, or it is not shown here.",
               )
           : null,
@@ -636,13 +606,12 @@ const ShellDef = Html.component({
           : null,
       );
 
-    const content = h.div.class("flex min-h-screen").children(
+    return h.div.class("flex min-h-screen").children(
       sidebar,
       h.div.class("flex min-w-0 flex-1 flex-col").children(topbar, main),
       // Where `toast(...)` appears, for the shell and for extensions.
       ToastRegion(h).attr("side", "bottom").attr("align", "end"),
     );
-    return content;
   },
 });
 

@@ -44,36 +44,12 @@ const columnsOf = (table: Table) =>
     (table as Record<symbol, Record<string, Column>>)[TABLE_COLUMNS]!,
   );
 
-/** How `Brick.Database` was told to connect: its SQLite file or Postgres URL, and the engine's options. */
-type DatabaseConnection =
-  | { engine: "sqlite"; filename: string; foreignKeys?: boolean; wal?: boolean }
-  | {
-      engine: "postgres";
-      url: string;
-      ssl?: boolean | object;
-      max?: number;
-      prepare?: boolean;
-    };
-
-/** What an `@brickkit/core` `Brick.Database` handle offers the CLI. */
-interface DatabaseHandle {
-  name: string;
-  engine: "sqlite" | "postgres";
-  tables: Record<string, unknown>;
-  /** Reads a `Config` it was given from the environment. */
-  connection: Effect.Effect<DatabaseConnection>;
-  /** Set on a database without a URL: the key its host provides the client under. */
-  Client?: unknown;
-}
-
 /** A database the app's services use, with every table Brick knows on it. */
 export interface AppDatabase {
   /** `Brick.Database`'s name, which is the folder of its migrations. */
   name: string;
   engine: "sqlite" | "postgres";
-  /** What `push` connects with. */
-  connection: Effect.Effect<DatabaseConnection>;
-  /** The `Brick.Database` handle, which `migrate` applies the migrations through. */
+  /** The `Brick.Database` handle: `push` connects with its connection, and `migrate` applies the migrations through it. */
   handle: Brick.AnyDatabaseHandle;
   tables: Table[];
 }
@@ -129,47 +105,29 @@ function uniqueColumnsAsIndexes(table: Table): void {
  * (outbox tables included), resource tables, and the tables plugins own.
  */
 export function appDatabases(app: Brick.App): AppDatabase[] {
-  const found = new Map<
-    unknown,
-    {
-      name: string;
-      tables: Set<Table>;
-      handle: DatabaseHandle;
-    }
-  >();
-  for (const service of app.definition.services as any[]) {
-    const database: DatabaseHandle | undefined = service.database;
+  const found = new Map<Brick.AnyDatabaseHandle, Set<Table>>();
+  for (const service of app.definition.services) {
+    const { database } = service;
     if (!database) continue;
-    let entry = found.get(database);
-    if (!entry) {
-      entry = {
-        name: database.name,
-        tables: new Set(),
-        handle: database,
-      };
-      found.set(database, entry);
-    }
+    const tables = found.get(database) ?? new Set();
+    found.set(database, tables);
     // By table object: same-named tables in different Postgres schemas both count.
-    const own: unknown[] = service
-      .listResources()
-      .map((resource: { table: unknown }) => resource.table);
+    const own = service.listResources().map((resource) => resource.table);
     for (const table of [...Object.values(database.tables), ...own]) {
       if (!isTable(table)) continue;
       nameUniqueColumns(table);
       if (database.engine === "sqlite") uniqueColumnsAsIndexes(table);
-      entry.tables.add(table);
+      tables.add(table);
     }
   }
-  const databases = [...found.values()].filter(
-    (entry) => entry.tables.size > 0,
-  );
-  return databases.map((entry) => ({
-    name: entry.name,
-    engine: entry.handle.engine,
-    connection: entry.handle.connection,
-    handle: entry.handle as unknown as Brick.AnyDatabaseHandle,
-    tables: [...entry.tables],
-  }));
+  return [...found]
+    .filter(([, tables]) => tables.size > 0)
+    .map(([handle, tables]) => ({
+      name: handle.name,
+      engine: handle.engine,
+      handle,
+      tables: [...tables],
+    }));
 }
 
 export interface DbCommandOptions {
@@ -245,11 +203,8 @@ export async function runDbCommand(
 
 /** A connection that `push` runs SQL through: Bun's own drivers, so the CLI needs no drizzle driver. */
 interface Connection {
-  /** The rows a query returns. */
   rows(query: string): Promise<Record<string, unknown>[]>;
-  /** Run one statement. */
   run(statement: string): Promise<void>;
-  /** Run the statements in one transaction. */
   transaction(statements: readonly string[]): Promise<void>;
   close(): Promise<void>;
 }
@@ -259,7 +214,9 @@ async function withConnection<T>(
   entry: AppDatabase,
   use: (connection: Connection) => Promise<T>,
 ): Promise<T> {
-  const connection = await open(await Effect.runPromise(entry.connection));
+  const connection = await open(
+    await Effect.runPromise(entry.handle.connection),
+  );
   try {
     return await use(connection);
   } finally {
@@ -267,7 +224,7 @@ async function withConnection<T>(
   }
 }
 
-async function open(connection: DatabaseConnection): Promise<Connection> {
+async function open(connection: Brick.DatabaseConnection): Promise<Connection> {
   if (connection.engine === "postgres") {
     const { url, ssl, max, prepare } = connection;
     const client = new Bun.SQL(url, {
@@ -276,12 +233,12 @@ async function open(connection: DatabaseConnection): Promise<Connection> {
       ...(prepare !== undefined && { prepare }),
     });
     return {
-      rows: (query) => client.unsafe(query) as Promise<never>,
+      rows: (query) => client.unsafe(query),
       run: async (statement) => void (await client.unsafe(statement)),
       transaction: (statements) =>
         client.begin(async (tx) => {
           for (const statement of statements) await tx.unsafe(statement);
-        }) as Promise<void>,
+        }),
       close: () => client.close(),
     };
   }
@@ -513,7 +470,7 @@ async function generate(
   entry: AppDatabase,
   folder: string,
   name = "migration",
-  label = entry.name,
+  label: string,
 ): Promise<string | undefined> {
   const postgres = entry.engine === "postgres";
   if (upgradeFolder(folder, label))

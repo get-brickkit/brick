@@ -20,7 +20,7 @@ export const icon = <M>(h: Html.H<M>, node: IconNode, className = "") =>
       "stroke-linecap": "round",
       "stroke-linejoin": "round",
       "aria-hidden": "true",
-    } as never)
+    })
     .class(className.includes("size-") ? "" : "size-4", className)
     .children(
       node.map(([tag, attributes], index) =>
@@ -32,7 +32,7 @@ export const icon = <M>(h: Html.H<M>, node: IconNode, className = "") =>
               Object.entries(attributes)
                 .filter(([, value]) => value !== undefined)
                 .map(([name, value]) => [name, String(value)]),
-            ) as never,
+            ),
           ),
       ),
     );

@@ -222,7 +222,7 @@ function walk(node: MdastNode, visit: (node: MdastNode) => void): void {
   for (const child of node.children ?? []) walk(child, visit);
 }
 
-/** Ways a link inside a page can point at another page or a local image. */
+/** The path in the docs folder a relative link points at; undefined for other sites, anchors, absolute paths and paths outside the folder. */
 function resolveInside(from: string, href: string): string | undefined {
   if (isExternalHref(href) || href.startsWith("#")) return undefined;
   if (href.startsWith("/")) return undefined;
@@ -248,9 +248,7 @@ export class DevDocs {
   #pages = new Map<string, PageFile>();
   #byPath = new Map<string, string>();
   #compiled = new Map<string, DocsPage>();
-  #search:
-    | Promise<{ search(query: string): Promise<DocsSearchHit[]> }>
-    | undefined;
+  #search: { search(query: string): Promise<unknown> } | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #refreshing: Promise<void> = Promise.resolve();
   #closed = false;
@@ -300,7 +298,7 @@ export class DevDocs {
         ],
       },
     });
-    this.#loader = source as unknown as Source;
+    this.#loader = source;
     this.#pages = new Map();
     this.#byPath = new Map();
     for (const page of this.#loader.getPages()) {
@@ -334,12 +332,10 @@ export class DevDocs {
       try {
         // Recursive for the docs; the components module's folder is the
         // project's own source, where only its direct files matter.
-        this.#watchers.push(
-          watch(folder, { recursive: index === 0 }, () => changed()),
-        );
+        this.#watchers.push(watch(folder, { recursive: index === 0 }, changed));
       } catch {
         try {
-          this.#watchers.push(watch(folder, () => changed()));
+          this.#watchers.push(watch(folder, changed));
         } catch {
           // A folder that cannot be watched still works; it just needs a reload.
         }
@@ -517,10 +513,10 @@ export class DevDocs {
   async search(query: string): Promise<DocsSearchHit[]> {
     if (!query.trim()) return [];
     this.#search ??= this.#buildSearch();
-    return (await this.#search).search(query);
+    return (await this.#search.search(query)) as DocsSearchHit[];
   }
 
-  async #buildSearch() {
+  #buildSearch() {
     const { plugins, createSearchAPI } = this.#fumadocs;
     const indexes = [...this.#pages.entries()].map(([slug, file]) => ({
       id: file.path,
@@ -529,12 +525,7 @@ export class DevDocs {
       url: `/${slug}`,
       structuredData: plugins.structure(file.content),
     }));
-    const api = createSearchAPI("advanced", { indexes });
-    return {
-      async search(query: string) {
-        return (await api.search(query)) as DocsSearchHit[];
-      },
-    };
+    return createSearchAPI("advanced", { indexes });
   }
 
   /** A file from the docs folder that a page can show, such as an image. */
@@ -549,7 +540,7 @@ export class DevDocs {
       return undefined;
     try {
       if (!(await stat(absolute)).isFile()) return undefined;
-      return { body: new Uint8Array(await readFile(absolute)), type };
+      return { body: await readFile(absolute), type };
     } catch {
       return undefined;
     }
@@ -610,13 +601,11 @@ interface Source {
 
 /** The page tree as plain data for the dashboard; icons and links are left out. */
 function simplify(tree: RawTree | undefined): DocsTree {
-  const text = (value: unknown): string =>
-    typeof value === "string" ? value : plainText(value);
   const convert = (node: RawNode): DocsNode | undefined => {
     if (node.type === "page" && node.url !== undefined)
       return {
         type: "page",
-        name: text(node.name),
+        name: plainText(node.name),
         url: node.url,
         ...(typeof node.description === "string"
           ? { description: node.description }
@@ -625,14 +614,14 @@ function simplify(tree: RawTree | undefined): DocsTree {
     if (node.type === "separator")
       return {
         type: "separator",
-        ...(node.name ? { name: text(node.name) } : {}),
+        ...(node.name ? { name: plainText(node.name) } : {}),
       };
     if (node.type === "folder")
       return {
         type: "folder",
-        name: text(node.name),
+        name: plainText(node.name),
         ...(node.index?.url !== undefined
-          ? { index: { name: text(node.index.name), url: node.index.url } }
+          ? { index: { name: plainText(node.index.name), url: node.index.url } }
           : {}),
         children: (node.children ?? []).flatMap(
           (child) => convert(child) ?? [],
@@ -642,7 +631,7 @@ function simplify(tree: RawTree | undefined): DocsTree {
     return undefined;
   };
   return {
-    name: text(tree?.name) || DEFAULT_TITLE,
+    name: plainText(tree?.name) || DEFAULT_TITLE,
     children: (tree?.children ?? []).flatMap((child) => convert(child) ?? []),
   };
 }

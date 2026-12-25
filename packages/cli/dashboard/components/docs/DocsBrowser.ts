@@ -190,7 +190,6 @@ const DocsBrowserNoDeps = Html.component({
                 : DocsContent(h, {
                     key: page.path,
                     props: {
-                      path: page.path,
                       slugs,
                       code: page.code ?? "",
                       headings: page.toc,

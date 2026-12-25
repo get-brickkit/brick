@@ -1,5 +1,4 @@
 import {
-  compactJson,
   cut,
   DAY,
   DEFAULT_LIST_LIMIT,
@@ -11,6 +10,7 @@ import {
   time,
   TIME_HELP,
   window,
+  windowSchema,
   type BuiltInTool,
   type McpSources,
 } from "./dashboard-mcp-args";
@@ -52,8 +52,8 @@ function searchLogs(sources: McpSources, args: Record<string, unknown>) {
     service: text(args, "service"),
     endpoint: text(args, "endpoint"),
   };
-  const limit = integer(args, "limit", 1, MAX_LOG_LIMIT, DEFAULT_LOG_LIMIT)!;
-  const offset = integer(args, "offset", 0, Number.MAX_SAFE_INTEGER, 0)!;
+  const limit = integer(args, "limit", 1, MAX_LOG_LIMIT, DEFAULT_LOG_LIMIT);
+  const offset = integer(args, "offset", 0, Number.MAX_SAFE_INTEGER, 0);
   // One line more than asked for tells whether there is a next page.
   const { history, store } = sources;
   let found: LogLine[];
@@ -61,10 +61,7 @@ function searchLogs(sources: McpSources, args: Record<string, unknown>) {
   // Schedules and listeners are not stored: their lines come from memory.
   const jobs = searchLogLines(store.snapshot().jobs, search);
   if (history) {
-    const stored = history.searchLogLines(search, {
-      limit: offset + limit + 1,
-      offset: 0,
-    });
+    const stored = history.searchLogLines(search, offset + limit + 1);
     found = [...stored.lines, ...jobs]
       .sort(compareLogLines)
       .slice(offset, offset + limit + 1);
@@ -78,12 +75,12 @@ function searchLogs(sources: McpSources, args: Record<string, unknown>) {
       .slice(offset, offset + limit + 1);
   }
   const lines = found.slice(0, limit);
-  return compactJson({
+  return JSON.stringify({
     window: { from: iso(from), to: iso(to) },
     source: history ? "history" : "memory",
     offset,
-    ...(found.length > limit ? { nextOffset: offset + limit } : {}),
-    ...(note ? { note } : {}),
+    nextOffset: found.length > limit ? offset + limit : undefined,
+    note,
     lines: lines.map(hit),
   });
 }
@@ -93,11 +90,11 @@ const MAX_CRASH_MESSAGE_CHARS = 500;
 
 function listReloads(sources: McpSources, args: Record<string, unknown>) {
   const since = time(args.from, "from", Date.now());
-  const limit = integer(args, "limit", 1, MAX_LIST_LIMIT, DEFAULT_LIST_LIMIT)!;
+  const limit = integer(args, "limit", 1, MAX_LIST_LIMIT, DEFAULT_LIST_LIMIT);
   const { reloads, failures } = sources.store.snapshot();
   const recent = <T extends { at: number }>(items: T[]) =>
     items.filter((item) => since === undefined || item.at >= since);
-  return compactJson({
+  return JSON.stringify({
     mode: sources.mode,
     reloads: recent(reloads)
       .slice(0, limit)
@@ -149,14 +146,7 @@ export function logTools(sources: McpSources): BuiltInTool[] {
               description:
                 'Only this endpoint, as list_requests shows it: "GET /api/pages/:id".',
             },
-            from: {
-              type: "string",
-              description: `Window start. ${TIME_HELP} Default: a day before \`to\`.`,
-            },
-            to: {
-              type: "string",
-              description: `Window end. ${TIME_HELP} Default: now.`,
-            },
+            ...windowSchema("a day"),
             limit: {
               type: "integer",
               minimum: 1,

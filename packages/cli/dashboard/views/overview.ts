@@ -45,9 +45,7 @@ export function routeRows(
       const key = `${action.method} ${action.path}`;
       const matching = traces.filter(
         (trace) =>
-          trace.method !== undefined &&
-          trace.route !== undefined &&
-          `${trace.method} ${trace.route}` === key,
+          trace.method === action.method && trace.route === action.path,
       );
       rows.push({
         key,

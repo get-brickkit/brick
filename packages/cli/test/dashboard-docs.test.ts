@@ -1,19 +1,11 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import { Query } from "@effect/ui";
 import { HtmlServer } from "@effect/ui/html";
 import { Effect, Layer, Option, Schema } from "effect";
-import {
-  ApiError,
-  DashboardApi,
-  DocsPageResponse,
-  type DashboardApiShape,
-} from "../dashboard/api";
+import { ApiError, DocsPageResponse } from "../dashboard/api";
 import { DocsContent } from "../dashboard/components/docs/DocsContent";
 import { activeHeading } from "../dashboard/components/docs/DocsToc";
-import { builtinComponents } from "../dashboard/components/docs/docs-components";
 import {
   docsHref,
   docsLinkHref,
@@ -45,17 +37,8 @@ import { SearchDocs } from "../dashboard/queries/DocsSearch";
 import { AppRoute } from "../dashboard/routes";
 import { DocsInfoCodec, DocsSearchHitCodec } from "../dashboard/schema";
 import { openDocs } from "../src/dev-docs";
-
-const fakeApi = (answers: Partial<DashboardApiShape>) =>
-  Layer.succeed(
-    DashboardApi,
-    new Proxy(answers as DashboardApiShape, {
-      get: (target, name) =>
-        name in target
-          ? target[name as keyof DashboardApiShape]
-          : Effect.die(`The test did not expect DashboardApi.${String(name)}`),
-    }),
-  );
+import { fakeApi } from "./dashboard-api-fake";
+import { tempDir } from "./helpers";
 
 const element = (
   type: DocsElement["type"],
@@ -228,8 +211,8 @@ describe("tabs", () => {
       tabsOf({ items: ["x", "y"] }, [
         element("Tab", {}, "1"),
         element("Tab", {}, "2"),
-      ]).panels,
-    ).toHaveLength(2);
+      ]).panels.map((panel) => textOf(panel!)),
+    ).toEqual(["1", "2"]);
   });
 
   it("keeps defaultIndex on a tab that exists", () => {
@@ -437,9 +420,7 @@ describe("what the server answers", () => {
 
 describe("the docs queries", () => {
   const read = <A, E>(
-    layer:
-      | Layer.Layer<never, never, DashboardApi>
-      | Layer.Layer<any, never, any>,
+    layer: Layer.Layer<any, never, any>,
     effect: Effect.Effect<A, E, any>,
   ) =>
     effect.pipe(
@@ -499,30 +480,21 @@ describe("the docs queries", () => {
 });
 
 describe("a page drawn by Effect UI", () => {
-  const roots: string[] = [];
-  afterEach(async () => {
-    for (const root of roots.splice(0))
-      await rm(root, { recursive: true, force: true });
-  });
-
   /** The real compiler's output for `files`, drawn the way the dashboard draws it. */
   async function draw(
     page: string,
     extra: Record<string, string> = {},
     components = {},
   ) {
-    const root = await mkdtemp(join(tmpdir(), "brick-docs-draw-"));
-    roots.push(root);
+    const root = tempDir("brick-docs-draw");
     const files: Record<string, string> = {
       "docs/index.mdx": "---\ntitle: Home\n---\n\nhello\n",
       "docs/guide/deploy.md": "# Deploy\n\n## Ship\n",
       "docs/page.mdx": page,
       ...extra,
     };
-    for (const [path, content] of Object.entries(files)) {
-      await mkdir(join(root, path, ".."), { recursive: true });
-      await writeFile(join(root, path), content);
-    }
+    for (const [path, content] of Object.entries(files))
+      await Bun.write(join(root, path), content);
     const opened = await openDocs({
       base: root,
       documentation: { dir: "./docs" },
@@ -534,7 +506,6 @@ describe("a page drawn by Effect UI", () => {
       expect(compiled.error).toBeUndefined();
       const { html } = await Effect.runPromise(
         HtmlServer.renderToHtml(DocsContent, {
-          path: compiled.path,
           slugs: compiled.slugs,
           code: compiled.code,
           headings: compiled.toc,
@@ -611,6 +582,5 @@ describe("a page drawn by Effect UI", () => {
       h.p.class("shout").children(children);
     const html = await draw("hello\n", {}, { p: Shout });
     expect(html).toContain('<p class="shout"');
-    expect(Object.keys(builtinComponents)).toContain("Callout");
   });
 });

@@ -2,7 +2,7 @@
  * Everything the page asks the dashboard server (and, through `/app`, the app)
  * for, as Effects. All the I/O goes through `DashboardApi`; queries and
  * commands capture it, so a component's `update` and `view` never name it and
- * tests swap it (`DashboardApi.layerMemory`).
+ * tests swap it.
  *
  * Each response is decoded with the protocol's Schemas (`schema.ts`), so one of
  * the wrong shape fails here as an `ApiError` instead of reaching a view.
@@ -140,7 +140,7 @@ export interface DashboardApiShape {
   readonly runSchedule: (
     name: string,
   ) => Effect.Effect<{ readonly started: boolean }, ApiError>;
-  /** The runs of the app's workflow engine, newest first; an `@brickkit/core` app only. */
+  /** The runs of the app's workflow engine, newest first. */
   readonly workflowRuns: (options: {
     readonly workflow?: string;
     readonly status?: WorkflowStatus;
@@ -189,16 +189,13 @@ export class DashboardApi extends Context.Service<
       >(
         url: string,
         schema: S,
-        request: HttpClientRequest.HttpClientRequest = HttpClientRequest.get(
-          url,
-        ),
       ): Effect.Effect<S["Type"], ApiError> =>
         client
-          .execute(request)
+          .execute(HttpClientRequest.get(url))
           .pipe(
-            Effect.flatMap(HttpClientResponse.schemaBodyJson(schema as never)),
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
             Effect.mapError(failed(url)),
-          ) as Effect.Effect<S["Type"], ApiError>;
+          );
 
       // Not `client`: a refusal carries the server's reason ("No workflow run 'x'") as its body, which the developer should read.
       const jsonOrReason = <
@@ -206,14 +203,13 @@ export class DashboardApi extends Context.Service<
       >(
         url: string,
         schema: S,
+        request = HttpClientRequest.get(url),
       ): Effect.Effect<S["Type"], ApiError> =>
-        unfiltered.execute(HttpClientRequest.get(url)).pipe(
+        unfiltered.execute(request).pipe(
           Effect.flatMap(
             (response): Effect.Effect<S["Type"], ApiError | Failure> =>
               response.status >= 200 && response.status < 300
-                ? (HttpClientResponse.schemaBodyJson(schema as never)(
-                    response,
-                  ) as Effect.Effect<S["Type"], Failure>)
+                ? HttpClientResponse.schemaBodyJson(schema)(response)
                 : response.text.pipe(
                     Effect.flatMap((text) =>
                       Effect.fail(
@@ -292,8 +288,7 @@ export class DashboardApi extends Context.Service<
           // The body first: `bodyText` sets `content-type: text/plain`, which the typed headers must override.
           if (input.body !== undefined)
             request = HttpClientRequest.bodyText(request, input.body);
-          for (const [name, value] of Object.entries(input.headers))
-            request = HttpClientRequest.setHeader(request, name, value);
+          request = HttpClientRequest.setHeaders(request, input.headers);
           return unfiltered.execute(request).pipe(
             Effect.flatMap((response) =>
               response.text.pipe(
@@ -315,36 +310,12 @@ export class DashboardApi extends Context.Service<
           );
         },
         schedules: json(ROUTES.schedules.path, Schema.Array(ScheduleState)),
-        // Not `client`: a refusal carries the server's reason ("No schedule named 'x'") as its body, which the developer should read.
         runSchedule: (name) => {
           const url = `${ROUTES.schedules.path}/${encodeURIComponent(name)}`;
-          return unfiltered.execute(HttpClientRequest.post(url)).pipe(
-            Effect.flatMap(
-              (
-                response,
-              ): Effect.Effect<
-                { readonly started: boolean },
-                ApiError | Failure
-              > =>
-                response.status >= 200 && response.status < 300
-                  ? HttpClientResponse.schemaBodyJson(
-                      Schema.Struct({ started: Schema.Boolean }),
-                    )(response)
-                  : response.text.pipe(
-                      Effect.flatMap((text) =>
-                        Effect.fail(
-                          new ApiError({
-                            url,
-                            status: response.status,
-                            message: text || `HTTP ${response.status}`,
-                          }),
-                        ),
-                      ),
-                    ),
-            ),
-            Effect.mapError((cause) =>
-              cause instanceof ApiError ? cause : failed(url)(cause),
-            ),
+          return jsonOrReason(
+            url,
+            Schema.Struct({ started: Schema.Boolean }),
+            HttpClientRequest.post(url),
           );
         },
         workflowRuns: (options) =>
@@ -364,8 +335,7 @@ export class DashboardApi extends Context.Service<
           // The body first: `bodyText` sets `content-type: text/plain`, which the caller's headers must override.
           if (init?.body !== undefined)
             request = HttpClientRequest.bodyText(request, init.body);
-          for (const [name, value] of Object.entries(init?.headers ?? {}))
-            request = HttpClientRequest.setHeader(request, name, value);
+          request = HttpClientRequest.setHeaders(request, init?.headers ?? {});
           return client.execute(request).pipe(Effect.mapError(failed(url)));
         },
       });

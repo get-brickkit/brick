@@ -1,9 +1,8 @@
 /*
  * The dashboard's base components, built on UI SDK's web components
  * (`@ui-sdk/web`, bound in `sdk-elements.ts`) and styled with the dashboard's
- * own tokens and the shadcn (`base-nova`) class strings it has always used, so
- * the look is unchanged. UI SDK supplies the behavior: focus, keyboard, ARIA,
- * the top layer, positioning, pending states.
+ * own tokens and the shadcn (`base-nova`) class strings. UI SDK supplies the
+ * behavior: focus, keyboard, ARIA, the top layer, positioning, pending states.
  *
  * Each helper is a function of the view's `h` that returns the part's builder,
  * so a caller chains `.class(...)`, `.on(...)` and `.children(...)` after it,
@@ -223,7 +222,7 @@ export const DialogBackdrop = <M>(h: Html.H<M>) =>
 export const DialogContent = <M>(h: Html.H<M>) =>
   UiDialogContent(h).class(
     SURFACE,
-    "fixed top-1/2 left-1/2 flex w-[min(calc(100vw-2rem),32rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-xl p-4 text-sm shadow-lg transition-[opacity,scale] duration-150 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0",
+    "fixed top-1/2 left-1/2 flex w-[min(calc(100vw-2rem),32rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-xl p-4 text-sm transition-[opacity,scale] duration-150 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0",
   );
 /** The dialog's heading, which also names it for assistive technology. */
 export const DialogTitle = <M>(h: Html.H<M>) =>
@@ -262,11 +261,7 @@ export const Menu = <M>(h: Html.H<M>) => UiMenu(h);
 export const MenuTrigger = <M>(h: Html.H<M>) => UiMenuTrigger(h);
 /** The menu's list of items, shown while the menu is open. */
 export const MenuContent = <M>(h: Html.H<M>) =>
-  UiMenuContent(h).class(
-    SURFACE,
-    MOTION,
-    "min-w-40 border bg-popover p-1 text-sm",
-  );
+  UiMenuContent(h).class(SURFACE, MOTION, "min-w-40 p-1 text-sm");
 /** One choice in the menu. Its `value` is what the menu's `action` event carries. */
 export const MenuItem = <M>(h: Html.H<M>) =>
   UiMenuItem(h).class(

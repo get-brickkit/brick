@@ -1,5 +1,5 @@
 /*
- * The runs of an `@brickkit/core` app's workflow engine, read from its state
+ * The runs of the app's workflow engine, read from its state
  * through the dashboard: a list of runs, newest first, that can be filtered by
  * status and workflow, and one run with its payload, result or error, the
  * attempts of its activities, its completed deferreds and its clocks. Both
@@ -11,7 +11,7 @@ import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { WORKFLOW_STATUSES } from "../../src/dashboard-protocol";
 import { Segmented } from "../components/segmented";
-import { Fact, Step } from "../components/timeline";
+import { Fact, StackTrace, Step } from "../components/timeline";
 import { DashboardProvider } from "../dashboard-provider";
 import { formatClock, formatDateTime, formatDuration } from "../format";
 import { GetWorkflowRun, ListWorkflowRuns } from "../queries/Workflows";
@@ -46,7 +46,7 @@ const ALL = "all";
 
 const StatusFilter = Schema.Literals(["", ...WORKFLOW_STATUSES]);
 
-export const WorkflowsViewMessage = UiSchema.TaggedEnum({
+const WorkflowsViewMessage = UiSchema.TaggedEnum({
   PickedStatus: { status: Schema.String },
   PickedWorkflow: { workflow: Schema.String },
   ClickedShowMore: {},
@@ -117,18 +117,7 @@ const Failure = (
           h.span.class("font-semibold").children(error.name),
           `: ${error.message}`,
         ),
-      error.stack
-        ? h.details.children(
-            h.summary
-              .class("cursor-pointer text-xs text-muted-foreground")
-              .children("Stack trace"),
-            h.pre
-              .class(
-                "mt-2 max-h-80 overflow-auto border bg-muted/50 p-3 font-mono text-xs leading-[18px] [overflow-wrap:anywhere] whitespace-pre-wrap",
-              )
-              .children(error.stack),
-          )
-        : null,
+      error.stack ? StackTrace(h, error.stack, "max-h-80") : null,
     );
 
 /** What an attempt, deferred or the run itself ended with. */
@@ -344,10 +333,7 @@ export const WorkflowsViewNoDeps = WorkflowsViewDef.make({
               label: status,
             })),
           ],
-          onPick: (value) =>
-            WorkflowsViewMessage.PickedStatus({
-              status: value === ALL ? "" : value,
-            }),
+          onPick: (status) => WorkflowsViewMessage.PickedStatus({ status }),
         }),
         workflows.length === 0 && model.workflow === ""
           ? null

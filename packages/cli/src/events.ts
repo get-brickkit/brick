@@ -1,6 +1,7 @@
 import type * as Brick from "@brickkit/core";
 import { loadBrickApp } from "./app-entry";
 import { ConfigError } from "./config";
+import { formatTable } from "./schedules";
 
 /** The dead deliveries as a plain table: delivery id, attempts, when, last error. */
 export function formatDeadDeliveries(
@@ -17,18 +18,7 @@ export function formatDeadDeliveries(
       delivery.lastError ?? "",
     ]),
   ];
-  const widths = rows[0]!.map((_, column) =>
-    Math.max(...rows.map((row) => row[column]!.length)),
-  );
-  const table = rows
-    .map((row) =>
-      row
-        .map((cell, column) =>
-          column === row.length - 1 ? cell : cell.padEnd(widths[column]!),
-        )
-        .join("  "),
-    )
-    .join("\n");
+  const table = formatTable(rows);
   return total > dead.length
     ? `${table}\n${dead.length} of ${total} dead deliveries, newest first.`
     : table;

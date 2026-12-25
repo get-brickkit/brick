@@ -1,24 +1,24 @@
-import {
-  HISTORY_PAGE_SIZE,
-  type HistoryTrace,
-  type Outcome,
-  type VolumeBucket,
-} from "../src/dashboard-protocol";
-import { encodeHistoryQuery, type RowFilters } from "../src/dashboard-query";
+import { Schema } from "effect";
+import type { HistoryTrace, VolumeBucket } from "../src/dashboard-protocol";
+import { encodeHistoryQuery } from "../src/dashboard-query";
 
 /** One line in the request log: a request without its spans. */
 export type LogRow = HistoryTrace;
 
-/** The log's filters, as the page holds them: every one present. */
-export interface LogFilters extends RowFilters {
-  query: string;
-  outcomes: Outcome[];
-  methods: string[];
-  services: string[];
-  endpoints: string[];
-  instances: string[];
-  sort: "recent" | "slowest";
-}
+/** The log's filters, as the page holds them. */
+export const LogFiltersSchema = Schema.Struct({
+  query: Schema.String,
+  outcomes: Schema.mutable(
+    Schema.Array(Schema.Literals(["ok", "client", "server"])),
+  ),
+  methods: Schema.mutable(Schema.Array(Schema.String)),
+  services: Schema.mutable(Schema.Array(Schema.String)),
+  endpoints: Schema.mutable(Schema.Array(Schema.String)),
+  instances: Schema.mutable(Schema.Array(Schema.String)),
+  sort: Schema.Literals(["recent", "slowest"]),
+  minMs: Schema.optionalKey(Schema.Number),
+});
+export type LogFilters = typeof LogFiltersSchema.Type;
 
 export const NO_FILTERS: LogFilters = {
   query: "",
@@ -42,17 +42,15 @@ export function hasFilters(filters: LogFilters): boolean {
   );
 }
 
-/** The query string the history API takes for a window, filters, and page. */
+/** The query string the history API takes for a window and filters. */
 export function historyParams(
   window: { from: number; to: number },
   filters: LogFilters,
-  page?: { offset: number },
 ): URLSearchParams {
   return encodeHistoryQuery({
     ...filters,
     ...window,
     query: filters.query.trim(),
-    ...(page && { limit: HISTORY_PAGE_SIZE, offset: page.offset }),
   });
 }
 

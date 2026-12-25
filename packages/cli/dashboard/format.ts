@@ -17,6 +17,10 @@ export function isFailure(
   return outcomeOf(trace) !== "ok";
 }
 
+/** How long a span took; undefined while it runs. */
+export const spanDuration = (span: TraceSpan): number | undefined =>
+  span.endMs === undefined ? undefined : span.endMs - span.startMs;
+
 export function formatDuration(ms: number | undefined): string {
   if (ms === undefined) return "running";
   if (ms < 1) return `${ms.toFixed(2)} ms`;
@@ -128,11 +132,8 @@ interface SpanTotals {
   slowestMs: number;
 }
 
-const spanMs = (span: TraceSpan): number =>
-  span.endMs === undefined ? 0 : span.endMs - span.startMs;
-
 function totals(spans: TraceSpan[]): SpanTotals {
-  const durations = spans.map(spanMs);
+  const durations = spans.map((span) => spanDuration(span) ?? 0);
   return {
     count: spans.length,
     totalMs: durations.reduce((sum, value) => sum + value, 0),

@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Predicate, Schema } from "effect";
 import {
   LIVE_LIMITS,
   type DashboardSnapshot,
@@ -25,10 +25,8 @@ export const runsElsewhere = (state: DashboardState): string | null =>
 export const DashboardStateSchema: Schema.Codec<DashboardState> =
   Schema.declare(
     (value: unknown): value is DashboardState =>
-      typeof value === "object" &&
-      value !== null &&
-      "traces" in value &&
-      "mode" in value,
+      Predicate.hasProperty(value, "traces") &&
+      Predicate.hasProperty(value, "mode"),
   );
 
 export type Action =

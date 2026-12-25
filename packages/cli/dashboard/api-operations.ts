@@ -50,8 +50,7 @@ const text = (value: unknown): string | undefined =>
 
 /**
  * `getSession` as "Get Session": how the page titles an operation that has an
- * id and no summary (Fumadocs OpenAPI's own rule, so the two agree). A `.`
- * starts over, and `-` is a space.
+ * id and no summary. A `.` starts over, and `-` is a space.
  */
 function idToTitle(id: string): string {
   let result: string[] = [];
@@ -93,9 +92,7 @@ export function groupOperations(document: Record<string, unknown>): ApiGroup[] {
         title:
           text(operation.summary) ??
           text(item.summary) ??
-          (text(operation.operationId)
-            ? idToTitle(text(operation.operationId)!)
-            : path),
+          (idToTitle(text(operation.operationId) ?? "") || path),
         deprecated: operation.deprecated === true,
       };
       const tag = Array.isArray(operation.tags)

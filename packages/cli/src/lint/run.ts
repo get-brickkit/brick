@@ -4,9 +4,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ConfigError } from "../config";
+import { ConfigError, type LintSeverity } from "../config";
 import type { BrickSettings } from "./ast";
-import type { Severity } from "./presets";
 
 export interface LintMessage {
   /** Path from the project root. */
@@ -68,7 +67,7 @@ function oxlintBin(root: string) {
  */
 export function runFileRules(options: {
   root: string;
-  rules: Record<string, Severity>;
+  rules: Record<string, LintSeverity>;
   settings: BrickSettings;
   ignore?: string[];
   fix?: boolean;

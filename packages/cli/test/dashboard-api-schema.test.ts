@@ -276,50 +276,19 @@ describe("operationDetail", () => {
     });
     expect(post?.requestBody?.required).toBe(true);
     expect(post?.requestBody?.content[0]?.example).toEqual({ name: "Ada" });
-    expect(get?.servers).toEqual([
-      { url: "https://eu.example.com/v1", description: undefined },
-    ]);
+    expect(get?.servers).toEqual([{ url: "https://eu.example.com/v1" }]);
   });
 
   it("walks the schemas once per operation, however often the page draws", () => {
-    // Every field shares the next level's schema, so a walk grows with width ** depth.
-    const schemas: Record<string, unknown> = {};
-    for (let level = 0; level < 6; level++)
-      schemas[`L${level}`] = {
-        type: "object",
-        properties: Object.fromEntries(
-          Array.from({ length: 6 }, (_, field) => [
-            `f${field}`,
-            level === 5
-              ? { type: "string" }
-              : { $ref: `#/components/schemas/L${level + 1}` },
-          ]),
-        ),
-      };
-    const big = {
-      paths: {
-        "/x": {
-          post: {
-            requestBody: {
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/L0" },
-                },
-              },
-            },
-          },
-        },
-      },
-      components: { schemas },
-    };
-    const operation = { method: "post", path: "/x", title: "x" } as const;
-    let started = performance.now();
-    operationDetail(big, operation);
-    const firstWalk = performance.now() - started;
-    started = performance.now();
-    for (let draw = 0; draw < 5; draw++) operationDetail(big, operation);
-    // Compared with the first walk, not a fixed time, so a slow machine does not fail it.
-    expect(performance.now() - started).toBeLessThan(firstWalk / 5);
+    const operation = {
+      method: "get",
+      path: "/users/{id}",
+      title: "x",
+    } as const;
+    const first = operationDetail(document, operation);
+    expect(first).toBeDefined();
+    // The kept object itself: the page makes a new `operation` on each draw.
+    expect(operationDetail(document, { ...operation })).toBe(first!);
   });
 
   it("returns nothing for an operation the document lacks", () => {

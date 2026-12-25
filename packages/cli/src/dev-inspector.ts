@@ -113,8 +113,7 @@ async function workflowsRoute(
  * Serve the app's workflow runs and schedules on a loopback port of its own.
  * The dashboard proxies them at `/api/workflows` and `/api/schedules`; it is
  * the only caller that knows the token. A schedule can be run from here, so
- * nothing else may reach it. Runs are shown for `@brickkit/core` apps, from
- * their workflow engine's state.
+ * nothing else may reach it.
  *
  * @param app - The loaded app, running in this process.
  * @returns The inspector, or `undefined` when the app has no workflow engine and no schedules.
@@ -122,7 +121,7 @@ async function workflowsRoute(
 export async function startInspector(
   app: Brick.App,
 ): Promise<Inspector | undefined> {
-  return (await detach(inspector(app))).value;
+  return detach(inspector(app));
 }
 
 /** `startInspector`, serving until the scope closes. */
@@ -178,7 +177,7 @@ async function prepareInspector(app: Brick.App) {
   if (!runs && !schedules) return undefined;
   const names = new Set(
     schedules
-      ? app.events!.describe().schedules?.map((schedule) => schedule.name)
+      ? app.events.describe().schedules?.map((schedule) => schedule.name)
       : [],
   );
   const dispatching = app.events?.describe().dispatch !== false;

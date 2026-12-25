@@ -1,8 +1,7 @@
 /*
  * A row of outlined options of which one is checked: the time range and the
  * sort order. UI SDK's segmented control keeps the arrow keys, the single tab
- * stop and the ARIA; this draws it the way the dashboard's toggle group always
- * looked.
+ * stop and the ARIA.
  */
 import type { Html } from "@effect/ui/html";
 import { SegmentedControl, SegmentedControlItem } from "../sdk";

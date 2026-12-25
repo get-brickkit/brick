@@ -43,7 +43,6 @@ export type TelemetryRecord = SpanStartRecord | SpanEndRecord;
 export type WorkerErrorPhase = "startup" | "uncaught" | "unhandled-rejection";
 
 export interface SerializedError {
-  name: string;
   message: string;
   stack?: string;
 }
@@ -243,7 +242,7 @@ export function decode(value: string): string {
 
 /**
  * A page address, `#/<segments>#<anchor>`, each part encoded. Every view's
- * links are built with it, and the page's `parseRoute` reads them back.
+ * links are built with it, and the page's `AppRoute` reads them back.
  */
 export const hashHref = (segments: string[], anchor?: string): string =>
   `#/${encodePath(segments)}${anchor ? `#${encodeURIComponent(anchor)}` : ""}`;
@@ -334,11 +333,10 @@ export const assetUrl = (file: string): string =>
 
 /**
  * What the shell tells the page in its markup: a `<meta name="brick-extension"
- * data-revision data-src>` for the extension, and the theme's `<link>`.
+ * data-revision data-src>` for the extension.
  */
 export const SHELL = {
   extensionMeta: 'meta[name="brick-extension"]',
-  themeLink: "link[data-brick-theme]",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -438,7 +436,7 @@ export interface FailureSummary {
   generation: number;
 }
 
-export type ReloadKind = "started" | "restarting" | "exited" | "contract-ready";
+type ReloadKind = "started" | "restarting" | "exited" | "contract-ready";
 
 export interface ReloadSummary {
   id: number;
@@ -448,7 +446,8 @@ export interface ReloadSummary {
   detail?: string;
 }
 
-type Mutable<T> =
+/** `T` without `readonly`, at every depth. */
+export type Mutable<T> =
   T extends ReadonlyArray<infer U>
     ? Mutable<U>[]
     : T extends object

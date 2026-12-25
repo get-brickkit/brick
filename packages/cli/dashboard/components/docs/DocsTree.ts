@@ -114,7 +114,7 @@ export const DocsTree = Html.component({
     /** The open page's segments. */
     current: Schema.Array(Schema.String),
   }),
-  // What the reader chose, by position in the tree; it wins over "holds the open page".
+  // What the reader chose, by the folder names down to it; it wins over "holds the open page".
   model: Schema.Struct({
     chosen: Schema.Record(Schema.String, Schema.Boolean),
   }),

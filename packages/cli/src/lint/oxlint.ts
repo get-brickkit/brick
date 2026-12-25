@@ -1,6 +1,5 @@
 // @brickkit/cli/lint/oxlint: the plugin for oxlint's jsPlugins, plus a config from brick.config.ts.
-import type { Severity } from "./presets";
-import { resolveProject } from "../config";
+import { resolveProject, type LintSeverity } from "../config";
 import { projectRules } from "./project";
 
 export { brick as default } from "./plugin";
@@ -8,7 +7,7 @@ export { brick as default } from "./plugin";
 export interface OxlintConfig {
   jsPlugins: { name: string; specifier: string }[];
   settings: Record<string, unknown>;
-  rules: Record<string, Severity>;
+  rules: Record<string, LintSeverity>;
   ignorePatterns: string[];
 }
 

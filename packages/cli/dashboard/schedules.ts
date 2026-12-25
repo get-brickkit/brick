@@ -7,6 +7,7 @@
 import { Query } from "@effect/ui";
 import { Schema } from "effect";
 import type * as Brick from "@brickkit/core";
+import { typed } from "./schema";
 
 export const ScheduleRunRecord = Schema.Struct({
   slot: Schema.String,
@@ -34,19 +35,8 @@ export const ScheduleState = Schema.Struct({
 });
 export type ScheduleState = typeof ScheduleState.Type;
 
-// The decoder and the server's type must agree once readonly is removed: a
-// field added on one side only fails to compile here.
-type Mutable<T> =
-  T extends ReadonlyArray<infer U>
-    ? Mutable<U>[]
-    : T extends object
-      ? { -readonly [K in keyof T]: Mutable<T[K]> }
-      : T;
-type Agree<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
-export const scheduleStateMatchesApp: Agree<
-  Mutable<ScheduleState>,
-  Brick.ScheduleState
-> = true;
+// Fails to compile when the decoder and the server's type disagree.
+typed<Brick.ScheduleState>()(ScheduleState);
 
 /** The tag every schedule query carries; running one invalidates it. */
 export const SchedulesTag = Query.Tag("schedules");

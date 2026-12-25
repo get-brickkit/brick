@@ -31,10 +31,8 @@ export function startPeerSync(options: {
   everyMs: number;
   /** Told each peer's status whenever one changes. */
   onChange?: (status: PeerSyncStatus[]) => void;
-  now?: () => number;
 }): PeerSync {
   const { peers, history, everyMs } = options;
-  const now = options.now ?? Date.now;
   const statuses = new Map<string, PeerSyncStatus>(
     peers.map((peer) => [peer.name, { name: peer.name }]),
   );
@@ -45,7 +43,7 @@ export function startPeerSync(options: {
 
   async function copy(peer: Brick.DashboardPeer): Promise<void> {
     // Not before what this history keeps anyway.
-    const oldest = { ms: now() - history.days * DAY_MS, id: "" };
+    const oldest = { ms: Date.now() - history.days * DAY_MS, id: "" };
     const kept = history.peerCursor(peer.name);
     let cursor = kept && kept.ms > oldest.ms ? kept : oldest;
     while (!stopped) {
@@ -77,23 +75,19 @@ export function startPeerSync(options: {
   async function runAll(): Promise<void> {
     for (const peer of peers) {
       if (stopped) return;
-      const previous = statuses.get(peer.name);
+      const previous = statuses.get(peer.name)!;
       try {
         await copy(peer);
-        statuses.set(peer.name, { name: peer.name, syncedMs: now() });
-        changed();
+        statuses.set(peer.name, { name: peer.name, syncedMs: Date.now() });
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         statuses.set(peer.name, {
-          name: peer.name,
-          ...(previous?.syncedMs !== undefined
-            ? { syncedMs: previous.syncedMs }
-            : {}),
+          ...previous,
           error: `Could not copy from ${peer.name}: ${reason}`,
-          failingSinceMs: previous?.failingSinceMs ?? now(),
+          failingSinceMs: previous.failingSinceMs ?? Date.now(),
         });
-        changed();
       }
+      changed();
     }
   }
 
@@ -102,7 +96,7 @@ export function startPeerSync(options: {
   changed();
   void run();
   const timer = setInterval(() => void run(), everyMs);
-  timer.unref?.();
+  timer.unref();
 
   return {
     status,

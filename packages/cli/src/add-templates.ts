@@ -1,5 +1,4 @@
-// The source `brick add` writes for each kind, in Brick's current API. Each template
-// takes the names it needs and returns the files of one definition.
+// The source `brick add` writes for each kind, in Brick's current API: one template, one file.
 
 export type Dialect = "sqlite" | "postgres";
 
@@ -59,12 +58,12 @@ it.todo("${names.id}: ${todo}");
 `;
 }
 
-/** Added to a public action, command or tool when the app has a storage to count in. */
-export const RATE_LIMIT = `  rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }],\n`;
+/** Added to a public action when the app has a storage to count in. */
+const RATE_LIMIT = `  rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }],\n`;
 const limit = (limited: boolean) => (limited ? RATE_LIMIT : "");
 
 /** Added to an action of a service with no middleware: `brick lint` asks every such action to say it is open. */
-export const PUBLIC = `  // Open to anyone: add middleware to the service, or a guard here, and drop public before you deploy.\n  public: true,\n`;
+const PUBLIC = `  // Open to anyone: add middleware to the service, or a guard here, and drop public before you deploy.\n  public: true,\n`;
 const open = (isOpen: boolean) => (isOpen ? PUBLIC : "");
 
 export const templates = {

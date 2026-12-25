@@ -43,7 +43,7 @@ export async function serveApp(
   app: Brick.App,
   options: ServeOptions,
 ): Promise<ProductionDashboard | undefined> {
-  return (await detach(serve(app, options))).value;
+  return detach(serve(app, options));
 }
 
 /** Shut the app down, finishing the deliveries in flight, when the scope closes. */
