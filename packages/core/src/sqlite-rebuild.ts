@@ -32,38 +32,44 @@ const RENAME = new RegExp(
   `${START}ALTER TABLE\\s+[\`"]__new_([^\`"]+)[\`"]\\s+RENAME TO\\s+${NAME}\\s*;?\\s*$`,
   "i",
 );
+interface Entry {
+  name: string;
+  /** The SQL of a column's default. */
+  default?: string | null;
+}
+
 interface Snapshot {
   id: string;
   /** Missing in the snapshots of drizzle-kit 0.31, whose journal was one list. */
   prevIds?: string[];
   /** Every table, column and index, since drizzle-kit 1.0. */
-  ddl?: { entityType: string; table?: string; name: string }[];
+  ddl?: (Entry & { entityType: string; table?: string })[];
   /** The tables, in drizzle-kit 0.31. */
   tables?: Record<
     string,
     {
       name: string;
-      columns: Record<string, { name: string }>;
-      indexes?: Record<string, { name: string }>;
+      columns: Record<string, Entry>;
+      indexes?: Record<string, Entry>;
     }
   >;
 }
 
-/** The names of a table's columns or indexes in a snapshot, or nothing when it has no such table. */
-function namesIn(
+/** A table's columns or indexes in a snapshot, or nothing when it has no such table. */
+const entriesIn = (
   snapshot: Snapshot,
   kind: "columns" | "indexes",
   table: string,
-): string[] {
-  const found =
-    snapshot.ddl?.filter(
-      (it) => it.entityType === kind && key(it.table!) === table,
-    ) ??
-    Object.values(snapshot.tables ?? {})
-      .filter((it) => key(it.name) === table)
-      .flatMap((it) => Object.values(it[kind] ?? {}));
-  return found.map((it) => key(it.name));
-}
+): Entry[] =>
+  snapshot.ddl?.filter(
+    (it) => it.entityType === kind && key(it.table!) === table,
+  ) ??
+  Object.values(snapshot.tables ?? {})
+    .filter((it) => key(it.name) === table)
+    .flatMap((it) => Object.values(it[kind] ?? {}));
+
+const namesIn = (...of: Parameters<typeof entriesIn>) =>
+  entriesIn(...of).map((it) => key(it.name));
 
 const tablesIn = (snapshot: Snapshot) =>
   (
@@ -258,7 +264,7 @@ export function keepingColumns(
         const line = snapshots.line(index);
         const does = (it: number, change: "added" | "dropped") =>
           snapshots.changes(it, change, "columns", key(table!), name);
-        const again = !there && line.some((it) => does(it, "added"));
+        const again = there ? undefined : line.find((it) => does(it, "added"));
         const gone =
           there &&
           line.some(
@@ -266,15 +272,33 @@ export function keepingColumns(
               does(it, "dropped") &&
               snapshots.elsewhere(it, "added", key(table!), name),
           );
-        if (again || gone) {
-          const [used] = yield* tx.all(
-            sql.raw(
-              `SELECT 1 FROM ${quote(old!)} WHERE ${quote(column.name)} IS NOT ${column.dflt_value === null ? "NULL" : `(${column.dflt_value})`} LIMIT 1`,
-            ),
-          );
-          // Its branch adds the column later, and there is no value to keep until then.
-          if (again && !used) continue;
-          if (gone && used)
+        if (again !== undefined || gone) {
+          const holdsMoreThan = (value: string) =>
+            Effect.map(
+              tx.all(
+                sql.raw(
+                  `SELECT 1 FROM ${quote(old!)} WHERE ${quote(column.name)} IS NOT (${value}) LIMIT 1`,
+                ),
+              ),
+              (rows) => rows.length > 0,
+            );
+          const used = yield* holdsMoreThan("NULL");
+          if (again !== undefined) {
+            const later = entriesIn(
+              snapshots.at(again)!,
+              "columns",
+              key(table!),
+            ).find((it) => key(it.name) === name);
+            const value = column.dflt_value;
+            // Its branch adds the column later, and that gives every row the value it has now.
+            if (
+              !used ||
+              (value !== null &&
+                later?.default === value &&
+                !(yield* holdsMoreThan(value)))
+            )
+              continue;
+          } else if (used)
             return yield* Effect.fail(
               new Error(
                 `${migrations[index]!.name} adds ${table}.${column.name}, which another git branch added too, and a later migration drops it. The values that this database has in it would be lost, so nothing was applied.`,

@@ -738,9 +738,14 @@ const REPEATED =
 const CHECK =
   "Then run `brick db migrate` and `brick db push` on an empty database and on a copy of each one you keep. Push must print `no schema changes` on all of them. If it changes the empty one, the new migration.sql lacks that change. If it changes a copy, make that change by hand in the database it was made from, after you migrate it.";
 
+/** What to do before the folders of a branch go: `generate` cannot know a rename. */
+const BY_HAND =
+  "First copy out the SQL you wrote by hand in them. A rename that you wrote comes back as a drop and an add, or as a new table and a `DROP TABLE`, which loses the rows: put your `RENAME` in their place before you migrate.";
+
 /** What `--merge` cannot settle, and the way on that fits every such pair of branches. */
 const CONTRADICTION =
-  "`--merge` does not help when the branches contradict each other: one drops or renames what the other changes, or both add the same column. `brick db migrate` can then fail with the error of the database, and it changes nothing when it does. In that case, delete the folders of one branch and of the merge, run `brick db generate` again, and copy the rows of each database that ran a deleted folder into a new one.";
+  "`--merge` does not help when the branches contradict each other: one drops or renames what the other changes, or both add or both drop the same column. `brick db migrate` can then fail with the error of the database, and it changes nothing when it does. In that case, delete the folders of one branch and of the merge, run `brick db generate` again, and copy the rows of each database that ran a deleted folder into a new one. " +
+  BY_HAND;
 
 /** What to do about two branches that `previousSchema` cannot combine. */
 function branchConflict(
@@ -762,7 +767,7 @@ function branchConflict(
   };
   return [
     `Brick: two git branches with migrations were merged in ${folder}, and what they did to ${[...owners].sort().join(", ")} cannot be combined safely. Their last migrations are ${nameOf(first)} and ${nameOf(second)}. No migration was written.`,
-    `First choice: delete the folders of a branch that no database you keep ran, either ${branch(first, second)}, or ${branch(second, first)}. Copy out SQL you wrote by hand, and run \`brick db generate\` again. It writes that change again, after the other branch.`,
+    `First choice: delete the folders of a branch that no database you keep ran, either ${branch(first, second)}, or ${branch(second, first)}. Run \`brick db generate\` again. It writes that change again, after the other branch. ${BY_HAND}`,
     `If databases you keep ran both, or one ran each: keep every folder as it is, and run \`brick db generate --merge\`. ${
       sqlite
         ? "It writes one migration that follows both branches, and gives each table that both changed the columns that the app declares. Do not edit the older migrations."

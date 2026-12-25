@@ -73,7 +73,7 @@ You do not edit the migration for this. In a folder with one line of history, a 
 
 Brick tells these cases apart by the `snapshot.json` files, so commit and deploy them with the SQL. Without the snapshot of a rebuild or of the migration it follows, a column is kept only when the rebuild creates it. A rebuild that you wrote by hand in another form than Drizzle Kit's runs as it is, and loses every column that it does not copy.
 
-Brick changes nothing but the rebuild. Branches that contradict each other can still fail: one drops or renames what the other changes, or both add the same column. The pending migrations then roll back, and the database stays as it was. [After two git branches are merged](/docs/cli/db#after-two-git-branches-are-merged) says what to do.
+Brick changes nothing but the rebuild. Branches that contradict each other can still fail: one drops or renames what the other changes, or both add or both drop the same column. The pending migrations then roll back, and the database stays as it was. [After two git branches are merged](/docs/cli/db#after-two-git-branches-are-merged) says what to do.
 
 ## A database without a URL migrates from a script
 

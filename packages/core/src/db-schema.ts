@@ -293,7 +293,7 @@ const readMigrations = (
  * over several columns or a generated column of another branch goes, and comes
  * back with the migration of `brick db generate --merge`. A column that the
  * rebuild drops on purpose goes. Branches that contradict each other, as when
- * both add the same column, can fail, which changes nothing. This reads the
+ * both add or both drop the same column, can fail, which changes nothing. This reads the
  * `snapshot.json` files beside the migrations:
  * without them, only a column that the rebuild itself creates is kept. A rebuild
  * written by hand in another form than drizzle-kit's runs as it is.
