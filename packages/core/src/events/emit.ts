@@ -22,8 +22,8 @@ import { API_WITHOUT_LISTENERS, Events } from "./hub";
  * Nothing is recorded when no listener wants the event.
  *
  * It fails as a defect when no database with an outbox table can take the event,
- * when it runs outside an app, when the process has the role `api` and loaded no
- * listener, or when the service that records it declares
+ * when it runs outside an app, when the app has the role `api` and no listener,
+ * schedule or `events` option, or when the service that records it declares
  * events and the name or the payload does not match one of them.
  *
  * @param event - A declared event, such as `orderEvents.shipped`, whose payload

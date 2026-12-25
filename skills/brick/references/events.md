@@ -64,7 +64,7 @@ export default Brick.App({
 - Declare each payload in `Brick.Service(name, { events: { shipped: Schema.Struct(...) } })`. Read it as `service.events.shipped`.
 - `yield* Brick.emitEvent(ref, payload)` takes no `ctx`. It reads the running call. Outside a call, it uses the outbox that the event name belongs to.
 - Emitting needs an `outboxTable()` in the service's database. When no listener in the emitting process wants the event, Brick records nothing.
-- Every process that emits must load the listeners: import them in the entry that all processes share, not in the worker's alone. Otherwise the event is lost. With the role `api` and no listener at all, `emitEvent` fails instead.
+- Every process that emits must load the listeners: import them in the entry that all processes share, not in the worker's alone. Otherwise the event is lost. Only an app with the role `api` and no listener, schedule or `events` option fails the emit instead.
 - Group writes and events with `runInTransaction(ctx.db, (tx) => ...)`.
 - Outside a request, use `app.runPromise(emitEvent(...))`.
 
