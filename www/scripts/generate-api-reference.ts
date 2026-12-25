@@ -4,7 +4,7 @@
 //   content/docs/reference/api/<slug>.mdx   one page per entry point
 // plus an index page and the section's meta.json. The output is generated at
 // build time and not committed (see .gitignore), like src/generated.
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Project } from "ts-morph";
@@ -84,12 +84,9 @@ export async function generateApiReference(): Promise<void> {
   for (const entry of ENTRY_POINTS) {
     const project = projectFor(entry.tsconfig);
     const source = project.addSourceFileAtPath(join(repoRoot, entry.file));
-    const problems: string[] = [];
-    const symbols = extractExports(source, repoRoot, (message) =>
-      problems.push(message),
+    const symbols = extractExports(source, repoRoot, (problem) =>
+      console.warn(`[api-reference] ${entry.specifier}: ${problem}`),
     );
-    for (const problem of problems)
-      console.warn(`[api-reference] ${entry.specifier}: ${problem}`);
     entries.push({
       slug: entry.slug,
       specifier: entry.specifier,
@@ -113,7 +110,7 @@ export async function generateApiReference(): Promise<void> {
   const count = entries.reduce((sum, entry) => sum + entry.symbols.length, 0);
   reportCoverage(entries);
   console.log(
-    `[api-reference] ${count} exports on ${entries.length} pages in ${((Date.now() - started) / 1000).toFixed(1)}s (${(await readdir(outDir)).length} files)`,
+    `[api-reference] ${count} exports on ${entries.length} pages in ${((Date.now() - started) / 1000).toFixed(1)}s`,
   );
 }
 

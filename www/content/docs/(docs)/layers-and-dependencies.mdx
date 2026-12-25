@@ -104,34 +104,7 @@ const Authenticated = Brick.Middleware({
 const accounts = Brick.Service("accounts", { middleware: [Authenticated] });
 ```
 
-`resolve` runs once per call, before the guard. It fails with `Unauthorized` to refuse the call. `identity` tells the audit log and per-caller rate limits who the caller is. [Authentication](/docs/authentication) covers sign-in, and [Guards](/docs/guards) covers refusing a call.
-
-## A call without a request needs an actor
-
-`action.run` requires what the middleware provides, because no request exists to resolve it from. A listener, a schedule or a test provides it by hand:
-
-```ts
-import * as Brick from "@brickkit/core";
-import { Context, Effect, Schema } from "effect";
-
-class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
-const Authenticated = Brick.Middleware({
-  provides: Actor,
-  resolve: () => Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
-});
-const accounts = Brick.Service("accounts", { middleware: [Authenticated] });
-const deactivate = accounts.action({
-  name: "deactivate",
-  input: Schema.Struct({ id: Schema.String }),
-  execute: ({ input }) => Effect.succeed({ id: input.id }),
-});
-// ---cut---
-const nightly = deactivate
-  .run({ id: "u_42" })
-  .pipe(Effect.provideService(Actor, { id: "system:cleanup" }));
-```
-
-Never put an actor in `Brick.App({ layer })`. It would make every request run as that user.
+`resolve` runs once per call, before the guard. It fails with `Unauthorized` to refuse the call. `identity` tells the audit log and per-caller rate limits who the caller is. [Authentication](/docs/authentication) covers sign-in, and [Guards](/docs/guards) covers refusing a call. A call with no request, such as one from a schedule or a test, [provides the actor itself](/docs/authentication#a-call-without-a-request-needs-an-actor).
 
 ## `ctx` holds what describes the call
 

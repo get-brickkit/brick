@@ -206,9 +206,7 @@ A tool takes no `rateLimit`, so a tool in a service with no middleware gets the 
 
 ## Exit codes
 
-| Code | When                                                                                           |
-| :--- | :--------------------------------------------------------------------------------------------- |
-| `0`  | The files were written, or `--dry-run` printed them. A line to add yourself is not an error.   |
-| `1`  | The kind or name is not valid, the service or resource is not found, or a file already exists. |
-
-A name that is a reserved word, or that clashes with a name in a file the command writes or edits, also exits with `1` and writes nothing.
+| Code | When                                                                                                      |
+| :--- | :-------------------------------------------------------------------------------------------------------- |
+| `0`  | The files were written, or `--dry-run` printed them. A line to add yourself is not an error.              |
+| `1`  | The kind or name is not valid or clashes, the service or resource is not found, or a file already exists. |

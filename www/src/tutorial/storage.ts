@@ -27,10 +27,7 @@ export function readStored(): Stored {
 }
 
 /** Merge `change` into one lesson's progress. An empty progress is removed. */
-export function saveLesson(
-  slug: string,
-  change: Partial<LessonProgress>,
-): void {
+export function saveLesson(slug: string, change: LessonProgress): void {
   const stored = readStored();
   const next = { ...stored.lessons[slug], ...change };
   if (next.files === undefined) delete next.files;

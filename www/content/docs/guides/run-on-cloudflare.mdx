@@ -33,7 +33,7 @@ const orderTable = pgTable("orders", {
   email: text().notNull(),
 });
 
-export const receipts = Brick.Files("receipts");
+const receipts = Brick.Files("receipts");
 export const shopDb = Brick.Database("shop", {
   engine: "postgres",
   tables: {
@@ -44,7 +44,7 @@ export const shopDb = Brick.Database("shop", {
 });
 
 const Order = Schema.Struct({ id: Schema.String, email: Schema.String });
-export const orders = Brick.Service("orders", {
+const orders = Brick.Service("orders", {
   database: shopDb,
   uses: [Mailer],
   files: [receipts],

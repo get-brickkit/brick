@@ -35,26 +35,6 @@ When you move or delete a page, add its old URL to `src/lib/redirects.ts`.
 `test/redirects.test.ts` checks that every page the docs had before the 0.17
 rewrite still resolves, and that a URL that is a live page has no redirect.
 
-## Check the snippets
-
-A page with `snippets: checked` in its frontmatter has its `ts` and `tsx` code
-blocks typechecked by `bun run docs:check` (`scripts/check-doc-snippets.ts`).
-Build the packages first: the blocks are checked inside `www`, so
-`@brickkit/core` and `@brickkit/cli` resolve to the workspace packages and
-`effect`, `drizzle-orm` and `@effect/sql-sqlite-bun` to the versions in
-`www/package.json`.
-
-- Each block is its own module. A block cannot use a name from another block.
-- ` ```ts nocheck ` skips a block.
-- Lines above a `// ---cut---` line are hidden setup. They are checked, and the
-  page and its Markdown twin do not show them.
-- Blocks of other languages are not checked. A `tsx` block can import only what
-  `www/package.json` installs, so add a dependency there or use `nocheck`.
-
-The landing page code samples live in `src/lib/landing-source.ts`, and the same
-command checks them. Their copy and results are in `src/lib/landing-content.ts`.
-The dashboard screenshots in `public/home` come from a real `brick dev` run.
-
 ## API reference
 
 `content/docs/reference/api/` is generated, not committed. `bun run api:generate`
@@ -63,7 +43,7 @@ with ts-morph and writes one page per entry point, using the JSDoc above each
 export: the first paragraph is the summary, `@param name - text`, `@returns`,
 `@throws`, `@example`, `@deprecated`, and `{@link Name}` are rendered, and
 `@internal` leaves an export out. Names re-exported from another package are
-listed in a table. `dev`, `docs:check`, and `types:check` run it first, so edit the
+listed in a table. `dev` and `docs:check` run it first, so edit the
 comment in the source, not the page. `docs:check` fails when an exported function
 has no description; `bun scripts/generate-api-reference.ts --coverage` lists them.
 
@@ -85,6 +65,11 @@ imports must be in `www/package.json`.
   file of the page. Use it for a piece of a file, code with names the page does
   not define, code an API removed, or imports of files a tool generates.
   `nocheck` without a reason fails the check.
+- Blocks of other languages are not checked.
+
+The landing page code samples live in `src/lib/landing-source.ts`, and the same
+command checks them. Their copy and results are in `src/lib/landing-content.ts`.
+The dashboard screenshots in `public/home` come from a real `brick dev` run.
 
 ## Page titles and sidebar labels
 
@@ -107,20 +92,14 @@ generated API reference, to static HTML (`scripts/docs-pages.ts` lists them from
 reference). A page that fails to render fails the build. The `/docs/<slug>.md`
 routes stay with the server.
 
-Check the Markdown URLs against a deployment with
-`bun run docs:http-check https://<deployment>`.
+Check the Markdown URLs against a deployment, or the running site, with
+`bun run docs:http-check https://<deployment>` (or `http://localhost:3000`).
 
 `bun run docs:check` renders every docs page and runs markdown renderer tests.
-The production build runs this check too. Dynamic MDX expressions and components
+The production build renders the pages and checks their links too. Dynamic MDX expressions and components
 without renderable content fail the check instead of disappearing from exports.
 Code tabs flatten to labeled code blocks, callouts become blockquotes, and cards
 become links. `DatabaseTable` exports render the same schema fields as the HTML component.
-
-With the site running, verify every exported URL:
-
-```bash
-bun run docs:http-check http://localhost:3000
-```
 
 The installable Brick agent skill lives in `../skills/brick`. `docs:check`
 typechecks its code blocks too. The `for-ai-agents` docs page includes project instructions and MCP setup.
@@ -140,7 +119,7 @@ checks.ts           export default checks([check(title, async (api) => { ... })]
 
 A lesson that builds on the last one copies the last one's `solution/` into its `start/`. Databases are always `sqlite: ":memory:"`. `src/tutorial/checks.ts` documents the check API. A failing check explains in plain words what to change.
 
-`bun run tutorial:build` bundles the worker into `public/tutorial-runtime/` (not committed). `dev`, `build` and `types:check` run it. `test/tutorial.test.ts` builds it, loads it in a Bun `Worker` without `process` or `Buffer`, and checks for every lesson that the solution passes every check, that the start files fail at least one, and that both load. Run it after a framework change: a lesson that no longer works fails the test. The solution files are typechecked with the rest of `www`. Start files are not, since they are unfinished.
+`bun run tutorial:build` bundles the worker into `public/tutorial-runtime/` (not committed). `dev` and `build` run it. `test/tutorial.test.ts` builds it, loads it in a Bun `Worker` without `process` or `Buffer`, and checks for every lesson that the solution passes every check, that the start files fail at least one, and that both load. Run it after a framework change: a lesson that no longer works fails the test. The solution files are typechecked with the rest of `www`. Start files are not, since they are unfinished.
 
 A node builtin that `@brickkit/core` newly imports needs a browser shim in `tutorial-runtime/shims/`, or the build fails and names it.
 
@@ -166,10 +145,7 @@ example's entry in a subprocess and writes the architecture to
   "docs": [
     { "title": "Events and listeners", "href": "/docs/events-and-listeners" }
   ],
-  "entry": "src/app.ts",
-  "image": "docs/dashboard.png",
-  "demo": "https://example.com",
-  "order": 1
+  "entry": "src/app.ts"
 }
 ```
 
@@ -177,17 +153,12 @@ example's entry in a subprocess and writes the architecture to
 that is not in the table shows as plain text. Every `customize` file must exist
 in the example folder, or `examples:generate` fails.
 
-`image` and `demo` are optional. `image` is a path inside the example folder,
-such as a dashboard screenshot; the page shows it instead of the service graph
-at the top and moves the graph further down. When `demo` is set, the page shows
-a "Live demo" button and the card is marked as live.
-
-`entry` is a module that exports a App (`default` or `app`), a
-`buildApp()` factory, or `Brick.Service` services. It must not call `listen()`.
+`entry` is a module that exports the app as its default. It must not call
+`listen()`.
 
 ## Document database schemas
 
-Add a `### Schema` section to every guide that creates or requires a table.
+Add a `### Schema` section when a table's columns are part of what the reader must know.
 `DatabaseTable` is registered globally for MDX. Use SQL column names and match
 constraints to the Drizzle declaration. Set `isOptional` for nullable columns;
 label `$defaultFn` values as application defaults.
@@ -256,15 +227,10 @@ Custom events (`src/lib/analytics.ts` `trackEvent` + `data-umami-event`):
 - `example-open` (examples catalog cards)
 - `search-open` (docs search trigger)
 - `github-click` (outbound GitHub links)
+- `blog-copy-prompt` (copy button of the prompt on a blog post)
+- `portfolio-click` (portfolio link in the footer)
 
 Umami is cookieless. The footer notes this.
-
-Optional ad-blocker proxy: serve `src` from the first-party `/stats` base
-(e.g. `https://www.brickkit.dev/stats`) so it stays first-party
-(`/stats/script.js`) with `data-host-url` sending to `/stats/api/send` on our
-domain. Proxy `/stats/script.js` → the Umami instance's `/script.js` and
-forward `/stats/api/send` → the Umami instance's `/api/send` (`/api/collect`
-is the legacy endpoint).
 
 ## Deploy targets
 

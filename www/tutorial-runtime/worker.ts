@@ -10,7 +10,6 @@ import * as checksLib from "../src/tutorial/checks";
 import type {
   FromWorker,
   LearnerPath,
-  LogLevel,
   Route,
   ToWorker,
 } from "../src/tutorial/protocol";
@@ -42,7 +41,6 @@ for (const [name, value] of Object.entries(effect))
 class LearnerError extends Error {
   constructor(
     message: string,
-    readonly phase: "transpile" | "evaluate" | "start" | "check",
     readonly file?: LearnerPath,
     readonly line?: number,
   ) {
@@ -75,7 +73,6 @@ function transpile(path: string, source: string): string {
       messageOf(error)
         .replace(/^Error transforming [^:]*: /, "")
         .replace(/\s*\(\d+:\d+\)\s*$/, ""),
-      "transpile",
       path as LearnerPath,
       line ? Number(line) : undefined,
     );
@@ -156,7 +153,6 @@ async function load(files: Readonly<Record<string, string>>): Promise<Route[]> {
   } catch (error) {
     throw new LearnerError(
       messageOf(error),
-      "evaluate",
       locate(error).file,
       locate(error).line,
     );
@@ -165,7 +161,6 @@ async function load(files: Readonly<Record<string, string>>): Promise<Route[]> {
   if (typeof app?.fetch !== "function")
     throw new LearnerError(
       "src/app.ts must `export default Brick.App(...)`.",
-      "evaluate",
       "src/app.ts",
     );
   try {
@@ -177,7 +172,6 @@ async function load(files: Readonly<Record<string, string>>): Promise<Route[]> {
     await app.stop().catch(() => {});
     throw new LearnerError(
       messageOf(error),
-      "start",
       locate(error).file,
       locate(error).line,
     );
@@ -246,7 +240,7 @@ async function check(source: string) {
     );
     list = module.default as readonly checksLib.Check[];
   } catch (error) {
-    throw new LearnerError(messageOf(error), "check");
+    throw new LearnerError(messageOf(error));
   }
   const api: checksLib.Api = {
     async request(method, path, body, headers = {}) {
@@ -281,7 +275,7 @@ for (const level of ["log", "info", "warn", "error"] as const) {
     const message = args.map(format).join(" ");
     logLines.push(message);
     if (logLines.length > maxLogLines) logLines.shift();
-    post({ type: "log", level: level as LogLevel, message });
+    post({ type: "log", level, message });
   };
 }
 
@@ -296,13 +290,12 @@ function format(value: unknown): string {
 }
 
 self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
-  const fail = (error: unknown, fallback: "fetch" | "check") =>
+  const fail = (error: unknown) =>
     post(
       error instanceof LearnerError
         ? {
             id: data.id,
             type: "error",
-            phase: error.phase,
             file: error.file,
             line: error.line,
             message: error.message,
@@ -310,7 +303,6 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         : {
             id: data.id,
             type: "error",
-            phase: fallback,
             message: messageOf(error),
           },
     );
@@ -319,7 +311,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
       try {
         post({ id: data.id, type: "loaded", routes: await load(data.files) });
       } catch (error) {
-        fail(error, "check");
+        fail(error);
       }
       return;
     case "fetch":
@@ -339,7 +331,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
           ms,
         });
       } catch (error) {
-        fail(error, "fetch");
+        fail(error);
       }
       return;
     case "check":
@@ -350,7 +342,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
           results: await check(data.checks),
         });
       } catch (error) {
-        fail(error, "check");
+        fail(error);
       }
   }
 };

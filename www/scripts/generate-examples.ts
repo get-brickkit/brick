@@ -2,19 +2,11 @@
 //
 // For every `examples/*/brick.example.json` this writes
 //   src/generated/examples/<slug>.json  metadata + architecture (eagerly bundled)
-//   public/examples/<slug>/<image>      the optional `image` of the example
 // The architecture comes from loading the example's entry in a subprocess, the
 // same data `brick info` prints, so the site never runs example code at request time.
 import { existsSync } from "node:fs";
-import {
-  copyFile,
-  mkdir,
-  readdir,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -22,7 +14,6 @@ const wwwRoot = resolve(here, "..");
 const repoRoot = resolve(wwwRoot, "..");
 const examplesDir = join(repoRoot, "examples");
 const outDir = join(wwwRoot, "src/generated");
-const imageDir = join(wwwRoot, "public/examples");
 
 interface ExampleMeta {
   title: string;
@@ -34,9 +25,6 @@ interface ExampleMeta {
   customize?: { file: string; change: string }[];
   docs?: { title: string; href: string }[];
   entry: string;
-  /** A path inside the example folder. */
-  image?: string;
-  order?: number;
 }
 
 function loadArchitecture(dir: string, entry: string) {
@@ -72,12 +60,11 @@ if (!existsSync(join(repoRoot, "packages/core/dist/index.js"))) {
 
 await rm(outDir, { recursive: true, force: true });
 await mkdir(join(outDir, "examples"), { recursive: true });
-await rm(imageDir, { recursive: true, force: true });
 
 async function processExample(slug: string) {
   const dir = join(examplesDir, slug);
   const metaPath = join(dir, "brick.example.json");
-  if (!existsSync(metaPath)) return false;
+  if (!existsSync(metaPath)) return;
   const meta: ExampleMeta = JSON.parse(await readFile(metaPath, "utf8"));
   for (const key of ["title", "description", "entry"] as const) {
     if (!meta[key]) throw new Error(`${metaPath}: "${key}" is required`);
@@ -87,17 +74,6 @@ async function processExample(slug: string) {
   for (const { file } of customize) {
     if (!existsSync(join(dir, file)))
       throw new Error(`${metaPath}: customize file "${file}" does not exist`);
-  }
-  let image: string | undefined;
-  if (meta.image) {
-    if (!existsSync(join(dir, meta.image)))
-      throw new Error(`${metaPath}: image "${meta.image}" does not exist`);
-    await mkdir(join(imageDir, slug), { recursive: true });
-    await copyFile(
-      join(dir, meta.image),
-      join(imageDir, slug, basename(meta.image)),
-    );
-    image = `/examples/${slug}/${basename(meta.image)}`;
   }
   await writeFile(
     join(outDir, "examples", `${slug}.json`),
@@ -110,16 +86,10 @@ async function processExample(slug: string) {
       howItWorks: meta.howItWorks ?? [],
       customize,
       docs: meta.docs ?? [],
-      image,
       architecture,
     }),
   );
   console.log(`[examples] ${slug}`);
-  return true;
 }
 
-const slugs = existsSync(examplesDir)
-  ? (await readdir(examplesDir)).sort((a, b) => a.localeCompare(b))
-  : [];
-const processed = await Promise.all(slugs.map((slug) => processExample(slug)));
-if (!processed.some(Boolean)) console.log("[examples] no examples yet");
+await Promise.all((await readdir(examplesDir)).map(processExample));

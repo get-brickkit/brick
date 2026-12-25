@@ -27,7 +27,7 @@ function WithCode({ text }: { text: string }) {
 function Manifesto() {
   const [first, second] = manifesto.title;
   return (
-    <main className="manifesto-page">
+    <main>
       <header className="manifesto-intro">
         <h1>
           <span className="block">{first}</span>

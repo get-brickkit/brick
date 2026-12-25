@@ -4,10 +4,9 @@ This file is not published. Copy the template for the page you write. A page has
 
 Rules for every page:
 
-- Frontmatter has a `title` and a one-line `description`. The title is the sidebar label. The description says what the reader gets, in one sentence.
+- Frontmatter has a `title` and a one-line `description`. The title is the sidebar label unless `sidebarTitle` is set. The description says what the reader gets, in one sentence.
 - Show code within the first screen. Prose before the first code block is two or three sentences.
 - Headings are H2 and H3 only, in sentence case. The page title is the H1. An H2 states the task or the point, such as "Refuse a call from a guest", not "Overview".
-- End with a `## Next` list of two or three links. Each link text says where it goes.
 - Write to "you" in the present tense. One instruction per sentence. Name each thing once and keep the name.
 - Never write "simply", "easy", "just", or "quickly" in a procedure. Cut filler, figures of speech, and em dashes before you commit.
 - Set `snippets: checked` in the frontmatter once the page's `ts` blocks compile against the real packages. See "Check the snippets" in `www/README.md`.
@@ -37,11 +36,6 @@ Why it works this way, the rule, and one example.
 ## The design has limits
 
 Tradeoffs, alternatives, and what the design does not do. An opinion is allowed here.
-
-## Next
-
-- [Authentication](/docs/authentication) shows how the caller is resolved.
-- [Guard an action](/docs/guides) is the recipe for one task.
 ````
 
 ## How-to guide
@@ -68,10 +62,6 @@ Each H2 is one action in the imperative. Short steps. Allow a fork: "If you use 
 ## Return the next cursor
 
 The next action.
-
-## Next
-
-- [Input and output](/docs/input-and-output) explains the schemas used here.
 ````
 
 ## Tutorial
@@ -98,11 +88,6 @@ Run a command. Say what the reader should see: "The terminal prints `Listening o
 ## Add a resource
 
 Another command or code block, then the visible result. Explain nothing beyond one clause and a link.
-
-## Next
-
-- [Services and actions](/docs/services-and-actions) explains what you wrote.
-- [Guides](/docs/guides) has recipes for the next task.
 ````
 
 ## Reference page
@@ -128,8 +113,4 @@ Facts only: signature or shape, options, defaults, errors. No opinion and no ste
 ```ts
 // An exact example of the shape.
 ```
-
-## Next
-
-- [Errors](/docs/errors) explains how errors flow through an action.
 ````

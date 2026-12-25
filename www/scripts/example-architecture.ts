@@ -11,20 +11,13 @@ if (!entry) throw new Error("Usage: example-architecture.ts <entry>");
 const fromExample = (specifier: string) =>
   pathToFileURL(Bun.resolveSync(specifier, process.cwd())).href;
 const core = await import(fromExample("@brickkit/core"));
-const drizzle = await import(fromExample("drizzle-orm")).catch(() => undefined);
+const drizzle = await import(fromExample("drizzle-orm"));
 
 const mod = await import(pathToFileURL(resolve(entry)).href);
 
-// Accept an app (default or `app`), or a `buildApp()` factory.
-async function resolveApp() {
-  for (const candidate of [mod.default, mod.app]) {
-    if (core.isBrickApp?.(candidate)) return candidate;
-  }
-  if (typeof mod.buildApp === "function") return await mod.buildApp();
-  throw new Error(`${entry}: export an app or buildApp()`);
-}
-
-const app = await resolveApp();
+const app = mod.default;
+if (!core.isBrickApp(app))
+  throw new Error(`${entry}: export the app as default`);
 const architecture = app.architecture();
 
 const byName = new Map<string, any>(
@@ -74,29 +67,13 @@ const services = architecture.services.map((service: any) => {
     ],
     tables: (service.databaseConfig?.tables ?? []).map((name: string) => {
       const table = tables?.[name];
-      const columns =
-        table && drizzle ? Object.values(drizzle.getTableColumns(table)) : [];
       return {
-        name: (table && drizzle?.getTableName(table)) ?? name,
-        columns: columns.map((c: any) => ({
-          name: c.name,
-          type:
-            typeof c.getSQLType === "function" ? c.getSQLType() : c.dataType,
-          notNull: !!c.notNull,
-          primary: !!c.primary,
-        })),
+        name: table ? drizzle.getTableName(table) : name,
+        columns: table ? Object.keys(drizzle.getTableColumns(table)).length : 0,
       };
     }),
-    events: eventNames.map((name) => ({
-      name,
-      plugin: service.events?.find((e: any) => e.name === name)?.plugin,
-    })),
-    sockets: (service.sockets ?? []).map((s: any) => ({
-      name: s.name,
-      path: s.path,
-      input: s.input,
-      output: s.output,
-    })),
+    events: eventNames,
+    sockets: (service.sockets ?? []).map((s: any) => ({ name: s.name })),
     // A listener belongs to the service whose events it listens for; one that
     // matches none (a CRUD event) belongs to the only service of the app.
     listeners: (described?.listeners ?? []).flatMap((l: any) => {
@@ -113,23 +90,16 @@ const services = architecture.services.map((service: any) => {
             kind: s.kind,
             cron: s.cron,
             every: s.every,
-            enabled: s.enabled,
           }))
         : [],
     actions: service.actions.map((a: any) => ({
       name: a.name,
       method: a.method,
-      path: a.path,
-      plugin: a.plugin,
       resource: a.resource,
-      description: a.description,
-      accessPolicy: a.accessPolicy,
-      hasAuthorize: a.hasAuthorize,
       emits: a.emits,
-      tags: a.tags,
     })),
   };
 });
 
-console.log(JSON.stringify({ prefix: app.definition.prefix, services }));
+console.log(JSON.stringify({ services }));
 process.exit(0);

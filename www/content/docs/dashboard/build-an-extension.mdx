@@ -309,7 +309,7 @@ Any other key is an error when the dashboard starts or when `brick build` runs. 
 
 `brick build` builds the extension into `<outdir>/dashboard`, as `extension.js` and `extension.css`. The production dashboard of `brick start` takes either that folder or the source module, and needs no bundler for the folder.
 
-In production, only pages, and links marked `production: true` appear, plugin pages included. Slots and the root still apply. Extension pages stay behind the dashboard's `auth`, and so does `/app`. The production dashboard serves `/app` only when it has an extension, the app's or a plugin's.
+In production, only pages and links marked `production: true` appear, plugin pages included. Slots and the root still apply. Extension pages stay behind the dashboard's `auth`, and so does `/app`. The production dashboard serves `/app` only when it has an extension, the app's or a plugin's.
 
 A plugin ships its own extension with `Brick.Plugin({ dashboard: "./dashboard.ts" })`. The dashboard builds each plugin's extension apart from the app's and merges them, under `brick dev` and in production:
 

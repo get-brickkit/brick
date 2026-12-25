@@ -17,11 +17,7 @@ import defaultMdxComponents from "@fumadocs/base-ui/mdx";
 import { visit } from "unist-util-visit";
 import type { ElementContent, Root, RootContent } from "hast";
 
-export interface Processor {
-  process: (content: string) => Promise<ReactNode>;
-}
-
-export function rehypeWrapWords() {
+function rehypeWrapWords() {
   return (tree: Root) => {
     visit(tree, ["text", "element"], (node, index, parent) => {
       if (node.type === "element" && node.tagName === "pre") return "skip";
@@ -29,7 +25,6 @@ export function rehypeWrapWords() {
 
       const words = node.value.split(/(?=\s)/);
 
-      // Create new span nodes for each word and whitespace
       const newNodes: ElementContent[] = words.flatMap((word) => {
         if (word.length === 0) return [];
 
@@ -54,30 +49,25 @@ export function rehypeWrapWords() {
   };
 }
 
-function createProcessor(): Processor {
-  const processor = remark()
-    .use(remarkGfm)
-    .use(remarkRehype)
-    .use(rehypeWrapWords);
+const processor = remark()
+  .use(remarkGfm)
+  .use(remarkRehype)
+  .use(rehypeWrapWords);
 
-  return {
-    async process(content) {
-      const nodes = processor.parse({ value: content });
-      const hast = await processor.run(nodes);
+async function render(text: string): Promise<ReactNode> {
+  const hast = await processor.run(processor.parse(text));
 
-      return toJsxRuntime(hast, {
-        development: false,
-        jsx,
-        jsxs,
-        Fragment,
-        components: {
-          ...defaultMdxComponents,
-          pre: Pre,
-          img: undefined, // use JSX
-        },
-      });
+  return toJsxRuntime(hast, {
+    development: false,
+    jsx,
+    jsxs,
+    Fragment,
+    components: {
+      ...defaultMdxComponents,
+      pre: Pre,
+      img: undefined, // use JSX
     },
-  };
+  });
 }
 
 function Pre(props: ComponentProps<"pre">) {
@@ -97,8 +87,6 @@ function Pre(props: ComponentProps<"pre">) {
   return <DynamicCodeBlock lang={lang} code={content.trimEnd()} />;
 }
 
-const processor = createProcessor();
-
 export function Markdown({ text }: { text: string }) {
   const deferredText = useDeferredValue(text);
 
@@ -112,7 +100,7 @@ export function Markdown({ text }: { text: string }) {
 const cache = new Map<string, Promise<ReactNode>>();
 
 function Renderer({ text }: { text: string }) {
-  const result = cache.get(text) ?? processor.process(text);
+  const result = cache.get(text) ?? render(text);
   cache.set(text, result);
 
   return use(result);

@@ -3,7 +3,6 @@ import type { Files, LearnerPath } from "@/tutorial/protocol";
 export interface Lesson {
   /** `first-service` for the folder `01-first-service`: the URL is `/tutorial/first-service`. */
   readonly slug: string;
-  readonly order: number;
   readonly title: string;
   readonly description: string;
   /** The lesson text in Markdown: the concept, then `## Assignment`. */
@@ -30,7 +29,7 @@ function frontmatter(text: string): {
     );
   const field = (name: string) => {
     const value = new RegExp(`^${name}:\\s*(.+)$`, "m")
-      .exec(match[1]!)?.[1]
+      .exec(match[1])?.[1]
       ?.trim();
     if (!value) throw new Error(`A lesson needs a ${name} in its frontmatter`);
     return value.replace(/^(["'])(.*)\1$/, "$2");
@@ -38,7 +37,7 @@ function frontmatter(text: string): {
   return {
     title: field("title"),
     description: field("description"),
-    body: match[2]!.trim(),
+    body: match[2].trim(),
   };
 }
 
@@ -54,12 +53,7 @@ export function parseLessons(raw: Readonly<Record<string, string>>): Lesson[] {
   for (const [key, text] of Object.entries(raw)) {
     const match = folder.exec(key.replaceAll("\\", "/"));
     if (!match) continue;
-    const [, order, slug, file] = match as unknown as [
-      string,
-      string,
-      string,
-      string,
-    ];
+    const [, order, slug, file] = match;
     const entry = byFolder.get(`${order}-${slug}`) ?? {
       order: Number(order),
       slug,
@@ -82,13 +76,12 @@ export function parseLessons(raw: Readonly<Record<string, string>>): Lesson[] {
     );
   return [...byFolder.values()]
     .sort((a, b) => a.order - b.order)
-    .map(({ order, slug, files }) => {
+    .map(({ slug, files }) => {
       const { title, description, body } = frontmatter(
         files["lesson.md"] ?? "",
       );
       return {
         slug,
-        order,
         title,
         description,
         body,

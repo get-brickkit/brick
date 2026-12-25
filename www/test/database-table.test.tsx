@@ -75,7 +75,6 @@ test("renders a Markdown table with references and falsy defaults", async () => 
     />,
   );
   expect(markdown).toContain("#### Table Name: `settings`");
-  expect(markdown).toContain("Table Name: `settings`");
   expect(markdown.replace(/ +/g, " ")).toContain(
     "| Field | Type | Description |",
   );

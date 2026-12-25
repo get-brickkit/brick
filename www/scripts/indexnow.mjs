@@ -17,4 +17,4 @@ const res = await fetch("https://api.indexnow.org/indexnow", {
   method: "POST",
 });
 console.log(`IndexNow: ${urlList.length} URLs -> HTTP ${res.status}`);
-if (!res.ok && res.status !== 202) throw new Error(await res.text());
+if (!res.ok) throw new Error(await res.text());

@@ -7,7 +7,6 @@ import {
   use,
   useEffect,
   useEffectEvent,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -19,7 +18,7 @@ import {
   Send,
   X,
 } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn } from "cn";
 import { trackEvent } from "@/lib/analytics";
 import { buttonVariants } from "../ui/button";
 import { useChat, type UseChatHelpers } from "@ai-sdk/react";
@@ -48,20 +47,11 @@ const Context = createContext<{
   chat: UseChatHelpers<ChatUIMessage>;
 } | null>(null);
 
-export function AISearchPanelHeader({
-  className,
-  ...props
-}: ComponentProps<"div">) {
-  const { setOpen } = useAISearchContext();
+function AISearchPanelHeader() {
+  const { setOpen } = use(Context)!;
 
   return (
-    <div
-      className={cn(
-        "sticky top-0 flex items-start gap-2 border rounded-xl bg-fd-secondary text-fd-secondary-foreground shadow-sm",
-        className,
-      )}
-      {...props}
-    >
+    <div className="sticky top-0 flex items-start gap-2 border rounded-xl bg-fd-secondary text-fd-secondary-foreground shadow-sm">
       <div className="px-3 py-2 flex-1">
         <p className="text-sm font-medium mb-2">AI Chat</p>
         <p className="text-xs text-fd-muted-foreground">
@@ -87,7 +77,7 @@ export function AISearchPanelHeader({
   );
 }
 
-export function AISearchInputActions() {
+function AISearchInputActions() {
   const { messages, status, setMessages, regenerate } = useChatContext();
   const isLoading = status === "streaming";
 
@@ -129,7 +119,7 @@ export function AISearchInputActions() {
 }
 
 const StorageKeyInput = "__ai_search_input";
-export function AISearchInput(props: ComponentProps<"form">) {
+function AISearchInput() {
   const { status, sendMessage, stop } = useChatContext();
   const [input, setInput] = useState(
     () => localStorage.getItem(StorageKeyInput) ?? "",
@@ -165,11 +155,7 @@ export function AISearchInput(props: ComponentProps<"form">) {
   }, [isLoading]);
 
   return (
-    <form
-      {...props}
-      className={cn("flex items-start pe-2", props.className)}
-      onSubmit={onStart}
-    >
+    <form className="flex items-start pe-2" onSubmit={onStart}>
       <Input
         value={input}
         placeholder={isLoading ? "AI is answering..." : "Ask a question"}
@@ -264,7 +250,6 @@ function List(props: Omit<ComponentProps<"div">, "dir">) {
 }
 
 function Input(props: ComponentProps<"textarea">) {
-  const ref = useRef<HTMLDivElement>(null);
   const shared = cn("col-start-1 row-start-1", props.className);
 
   return (
@@ -277,7 +262,7 @@ function Input(props: ComponentProps<"textarea">) {
           shared,
         )}
       />
-      <div ref={ref} className={cn(shared, "break-all invisible")}>
+      <div className={cn(shared, "break-all invisible")}>
         {`${props.value?.toString() ?? ""}\n`}
       </div>
     </div>
@@ -289,10 +274,7 @@ const roleName: Record<string, string> = {
   assistant: "fumadocs",
 };
 
-function Message({
-  message,
-  ...props
-}: { message: ChatUIMessage } & ComponentProps<"div">) {
+function Message({ message }: { message: ChatUIMessage }) {
   let markdown = "";
   const searchCalls: UIToolInvocation<SearchTool>[] = [];
 
@@ -312,7 +294,7 @@ function Message({
   }
 
   return (
-    <div onClick={(e) => e.stopPropagation()} {...props}>
+    <div>
       <p
         className={cn(
           "mb-1 text-sm font-medium text-fd-muted-foreground",
@@ -366,39 +348,23 @@ export function AISearch({
     }),
   });
 
-  // Mirror portfolio's CommandBar `search-open` tracking: fire once per open.
-  // Umami pageviews are automatic (History API), so only custom events here.
   useEffect(() => {
     if (open) trackEvent("ask-ai-open");
   }, [open]);
 
+  useHotKey(open, onOpenChange);
+
   return (
-    <Context
-      value={useMemo(
-        () => ({ chat, open, setOpen: onOpenChange }),
-        [chat, open, onOpenChange],
-      )}
-    >
-      <AISearchHotkeys />
-      {children}
-    </Context>
+    <Context value={{ chat, open, setOpen: onOpenChange }}>{children}</Context>
   );
 }
 
-function AISearchHotkeys() {
-  useHotKey();
-  return null;
-}
-
-/**
- * Passed to the Spacious layout as `aiChat.panel`. The layout owns the
- * positioning, so this only renders the chat contents.
- */
+/** The docs layout positions this; it renders only the chat contents. */
 export function AISearchPanel() {
   return (
     <div className="flex size-full flex-col p-3">
       <AISearchPanelHeader />
-      <AISearchPanelList className="flex-1" />
+      <AISearchPanelList />
       <div className="rounded-xl border bg-fd-secondary text-fd-secondary-foreground shadow-sm has-focus-visible:shadow-md">
         <AISearchInput />
         <div className="flex items-center gap-1.5 p-1 empty:hidden">
@@ -409,28 +375,22 @@ export function AISearchPanel() {
   );
 }
 
-export function AISearchPanelList({
-  className,
-  style,
-  ...props
-}: ComponentProps<"div">) {
+function AISearchPanelList() {
   const chat = useChatContext();
   const messages = chat.messages.filter((msg) => msg.role !== "system");
 
   return (
     <List
-      className={cn("py-4 overscroll-contain", className)}
+      className="py-4 overscroll-contain flex-1"
       style={{
         maskImage:
           "linear-gradient(to bottom, transparent, white 1rem, white calc(100% - 1rem), transparent 100%)",
-        ...style,
       }}
-      {...props}
     >
       {messages.length === 0 ? (
         <div className="text-sm text-fd-muted-foreground/80 size-full flex flex-col items-center justify-center text-center gap-2">
           <MessageCircleIcon fill="currentColor" stroke="none" />
-          <p onClick={(e) => e.stopPropagation()}>Start a new chat below.</p>
+          <p>Start a new chat below.</p>
         </div>
       ) : (
         <div className="flex flex-col px-3 gap-4">
@@ -451,9 +411,7 @@ export function AISearchPanelList({
   );
 }
 
-export function useHotKey() {
-  const { open, setOpen } = useAISearchContext();
-
+function useHotKey(open: boolean, setOpen: (open: boolean) => void) {
   const onKeyPress = useEffectEvent((e: KeyboardEvent) => {
     if (e.key === "Escape" && open) {
       setOpen(false);
@@ -470,10 +428,6 @@ export function useHotKey() {
     window.addEventListener("keydown", onKeyPress);
     return () => window.removeEventListener("keydown", onKeyPress);
   }, []);
-}
-
-export function useAISearchContext() {
-  return use(Context)!;
 }
 
 function useChatContext() {

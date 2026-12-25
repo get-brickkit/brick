@@ -14,40 +14,12 @@ export function baseOptions(): BaseLayoutProps {
   };
 }
 export const links: LinkItemType[] = [
-  { active: "url", text: "Blog", url: "/blog" },
-  {
-    active: "url",
-    text: "Docs",
-    url: "/docs",
-  },
-  {
-    active: "url",
-    text: "CLI",
-    url: "/docs/cli",
-  },
-  {
-    active: "url",
-    text: "Dashboard",
-    url: "/docs/dashboard/build-an-extension",
-  },
-  {
-    active: "url",
-    text: "Client",
-    url: "/docs/client",
-  },
-  {
-    active: "url",
-    text: "Plugins",
-    url: "/docs/plugins",
-  },
-  {
-    active: "url",
-    text: "Guides",
-    url: "/docs/guides",
-  },
-  {
-    active: "url",
-    text: "Reference",
-    url: "/docs/reference",
-  },
+  { text: "Blog", url: "/blog" },
+  { text: "Docs", url: "/docs" },
+  { text: "CLI", url: "/docs/cli" },
+  { text: "Dashboard", url: "/docs/dashboard/build-an-extension" },
+  { text: "Client", url: "/docs/client" },
+  { text: "Plugins", url: "/docs/plugins" },
+  { text: "Guides", url: "/docs/guides" },
+  { text: "Reference", url: "/docs/reference" },
 ];

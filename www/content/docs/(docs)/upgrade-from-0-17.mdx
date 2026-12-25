@@ -30,7 +30,7 @@ Upgrade `@brickkit/core` and `@brickkit/cli` together, also in later releases. `
 The Brick repository has a script that makes most of these changes. Commit your work first, then run it on your whole app at once, because it reads the names of databases and services from other files:
 
 ```sh
-git clone --depth 1 --branch beta https://github.com/get-brickkit/brick.git ../brick
+git clone --depth 1 --branch v0.18.2 https://github.com/get-brickkit/brick.git ../brick
 (cd ../brick && bun install)
 bun ../brick/scripts/codemod-brick-names.ts src test
 ```

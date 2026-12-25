@@ -42,17 +42,7 @@ export function markdownPathToSlugs(segs: string[]) {
 }
 
 export function slugsToMarkdownPath(slugs: string[]) {
-  const segments = [...slugs];
-  if (segments.length === 0) {
-    segments.push("index.md");
-  } else {
-    segments[segments.length - 1] += ".md";
-  }
-
-  return {
-    segments,
-    url: `${docsRoute}/${segments.join("/")}`,
-  };
+  return `${docsRoute}/${slugs.join("/") || "index"}.md`;
 }
 
 export async function getLLMText(page: (typeof source)["$inferPage"]) {
@@ -103,7 +93,7 @@ export function getDocsSections() {
   const unlisted = [...pages.values()].filter((page) => !seen.has(page.url));
   if (unlisted.length)
     sections.push({ title: "Additional documentation", pages: unlisted });
-  return sections.filter((section) => section.pages.length > 0);
+  return sections;
 }
 
 export type MarkdownKind =

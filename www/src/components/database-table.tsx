@@ -6,8 +6,6 @@ import {
   type DatabaseTableProps,
 } from "../lib/database-schema";
 
-export type { DatabaseField, DatabaseTableProps } from "../lib/database-schema";
-
 const badgeClass =
   "inline-block rounded border border-fd-border bg-fd-muted px-1.5 py-0.5 text-xs font-medium text-fd-muted-foreground";
 

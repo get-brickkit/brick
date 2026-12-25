@@ -1,5 +1,5 @@
 /** Lines above this marker in a code block are hidden setup: checked, never shown. */
-export const CUT = "// ---cut---";
+const CUT = "// ---cut---";
 
 export function splitSetup(code: string): { setup: string; shown: string } {
   const lines = code.split("\n");

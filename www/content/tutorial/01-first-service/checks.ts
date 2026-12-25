@@ -1,8 +1,6 @@
-import { check, checks, expect } from "@/tutorial/checks";
+import { check, checks, expect, type Api } from "@/tutorial/checks";
 
-const services = async (api: {
-  get(path: string): Promise<{ body: unknown }>;
-}) =>
+const services = async (api: Api) =>
   ((await api.get("/_brick/services")).body as { services: { name: string }[] })
     .services;
 

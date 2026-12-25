@@ -7,14 +7,14 @@ import { buttonVariants } from "@/components/ui/button";
 import { site } from "@/lib/site";
 
 const navLink =
-  "text-muted-foreground transition-colors hover:text-foreground data-current:text-foreground data-current:font-medium";
+  "text-muted-foreground transition-colors hover:text-foreground data-[status=active]:text-foreground data-[status=active]:font-medium";
 
 export function SiteHeader() {
   const pathname = useLocation({ select: (l) => l.pathname });
   return (
     <header
       id="site-top"
-      className="frame sticky top-0 z-40 flex flex-wrap items-center gap-x-8 gap-y-3 border-b bg-background/95 py-5 backdrop-blur-xl"
+      className="frame sticky top-0 z-40 flex flex-wrap items-center gap-x-8 gap-y-3"
     >
       <Link to="/">
         <Wordmark />
@@ -26,40 +26,19 @@ export function SiteHeader() {
         >
           Platform
         </a>
-        <Link
-          to="/docs/$"
-          params={{ _splat: "" }}
-          className={navLink}
-          data-current={pathname.startsWith("/docs") || undefined}
-        >
+        <Link to="/docs/$" params={{ _splat: "" }} className={navLink}>
           Docs
         </Link>
-        <Link
-          to="/tutorial"
-          className={navLink}
-          data-current={pathname.startsWith("/tutorial") || undefined}
-        >
+        <Link to="/tutorial" className={navLink}>
           Tutorial
         </Link>
-        <Link
-          to="/examples"
-          className={navLink}
-          data-current={pathname.startsWith("/examples") || undefined}
-        >
+        <Link to="/examples" className={navLink}>
           Examples
         </Link>
-        <Link
-          to="/blog"
-          className={navLink}
-          data-current={pathname.startsWith("/blog") || undefined}
-        >
+        <Link to="/blog" className={navLink}>
           Blog
         </Link>
-        <Link
-          to="/manifesto"
-          className={navLink}
-          data-current={pathname.startsWith("/manifesto") || undefined}
-        >
+        <Link to="/manifesto" className={navLink}>
           Manifesto
         </Link>
       </nav>

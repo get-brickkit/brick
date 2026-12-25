@@ -232,7 +232,7 @@ import "../src/services/chat/tables/outbox.table";
 export {};
 ```
 
-Replace `src/app.ts` for now. It applies the migrations when the app starts and exports its options for the tests. The storage holds the rate-limit counts:
+Replace `src/app.ts`. It applies the migrations when the app starts and exports its options for the tests. The storage holds the rate-limit counts:
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
@@ -416,28 +416,7 @@ export const broadcastMessage = chat.listener({
 
 Delivery has two halves, and they differ. The listener runs at least once, because Brick retries it when it fails. The push is at most once. A client that is offline when it goes out never gets it. So a client that reconnects reads `history` to catch up, and skips message ids it already shows. One process holds all the sockets here. With several, set `sockets: { broker: redisBroker() }` on the app so an emit reaches the connections on the others.
 
-The listener belongs to the `chat` service, so the app runs it without a list. `src/app.ts` only needs the storage for the rate limits:
-
-```ts title="src/app.ts"
-import * as Brick from "@brickkit/core";
-import { Layer } from "effect";
-import "../_brick/services.gen";
-import { chat, database } from "./services/chat/chat.service";
-
-// Applies the migrations in drizzle/main when the app starts.
-const Migrated = Layer.effectDiscard(
-  Brick.migrateDatabase(database, "drizzle/main"),
-).pipe(Layer.provide(database.layer));
-
-export const appOptions = {
-  services: [chat],
-  layer: Migrated,
-  // Counts the rate limits. Use redis() when several processes serve the app.
-  storage: Brick.Storage({ driver: Brick.memory() }),
-};
-
-export default Brick.App(appOptions);
-```
+The listener belongs to the `chat` service, so the app runs it without a list, and `src/app.ts` stays as it is.
 
 Check it:
 

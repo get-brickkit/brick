@@ -7,6 +7,7 @@ import { extractExports } from "../scripts/api-reference/extract";
 import {
   anchorOf,
   buildSymbolIndex,
+  linksFor,
   linkTypes,
   proseToMdx,
   renderEntry,
@@ -304,20 +305,7 @@ describe("links between types", () => {
     },
   ];
   const index = buildSymbolIndex(entries);
-  const links = (current: string) => {
-    const types = new Map<string, string>();
-    for (const [name, locations] of index) {
-      const home = locations.find((l) => l.slug === current) ?? locations[0]!;
-      if (home.kind === "interface" || home.kind === "type")
-        types.set(
-          name,
-          home.slug === current
-            ? `#${home.anchor}`
-            : `/docs/reference/api/${home.slug}#${home.anchor}`,
-        );
-    }
-    return { hrefs: new Map(), types };
-  };
+  const links = (current: string) => linksFor(index, current);
 
   it("makes a type's name a link to its section, and leaves the rest as code", () => {
     expect(linkTypes("Service<any, any>[]", links("a"))).toBe(

@@ -62,10 +62,10 @@ export default defineConfig({
         // response for the trailing-slash URL, so both forms would be 200.
         autoSubfolderIndex: false,
         // Markdown stays on the server. Hash and query variants write the same
-        // file as the page; concurrent writes truncate it (core came out empty).
+        // file as the page; concurrent writes truncate it.
         filter: (page) => {
           if (page.path.includes("#") || page.path.includes("?")) return false;
-          const path = page.path.split(/[?#]/)[0] ?? "";
+          const { path } = page;
           if (path.endsWith(".md")) return false;
           if (path.length > 1 && path.endsWith("/")) return false;
           if (path === "/tutorial") return false;
@@ -88,10 +88,6 @@ export default defineConfig({
       // preset's `npx wrangler`, the signal stops npx but not wrangler on Linux,
       // so wrangler keeps the build output open and Cloudflare's build never ends.
       commands: { preview: "node_modules/.bin/wrangler --cwd ./ dev" },
-      // @ts-expect-error nitro runtime trace configuration
-      externals: {
-        inline: ["tslib"],
-      },
       handlers: [
         {
           route: "/**",
