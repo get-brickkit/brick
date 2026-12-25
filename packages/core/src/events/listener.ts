@@ -1,6 +1,7 @@
 import { Duration, Effect, Option } from "effect";
 import { handler, type AnyHandled } from "../handler";
 import type { ErrorClasses } from "../errors";
+import { useFeature } from "../features";
 import { decodePayload, isEventRef, type EventRef } from "./catalog";
 import type {
   EventDelivery,
@@ -63,6 +64,7 @@ export type ListenerConfig<
 export function makeListener(
   config: ListenerConfig<any, unknown, any>,
 ): EventListener {
+  if (config.workflow) useFeature("workflows");
   const items = (Array.isArray(config.on) ? config.on : [config.on]) as (
     | string
     | EventRef

@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { missingDriversThrow } from "../src/optional-drivers";
+import { missingDriversThrow, sqliteOutside } from "../src/optional-drivers";
 import {
   capture,
   freePort,
@@ -230,6 +230,117 @@ export default Brick.App({ services: [] });
   ]);
   expect(await built(false, "--compile")).toEqual(["server"]);
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.
+
+it("a compiled app leaves out what it does not use, and as one bundle runs its worker and has its types checked", async () => {
+  const dir = await tempProject("compile-features");
+  const build = (config: string) =>
+    Bun.write(
+      join(dir, "brick.config.ts"),
+      `export default { entry: "app.ts", build: { compile: true, ${config} } };`,
+    ).then(() => runCli(["build"], { cwd: dir }));
+  const run = async (use: string) => {
+    const server = Bun.spawn([join(dir, "dist/brick/server")], {
+      cwd: dir,
+      env: { PATH: "/usr/bin:/bin", PORT: String(freePort()), USE: use },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([
+      new Response(server.stdout).text(),
+      new Response(server.stderr).text(),
+      server.exited,
+    ]);
+    return out + err;
+  };
+  try {
+    await Bun.write(
+      join(dir, "worker.ts"),
+      `addEventListener("message", (e: MessageEvent<number>) => postMessage(e.data * 2));`,
+    );
+    const app = `import * as Brick from "@brickkit/core";
+if (process.env.USE === "worker") {
+  const worker = new Worker(new URL("./worker.ts", import.meta.url));
+  worker.onmessage = (e: MessageEvent<number>) => { console.log("worker says", e.data); process.exit(0); };
+  worker.postMessage(21);
+  await new Promise(() => {});
+}
+if (process.env.USE === "files") {
+  Brick.Files("receipts");
+  console.log("has files");
+  process.exit(0);
+}
+export default Brick.App({ services: [] });
+`;
+    await Bun.write(join(dir, "app.ts"), app);
+    expect((await build("bundle: true")).code).toBe(0);
+    expect(await readdir(join(dir, "dist/brick"))).toContain("server.js.map");
+    expect(await run("worker")).toContain("worker says 42");
+    expect(await run("files")).toContain(
+      "this executable was built without files",
+    );
+    // The same without the bundle, and with the feature kept.
+    expect((await build("")).code).toBe(0);
+    expect(await run("files")).toContain(
+      "this executable was built without files",
+    );
+    expect((await build(`trim: { allow: ["brick:files"] }`)).code).toBe(0);
+    expect(await run("files")).toContain("has files");
+
+    await Bun.write(join(dir, "logo.png"), "a picture");
+    await Bun.write(
+      join(dir, "app.ts"),
+      `// @ts-ignore\nimport logo from "./logo.png";\nconsole.log(logo);\n${app}`,
+    );
+    const asset = await build("bundle: true");
+    expect(asset.code).toBe(1);
+    expect(asset.stderr).toContain("cannot put a file that the app imports");
+    await Bun.write(join(dir, "app.ts"), app);
+
+    const unknown = await build(`trim: { allow: ["brick:file"] }`);
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain('"brick:file", which is no part of Brick');
+
+    await Bun.write(join(dir, "app.ts"), `${app}const n: number = "text";\n`);
+    const refused = await build("bundle: true");
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("TS2322");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 120000);
+
+it("leaves out drizzle's SQLite dialect for Brick alone, not for an app's own packages/core", async () => {
+  const dir = tempDir("brick-own-core");
+  const bundled = async (name: string) => {
+    await Bun.write(
+      join(dir, "packages/core/package.json"),
+      `{
+        // Bun accepts a comment here.
+        "name": "${name}",
+      }`,
+    );
+    const result = await Bun.build({
+      entrypoints: [join(dir, "packages/core/src/tables.js")],
+      target: "bun",
+      plugins: [sqliteOutside],
+    });
+    return result.outputs[0]!.text();
+  };
+  await Bun.write(
+    join(dir, "packages/core/src/tables.js"),
+    `import { sqliteTable } from "drizzle-orm/sqlite-core"; console.log(sqliteTable);`,
+  );
+  await Bun.write(
+    join(dir, "node_modules/drizzle-orm/sqlite-core.js"),
+    `export const sqliteTable = "the real one";`,
+  );
+  await Bun.write(
+    join(dir, "node_modules/drizzle-orm/package.json"),
+    `{"name":"drizzle-orm","exports":{"./sqlite-core":"./sqlite-core.js"}}`,
+  );
+  expect(await bundled("@acme/core")).toContain("the real one");
+  expect(await bundled("@brickkit/core")).toContain("Cannot find package");
+});
 
 it("a compiled app throws for a database driver that is not installed, and only when it asks for it", async () => {
   const dir = tempDir("brick-no-driver");

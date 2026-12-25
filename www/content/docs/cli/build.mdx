@@ -23,13 +23,13 @@ With `--compile`, `brick build` writes an executable instead, which [needs no Bu
 
 `brick build` writes to `dist/brick`, or to `build.outdir` from the config, or to `--outdir`. It replaces the files it writes and leaves other files in the folder alone.
 
-| File            | What it is                                                                                                                              |
-| :-------------- | :-------------------------------------------------------------------------------------------------------------------------------------- |
-| `server.js`     | The bundled app. Run it with `bun server.js`. It also default-exports the app, so other code can import it.                             |
-| `server.js.map` | The source map, so stack traces name your source files.                                                                                 |
-| `server`        | The executable that `--compile` writes in place of `server.js` and `server.js.map`. On Windows it is `server.exe`.                      |
-| `brick-ir.json` | The services and routes of the app: method, path, service, action, and whether each has input and output. Shortened below to one route. |
-| `dashboard/`    | The built dashboard extension. Written only when the app has one.                                                                       |
+| File            | What it is                                                                                                                                     |
+| :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server.js`     | The bundled app. Run it with `bun server.js`. It also default-exports the app, so other code can import it.                                    |
+| `server.js.map` | The source map, so stack traces name your source files.                                                                                        |
+| `server`        | The executable that `--compile` writes in place of `server.js` and, without `build.bundle`, of `server.js.map`. On Windows it is `server.exe`. |
+| `brick-ir.json` | The services and routes of the app: method, path, service, action, and whether each has input and output. Shortened below to one route.        |
+| `dashboard/`    | The built dashboard extension. Written only when the app has one.                                                                              |
 
 ```json title="dist/brick/brick-ir.json"
 {
@@ -130,6 +130,46 @@ export default defineConfig({
 
 `allow` keeps a feature. Allow `interpreter` when a dependency calls `eval()` or `new Function()`. `remove` leaves out a feature even when code uses it, so test the executable after you add a name. `locales` limits the languages that `Intl` knows on Linux and Windows.
 
+### Leave out the parts of Brick the app does not use
+
+The executable also leaves out these parts of Brick when the app defines nothing that uses them: `files`, `plugins`, `sockets`, `telemetry`, `webhooks`, and `workflows`. Brick looks at what the app defines while the build loads it. An app that uses one of them later, or only with other environment variables, stops with an error that names the part. Keep the part with its `brick:` name:
+
+```ts title="brick.config.ts"
+import { defineConfig } from "@brickkit/cli/config";
+
+export default defineConfig({
+  build: {
+    compile: true,
+    trim: { allow: ["brick:files"], remove: ["brick:openapi"] },
+  },
+});
+```
+
+`remove: ["brick:openapi"]` leaves out the OpenAPI document. `app.openApiDocument()` then throws, and so does an app that serves the document. Use it only when `Brick.App()` sets `docs: false`, as `docs` is on by default, and has no `reference`.
+
+### Use less memory with a start profile
+
+A start profile records which code the server runs as it starts. The build then puts that code side by side, so the server reads less of the executable into memory. You record it on Linux:
+
+1. Set `build.recordOrder: true` and build.
+2. Run the server with `BUN_AOT_ORDER_OUT=start.order`, use it the way a first visitor does, and stop it.
+3. Remove `recordOrder`, set `build.order: "start.order"`, and build again.
+
+An old profile still works: Bun skips the functions it no longer finds.
+
+### Compile one bundle
+
+The compiler reads the app module by module, and it compiles functions that nothing calls. `build.bundle: true` bundles the app into one file first, which drops those functions. One app with 1,500 modules became 2.8 MB smaller. Check these points before you turn it on:
+
+- **Files beside a module**: `import.meta.url` and `import.meta.dir` belong to the bundle, not to your module. Code that finds a file with them no longer finds it. An app with a production dashboard cannot use `build.bundle`.
+- **Imported files**: an app that imports a file as an asset, such as `import logo from "./logo.png"`, cannot use `build.bundle`. The build stops and names the file.
+- **Workers**: write a worker as `new Worker(new URL("./worker.ts", import.meta.url))`, so the build finds the file.
+- **Stack traces**: they name the function and a line of `server.js`, the bundle. Keep the `server.js.map` that the build writes to find the line in your source. The server does not need it.
+
+### Replace modules
+
+`build.plugins` takes [Bun plugins](https://bun.com/docs/bundler/plugins) for the compiled app, for example to replace a module that the server never runs.
+
 ## Flags
 
 | Flag                           | Default                      | Description                                                                        |
@@ -143,7 +183,7 @@ export default defineConfig({
 
 ## Config keys
 
-`brick build` reads `entry`, `services`, `generated`, `build.outdir`, `build.compile`, `build.trim`, `build.requestLogging`, `dashboard.extension`, and `dashboard.theme`. `build.requestLogging: false` fails the build: set `requestLogging` in `Brick.App()` instead.
+`brick build` reads `entry`, `services`, `generated`, `build.outdir`, `build.compile`, `build.trim`, `build.bundle`, `build.plugins`, `build.order`, `build.recordOrder`, `build.requestLogging`, `dashboard.extension`, and `dashboard.theme`. `build.requestLogging: false` fails the build: set `requestLogging` in `Brick.App()` instead.
 
 ## Exit codes
 

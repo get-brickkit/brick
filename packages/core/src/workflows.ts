@@ -20,6 +20,7 @@ import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { SqlError } from "effect/sql/SqlError";
 import type { DatabaseHandle } from "./db";
 import { liveClock, pollUnref } from "./events/unref";
+import { useFeature } from "./features";
 import { ProcessRole } from "./role";
 import { makeStore, runIdOf } from "./workflow-store";
 import { prettyCause } from "./validation-issues";
@@ -34,9 +35,9 @@ export {
 
 export { WORKFLOW_TABLE } from "./workflow-store";
 
-const AnyOrVoid = Schema.Union([Schema.Any, Schema.Void]);
-const resultCodec = Schema.toCodecJson(
-  Workflow.Result({ success: AnyOrVoid, error: AnyOrVoid }),
+const AnyOrVoid = /* @__PURE__ */ Schema.Union([Schema.Any, Schema.Void]);
+const resultCodec = /* @__PURE__ */ Schema.toCodecJson(
+  /* @__PURE__ */ Workflow.Result({ success: AnyOrVoid, error: AnyOrVoid }),
 );
 // A value of `undefined` has no JSON form, as the engines' own deferred results do.
 const jsonable = (result: Workflow.Result<unknown, unknown>) =>
@@ -164,6 +165,7 @@ export function workflowEngine<TClient = never>(
   database: DatabaseHandle<any, any, TClient>,
   options: WorkflowEngineOptions = {},
 ): Layer.Layer<WorkflowEngine.WorkflowEngine, SqlError, TClient> {
+  useFeature("workflows");
   const leaseMs = options.leaseMs ?? 30_000;
   const retention =
     options.retention === false

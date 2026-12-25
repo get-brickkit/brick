@@ -1,4 +1,5 @@
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { BunPlugin } from "bun";
 
 const MISSING = "brick-missing-driver";
@@ -28,5 +29,50 @@ export const missingDriversThrow: BunPlugin = {
         }
       },
     );
+  },
+};
+
+/** Whether a file belongs to `@brickkit/core`, by the nearest package.json: an app may have a `packages/core` of its own. */
+function isCore(file: string): boolean {
+  for (let dir = dirname(file); dir !== dirname(dir); dir = dirname(dir)) {
+    const manifest = join(dir, "package.json");
+    if (existsSync(manifest))
+      // Bun accepts comments in package.json, which JSON.parse refuses.
+      return (
+        (Bun.JSONC.parse(readFileSync(manifest, "utf8")) as { name?: unknown })
+          .name === "@brickkit/core"
+      );
+  }
+  return false;
+}
+
+/**
+ * SQLite's half of `@brickkit/core`, its framework tables and migrations, for
+ * an executable without the SQLite driver, which opens no SQLite database. The
+ * names stay, and throw when called.
+ */
+export const sqliteOutside: BunPlugin = {
+  name: "brick:sqlite-outside",
+  setup(build) {
+    const driver = "@effect/sql-sqlite-bun";
+    build.onResolve(
+      { filter: /^drizzle-orm\/sqlite-core(\/|$)/ },
+      ({ path, importer }) => {
+        if (!isCore(importer)) return undefined;
+        try {
+          Bun.resolveSync(driver, dirname(importer));
+          return undefined;
+        } catch {
+          return { path, namespace: "brick-sqlite" };
+        }
+      },
+    );
+    build.onLoad({ filter: /.*/, namespace: "brick-sqlite" }, () => ({
+      contents: `const absent = () => { throw Object.assign(new Error("Cannot find package '${driver}'"), { code: "ERR_MODULE_NOT_FOUND" }); };
+export class SQLiteTable { static [Symbol.for("drizzle:entityKind")] = "SQLiteTable"; }
+export class SQLiteDialect { sqlToQuery() { absent(); } }
+export { absent as index, absent as integer, absent as migrate, absent as real, absent as sqliteTable, absent as text };`,
+      loader: "js",
+    }));
   },
 };
