@@ -9,7 +9,7 @@
   "ignoreUnresolved": ["../_brick/contract"],
   "workspaces": {
     ".": {
-      "entry": ["scripts/ci/check-package.ts"],
+      "entry": ["scripts/ci/check-package.ts", "scripts/fixtures/*.ts"],
     },
     // `brick` finds the files of an app by their names.
     "examples/*": {
