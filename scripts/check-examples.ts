@@ -20,7 +20,6 @@ const cli = join(repoRoot, "packages/cli/dist/bin.js");
 
 /** The examples under `root`, sorted by folder name. */
 export function exampleFolders(root: string): string[] {
-  if (!existsSync(root)) return [];
   return readdirSync(root, { withFileTypes: true })
     .filter(
       (entry) =>
@@ -33,7 +32,7 @@ export function exampleFolders(root: string): string[] {
 
 if (import.meta.main) {
   const examples = exampleFolders(join(repoRoot, "examples"));
-  if (examples.length === 0) console.log("No examples to check.");
+  if (examples.length === 0) throw new Error("No examples to check.");
   const failures: string[] = [];
   // Bun links the workspace `brick` bin only if dist/bin.js existed at install,
   // which a fresh clone or CI build does not have, so put one on PATH.

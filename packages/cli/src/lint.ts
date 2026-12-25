@@ -316,22 +316,17 @@ function declaredEvents(check: AppCheck, app: Brick.App, add: Add) {
   }
 }
 
-/** The variables Brick checks at startup, asked of the app's own core. `undefined` when that is too old to say. */
+/** The variables Brick checks at startup, asked of the app's own core. */
 async function listedConfig(check: AppCheck, app: Brick.App) {
-  try {
-    const host: typeof import("@brickkit/core/host") = await import(
-      Bun.resolveSync("@brickkit/core/host", dirname(check.entry))
-    );
-    return host.needsOf(app).configs.flatMap(host.configNames);
-  } catch {
-    return undefined;
-  }
+  const host: typeof import("@brickkit/core/host") = await import(
+    Bun.resolveSync("@brickkit/core/host", dirname(check.entry))
+  );
+  return host.needsOf(app).configs.flatMap(host.configNames);
 }
 
 /** Bundles the app, so that one file holds each `Config` with all that uses it, and lints that file. */
 async function declaredConfig(check: AppCheck, app: Brick.App, add: Add) {
   const listed = await listedConfig(check, app);
-  if (!listed) return;
   const bundle = await Bun.build({
     entrypoints: [check.entry],
     root: check.root,

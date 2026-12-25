@@ -24,7 +24,3 @@ it("lists the folders that have a package.json, sorted", () => {
   writeFileSync(join(root, "README.md"), "");
   expect(exampleFolders(root)).toEqual(["booking", "chat"]);
 });
-
-it("finds no examples when the folder is missing", () => {
-  expect(exampleFolders(join(tmpdir(), "no-such-examples-folder"))).toEqual([]);
-});
