@@ -28,7 +28,7 @@ const copyWithout = (value: unknown): unknown => {
 
 /**
  * The value without the keys of plain objects that hold `undefined`, as
- * `JSON.stringify` and so core drop them. Schemas encode an `undefined` to
+ * `JSON.stringify` drops them. Schemas encode an `undefined` to
  * `null`, so a handler's `{ domain: row.domain ?? undefined }` would put
  * `"domain": null` on the wire. Array items, class instances, `Date` and the
  * rest are left as they are.

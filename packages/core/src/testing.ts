@@ -116,12 +116,14 @@ export class TestApp extends Context.Service<
   > {
     return Layer.effectContext(
       Effect.gen(function* () {
-        const given = options as AppOptions;
         const { app } = createApp(
           {
             requestLogging: false,
-            ...given,
-            layer: Layer.provideMerge(given.layer ?? Layer.empty, clockAtNow()),
+            ...options,
+            layer: Layer.provideMerge(
+              options.layer ?? Layer.empty,
+              clockAtNow(),
+            ),
           },
           { test: true },
         );
@@ -160,10 +162,7 @@ const clockAtNow = () => {
   return Layer.merge(
     clock,
     Layer.effectDiscard(
-      Effect.flatMap(
-        Effect.sync(() => Date.now()),
-        TestClock.setTime,
-      ),
+      Effect.suspend(() => TestClock.setTime(Date.now())),
     ).pipe(Layer.provide(clock)),
   );
 };

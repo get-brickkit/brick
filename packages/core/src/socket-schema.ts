@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { omittingUndefined } from "./omit-undefined";
-import { SOCKET_MAX_BYTES, byteLength, encodeFrame } from "./socket-protocol";
+import { SOCKET_MAX_BYTES, byteLength, encodeFrame } from "./client/protocol";
 import type { SocketSchemas } from "./socket-types";
 
 /** The JSON codecs of a socket's events: payloads are decoded from and encoded to JSON, as an action's are on the wire. */

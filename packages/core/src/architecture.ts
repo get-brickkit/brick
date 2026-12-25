@@ -149,7 +149,7 @@ export function exportArchitecture(
               errors: config.errors.map((cls: ErrorClass) => ({
                 tag: classTag(cls),
                 code: classCode(cls),
-                status: classStatus(cls)!,
+                status: classStatus(cls),
               })),
             }),
             emits: config.emits,

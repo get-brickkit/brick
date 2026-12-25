@@ -65,9 +65,7 @@ function postgresSchedules(name: string) {
   });
 }
 
-/** The schedule table of a SQLite database. */
 export type SQLiteScheduleTable = ReturnType<typeof sqliteSchedules>;
-/** The schedule table of a Postgres database. */
 export type PostgresScheduleTable = ReturnType<typeof postgresSchedules>;
 /** A schedule table, made by `scheduleTable`. */
 export type ScheduleTable = SQLiteScheduleTable | PostgresScheduleTable;
@@ -84,7 +82,6 @@ export type ScheduleRow = ScheduleTable["$inferSelect"];
  *
  * @param engine - The database engine, `"sqlite"` or `"postgres"`.
  * @param options - `name` to call the table something other than `brick_schedules`.
- * @returns A Drizzle table.
  * @example
  * import * as Brick from "@brickkit/core";
  *
@@ -111,12 +108,6 @@ export function scheduleTable(
     engine === "sqlite" ? sqliteSchedules(name) : postgresSchedules(name);
   Object.defineProperty(table, SCHEDULES, { value: { engine } });
   return table;
-}
-
-export function scheduleEngine(table: ScheduleTable): "sqlite" | "postgres" {
-  return (
-    table as unknown as Record<symbol, { engine: "sqlite" | "postgres" }>
-  )[SCHEDULES].engine;
 }
 
 /** Whether a value is a table made by `scheduleTable`. */

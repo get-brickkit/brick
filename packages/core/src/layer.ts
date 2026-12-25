@@ -71,9 +71,7 @@ export const layer = <TNeeds>(
   Layer.effect(RunningApp)(
     Effect.gen(function* () {
       const router = yield* HttpRouter.HttpRouter;
-      const context = withoutBuild(
-        yield* Effect.context<TNeeds>(),
-      ) as Context.Context<never>;
+      const context = withoutBuild(yield* Effect.context<TNeeds>());
       const mount = (routes: HostedApp["mounts"]) =>
         router.addAll(
           routes.map(({ method, path }) =>
@@ -111,12 +109,7 @@ export const layer = <TNeeds>(
       yield* mount(mounts);
       const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         Effect.flatMap(services, (given) =>
-          Effect.provideContext(
-            effect,
-            Context.add(given, Execution, given) as Context.Context<
-              Extract<R, Infrastructure>
-            >,
-          ),
+          Effect.provideContext(effect, Context.add(given, Execution, given)),
         ) as Effect.Effect<A, E, Exclude<R, Infrastructure>>;
       return {
         app: running,

@@ -106,7 +106,7 @@ function plain(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(plain);
   if (!node || typeof node !== "object") return node;
   if ((node as Json).description === NUMBER_IN_PATH) return { type: "number" };
-  if (isNonNull(node as Json)) {
+  if (isNonNull(node)) {
     const { not: _, ...rest } = node as Json;
     return {
       type: "object",
@@ -115,7 +115,7 @@ function plain(node: unknown): unknown {
       ...rest,
     };
   }
-  const entries = Object.entries(node as Json);
+  const entries = Object.entries(node);
   const members = (node as Json).anyOf;
   if (
     Array.isArray(members) &&

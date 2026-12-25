@@ -13,19 +13,18 @@ type Sink = {
 
 const stock = SchemaIssue.makeFormatterStandardSchemaV1();
 
-/** The message Effect would give a leaf or a filter, for what has no core wording. */
+/** The message Effect would give a leaf or a filter, for what 0.16 had no wording for. */
 const stockMessage = (issue: Issue) =>
   stock(issue).issues[0]?.message ?? "Expected a valid value";
 
 const hasCheck = (ast: Ast, expected: string) =>
-  (ast.checks as ReadonlyArray<any> | undefined)?.some(
-    (check) => check.annotations?.expected === expected,
-  ) ?? false;
+  ast.checks?.some((check) => check.annotations?.expected === expected) ??
+  false;
 
 const unit = (ast: Ast | undefined) =>
   ast?._tag === "Number" && hasCheck(ast, "an integer") ? "integer" : "number";
 
-/** The message of a value of the wrong type, as core words it; `undefined` for a type core has no wording for. */
+/** The message of a value of the wrong type, as 0.16 worded it; `undefined` for a type 0.16 had no wording for. */
 function typeMessage(ast: Ast): string | undefined {
   switch (ast._tag) {
     case "String":
@@ -45,7 +44,7 @@ function typeMessage(ast: Ast): string | undefined {
     case "Literal":
       return `Expected ${typeof ast.literal === "string" ? `'${ast.literal}'` : String(ast.literal)}`;
     case "Union": {
-      // `Schema.optional(X)` is `X | undefined`: core's optional property just says what X is.
+      // `Schema.optional(X)` is `X | undefined`: 0.16's optional property just said what X is.
       const rest = ast.types.filter((type) => type._tag !== "Undefined");
       return rest.length === 1 && ast.types.length === 2
         ? typeMessage(rest[0]!)
@@ -59,15 +58,14 @@ function typeMessage(ast: Ast): string | undefined {
 const bound = (word: string, orEqual: boolean) =>
   `${word}${orEqual ? " or equal to" : " than"}`;
 
-/** The message of a failed check, as core words it; `undefined` for a check core has no wording for. */
+/** The message of a failed check, as 0.16 worded it; `undefined` for a check 0.16 had no wording for. */
 function checkMessage(
   issue: SchemaIssue.Filter,
   parent: Ast | undefined,
 ): string | undefined {
   const custom = SchemaIssue.defaultCheckHook(issue);
   if (custom !== undefined) return custom;
-  const expected = (issue.filter as { annotations?: { expected?: unknown } })
-    .annotations?.expected;
+  const expected = expectedOf(issue);
   if (typeof expected !== "string") return undefined;
   const kind = parent?._tag;
   let match = /^a value with a length of at (least|most) (\d+)$/.exec(expected);
@@ -121,12 +119,11 @@ const onlyExtraKeys = (issue: Issue): boolean => {
 };
 
 const expectedOf = (issue: Issue) =>
-  issue._tag === "Filter"
-    ? (issue.filter as { annotations?: { expected?: unknown } }).annotations
-        ?.expected
-    : undefined;
+  issue._tag === "Filter" ? issue.filter.annotations?.expected : undefined;
 
-const filtersOf = (checks: ReadonlyArray<any>): ReadonlyArray<any> =>
+const filtersOf = (
+  checks: ReadonlyArray<SchemaAST.Check<any>>,
+): ReadonlyArray<SchemaAST.Filter<any>> =>
   checks.flatMap((check) =>
     check._tag === "FilterGroup" ? filtersOf(check.checks) : [check],
   );
@@ -159,7 +156,7 @@ function childrenOf(
     issue.issues.some((child) => child._tag === "Filter")
   )
     return issue.issues;
-  // Only the checks core has a word for: a custom filter was written for decoded items, not these raw ones.
+  // Only the checks 0.16 had a word for: a custom filter was written for decoded items, not these raw ones.
   const known = (check: any) =>
     /^a value with a length of at (least|most) \d+$|^an array with unique items$/.test(
       check.annotations?.expected,
@@ -242,8 +239,8 @@ function collect(
         return;
       }
       // TypeBox lists an object's absent keys first, then its extra keys, then the keys' own failures.
-      const missing = issue.issues.filter((child) => isMissing(child));
-      const extra = issue.issues.filter((child) => isExtra(child));
+      const missing = issue.issues.filter(isMissing);
+      const extra = issue.issues.filter(isExtra);
       for (const child of missing)
         collect(child, path, issue.ast, override, out);
       if (out.extras !== "ignoreNested" || path.length === 0)
@@ -260,7 +257,7 @@ function collect(
       if (override !== undefined) return add(override);
       if (typeof issue.ast.annotations?.message === "string")
         return add(stockMessage(issue));
-      // Only `X | undefined` (an optional property) reports what is wrong inside X; core words every other union "Expected union value".
+      // Only `X | undefined` (an optional property) reports what is wrong inside X; 0.16 worded every other union "Expected union value".
       const { types } = issue.ast;
       if (
         types.length === 2 &&
@@ -301,18 +298,9 @@ function collect(
   }
 }
 
-const pointer = (path: ReadonlyArray<unknown>) =>
+const pointer = (path: ReadonlyArray<PropertyKey>) =>
   path
-    .map((item) =>
-      String(
-        typeof item === "object" && item !== null && "key" in item
-          ? item.key
-          : item,
-      )
-        .replaceAll("~", "~0")
-        .replaceAll("/", "~1"),
-    )
-    .map((key) => `/${key}`)
+    .map((key) => `/${String(key).replaceAll("~", "~0").replaceAll("/", "~1")}`)
     .join("");
 
 /**
@@ -321,7 +309,7 @@ const pointer = (path: ReadonlyArray<unknown>) =>
  * not TypeBox's second one for the absent value's type), an extra key is "Unexpected property", and string,
  * number and array bounds, patterns, literals and unions use TypeBox's text.
  * Paths are JSON pointers, and messages never carry the rejected value.
- * A custom `message` annotation wins; a check or schema core has no wording for
+ * A custom `message` annotation wins; a check or schema 0.16 had no wording for
  * keeps Effect's own text.
  */
 export function issuesOf(

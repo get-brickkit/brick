@@ -1,7 +1,7 @@
 import { codeOf, isRefusal, statusOf, type ErrorClasses } from "./errors";
 import { runGuard } from "./guard";
 import { Context, Data, Effect, Option } from "effect";
-import { handler } from "./handler";
+import { handler, type AnyHandled } from "./handler";
 import { kebabCase } from "./routes";
 import { onTransactionCommit } from "./events/transaction";
 import { socketCodecs } from "./socket-schema";
@@ -11,7 +11,7 @@ import {
   isControlEvent,
   isSocketRoom,
   replayHeadroom,
-} from "./socket-protocol";
+} from "./client/protocol";
 import type {
   BrickSocketHandle,
   BrickSocketSender,
@@ -19,7 +19,6 @@ import type {
   SocketBroker,
   SocketBrokerMessage,
   SocketConfig,
-  SocketPayloads,
   SocketSchemas,
   SocketWire,
 } from "./socket-types";
@@ -113,6 +112,27 @@ export function localBroker(): SocketBroker {
   };
 }
 
+/** Refuses a socket `name` or `path` that cannot be a route. */
+export function checkSocketRoute(config: {
+  readonly name: string;
+  readonly path?: string | undefined;
+}): void {
+  if (
+    !config.name ||
+    config.name.split(".").some((part) => !/^[a-zA-Z_][\w-]*$/.test(part))
+  )
+    throw new Error("Invalid socket name");
+  if (
+    config.path !== undefined &&
+    (!config.path.startsWith("/") ||
+      /[?#*]/.test(config.path) ||
+      config.path.split("/").some((segment) => segment.startsWith(":")))
+  )
+    throw new Error(
+      "Socket path must be a static route (relative to its service) without a query or fragment",
+    );
+}
+
 /**
  * The socket a service declares. `resolve` builds the `ctx` of a request, and
  * runs again before every message so each one sees fresh identity.
@@ -129,23 +149,12 @@ export function defineServiceSocket<
   /** Whether the service's middleware protects it. */
   guarded = false,
 ): RegisteredSocket {
-  if (
-    !config.name ||
-    config.name.split(".").some((part) => !/^[a-zA-Z_][\w-]*$/.test(part))
-  )
-    throw new Error("Invalid socket name");
-  if (
-    config.path !== undefined &&
-    (!config.path.startsWith("/") ||
-      /[?#*]/.test(config.path) ||
-      config.path.split("/").some((segment) => segment.startsWith(":")))
-  )
-    throw new Error(
-      "Socket path must be a static route (relative to its service) without a query or fragment",
-    );
+  checkSocketRoute(config);
   const input = Object.freeze({ ...config.input });
   const output = Object.freeze({ ...config.output });
-  const declared: Record<string, unknown> = { ...config.handlers };
+  const declared: Record<string, (params: any) => AnyHandled<void>> = {
+    ...config.handlers,
+  };
   if (
     Object.keys(input).length !== Object.keys(declared).length ||
     Object.keys(input).some(
@@ -162,12 +171,9 @@ export function defineServiceSocket<
   const handlers = Object.fromEntries(
     Object.entries(declared).map(([event, fn]) => [
       event,
-      traced(event, fn as (...args: any[]) => unknown)!,
+      handler(`${service}.${config.name}.${event}`, fn),
     ]),
-  ) as unknown as Record<
-    keyof I,
-    (params: any) => Effect.Effect<void, unknown, any>
-  >;
+  );
   const guard = traced("guard", config.guard);
   const rooms = traced("rooms", config.rooms);
   const join = traced("join", config.join);
@@ -202,9 +208,7 @@ export function defineServiceSocket<
     emit: handle.emit,
     kick: handle.kick,
     send: (event, payload) =>
-      Effect.flatMap(outputs.frame(event, payload), (frame) =>
-        Effect.sync(() => wire.send(frame)),
-      ),
+      Effect.map(outputs.frame(event, payload), (frame) => wire.send(frame)),
     close: () => Effect.sync(() => wire.close()),
   });
   // A refusal of the middleware or the guard denies the connection or the message.
@@ -280,9 +284,7 @@ export function defineServiceSocket<
             ...(options.also !== undefined
               ? { also: topic(options.also) }
               : {}),
-            ...(options.reason !== undefined
-              ? { reason: String(options.reason) }
-              : {}),
+            ...(options.reason !== undefined ? { reason: options.reason } : {}),
           },
         ]),
       ),
@@ -328,10 +330,10 @@ export function defineServiceSocket<
               const ctx = yield* context(request);
               if (!wire.isOpen) return;
               // The event was decoded above, so it has a handler.
-              yield* handlers[event as keyof I]({
+              yield* handlers[event]!({
                 input: payload,
                 ctx,
-                socket: typed(wire) as BrickSocketSender<SocketPayloads<O>>,
+                socket: typed(wire),
               });
             }),
           join: (room, wire) =>

@@ -1,14 +1,4 @@
-import {
-  and,
-  eq,
-  inArray,
-  isNull,
-  like,
-  lt,
-  or,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, eq, inArray, isNull, like, lt, or, sql } from "drizzle-orm";
 import { bigint, pgTable, text as pgText } from "drizzle-orm/pg-core";
 import {
   integer,
@@ -97,20 +87,17 @@ export function makeStore(database: DatabaseHandle<any, any, any>, db: any) {
       });
   const dead = <A>(effect: unknown) =>
     Effect.orDie(effect as Effect.Effect<A, unknown>);
-  const statement = (text: string, handle = db) =>
+  const statement = (text: string, handle: any) =>
     dead<unknown>(
       postgres ? handle.execute(sql.raw(text)) : handle.run(sql.raw(text)),
     );
 
   /** A run no process holds: no owner, or one whose lease ran out. */
   const free = (now: number) =>
-    or(isNull(table.owner), lt(table.leaseUntil, now)) as SQL;
-  const unfinished = or(
-    isNull(table.status),
-    eq(table.status, "running"),
-  ) as SQL;
+    or(isNull(table.owner), lt(table.leaseUntil, now));
+  const unfinished = or(isNull(table.status), eq(table.status, "running"));
 
-  const columns = (handle = db) =>
+  const columns = (handle: any) =>
     Effect.gen(function* () {
       if (postgres) {
         const found = yield* dead<{ rows: { name: string }[] }>(
@@ -165,7 +152,7 @@ export function makeStore(database: DatabaseHandle<any, any, any>, db: any) {
                 ...(status && {
                   status,
                   ...(status !== "running" && {
-                    finishedAt: execution!.completedAt ?? Date.now(),
+                    finishedAt: execution.completedAt ?? Date.now(),
                   }),
                 }),
               })
@@ -189,12 +176,11 @@ export function makeStore(database: DatabaseHandle<any, any, any>, db: any) {
       for (const [name, type] of Object.entries(ADDED_COLUMNS))
         if (!present.has(name))
           // Another process may add it first: a SQLite refusal to add a column twice is not a failure.
-          yield* Effect.catchCause(
+          yield* Effect.ignoreCause(
             statement(
               `alter table ${WORKFLOW_TABLE} add column ${postgres ? "if not exists " : ""}${name} ${type}`,
               handle,
             ),
-            () => Effect.void,
           );
       yield* statement(
         `create index if not exists ${WORKFLOW_TABLE}_status on ${WORKFLOW_TABLE} (status, finished_at)`,
@@ -228,7 +214,7 @@ export function makeStore(database: DatabaseHandle<any, any, any>, db: any) {
                   ),
                   upgrade(tx),
                 ),
-              ) as Effect.Effect<void>
+              ) as Effect.Effect<void, unknown>
             ).pipe(Effect.orDie)
           : upgrade(),
         backfill(),
@@ -349,7 +335,7 @@ export function makeStore(database: DatabaseHandle<any, any, any>, db: any) {
       ).pipe(Effect.map((rows) => rows.map((row) => row.runId))),
     /** Delete every row of these runs. */
     remove: (runIds: readonly string[]) =>
-      dead(db.delete(table).where(inArray(table.runId, [...runIds]))),
+      dead(db.delete(table).where(inArray(table.runId, runIds))),
     /** The keys of the durable deferreds saved for these runs. */
     deferreds: (runIds: readonly string[]) =>
       dead<{ key: string }[]>(
@@ -357,10 +343,7 @@ export function makeStore(database: DatabaseHandle<any, any, any>, db: any) {
           .select({ key: table.key })
           .from(table)
           .where(
-            and(
-              inArray(table.runId, [...runIds]),
-              like(table.key, "deferred/%"),
-            ),
+            and(inArray(table.runId, runIds), like(table.key, "deferred/%")),
           ),
       ).pipe(Effect.map((rows) => rows.map((row) => row.key))),
   };

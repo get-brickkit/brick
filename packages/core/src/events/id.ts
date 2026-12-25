@@ -1,8 +1,8 @@
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-export function newEventId(now: number = Date.now()): string {
+export function newEventId(): string {
   let time = "";
-  let remaining = now;
+  let remaining = Date.now();
   for (let index = 0; index < 10; index++) {
     time = ALPHABET[remaining % 32] + time;
     remaining = Math.floor(remaining / 32);

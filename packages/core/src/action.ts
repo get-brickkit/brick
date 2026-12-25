@@ -47,8 +47,8 @@ export { HTTP_METHODS, type HttpMethod };
 /** A schema that needs no services to decode or encode. */
 export type AnySchema = Schema.ConstraintCodec<any, any>;
 
-type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
-type ResultOf<S, A> = S extends AnySchema ? S["Type"] : A;
+export type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
+export type ResultOf<S, A> = S extends AnySchema ? S["Type"] : A;
 /** What `execute` and `guard` receive. */
 export interface ActionParams<TInput, TCtx> {
   readonly input: InputOf<TInput>;
@@ -93,7 +93,7 @@ export interface ActionConfigBase<
   readonly errors?: TErrors;
   /**
    * Rejects keys the `input` schema does not declare (the default); `false` drops them instead.
-   * `true` checks the root object only, as core does with `additionalProperties: false` on the root:
+   * `true` checks the root object only:
    * extra keys inside nested objects are still dropped. `"deep"` checks every object.
    */
   readonly strict?: boolean | "deep";
@@ -263,7 +263,7 @@ const decodable = (input: AnySchema): AnySchema => {
     !ast.indexSignatures.length &&
     !ast.checks &&
     !ast.encoding
-    ? (NoFields as unknown as AnySchema)
+    ? NoFields
     : input;
 };
 
@@ -348,8 +348,8 @@ export function stagesOf(
   const strictRoot = strict === true;
   const decodeInput = (call: Call) => {
     const run = (options: typeof strictInput | typeof all) =>
-      decode![
-        // No body is no value, as in core: decode it as one, not as JSON.
+      decode[
+        // No body is no value: decode it as one, not as JSON.
         call.input === undefined
           ? call.wire
             ? "absent"
@@ -560,6 +560,6 @@ export function createAction(
         (!config.public && host.middleware.length > 0)
       );
     },
-  } as AnyAction;
+  };
   return action;
 }

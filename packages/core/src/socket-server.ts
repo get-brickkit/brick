@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Cause, Effect, Exit, Result } from "effect";
-import { createLogger } from "./context";
+import { defaultLogger } from "./context";
 import { publicOrigin } from "./cors";
 import { failureOfCause, isDeclaredOrStandard, toWireError } from "./errors";
 import type { AnyService } from "./service";
@@ -18,6 +18,7 @@ import {
   SOCKET_SIGNATURE_LENGTH,
   SOCKET_TOKEN_PROTOCOL,
   byteLength,
+  compareSocketSeq,
   encodeFrame,
   isSocketEnvelope,
   isSocketRoom,
@@ -25,7 +26,7 @@ import {
   replayFrame,
   signSeq,
   splitSeq,
-} from "./socket-protocol";
+} from "./client/protocol";
 import type {
   RegisteredSocket,
   SocketBroker,
@@ -144,13 +145,6 @@ function tokenRequest(request: Request): Request {
   else headers.delete("sec-websocket-protocol");
   return new Request(request.url, { method: request.method, headers });
 }
-
-/** Whether broker sequence `a` is after `b`; both are `<number>-<number>`. */
-const seqAfter = (a: string, b: string) => {
-  const [a0, a1] = a.split("-").map(BigInt) as [bigint, bigint];
-  const [b0, b1] = b.split("-").map(BigInt) as [bigint, bigint];
-  return a0 > b0 || (a0 === b0 && a1 > b1);
-};
 
 /** What `app.listen` serves sockets with: a check and an upgrade for the `fetch` handler, and the `websocket` handler. */
 export interface SocketMount {
@@ -304,7 +298,6 @@ function mountSocket(
   sign: (topic: string, seq: string) => string,
   verify: (topic: string, signed: string) => string | undefined,
 ): MountedSocket {
-  const logger = createLogger();
   const where = `[Brick socket ${service}.${definition.schema.name}]`;
   const holders = new Map<
     string,
@@ -396,7 +389,7 @@ function mountSocket(
   };
   /** Whether `message` came after the position `from` of its room. */
   const isAfter = ({ seq }: Late, from: string) =>
-    seq === undefined || seqAfter(seq, from);
+    seq === undefined || compareSocketSeq(seq, from) > 0;
   /** The connection has all of a replay room up to `from`: it gets what was held for it after that, and then what comes. */
   const receiveFrom = (connection: Connection, topic: string, from: string) => {
     for (const message of connection.joining.get(topic) ?? [])
@@ -439,15 +432,7 @@ function mountSocket(
       const { leave: onLeave } = connection.session;
       if (onLeave)
         connection.tail = connection.tail
-          .then(() =>
-            attempt(
-              onLeave.call(
-                connection.session,
-                roomOf(message.topic),
-                connection.wire,
-              ),
-            ),
-          )
+          .then(() => attempt(onLeave(roomOf(message.topic), connection.wire)))
           .catch((error: unknown) => fail(connection.ws, error));
     }
   };
@@ -547,7 +532,7 @@ function mountSocket(
   };
   const fail = (ws: Bun.ServerWebSocket<SocketData>, error: unknown) => {
     const denied = failureOf(error) instanceof SocketDenied;
-    if (!denied) logger.error(where, describe(error));
+    if (!denied) defaultLogger.error(where, describe(error));
     if (ws.readyState !== 1) return;
     ws.close(
       denied ? SOCKET_CLOSE.policy : SOCKET_CLOSE.serverError,
@@ -573,7 +558,7 @@ function mountSocket(
       } catch (error) {
         const failure = failureOf(error);
         const denied = failure instanceof SocketDenied;
-        if (!denied) logger.error(where, describe(error));
+        if (!denied) defaultLogger.error(where, describe(error));
         else if (
           failure.refusal &&
           // A client that does not know it would take the accepted connection for an open one, and stop for good.
@@ -726,7 +711,7 @@ function mountSocket(
       try {
         await attempt(connection.session.close(connection.wire, code, reason));
       } catch (error) {
-        logger.error(where, "cleanup", describe(error));
+        defaultLogger.error(where, "cleanup", describe(error));
       }
     },
   };

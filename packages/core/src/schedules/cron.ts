@@ -84,7 +84,7 @@ function parseField(
     for (let v = from; v <= to; v += step) values.add(v);
   }
   // As in Vixie cron, `*/2` still counts as unrestricted for the day rule.
-  return { values, star: field.startsWith("*") || field.startsWith("?") };
+  return { values, star: field.startsWith("*") };
 }
 
 /**
@@ -130,13 +130,6 @@ export function parseCron(expression: string): CronExpression {
 }
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
-
-/**
- * @throws When `timeZone` is not an IANA time zone this runtime knows.
- */
-export function checkTimeZone(timeZone: string): void {
-  formatter(timeZone);
-}
 
 function formatter(timeZone: string): Intl.DateTimeFormat {
   let found = formatters.get(timeZone);

@@ -43,7 +43,7 @@ export const runGuard = <E, R>(
         ),
   );
 
-const REMOVED: Readonly<Record<string, string>> = {
+const REMOVED = {
   authorize:
     "`authorize` is gone: use `guard`, which fails to refuse the call (yield* new Forbidden()) instead of returning a boolean",
   context:

@@ -180,12 +180,12 @@ export {
   type SocketConfig,
   type SocketEmitArgs,
   type SocketEmitOptions,
-  type SocketEventArgs,
   type SocketPayloads,
   type SocketReplay,
   type SocketSchema,
   type SocketSchemas,
 } from "./socket-types";
+export type { SocketEventArgs } from "./client/socket-types";
 export type {
   RawSocket,
   RawSocketConfig,

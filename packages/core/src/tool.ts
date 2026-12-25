@@ -62,11 +62,7 @@ export function makeTool(
   return tool as AnyTool;
 }
 
-/**
- * Whether a value was made with `service.tool`, as opposed to `service.action`.
- *
- * @returns `true` for a tool, narrowing its type.
- */
+/** Whether a value was made with `service.tool`, as opposed to `service.action`. */
 export function isTool(value: unknown): value is AnyTool {
   return (
     typeof value === "object" &&

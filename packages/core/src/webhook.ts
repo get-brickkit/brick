@@ -12,6 +12,7 @@ import {
   type AnyAction,
   type AnyActionConfig,
   type AnySchema,
+  type InputOf,
   type Stage,
 } from "./action";
 import { defaultLogger, inCall, type CallContext } from "./context";
@@ -65,8 +66,6 @@ export type WebhookVerifierInput<R = never, Y extends Yielded = never> =
       request: WebhookRequest,
     ) => Generator<Y, boolean | { eventId: string | number }, never>) &
       Pick<WebhookVerifier, "suppliesEventId" | "signsBody">);
-
-type InputOf<S> = S extends AnySchema ? S["Type"] : undefined;
 
 /** What `service.webhook` takes. */
 export interface WebhookConfig<
@@ -139,8 +138,8 @@ export function isWebhook(action: object): boolean {
   return (action as { webhook?: unknown }).webhook !== undefined;
 }
 
-export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
-export const DEFAULT_REPLAY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
+const DEFAULT_REPLAY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const IN_FLIGHT_CLAIM_MS = 5 * 60_000;
 const HANDLED = "handled";
 
@@ -285,7 +284,7 @@ export function createWebhook(
     public: true,
     // A provider's payload carries fields the webhook does not declare: they are dropped, not refused.
     strict: false,
-  } as AnyActionConfig;
+  };
   const base = createAction(host, actionConfig);
   const stages = stagesOf(actionConfig, host);
   const inputAt = stages.findIndex((stage) => stage.name === "input");
@@ -339,7 +338,6 @@ export function createWebhook(
   const claim = (
     request: Request,
     given: string | undefined,
-    callContext: CallContext,
     delivery: Delivery,
   ): Stage => ({
     name: "replay",
@@ -476,7 +474,7 @@ export function createWebhook(
       const result = yield* runStages(
         [
           ...beforeClaim,
-          claim(request, given, callContext, delivery),
+          claim(request, given, delivery),
           {
             name: "context",
             run: (call, next) =>
