@@ -841,7 +841,7 @@ function rawText(query: unknown): string {
 /** The Postgres enums, each with its labels and the tables with a column of it, or of an array of it. */
 const ENUMS = `
   SELECT nspname AS "schema", typname AS "name",
-    (SELECT json_agg(enumlabel ORDER BY enumsortorder) FROM pg_catalog.pg_enum WHERE enumtypid = pg_type.oid) AS "values",
+    (SELECT coalesce(json_agg(enumlabel ORDER BY enumsortorder), '[]') FROM pg_catalog.pg_enum WHERE enumtypid = pg_type.oid) AS "values",
     (
       SELECT coalesce(json_agg(homes.nspname || '.' || relname), '[]')
       FROM pg_catalog.pg_attribute
@@ -913,6 +913,8 @@ async function push(
         !named.has(row.name),
     );
     for (const { schema: home, name, values } of givenUp) {
+      // drizzle-kit does not see an enum without labels, and would create it again.
+      if (!values.length) continue;
       if (!namespaces.has(home) && home !== "public")
         schema[`schema:${home}`] = new PgSchema(home);
       namespaces.add(home);

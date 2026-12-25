@@ -206,6 +206,7 @@ layer: Layer.provideMerge(Migrated, provider),
 
 - `brick db generate` can stop on branches that you merged long ago, once for each pair that changed the same thing, even if you corrected the migration by hand. The message has the steps, and each pair is settled for good.
 - On Postgres, `brick db push` no longer drops an enum or a sequence that no table of your app uses. Drop a leftover one by hand.
+- If a Postgres schema of yours holds only enums, you made it by hand, and the next `brick db generate` can write a `CREATE SCHEMA IF NOT EXISTS` for it. Keep the statement: it changes nothing where the schema exists.
 - If two of your Postgres enums share a name in different schemas, and you created one of them by hand, the next `brick db generate` writes a `CREATE TYPE` for it. Delete that statement if your databases have the type.
 - If a listener calls an email provider or another API, set `concurrency` on it. A backlog used to reach that API at about 50 calls a second, and now it goes as fast as the API answers.
 - If a proxy in front of your sockets drops the `Sec-WebSocket-Protocol` header, let it pass. Without it, a browser client connects on its second try, and one with `reconnect: false` does not connect.
