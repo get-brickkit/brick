@@ -606,8 +606,14 @@ async function previousSchema(
       .filter((each) => historyOf(byId, each).has(id))
       .map((each) => byId.get(each)!.name);
     const found = parents.filter((parent) => byId.has(parent));
-    const before = [...byId.keys()][[...byId.keys()].indexOf(id) - 1];
-    const follow = found.length ? found : before ? [before] : [];
+    // The one before the folder that lost its snapshot, when that is still there.
+    const lost = without.at(-1) ?? name;
+    const before = [...byId].findLast(([, it]) => it.name < lost);
+    const follow = found.length ? found : before ? [before[0]] : [];
+    const doubt =
+      !found.length && before
+        ? ` That is the id of ${before[1].name}. If ${before[1].name} is from another git branch, take the id of the last migration before the point where the branches parted.`
+        : "";
     throw new ConfigError(
       [
         `Brick: cannot read the snapshots in ${folder}: ${name} follows a snapshot that is missing. ${without.length ? `Without a snapshot.json: ${without.join(", ")}. ` : ""}Restore it from git.`,
@@ -616,7 +622,7 @@ async function previousSchema(
         ...(isDiff(snapshot)
           ? []
           : [
-              `When it is lost and a database you keep ran them, set \`prevIds\` to ${JSON.stringify(follow)} in ${join(folder, name, "snapshot.json")} and run \`brick db generate\` again. ${REPEATED}`,
+              `When it is lost and a database you keep ran them, set \`prevIds\` to ${JSON.stringify(follow)} in ${join(folder, name, "snapshot.json")} and run \`brick db generate\` again.${doubt} ${REPEATED}`,
               CHECK,
             ]),
       ].join("\n"),
@@ -675,6 +681,47 @@ async function previousSchema(
     return { changed, altered, needed };
   };
 
+  /** The columns the branch of `theirs` added that a rebuild in the branch of `mine` does not copy. */
+  const lossesIn = async (mine: string, theirs: string): Promise<Loss[]> => {
+    const own = historyOf(byId, mine).difference(historyOf(byId, theirs));
+    const common = historyOf(byId, mine).difference(own);
+    const columns = async (ids: Iterable<string>, table: string) => {
+      const schemas = await Promise.all([...ids].map(schemaOf));
+      return new Set(
+        schemas
+          .flatMap((schema) => schema?.ddl ?? [])
+          .filter((it) => it.entityType === "columns" && it.table === table)
+          .map((it) => it.name!),
+      );
+    };
+    const losses: Loss[] = [];
+    for (const id of own) {
+      const migration = byId.get(id);
+      if (!migration) continue;
+      const { name, parents } = migration;
+      const sql = readFileSync(join(folder, name, "migration.sql"), "utf8");
+      for (const table of rebuiltIn(sql)) {
+        // Dropped for good, not rebuilt.
+        if (!(await columns([id], table)).size) continue;
+        const known = await columns([...common, ...parents], table);
+        const lost = (await columns([theirs], table))
+          .difference(known)
+          .difference(copiedIn(sql, table));
+        if (!lost.size) continue;
+        const other = historyOf(byId, theirs).difference(common);
+        for (const by of byId.keys())
+          if (
+            other.has(by) &&
+            !(await columns([by], table)).isDisjointFrom(lost)
+          ) {
+            losses.push({ rebuild: id, by, table, columns: [...lost] });
+            break;
+          }
+      }
+    }
+    return losses;
+  };
+
   const combined = new Map<string, Entity[]>();
   let known = new Set<string>();
   for (const [index, id] of ids.entries()) {
@@ -689,7 +736,15 @@ async function previousSchema(
         .union(ours.altered.intersection(theirs.needed))
         .union(theirs.altered.intersection(ours.needed));
       if (clash.size)
-        throw new ConfigError(branchConflict(folder, clash, byId, [other, id]));
+        throw new ConfigError(
+          branchConflict(
+            folder,
+            clash,
+            byId,
+            [other, id],
+            [...(await lossesIn(id, other)), ...(await lossesIn(other, id))],
+          ),
+        );
     }
     const own = byOwner(schema.ddl);
     for (const owner of (await changedIn(history, known)).changed) {
@@ -703,12 +758,41 @@ async function previousSchema(
   return { snapshot: { ...last, ddl: [...combined.values()].flat() }, ids };
 }
 
+/** Columns that a migration of one branch would drop, with their values, from a database that ran only the other. */
+interface Loss {
+  /** The migration that rebuilds the table. */
+  rebuild: string;
+  /** The first migration of that branch with one of the columns. */
+  by: string;
+  table: string;
+  columns: string[];
+}
+
+/** The tables a migration drops. A SQLite rebuild drops the old table, and gives its name to the new one. */
+const rebuiltIn = (sql: string) =>
+  new Set(
+    [
+      ...sql.matchAll(
+        /\bDROP TABLE\s+(?:IF EXISTS\s+)?(?:[`"[]([^`"\]]+)[`"\]]|([^\s;]+))/gi,
+      ),
+    ].map(([, quoted, bare]) => (quoted ?? bare)!),
+  );
+
+/** The columns that drizzle-kit's rebuild of a table copies. Another rebuild counts as copying none. */
+const copiedIn = (sql: string, table: string) =>
+  new Set(
+    [...sql.matchAll(/\bINSERT INTO\s+`__new_([^`]+)`\s*\(([^)]*)\)/gi)]
+      .filter(([, name]) => name === table)
+      .flatMap(([, , list]) => list!.split(","))
+      .map((column) => column.trim().replaceAll("`", "")),
+  );
+
 /** What to do with a migration written after snapshots that do not hold every change of their folders. */
 const REPEATED =
   "If the new migration.sql repeats a change that those databases have, or get from a folder they have not run, delete it there, and leave `SELECT 1;` when none remains.";
 
 /** How to tell that a folder settled by hand is right, and what to do when it is not. */
-const CHECK = `Then run \`brick db migrate\` and \`brick db push\` on an empty database and on a copy of each one you keep. Push must print \`no schema changes\` on all of them. If it changes the empty one, a migration above lost something, such as a SQLite rebuild without a column of the other branch: add it to that migration.sql, which databases that ran it do not run again. If it changes only a copy, make that change by hand in the database it was made from.`;
+const CHECK = `Then run \`brick db migrate\` and \`brick db push\` on an empty database and on a copy of each one you keep. Push must print \`no schema changes\` on all of them. If it changes the empty one, a migration above lost something, such as a SQLite rebuild without a column of the other branch: add it to that migration.sql, which databases that ran it do not run again. If it changes only a copy, make that change by hand in the database it was made from, when that ran both branches. When it ran only one, do not migrate it: a migration above would drop something there, and the values with it.`;
 
 /** What to do about two branches that `previousSchema` cannot combine. */
 function branchConflict(
@@ -716,6 +800,7 @@ function branchConflict(
   owners: Set<string>,
   byId: Map<string, Migration>,
   [first, second]: [string, string],
+  losses: Loss[],
 ): string {
   const nameOf = (id: string) => byId.get(id)!.name;
   /** The folders of `id`'s branch, with those that follow them. */
@@ -730,6 +815,10 @@ function branchConflict(
     `Brick: two git branches with migrations were merged in ${folder}, and what they did to ${[...owners].sort().join(", ")} cannot be combined safely. Their last migrations are ${nameOf(first)} and ${nameOf(second)}. No migration was written.`,
     `First choice: delete the folders of a branch that no database you keep ran, either ${branch(first, second)}, or ${branch(second, first)}. Copy out SQL you wrote by hand, and run \`brick db generate\` again. It writes that change again, after the other branch.`,
     `If databases you keep ran both, or one ran each: add ${JSON.stringify(first)} to \`prevIds\` in ${join(folder, nameOf(second), "snapshot.json")} and run \`brick db generate\` again. ${REPEATED}`,
+    ...losses.map(({ rebuild, by, table, columns }) => {
+      const names = columns.join(", ");
+      return `Do not migrate a database that ran ${nameOf(by)} and not ${nameOf(rebuild)} before you move a rebuild: the values of ${names} would be lost without an error, because the rebuild of ${table} in ${nameOf(rebuild)} does not copy ${names}. After you generate, move that rebuild, from \`PRAGMA foreign_keys=OFF\` to \`PRAGMA foreign_keys=ON\`, to the end of the new migration.sql, and add ${names} to its CREATE TABLE, INSERT and SELECT. If the new migration.sql already has a rebuild of ${table} that copies ${names}, keep that one and only delete the old one. Leave \`SELECT 1;\` in a file where nothing remains. A database that lost ${names} already needs the column back by hand first.`;
+    }),
     CHECK,
   ].join("\n");
 }

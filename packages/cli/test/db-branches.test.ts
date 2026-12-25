@@ -8,8 +8,9 @@ import {
   setDefaultTimeout,
   spyOn,
 } from "bun:test";
+import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { cp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SQL } from "bun";
 import * as Brick from "@brickkit/core";
@@ -363,7 +364,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(message).toContain(`${a2} follows a snapshot that is missing`);
       expect(message).toContain(`Without a snapshot.json: ${a1}.`);
       expect(message).not.toContain("two git branches");
-      expect(message).not.toContain(main!);
+      expect(message).toContain(`That is the id of ${main}.`);
       expect(message).toContain(`delete ${a1}, ${a2} and run`);
       await rm(join(out, "notes", a2!, "snapshot.json"));
       expect(await run("generate", both, out).catch(String)).toContain(
@@ -410,6 +411,24 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(await run("generate", all, out).catch(String)).toContain(
         `set \`prevIds\` to [] in ${file}`,
       );
+    });
+
+    it("does not take another branch's snapshot for the lost one's, when its folder sorts between", async () => {
+      const b = { ...MAIN, tags: ["color"] };
+      const out = await merged({ a: [title, both], b: [b] });
+      const [, a1] = await folders(out);
+      // main, a1 (lost), b1, a2
+      const [b1, a2] = ["b1", "a2"].map((name, index) =>
+        join(out, "notes", `2999010100000${index}_${name}`),
+      );
+      await rename(join(await fileOf(out, "b1", "migration.sql"), ".."), b1!);
+      await rename(join(await fileOf(out, "a2", "migration.sql"), ".."), a2!);
+      await rm(join(out, "notes", a1!, "snapshot.json"));
+      const { id } = await snapshotOf(out, "main");
+      const all = { ...both, tags: ["color"] };
+      const message = await run("generate", all, out).catch(String);
+      expect(message).toContain(`set \`prevIds\` to ["${id}"]`);
+      expect(message).toContain("where the branches parted");
     });
 
     it("names two snapshots with one id", async () => {
@@ -779,6 +798,140 @@ for (const engine of ["sqlite", "postgres"] as const) {
         });
         expect(await run("generate", all, out)).toContain("no schema changes");
         await reaches(all, out);
+      });
+    });
+
+  if (!postgres)
+    describe("a SQLite rebuild that does not copy the other branch's column", () => {
+      const added = { ...MAIN, notes: ["body!", "title"] };
+      const rebuilt = { ...MAIN, notes: ["body"] };
+      const wanted = { ...MAIN, notes: ["body", "title"] };
+      const REBUILD = /PRAGMA foreign_keys=OFF;[^]*?PRAGMA foreign_keys=ON;/;
+      const rows = (at: string) => {
+        const db = new Database(at);
+        const found = db.query("SELECT id, title FROM notes").all();
+        db.close();
+        return found;
+      };
+
+      for (const [order, first, last] of [
+        ["before", "rebuild", "title"],
+        ["after", "title", "rebuild"],
+      ] as const)
+        it(`keeps the values, when it sorts ${order} the column`, async () => {
+          const schemas = { rebuild: [rebuilt], title: [added] };
+          const out = await merged({
+            [`a_${first}`]: schemas[first],
+            [`b_${last}`]: schemas[last],
+          });
+          const [rebuild, title] =
+            first === "rebuild"
+              ? ["a_rebuild", "b_title"]
+              : ["b_rebuild", "a_title"];
+          // One kept database ran each branch, and each has a row.
+          const kept: Record<string, string> = {};
+          for (const [branch, schema, insert] of [
+            [rebuild, rebuilt, "INSERT INTO notes (id) VALUES ('r')"],
+            [title, added, "INSERT INTO notes VALUES ('t', 'b', 'title-b')"],
+          ] as const) {
+            const at = await newDatabase(out);
+            await run("migrate", schema, join(out, "..", branch!), { at });
+            const db = new Database(at);
+            db.run(insert);
+            db.close();
+            kept[branch!] = at;
+          }
+
+          const message = await run("generate", wanted, out).catch(String);
+          const names = await folders(out);
+          const folder = names.find((name) => name.includes("rebuild"))!;
+          const other = names.find((name) => name.includes("title"))!;
+          expect(message).toContain(
+            `Do not migrate a database that ran ${other} and not ${folder} before you move a rebuild`,
+          );
+          expect(message).toContain(
+            `the rebuild of notes in ${folder} does not copy title`,
+          );
+
+          // What the message says: the id, then the rebuild at the end of the new migration.
+          const [one, two] = [`a_${first}1`, `b_${last}1`];
+          const snapshot = await snapshotOf(out, two);
+          snapshot.prevIds.push((await snapshotOf(out, one)).id);
+          await writeFile(
+            await fileOf(out, two, "snapshot.json"),
+            JSON.stringify(snapshot),
+          );
+          await run("generate", wanted, out, { name: "merge" });
+          const old = await sqlOf(out, `${rebuild}1`);
+          await writeFile(
+            await fileOf(out, `${rebuild}1`, "migration.sql"),
+            old.replace(REBUILD, "SELECT 1;"),
+          );
+          const written = await sqlOf(out, "merge");
+          if (order === "before")
+            expect(written.match(REBUILD)![0]).toContain(
+              "SELECT `id`, `body`, `title` FROM `notes`",
+            );
+          else {
+            expect(written).toBe("ALTER TABLE `notes` ADD `title` text;");
+            await writeFile(
+              await fileOf(out, "merge", "migration.sql"),
+              old
+                .match(REBUILD)![0]
+                .replace("`body` text", "`body` text,\n\t`title` text")
+                .replaceAll("`id`, `body`", "`id`, `body`, `title`"),
+            );
+          }
+          for (const at of Object.values(kept)) await reaches(wanted, out, at);
+          await reaches(wanted, out);
+          expect(rows(kept[title!]!)).toEqual([{ id: "t", title: "title-b" }]);
+          expect(rows(kept[rebuild!]!)).toEqual([{ id: "r", title: null }]);
+          expect(await run("generate", wanted, out)).toContain(
+            "no schema changes",
+          );
+        });
+
+      it("says nothing about a rebuild that copies it, or a column that is no loss", async () => {
+        const out = await merged({ a: [rebuilt], b: [added] });
+        const file = await fileOf(out, "a1", "migration.sql");
+        const sql = await readFile(file, "utf8");
+        await writeFile(
+          file,
+          sql.replaceAll("`id`, `body`", "`id`, `body`, `title`"),
+        );
+        expect(await run("generate", wanted, out).catch(String)).not.toContain(
+          "Do not migrate",
+        );
+        // The rebuild's own branch dropped the body, which both had.
+        const base = { ...MAIN, notes: ["body!", "title!"] };
+        const apart = await merged(
+          {
+            a: [
+              { ...MAIN, notes: ["title!"] },
+              { ...MAIN, notes: ["title"] },
+            ],
+            b: [{ ...MAIN, notes: ["body", "title!"] }],
+          },
+          (at) => run("generate", base, at, { name: "main" }),
+        );
+        const message = await run(
+          "generate",
+          { ...MAIN, notes: ["title"] },
+          apart,
+        ).catch(String);
+        expect(message).toContain("cannot be combined safely");
+        expect(message).not.toContain("Do not migrate");
+      });
+
+      it("warns for a rebuild written by hand", async () => {
+        const out = await merged({ a: [rebuilt], b: [added] });
+        await writeFile(
+          await fileOf(out, "a1", "migration.sql"),
+          "CREATE TABLE tmp (id text PRIMARY KEY, body text);\nINSERT INTO tmp SELECT id, body FROM notes;\ndrop table notes;\nALTER TABLE tmp RENAME TO notes;",
+        );
+        expect(await run("generate", wanted, out).catch(String)).toContain(
+          "the rebuild of notes in",
+        );
       });
     });
 
