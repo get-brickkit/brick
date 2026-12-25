@@ -2,7 +2,17 @@ import { afterAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { add, addIn, BASE, fixture, ON_POSTGRES, read, S } from "./add-helpers";
+import {
+  add,
+  addIn,
+  BASE,
+  fixture,
+  ON_POSTGRES,
+  planIn,
+  read,
+  refuses,
+  S,
+} from "./add-helpers";
 import { runCli } from "./helpers";
 
 setDefaultTimeout(60_000); // The tests start processes.
@@ -136,6 +146,56 @@ export const orders = Brick.Service("orders");
     );
     // The resource does not typecheck until its service has the database it asks for.
     await rm(root, { recursive: true });
+  });
+
+  it("finds a database outside the services folder through the app's imports", async () => {
+    const database = `import * as Brick from "@brickkit/core";
+
+export const database = Brick.Database("main", {
+  sqlite: ":memory:",
+  tables: { outbox: Brick.outboxTable("sqlite"), schedules: Brick.scheduleTable("sqlite") },
+});
+`;
+    const service = (from: string) => `import * as Brick from "@brickkit/core";
+import { database } from "${from}";
+
+export const orders = Brick.Service("orders", { database });
+`;
+    const root = await app({
+      "src/db/main.ts": database,
+      "src/database.ts": `export { database } from "./db/main";\n`,
+      [`${S}/orders.service.ts`]: service("../../database"),
+    });
+    await addIn(root, "schedule", "nightly");
+    expect((await planIn(root, "listener", "notify")).notes).toEqual([]);
+    await addIn(root, "listener", "notify");
+    await check(root);
+
+    const aliased = await app({
+      "tsconfig.json": `{ "extends": "../tsconfig.json", "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }\n`,
+      "src/database.ts": database,
+      [`${S}/orders.service.ts`]: service("@/database"),
+    });
+    expect((await planIn(aliased, "schedule", "nightly")).notes).toEqual([]);
+    // The apps' shared tsc run has no such path.
+    await rm(aliased, { recursive: true });
+
+    // A database that only a test or a script makes is not the app's.
+    const unused = {
+      "src/database.ts": database,
+      "test/seed.ts": `export { database } from "../src/database";\n`,
+      [`${S}/orders.test.ts`]: `import "../../database";\n`,
+      [`${S}/orders.service.ts`]: `import * as Brick from "@brickkit/core";
+
+export const orders = Brick.Service("orders");
+`,
+    };
+    await refuses(
+      await app(unused),
+      "no database in this app has one",
+      "schedule",
+      "nightly",
+    );
   });
 
   it("rejects what it cannot place", async () => {

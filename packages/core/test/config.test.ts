@@ -1,6 +1,12 @@
-import { describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it, onTestFinished, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -16,6 +22,7 @@ import {
 import { HttpRouter } from "effect/http";
 import * as Brick from "../src";
 import { configNames } from "../src/config";
+import { TestApp } from "../src/testing";
 import { get, track } from "./helpers";
 
 const quiet = { requestLogging: false, docs: false } as const;
@@ -466,6 +473,149 @@ describe("the check at start", () => {
   it("refuses the secrets option of 0.17", () => {
     const options = { services: [], secrets: { validate: false } };
     expect(() => Brick.App(options)).toThrow("`secrets` is gone");
+  });
+});
+
+describe("the check at start, before the schema changes", () => {
+  const setup = () => {
+    const dir = mkdtempSync(join(tmpdir(), "brick-start-check-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const migration = join(dir, "drizzle", "20260101000000_init");
+    mkdirSync(migration, { recursive: true });
+    writeFileSync(
+      join(migration, "migration.sql"),
+      "CREATE TABLE notes (id text PRIMARY KEY);",
+    );
+    const file = join(dir, "app.db");
+    const database = Brick.Database("main", {
+      sqlite: file,
+      tables: { notes },
+    });
+    let reads = 0;
+    const hooks = Brick.Service("hooks", {
+      database,
+      config: {
+        secret: Config.Redacted("HOOK_SECRET").pipe(
+          Config.map((secret) => (reads++, secret)),
+        ),
+      },
+    });
+    const provided = <A>(effect: Effect.Effect<A, unknown, any>) =>
+      Layer.effectDiscard(effect).pipe(
+        Layer.provide(database.layer),
+      ) as Layer.Layer<never, unknown>;
+    return {
+      file,
+      services: [hooks],
+      migrated: provided(Brick.migrateDatabase(database, join(dir, "drizzle"))),
+      patched: (ran: string[]) =>
+        provided(
+          Brick.runPatches(database, [
+            Brick.Patch({
+              name: "fill",
+              run: () => Effect.sync(() => void ran.push("fill")),
+            }),
+          ]),
+        ),
+      reads: () => reads,
+      tables: () => {
+        const db = new Database(file);
+        const rows = db
+          .query("select name from sqlite_master where type = 'table'")
+          .all() as { name: string }[];
+        db.close();
+        return rows.map(({ name }) => name);
+      },
+    };
+  };
+
+  it("opens no database when the app has no layer", async () => {
+    const { file, services } = setup();
+    expect((await refused({ services })).message).toStartWith(
+      "Missing required config: HOOK_SECRET.",
+    );
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("applies no migration and no patch of the app's layer", async () => {
+    const { services, migrated, patched, tables } = setup();
+    expect((await refused({ services, layer: migrated })).message).toStartWith(
+      "Missing required config: HOOK_SECRET.",
+    );
+    expect(tables()).toEqual([]);
+    const ran: string[] = [];
+    await refused({ services, layer: patched(ran) });
+    expect(ran).toEqual([]);
+    expect(tables()).toEqual([]);
+  });
+
+  it("applies none in a host, whose provider counts", async () => {
+    const { services, migrated, tables } = setup();
+    const app = Brick.App({ ...quiet, services, layer: migrated });
+    const serve = (values: Record<string, string>) =>
+      HttpRouter.toWebHandler(
+        Brick.layer(app).pipe(Layer.provide(env(values))),
+        { disableLogger: true },
+      );
+    const health = () => new Request("http://host/_health");
+    await expect(serve({}).handler(health(), Context.empty())).rejects.toThrow(
+      "Missing required config: HOOK_SECRET.",
+    );
+    expect(tables()).toEqual([]);
+    const { handler, dispose } = serve({ HOOK_SECRET: "s" });
+    expect((await handler(health(), Context.empty())).status).toBe(200);
+    expect(tables()).toContain("notes");
+    await dispose();
+  });
+
+  it("migrates with the provider around the migration, and reads each value once", async () => {
+    const { services, migrated, reads, tables } = setup();
+    await started({
+      services,
+      layer: Layer.provideMerge(migrated, env({ HOOK_SECRET: "s" })),
+    });
+    expect(tables()).toContain("notes");
+    expect(reads()).toBe(1);
+  });
+
+  it("says where a provider beside the migration has to go", async () => {
+    const { services, migrated, tables } = setup();
+    const layer = Layer.merge(migrated, env({ HOOK_SECRET: "s" }));
+    expect((await refused({ services, layer })).message).toContain(
+      "provide it around the whole of it",
+    );
+    expect(tables()).toEqual([]);
+  });
+
+  it("warns once about a provider beside the migrations and patches when none is pending", async () => {
+    const { services, migrated, patched } = setup();
+    const provider = env({ HOOK_SECRET: "s" });
+    const applied = Layer.provideMerge(patched([]), migrated);
+    const around = Layer.provideMerge(applied, provider);
+    await (await started({ services, layer: around })).stop();
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await (await started({ services, layer: around })).stop();
+      expect(warn).not.toHaveBeenCalled();
+      await started({ services, layer: Layer.merge(applied, provider) });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls.join()).toMatch(
+        /HOOK_SECRET.*provide it around the whole of it/,
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("does not check in TestApp", async () => {
+    const { services, migrated, tables } = setup();
+    await Effect.runPromise(
+      Effect.provide(
+        Effect.void,
+        TestApp.layer({ ...quiet, services, layer: migrated }),
+      ),
+    );
+    expect(tables()).toContain("notes");
   });
 });
 

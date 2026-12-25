@@ -673,6 +673,131 @@ const CASES: Record<string, Case[]> = {
 };
 
 describe("lint file rules", () => {
+  it("lets browser code import the text or the address of an asset, and of nothing else", () => {
+    const service = `${S}/orders/orders.service.ts`;
+    const allowed = [
+      "CHANGELOG.md",
+      "docs/guide.mdx",
+      "NOTES.txt",
+      "brand/logo.SVG",
+      "brand/font.woff2",
+    ];
+    const refused = [
+      service,
+      ".env",
+      ".git/config",
+      ".aws/notes.txt",
+      "docs/.private/notes.md",
+      "prod.env",
+      "ops/env.production",
+      "config/service-account.json",
+      "server.pem",
+      "server.pem.bak",
+      "id_ed25519",
+      "secrets.ts.bak",
+      "app.js.map",
+      "page.astro",
+      "App.vue",
+      "dump.sql",
+      "users.csv",
+      "mail.html",
+      // Vite finds this one for "hidden.md".
+      "hidden.md.ts",
+    ];
+    const links = {
+      "linked.md": "CHANGELOG.md",
+      "env.txt": ".env",
+      "code.txt": service,
+      "loop.txt": "loop.txt",
+      "nowhere.txt": "missing.txt",
+    };
+    const imports: Record<string, number> = {
+      "../CHANGELOG.md?url&no-inline": 0,
+      "../linked.md?raw": 0,
+      "../CHANGELOG.md": 1,
+      "../CHANGELOG.md?rawish": 1,
+      "../config/service-account.json?raw&/../../CHANGELOG.md?": 1,
+      "../CHANGELOG.md?/../.env?raw": 1,
+      "../hidden.md?raw": 1,
+      "../docs?raw": 1,
+      "../env.txt?raw": 1,
+      "../code.txt?raw": 1,
+      "../loop.txt?raw": 1,
+      "../nowhere.txt?raw": 1,
+    };
+    for (const query of ["raw", "url"]) {
+      for (const file of allowed) imports[`../${file}?${query}`] = 0;
+      for (const file of refused) imports[`../${file}?${query}`] = 1;
+    }
+    const cases = Object.keys(imports).map((source, index) => ({
+      file: `web/import-${index}.ts`,
+      code: `import text from "${source}";\n`,
+    }));
+    const result = lintCases(
+      "no-server-in-client",
+      [
+        ...cases,
+        ...[...allowed, ...refused].map((file) => ({ file, code: "" })),
+      ],
+      { links },
+    );
+    expect(
+      Object.fromEntries(
+        Object.keys(imports).map((source, index) => [
+          source,
+          result.count(cases[index]!.file),
+        ]),
+      ),
+    ).toEqual(imports);
+    const at = Object.keys(imports).indexOf("../prod.env?raw");
+    expect(
+      result.messages.find((m) => m.file === cases[at]!.file)?.message,
+    ).toContain("With ?raw or ?url it also imports Markdown, .txt, CSS");
+  });
+
+  it("checks a service whose folder is named like a test folder, not a folder of test helpers", () => {
+    const code = `export const x = process.env.X;\n`;
+    const files = {
+      // The service.
+      [`${S}/tests/lib/report.ts`]: 1,
+      [`${S}/tests/actions/run.action.ts`]: 1,
+      // Its own tests.
+      [`${S}/tests/lib/report.test.ts`]: 0,
+      [`${S}/tests/__tests__/seed.ts`]: 0,
+      // Helpers, beside a service that only tests use.
+      [`${S}/__tests__/seed.ts`]: 0,
+      [`${S}/test/seed.ts`]: 0,
+      [`${S}/orders/tests/seed.ts`]: 0,
+    };
+    const result = lintCases(
+      "no-env-outside-secrets",
+      [
+        ...Object.keys(files).map((file) => ({ file, code })),
+        {
+          file: `${S}/tests/tests.service.ts`,
+          code: `${IMPORT}export const tests = Brick.Service("tests");\n`,
+        },
+        {
+          file: `${S}/__tests__/fake.service.ts`,
+          code: `${IMPORT}export const fake = Brick.Service("fake");\n`,
+        },
+        {
+          file: `${S}/test/test.service.ts`,
+          code: `${IMPORT}// Brick.Service("test")\nexport const app = Brick.App({});\n`,
+        },
+      ],
+      {
+        // What Emacs makes for a file with unsaved changes.
+        links: { [`${S}/tests/.#tests.service.ts`]: "user@host.1234" },
+      },
+    );
+    expect(
+      Object.fromEntries(
+        Object.keys(files).map((file) => [file, result.count(file)]),
+      ),
+    ).toEqual(files);
+  });
+
   it("has valid and invalid cases for every rule", () => {
     expect(Object.keys(CASES).sort()).toEqual(Object.keys(rules).sort());
   });

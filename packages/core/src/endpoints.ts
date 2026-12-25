@@ -12,7 +12,7 @@ export type EndpointMethod = HttpMethod;
 export interface EndpointContext {
   params: Record<string, string>;
   query: Record<string, string | undefined>;
-  /** The JSON body, the text of any other body, or `undefined`. */
+  /** The JSON body, the text of any other body, or `undefined`, as it is with `streamBody`. */
   body: unknown;
   headers: Record<string, string>;
   request: Request;
@@ -76,7 +76,9 @@ export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
    * handler gets what they provide (`yield* Actor`). A failure answers the error
    * JSON an action behind them would. Without it anyone may call the endpoint:
    * the middleware of `service` does not apply. A `resolve` that reads the body
-   * must read `request.clone()`, or the handler's `body` cannot be read.
+   * must read `request.clone()`, or the handler's `body` cannot be read. With
+   * `streamBody`, do not read the body there at all: a clone holds in memory what
+   * the handler has not read yet.
    *
    * In a definition written in place, a handler that reads a service which
    * neither the list nor the app's `layer` provides does not compile. An app
@@ -97,9 +99,21 @@ export interface EndpointDefinition<E = any, R = any, G extends Yielded = any> {
    * The most bytes of request body. A request that declares more in
    * `Content-Length`, or streams more with none, is refused with `PAYLOAD_TOO_LARGE`
    * (413) before the handler runs, and a streamed body is abandoned once it passes
-   * the limit. Without it the body is not capped.
+   * the limit. Without it the body is not capped. Not with `streamBody`.
    */
   maxBodyBytes?: number;
+  /**
+   * Leaves the body to the handler, which starts before the body has arrived and
+   * reads it from `request`, such as `request.body` for `files.in(tenant).putStream`.
+   * `body` is then `undefined`. Without it Brick reads the whole body into memory
+   * first. The handler caps what it reads, as `putStream` does with `maxBytes`:
+   * `maxBodyBytes` beside it is refused at startup.
+   *
+   * Under `app.listen` the request is cut after 60 seconds in which no byte of the
+   * body moved, because the client sent none or the handler read none. In your own
+   * `Bun.serve`, its `idleTimeout` decides, 10 seconds by default.
+   */
+  streamBody?: boolean;
   /**
    * At most `max` requests per `windowMs`, per key, counted in the service's or
    * the app's key-value storage, the way an action's `rateLimit` is. It counts
