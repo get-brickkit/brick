@@ -78,7 +78,8 @@ export interface CrudResource {
   readonly idField: string;
 }
 
-interface HookBase<TCtx> {
+/** What every hook receives. Exported so that `declaration: true` can write the type of an exported resource. */
+export interface HookBase<TCtx> {
   ctx: TCtx;
   /** The write's open transaction, typed as the service's database: write other tables through it. */
   tx: TCtx extends { db: infer TDb } ? TransactionOf<TDb> : any;
@@ -106,6 +107,8 @@ type SentValue<
   K extends WriteKeys<T, F, P>,
 > =
   | WriteRow<T, F, P>[K]
+  // A nullable or defaulted column may be left out, whatever its `schema` says.
+  | ({} extends Pick<Insert<T>, K> ? undefined : never)
   | (unknown extends Insert<T>[K] ? never : Insert<T>[K]);
 /** What a write is about to store: the fields the caller may send, and any other column for the hook to set. */
 type HookData<
@@ -452,7 +455,7 @@ type HookError<Ret> =
       : never;
 /** The errors of the hooks that run in an operation's transaction. */
 type HookErrors<H, P extends "Create" | "Update" | "Delete"> = {
-  [K in keyof H]: K extends `before${P}` | `after${P}`
+  [K in keyof H]-?: K extends `before${P}` | `after${P}`
     ? NonNullable<H[K]> extends (...args: any[]) => infer Ret
       ? HookError<Ret>
       : never

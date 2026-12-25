@@ -42,6 +42,8 @@ const posts = sqliteTable("hook_posts", {
   at: integer("at", { mode: "timestamp" }).notNull(),
   editedAt: integer("edited_at", { mode: "timestamp" }),
   version: integer("version").notNull().default(1),
+  meta: text("meta", { mode: "json" }),
+  settings: text("settings", { mode: "json" }).notNull().default({}),
 });
 const file = Brick.Database("hooks", {
   sqlite: ":memory:",
@@ -213,4 +215,59 @@ void Brick.crud(service, {
   access: "public",
   fields,
   hooks: shared,
+});
+
+// A column that is nullable or has a default may be left out, also when its field has a `schema`.
+const Meta = Schema.Struct({ a: Schema.Number });
+void Brick.crud(service, {
+  name: "schemas",
+  table: posts,
+  access: "public",
+  fields: {
+    title: { create: true, schema: Schema.Trim },
+    meta: { create: true, schema: Meta },
+    settings: { create: true, schema: Meta },
+  },
+  hooks: {
+    beforeCreate: ({ data }) => {
+      assert<Equal<typeof data.title, string>>();
+      assert<Equal<typeof data.meta, { readonly a: number } | undefined>>();
+      assert<Equal<typeof data.settings, { readonly a: number } | undefined>>();
+      return Effect.void;
+    },
+  },
+});
+
+// Without hooks, or with hooks that say nothing of their errors, a write fails with the standard errors only.
+const factory = (column: string): Brick.CrudHooks => ({
+  beforeCreate: ({ data }) => Effect.sync(() => void (data[column] = "u1")),
+});
+const base = { table: posts, access: "public", fields } as const;
+const plain = Brick.crud(service, { ...base, name: "plain" });
+const typed = Brick.crud(service, { ...base, name: "typed", hooks: shared });
+const spread = Brick.crud(service, {
+  ...base,
+  name: "spread",
+  hooks: { ...shared },
+});
+const made = Brick.crud(service, {
+  ...base,
+  name: "made",
+  hooks: factory("authorId"),
+});
+type WriteFailure<T extends typeof plain> =
+  | Failure<T["create"]>
+  | Failure<T["update"]>
+  | Failure<T["delete"]>;
+assert<Equal<WriteFailure<typeof plain>, Brick.StandardError>>();
+assert<Equal<WriteFailure<typeof typed>, Brick.StandardError>>();
+assert<Equal<WriteFailure<typeof spread>, Brick.StandardError>>();
+assert<Equal<WriteFailure<typeof made>, Brick.StandardError>>();
+// So an action may call them without declaring an error.
+service.action({
+  name: "addPost",
+  execute: function* () {
+    yield* typed.create.run({ title: "a" });
+    return yield* plain.create.run({ title: "a" });
+  },
 });

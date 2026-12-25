@@ -171,6 +171,33 @@ An app whose services list `uses` may leave out `layer`. Its type then carries w
 
 One check is new at run time: an app does not start when nothing provides a service in a `uses`. Before, the first call that needed the service answered 500.
 
+## Fix the CRUD hooks that no longer compile
+
+This part also applies to an app that upgrades from 0.18.0, 0.18.1 or 0.18.2.
+
+The hooks of `crud()` now have types. `tx` is the open transaction of the service's database, and `data`, `row` and `id` come from the table and its `fields`. Before, `tx` was `any`. Hooks run as before, so an app that compiles needs no change. `tsc` reports the rest:
+
+| What `tsc` reports                                                             | What to change                                                                                                                        |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| An action calls `note.create.run(...)`, and a hook of `note` fails with `Full` | List the class in the action: `errors: [Full]`. Or catch it: `Effect.catchTag("Full", ...)`                                           |
+| The same, with `SchemaError`, `TimeoutError` or `UnknownError`                 | Catch it in the hook, or add `Effect.orDie` there. It answers 500 in both versions                                                    |
+| `$client` is missing in `tx as Db`, or in a call that passes `tx` to a helper  | Remove the cast. Give the parameter of the helper the type `Omit<Db, "$client">`                                                      |
+| A hook written apart takes `{ data: { ownerId?: string } }`                    | Use `{ data: { ownerId?: unknown } }` or `{ data: Record<string, unknown> }`, because a column that no caller sends can also hold SQL |
+| `delete data.title`, for a field that a create requires                        | `delete (data as Partial<typeof data>).title`                                                                                         |
+| A plain `string` goes into a column with an `enum`                             | Assign one of its values, or cast: `data.theme = theme as "light" \| "dark"`                                                          |
+| `data[key]`, where `key` is a `string`                                         | Write through `data as Record<string, unknown>`                                                                                       |
+| SQL goes into a field that the caller sends                                    | Write through `data as Record<string, unknown>`                                                                                       |
+| A `tx` query uses a table with the general type `Table`                        | Type the table with its engine, as `PgTable` or `SQLiteTable`, or annotate the hook: `({ tx }: { tx: any }) => ...`                   |
+| A function that takes any table sets `data.ownerId`                            | Annotate the hook: `({ data }: { data: Record<string, unknown> }) => ...`                                                             |
+
+<Callout type="warn" title="A guard inside access never ran">
+  A record action or a command takes `guard` beside `access`. If `access` was a
+  variable that also held a `guard`, 0.18.2 and earlier compiled it and ignored
+  the guard. The action was open to every caller that the middleware and `scope`
+  let through. `tsc` now reports it. Move the guard out of `access`, and check
+  who called the action.
+</Callout>
+
 ## Check what behaves differently
 
 These changes need no new code in most apps. Read each one, because the compiler does not report them:
