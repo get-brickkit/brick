@@ -19,7 +19,7 @@ import {
 import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { SqlError } from "effect/sql/SqlError";
 import type { DatabaseHandle } from "./db";
-import { pollUnref } from "./events/unref";
+import { liveClock, pollUnref } from "./events/unref";
 import { ProcessRole } from "./role";
 import { makeStore, runIdOf } from "./workflow-store";
 
@@ -743,12 +743,16 @@ export function workflowEngine<TClient = never>(
       if (maintaining) return;
       maintaining = true;
       const every = Schedule.spaced(Math.max(10, Math.floor(leaseMs / 3)));
+      // Leases and retention are in real time (`Date.now()`), so the pauses are too, also where a test provides a TestClock: moving that by a day would else run thousands of turns. A turn keeps the caller's clock, for the runs it takes.
+      const clock = yield* Clock.Clock;
+      const poll = (tick: Effect.Effect<void>) =>
+        pollUnref(Effect.provideService(tick, Clock.Clock, clock), every).pipe(
+          Effect.provideService(Clock.Clock, liveClock),
+          Effect.forkIn(scope),
+        );
       // Renewal has a loop of its own: a long recovery or sweep must not delay it past the lease.
-      yield* Effect.forkIn(
-        pollUnref(guarded("lease renewal", renew), every),
-        scope,
-      );
-      yield* Effect.forkIn(pollUnref(turn, every), scope);
+      yield* poll(guarded("lease renewal", renew));
+      yield* poll(turn);
     });
 
     const engine: WorkflowEngine.WorkflowEngine["Service"] =

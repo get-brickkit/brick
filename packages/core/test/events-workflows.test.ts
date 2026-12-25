@@ -393,8 +393,9 @@ describe("workflow listeners", () => {
     const resumed = Date.now();
     const second = process_(file, { listeners: [listener()] });
     await second.hub.counts();
-    await waitFor(() => done.length === 1, 3000);
-    expect(done[0]! - resumed).toBeLessThan(1200);
+    await waitFor(() => done.length === 1);
+    // About 600 ms were left; the full 1500 ms would show a restart that began again.
+    expect(done[0]! - resumed).toBeLessThan(1500);
   });
 });
 

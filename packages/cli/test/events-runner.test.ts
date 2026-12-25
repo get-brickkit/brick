@@ -130,7 +130,6 @@ describe("event delivery in the runner", () => {
           await finished;
         }
       },
-      20000,
     );
 
   it("brick worker refuses an app that only records events", async () => {
@@ -204,7 +203,7 @@ describe("signals", () => {
           const sent = performance.now();
           child.kill("SIGKILL");
           await child.exited;
-          await waitFor(groupExited, 4500);
+          await waitFor(groupExited);
           await finished;
           if (mode === "drain") expect(read()).toContain("delivery finished");
           else {
@@ -219,45 +218,40 @@ describe("signals", () => {
           await finished;
         }
       },
-      15000,
     );
 
-  posix(
-    "a dev worker without IPC drains on SIGINT",
-    async () => {
-      const port = freePort();
-      const child = Bun.spawn(
-        [
-          process.execPath,
-          new URL("../src/dev-worker.ts", import.meta.url).pathname,
-          JSON.stringify({
-            entry: fixture("events-dev-signal"),
-            port,
-            telemetry: false,
-          }),
-        ],
-        {
-          stdout: "pipe",
-          stderr: "inherit",
-          env: { ...process.env, BRICK_TEST_DELIVERY_MS: "1000" },
-        },
-      );
-      const { read, finished } = capture(child);
-      try {
-        await waitForOutput(read, "delivery started ");
-        child.kill("SIGINT");
-        await waitFor(() => child.exitCode !== null);
-        expect(await child.exited).toBe(0);
-        await finished;
-        expect(read()).toContain("delivery finished");
-      } finally {
-        child.kill("SIGKILL");
-        await child.exited;
-        await finished;
-      }
-    },
-    15000,
-  );
+  posix("a dev worker without IPC drains on SIGINT", async () => {
+    const port = freePort();
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        new URL("../src/dev-worker.ts", import.meta.url).pathname,
+        JSON.stringify({
+          entry: fixture("events-dev-signal"),
+          port,
+          telemetry: false,
+        }),
+      ],
+      {
+        stdout: "pipe",
+        stderr: "inherit",
+        env: { ...process.env, BRICK_TEST_DELIVERY_MS: "1000" },
+      },
+    );
+    const { read, finished } = capture(child);
+    try {
+      await waitForOutput(read, "delivery started ");
+      child.kill("SIGINT");
+      await waitFor(() => child.exitCode !== null);
+      expect(await child.exited).toBe(0);
+      await finished;
+      expect(read()).toContain("delivery finished");
+    } finally {
+      child.kill("SIGKILL");
+      await child.exited;
+      await finished;
+    }
+  });
 
   posix(
     "a dev worker drains a delivery that its entry started while loading",
@@ -291,7 +285,6 @@ describe("signals", () => {
         await finished;
       }
     },
-    15000,
   );
 
   posix(
@@ -325,57 +318,61 @@ describe("signals", () => {
         await finished;
       }
     },
-    15000,
   );
 
   for (const mode of ["drain", "force", "timeout"] as const)
-    posix(
-      `brick dev handles process-group signals (${mode})`,
-      async () => {
-        const port = freePort();
-        const child = Bun.spawn(
-          [process.execPath, fixture("dev-signal"), String(port)],
-          {
-            detached: true,
-            stdout: "pipe",
-            stderr: "inherit",
-            env: {
-              ...process.env,
-              BRICK_TEST_DELIVERY_MS: mode === "drain" ? "1000" : "10000",
-            },
+    posix(`brick dev handles process-group signals (${mode})`, async () => {
+      const port = freePort();
+      const child = Bun.spawn(
+        [process.execPath, fixture("dev-signal"), String(port)],
+        {
+          detached: true,
+          stdout: "pipe",
+          stderr: "inherit",
+          env: {
+            ...process.env,
+            BRICK_TEST_DELIVERY_MS: mode === "drain" ? "1000" : "60000",
           },
-        );
-        const { read, finished } = capture(child);
-        try {
-          await waitForOutput(read, "delivery started ");
-          const sent = performance.now();
-          process.kill(-child.pid, "SIGINT");
-          if (mode === "force") {
+        },
+      );
+      const { read, finished } = capture(child);
+      try {
+        await waitForOutput(read, "delivery started ");
+        const sent = performance.now();
+        process.kill(-child.pid, "SIGINT");
+        if (mode === "force") {
+          await Bun.sleep(150);
+          expect(child.exitCode).toBeNull();
+          // Two signals sent close together may arrive as one, so send until one is the second.
+          while (child.exitCode === null) {
+            try {
+              process.kill(-child.pid, "SIGINT");
+            } catch {
+              break; // It exited since.
+            }
             await Bun.sleep(150);
-            expect(child.exitCode).toBeNull();
-            process.kill(-child.pid, "SIGINT");
           }
-          expect(await child.exited).toBe(mode === "force" ? 130 : 0);
-          await finished;
-          if (mode === "drain") expect(read()).toContain("delivery finished");
-          else {
-            expect(read()).not.toContain("delivery finished");
-            expect(performance.now() - sent).toBeLessThan(
-              mode === "force" ? 1500 : 4500,
-            );
-            if (mode !== "force")
-              expect(performance.now() - sent).toBeGreaterThan(2500);
-          }
-        } finally {
-          try {
-            process.kill(-child.pid, "SIGKILL");
-          } catch {}
-          await child.exited;
-          await finished;
         }
-      },
-      15000,
-    );
+        expect(await child.exited).toBe(mode === "force" ? 130 : 0);
+        await finished;
+        if (mode === "drain") expect(read()).toContain("delivery finished");
+        else {
+          expect(read()).not.toContain("delivery finished");
+          expect(performance.now() - sent).toBeLessThan(
+            // Neither waits for the delivery, and a forced exit not even for the 3 seconds a delivery gets.
+            mode === "force" ? 3000 : 30_000,
+          );
+          if (mode !== "force")
+            expect(performance.now() - sent).toBeGreaterThan(2500);
+        }
+      } finally {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {}
+        await child.exited;
+        await finished;
+      }
+    });
 
   for (const [signal, code] of [
     ["SIGINT", 130],
@@ -389,14 +386,13 @@ describe("signals", () => {
         });
         const { read } = capture(child);
         try {
-          await waitForOutput(read, "ready", 4_000);
+          await waitForOutput(read, "ready");
           child.kill(signal);
           // Two signals sent at once may arrive as one.
-          await waitForOutput(read, "stopping", 4_000);
-          const sent = performance.now();
+          await waitForOutput(read, "stopping");
           child.kill(signal);
+          // Its deliveries never finish, so it exits only if it does not wait for them.
           expect(await child.exited).toBe(code);
-          expect(performance.now() - sent).toBeLessThan(1000);
         } finally {
           child.kill("SIGKILL");
         }
