@@ -70,7 +70,7 @@ export default Brick.App({ services: [bank], layer: Migrated });
 ## Migrations
 
 - After a table changes, run `brick db generate` and read the SQL. A rename can come out as a drop and an add, which loses the data.
-- `brick db migrate` applies the folder in a deploy step. `migrateDatabase(database, folder)` does it in a layer when the app starts. The folder holds one `<timestamp>_<name>/migration.sql` per migration.
+- `brick db migrate` applies the folder in a deploy step. `migrateDatabase(database, folder)` does it in a layer when the app starts. The folder holds one `<timestamp>_<name>/migration.sql` per migration. It is relative to the working folder, and `brick build` leaves it out: a missing one fails with both paths.
 - Processes that migrate at the same time take turns, with a Postgres advisory lock or the SQLite write lock. An API and a worker that start together may both migrate.
 - `syncSchema(database)` creates the missing tables, and takes turns in the same way. Use it in tests, not in production.
 - Follow the project's own scripts when it has them.

@@ -159,7 +159,7 @@ export default Brick.App({
 
 An endpoint's limit counts before its `middleware` runs, so it has no actor: `per: "actor"` is a type error and throws when the app starts. Use `"ip"`, or a function. An endpoint's `per` function receives `{ input: { params, query }, ctx: { request } }`, since the body is not read yet. The path parameters are decoded and keep their case, so `/t/Spring` and `/t/spring` are two keys. If the handler treats them as one resource, lowercase and trim the value in `per` the same way.
 
-`per: "ip"` counts nothing for a request with no address, such as one handed to `app.handle` without `clientIp`. An endpoint logs one warning for that, so an app mounted in-process does not run unlimited without a sign. See [Behind a proxy, say where the address is](#behind-a-proxy-say-where-the-address-is).
+`per: "ip"` counts nothing for a request with no address, such as one handed to `app.handle` without `clientIp`. Each endpoint and action logs one warning for that, so an app mounted in-process does not run unlimited without a sign. An `action.run` has no request, so it logs nothing. See [Behind a proxy, say where the address is](#behind-a-proxy-say-where-the-address-is).
 
 ## `per` picks whose calls count together
 
@@ -187,6 +187,8 @@ export default Brick.App({
   clientIp: ({ request, peer }) => request.headers.get("x-real-ip") ?? peer,
 });
 ```
+
+An app mounted in another server through `app.fetch` or `app.handle` can have no socket peer. Without `clientIp`, its `per: "ip"` limits then let every request through, and the log says so once for each action and endpoint. Read the address from a header that the outer server sets.
 
 Trust the header only when every request passes through the proxy, because a client that reaches the app directly can send any value. `clientIp` must return a string or `undefined`, and must not be async. To combine the address with another key in a `per` function, call `clientAddress(ctx)`.
 
