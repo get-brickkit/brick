@@ -360,7 +360,7 @@ export const checkRules: Record<string, Rule> = {
               !(
                 key === "output" &&
                 definition.kind === "action" &&
-                returnsResponse(execute, programOf(node))
+                returnsResponse(execute, context.sourceCode.scopeManager)
               ),
           );
           const hint =

@@ -2,15 +2,6 @@ import { isFunction, memberCall, type Node } from "./ast";
 
 const TYPE_ARGUMENTS = ["typeArguments", "typeParameters"] as const;
 
-/** Every node at or below `node`. */
-function* nodesIn(node: Node): Generator<Node> {
-  yield node;
-  for (const [key, value] of Object.entries(node))
-    if (key !== "parent")
-      for (const child of Array.isArray(value) ? value : [value])
-        if (typeof child?.type === "string") yield* nodesIn(child);
-}
-
 /** The `return` statements of a function, without those of the functions inside it. */
 function* returnsOf(node: Node): Generator<Node> {
   for (const [key, value] of Object.entries(node))
@@ -24,19 +15,6 @@ function* returnsOf(node: Node): Generator<Node> {
 const isResponseType = (type: Node) =>
   type?.type === "TSTypeReference" && type.typeName.name === "Response";
 
-/** Whether `program` has a `Response` of its own, so the name is not the platform's. */
-const ownResponse = (program: Node) =>
-  program.body.some((statement: Node) => {
-    const declared = statement.declaration ?? statement;
-    return [
-      declared.id,
-      ...(statement.type === "ImportDeclaration"
-        ? statement.specifiers.map((specifier: Node) => specifier.local)
-        : []),
-      ...(declared.declarations ?? []).map((declarator: Node) => declarator.id),
-    ].some((id) => id?.name === "Response");
-  });
-
 /**
  * Whether every result of `execute` is a `Response`, read from its source: such
  * an action answers it as it is, and cannot have an `output`. It says yes only
@@ -48,8 +26,14 @@ const ownResponse = (program: Node) =>
  *
  * Anything else, such as a helper from another file, is a no.
  */
-export function returnsResponse(execute: Node, program: Node): boolean {
-  if (!isFunction(execute) || ownResponse(program)) return false;
+export function returnsResponse(execute: Node, scopeManager: Node): boolean {
+  const scopes: Node[] = scopeManager?.scopes ?? [];
+  // A file with a `Response` of its own may not mean the platform's.
+  if (
+    !isFunction(execute) ||
+    scopes.some((scope) => scope.set.get("Response")?.defs.length)
+  )
+    return false;
 
   const result = execute.returnType?.typeAnnotation;
   if (result?.type === "TSTypeReference") {
@@ -58,26 +42,20 @@ export function returnsResponse(execute: Node, program: Node): boolean {
     return name === "Effect" && isResponseType(types?.params[0]);
   }
 
-  /** The variables of `execute` that hold a `Response`, and every other name it binds. */
-  const responses = new Set<string>();
-  const others = new Set<string>();
-  for (const node of nodesIn(execute)) {
-    if (isFunction(node))
-      for (const param of node.params)
-        for (const inner of nodesIn(param))
-          if (inner.type === "Identifier") others.add(inner.name);
-    if (node.type !== "VariableDeclaration") continue;
-    for (const { id, init } of node.declarations)
-      if (
-        id.type === "Identifier" &&
-        (isResponseType(id.typeAnnotation?.typeAnnotation) ||
-          (node.kind === "const" && isMade(init)))
-      )
-        responses.add(id.name);
-      else
-        for (const inner of nodesIn(id))
-          if (inner.type === "Identifier") others.add(inner.name);
-  }
+  /** Whether the variable that `id` reads is a `Response`: by its type, or a constant made as one. */
+  const holdsResponse = (id: Node): boolean => {
+    const variable = scopes
+      .flatMap((scope) => scope.references)
+      .find((reference) => reference.identifier === id)?.resolved;
+    const [definition, ...more] = variable?.defs ?? [];
+    if (definition?.type !== "Variable" || more.length) return false;
+    const { id: name, init } = definition.node;
+    return (
+      name.type === "Identifier" &&
+      (isResponseType(name.typeAnnotation?.typeAnnotation) ||
+        (definition.parent.kind === "const" && isMade(init)))
+    );
+  };
 
   /** `new Response(...)`, or `Response.json(...)` and the like. */
   function isMade(node: Node): boolean {
@@ -95,7 +73,7 @@ export function returnsResponse(execute: Node, program: Node): boolean {
       : node?.type === "YieldExpression"
         ? node.delegate && givesResponse(node.argument)
         : node?.type === "Identifier"
-          ? responses.has(node.name) && !others.has(node.name)
+          ? holdsResponse(node)
           : isMade(node);
 
   /** An expression for an Effect that succeeds with a `Response`. */
@@ -117,16 +95,17 @@ export function returnsResponse(execute: Node, program: Node): boolean {
     );
   }
 
-  /** `yield* new NotFound(...)` and `Effect.fail(...)`: they end the call with an error. */
-  const refuses = (node: Node): boolean => {
-    if (node?.type === "YieldExpression")
-      return (
-        node.delegate &&
-        (node.argument.type === "NewExpression" || refuses(node.argument))
-      );
+  /** `Effect.fail(...)`, an Effect that ends the call with an error. */
+  const fails = (node: Node): boolean => {
     const call = memberCall(node);
     return call?.object === "Effect" && ["die", "fail"].includes(call.property);
   };
+
+  /** Where a value is returned, only a `yield*` ends the call: `yield* new NotFound(...)`, `yield* Effect.fail(...)`. */
+  const refuses = (node: Node): boolean =>
+    node?.type === "YieldExpression" &&
+    node.delegate &&
+    (node.argument.type === "NewExpression" || fails(node.argument));
 
   function answers(fn: Node, gives: (node: Node) => boolean): boolean {
     if (!isFunction(fn)) return false;
@@ -136,7 +115,10 @@ export function returnsResponse(execute: Node, program: Node): boolean {
     const results = [...returnsOf(fn.body)].map((node) => node.argument);
     return (
       results.some(gives) &&
-      results.every((node) => gives(node) || refuses(node))
+      results.every(
+        (node) =>
+          gives(node) || (gives === givesResponse ? fails : refuses)(node),
+      )
     );
   }
 
