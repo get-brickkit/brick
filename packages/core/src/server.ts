@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import {
   Cause,
   Clock,
@@ -110,6 +111,7 @@ import {
   securitySchemes,
 } from "./openapi";
 import { getGlobalRegistry } from "./registry";
+import { staticFiles, type StaticOptions } from "./static";
 import { loggerOf, type RequestLoggingOptions } from "./request-logger";
 import {
   AppConfig,
@@ -274,6 +276,11 @@ export interface AppOptions<
   documentation?: string | DocumentationOptions;
   /** Raw endpoints (plain routes, not actions), mounted at startup. `app.endpoint()` adds more later. */
   endpoints?: readonly EndpointDefinition[];
+  /**
+   * Serve the files of a folder, such as a built front end, on every path that
+   * no route of the app or of Brick answers: `static: { dir: "./web/dist" }`.
+   */
+  static?: StaticOptions;
   /**
    * CORS for browser callers on other origins. `true` allows the app's own
    * origin; a string, list or predicate names the allowed origins, compared
@@ -1024,6 +1031,7 @@ export function createApp(
   builtIn("/_brick/services");
   if (localDirs.size) builtIn(LOCAL_FILES_ROUTE);
 
+  const serveFile = options.static && staticFiles(options.static, prefix);
   const endpointDefs: EndpointDefinition[] = [];
   /** The endpoints a route serves: a refused one is not described in OpenAPI. */
   const served = new Set<EndpointDefinition>();
@@ -1052,6 +1060,10 @@ export function createApp(
     if (def.onRateLimited && !def.rateLimit)
       throw new Error(
         `Endpoint '${def.method} ${def.path}' sets onRateLimited but no rateLimit, so nothing would ever call it. Add rateLimit, or remove onRateLimited.`,
+      );
+    if (serveFile && def.method === "GET" && isCatchAll(def.path))
+      throw new Error(
+        `Brick: static and the endpoint 'GET ${def.path}' both answer every path. Remove one of them.`,
       );
     const mounted = claim(def.method, def.path, plugin);
     endpointDefs.push(def);
@@ -1807,6 +1819,29 @@ export function createApp(
       { status: 404, contentType: "application/problem+json" },
     );
   });
+  const staticRoutes = serveFile
+    ? (["GET", "HEAD"] as const).map((method) =>
+        HttpRouter.route(
+          method,
+          "/*",
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const web = yield* HttpServerRequest.toWeb(request);
+            // A path of the app has no answer to HEAD, with or without files.
+            const found =
+              method === "HEAD" && matcher().find("GET", request.url)
+                ? Exit.succeed(undefined)
+                : yield* Effect.exit(Effect.promise(() => serveFile(web)));
+            return yield* Exit.isSuccess(found) && !found.value
+              ? notFound
+              : serve(
+                  () => found as Exit.Exit<Response>,
+                  (file) => HttpServerResponse.fromWeb(file),
+                );
+          }),
+        ),
+      )
+    : [];
 
   // Endpoints added after startup need the router built again; the old one is kept until `stop`, for requests in flight.
   const lateRoutes: ReturnType<typeof endpointRoute>[] = [];
@@ -1815,6 +1850,7 @@ export function createApp(
     ...actionRoutes,
     ...endpointRoutes,
     ...lateRoutes,
+    ...staticRoutes,
   ];
   /**
    * What answers a path that no route has: the app's own route on every path,
@@ -2239,6 +2275,14 @@ export function createApp(
   const start = () =>
     (starting ??= (async () => {
       refuseMissing(missing);
+      if (
+        options.static &&
+        role !== "worker" &&
+        !existsSync(options.static.dir)
+      )
+        console.warn(
+          `[Brick] static: the folder '${options.static.dir}' does not exist, so its paths answer 404. Build the front end, or start the server in the folder that the path is relative to: it is ${process.cwd()} now.`,
+        );
       checking = !test;
       await runtime.context();
       // A call before the start built the layer without the check.
@@ -2484,8 +2528,11 @@ function hostMounts(prefix: string, preflights: boolean) {
       routes: readonly Pick<HttpRouter.Route, "method" | "path">[],
     ): HostedApp["mounts"] =>
       routes
+        // A host's router asks the route of GET for a HEAD, after the host's own.
         .filter(
-          ({ path }) => !roots.some((root) => path.startsWith(`${root}/`)),
+          ({ method, path }) =>
+            method !== "HEAD" &&
+            !roots.some((root) => path.startsWith(`${root}/`)),
         )
         .flatMap(({ method, path: own }) => {
           const path = own === "*" ? "/*" : own;

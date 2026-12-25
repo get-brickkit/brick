@@ -126,6 +126,8 @@ In an endpoint that sets `middleware`, a handler that reads `Actor` does not com
 
 An endpoint with `path: "/*"` answers each request of its method that no other route answers, with the path in `params["*"]`. Every other route wins over it, whatever the order you list them in. Brick's routes win too, and every path under `/_brick` stays Brick's. Methods without such an endpoint keep the 404.
 
+To serve the files of a front end, use the `static` option instead: see [Serve a front end](/docs/guides/serve-a-front-end).
+
 ## HTTP options apply to every response
 
 A few `Brick.App()` options shape every answer the app sends:

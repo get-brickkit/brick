@@ -1,0 +1,80 @@
+---
+title: Serve a front end
+description: Serve the built files of a front end from the same process as the API, with caching, compressed files, and a fallback for a single-page app.
+snippets: checked
+---
+
+Serve the files that Vite, Astro, or another bundler builds from the same address as your API. The browser then needs no CORS, and you deploy one process.
+
+You need a Brick app and a front end that builds to a folder of static files. This guide uses `web/dist`.
+
+## Name the folder
+
+Pass the folder as `static`:
+
+```ts title="src/app.ts"
+import * as Brick from "@brickkit/core";
+import { Effect } from "effect";
+
+const status = Brick.Service("status");
+status.action({
+  name: "ping",
+  method: "GET",
+  public: true,
+  execute: () => Effect.succeed({ ok: true }),
+});
+
+export default Brick.App({
+  services: [status],
+  static: { dir: "./web/dist", spa: true, immutable: "assets" },
+});
+```
+
+- **`dir`** is the folder. A relative path starts at the working folder of the process, not at `src/app.ts`.
+- **`spa`** answers `index.html` for a page that is not a file, so the router of a single-page app can show `/users/7`. Leave it out for a site that has a file for each page.
+- **`immutable`** is the folder in `dir` whose file names hold a hash of their content. Vite writes those to `assets`.
+
+Everything in `dir` is public. Brick never serves a path with a segment that starts with a dot, such as `/.env` or `/.well-known/security.txt`, or a symbolic link that leads out of the folder. Add a [raw endpoint](/docs/routes-and-http#raw-endpoints-answer-what-an-action-cannot) for a `/.well-known` path.
+
+## Check the answers
+
+Build the front end and start the app:
+
+```sh
+brick dev src/app.ts
+curl -i localhost:4000/
+curl -i localhost:4000/api/status/ping
+curl -i localhost:4000/assets/gone.js
+```
+
+The first request answers `index.html`, the second answers the action, and the third answers 404. When the folder does not exist, the app logs a warning at start and those paths answer 404.
+
+Your routes always win over a file with the same path, and so do `/_health`, `/_brick/*`, and the documentation pages. To use `/docs` for a page of your own, move Brick's page with `docsPath`, or set `docs: false`.
+
+With `spa`, only a browser that opens a page gets `index.html`. A `fetch()`, a script, or an image that is missing gets a 404, and so does every unknown path under `/api`.
+
+## Keep only hashed files in the `immutable` folder
+
+A browser keeps a file from the `immutable` folder for a year and does not ask for it again. If a file there changes under the same name, returning visitors keep the old one. Vite copies `public/assets` into the same `dist/assets` folder, so put files without a hash in another folder of `public`.
+
+The browser asks about every other file each time it uses it. Brick answers 304 with no body while the file is the same, so a new `index.html` shows at the next visit.
+
+## Compress the files when you build
+
+Brick does not compress an answer. It sends `app.js.br` or `app.js.gz` in place of `app.js` when that file is beside it and the browser accepts it. Write those files after the front end's build:
+
+```sh
+find web/dist -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' \) -exec gzip -k9 {} +
+```
+
+## Ship the folder with the server
+
+`brick build` does not put the folder in `server.js`, nor does `--compile` put it in the executable. Copy it to the server at the same path from the working folder:
+
+```dockerfile
+COPY --from=build /app/dist/brick ./dist/brick
+COPY --from=build /app/web/dist ./web/dist
+CMD ["bun", "dist/brick/server.js"]
+```
+
+On Cloudflare a Worker has no folder to read. [Put a front end beside the API](/docs/guides/front-end-on-cloudflare) there instead.
