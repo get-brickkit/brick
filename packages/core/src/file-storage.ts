@@ -777,6 +777,22 @@ function originOf(publicUrl: string): string {
 const LINK_KEY_FILE = ".brick-link-key";
 const LINK_KEY_BYTES = 32;
 
+const GIT_IGNORE = ".gitignore";
+
+/**
+ * Makes `folder`, in the local directory. A directory Brick made holds only uploads and the link key, so git ignores
+ * it all. Best effort: files work without the `.gitignore`.
+ */
+async function makeFolder(dir: string, folder: string): Promise<void> {
+  const made = await mkdir(folder, { recursive: true });
+  if (!made || !`${dir}${sep}`.startsWith(`${made}${sep}`)) return;
+  // Renamed into place, over the key-only one that `linkKey` may be writing at the same time.
+  const draft = join(dir, `${GIT_IGNORE}.${randomBytes(6).toString("hex")}`);
+  await writeFile(draft, "*\n")
+    .then(() => rename(draft, join(dir, GIT_IGNORE)))
+    .catch(() => {});
+}
+
 /** The key in `path`, or `undefined` when there is none. Refuses any other length: an empty key would let anyone sign. */
 async function readLinkKey(path: string): Promise<Buffer | undefined> {
   const key = await readFile(path).catch((error) => {
@@ -827,7 +843,11 @@ function linkKey(dir: string): Promise<Buffer> {
   if (!key) {
     const path = join(dir, LINK_KEY_FILE);
     key = (async () => {
-      await mkdir(dir, { recursive: true });
+      await makeFolder(dir, dir);
+      // A directory the app made may hold files it commits: ignore only the key, unless it has a `.gitignore`.
+      await writeFile(join(dir, GIT_IGNORE), `${LINK_KEY_FILE}*\n`, {
+        flag: "wx",
+      }).catch(() => {});
       return (await readLinkKey(path)) ?? (await makeLinkKey(path));
     })();
     linkKeys.set(dir, key);
@@ -937,14 +957,14 @@ function localDriver(dir: string, prefix: string, origin: string): FileDriver {
     prefix,
     local: dir,
     write: async (key, file, contentType) => {
-      await mkdir(dirname(join(dir, key)), { recursive: true });
+      await makeFolder(dir, dirname(join(dir, key)));
       const path = await localPath(dir, key);
       if (!path) throw outsideDir();
       await Bun.write(`${path}.type`, contentType);
       await Bun.write(path, file);
     },
     writeStream: async (key, chunks, contentType, signal) => {
-      await mkdir(dirname(join(dir, key)), { recursive: true });
+      await makeFolder(dir, dirname(join(dir, key)));
       const path = await localPath(dir, key);
       if (!path) throw outsideDir();
       // Written beside the file and renamed into place, so a failure leaves the old file, or none, and no half of a new one.

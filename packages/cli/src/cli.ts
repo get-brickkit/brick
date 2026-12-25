@@ -287,8 +287,6 @@ async function writeOpenApi(
   return json;
 }
 
-const exit = (code: number) => Effect.sync(() => process.exit(code));
-
 const dev = Command.make(
   "dev",
   {
@@ -431,8 +429,6 @@ const schedules = Command.make(
       runSchedulesCommand(entry, { run: Option.getOrUndefined(opts.run) }),
     );
     console.log(output);
-    // The app's database connections would keep the process open.
-    yield* exit(0);
   }),
 ).pipe(
   Command.withDescription(
@@ -460,8 +456,6 @@ const events = Command.make(
       runEventsCommand(entry, { retry: Option.getOrUndefined(opts.retry) }),
     );
     console.log(output);
-    // The app's database connections would keep the process open.
-    yield* exit(0);
   }),
 ).pipe(
   Command.withDescription(
@@ -532,8 +526,6 @@ const build = Command.make(
         ? `Run: bun ${result.entry}`
         : `Run: ${result.entry}`,
     );
-    // The imported entry may hold timers or sockets open (#109).
-    yield* exit(0);
   }),
 ).pipe(
   Command.withDescription("Compile the app an entry exports into a Bun server"),
@@ -629,7 +621,7 @@ const gen = Command.make(
       console.error(
         `Unknown generator: ${subcommand ?? "(none)"}. Available: openapi, client, manifest`,
       );
-      return yield* exit(1);
+      return yield* Effect.fail(new Printed());
     }
     // With a config, bare `brick gen` writes everything the config names.
     const manifest = yield* attempt(() => writeServiceManifest(project));
@@ -806,7 +798,7 @@ const lint = Command.make(
     const entry = yield* positional(["brick", "lint"], opts.entry);
     const project = yield* projectOf;
     const code = yield* attempt(() => runLint({ entry, project }));
-    if (code !== 0) yield* exit(code);
+    if (code !== 0) yield* Effect.fail(new Printed());
   }),
 ).pipe(
   Command.withDescription("Check the project against the Brick lint rules"),

@@ -69,6 +69,8 @@ CREATE TABLE `checks` (
 
 Read the SQL before you commit it. drizzle-kit cannot tell a renamed table or column from a new one, so `generate` takes it as new. It drops the old one, creates the new one, and prints a line for each. Edit the SQL into a rename when it was one, or add a data migration to the same file.
 
+On Postgres, `drizzle-kit generate` writes snapshots that hold only the change of one migration. `brick db generate` reads such a folder and adds to it. The snapshot that Brick writes holds the whole schema, and drizzle-kit's own CLI refuses a folder that contains one. After you run `brick db generate` in a folder, use only `brick db` there.
+
 ## migrate applies what has not run yet
 
 `brick db migrate` opens its own connection to each database and applies the migrations that the database has not recorded. It records each one by name in the `__drizzle_migrations` table, in the `drizzle` schema on Postgres, as drizzle's own migrator does. So you can run it on every deploy.
