@@ -1,7 +1,10 @@
 import { Clock, Duration, Effect, type Schedule } from "effect";
 
+/** The real clock, also where a test provides a TestClock. */
+export const liveClock: Clock.Clock = Effect.runSync(
+  Clock.clockWith(Effect.succeed),
+);
 // Effect's own clock keeps the process alive while it sleeps; Brick's polling must not.
-const liveClock: Clock.Clock = Effect.runSync(Clock.clockWith(Effect.succeed));
 const unrefClock: Clock.Clock = Object.assign(Object.create(liveClock), {
   sleep: (duration: Duration.Duration) =>
     Effect.callback<void>((resume) => {
