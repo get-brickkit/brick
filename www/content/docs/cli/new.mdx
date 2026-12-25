@@ -94,6 +94,15 @@ bun dev
 
 The compose file starts Postgres 19 on port 5432 with a database called `app`, and creates a second one, `app_test`, which `.env.test` gives to `bun test`. The tests do not empty their tables: each one reads only what it wrote, so `bun test` leaves rows in `app_test`.
 
+In an app made with `@brickkit/cli` 0.18 or older, the container stops with an error that names `/var/lib/postgresql/data (unused mount/volume)`. In `docker-compose.yml`, mount the parent folder, then run `docker compose up -d` again:
+
+```yaml
+volumes:
+  - postgres-data:/var/lib/postgresql
+```
+
+Keep the volume: you do not need to delete anything. If you changed the image to Postgres 17 or older, or set `PGDATA`, the database works and holds your data at its present path, so leave the mount as it is.
+
 ## The agent files keep a coding agent on the Brick API
 
 By default, the app contains what a coding agent needs:
