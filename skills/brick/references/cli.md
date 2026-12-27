@@ -52,7 +52,7 @@ export default defineConfig({
 - `app.listen(port)` and `app.stop()` run the app without the CLI. `app.start()` only builds the layer.
 - `brick build` writes `dist/brick/server.js`. Run it with `bun dist/brick/server.js`. The port is `PORT`, else the `--port` of the build, else 4000.
 - The build leaves out the folders that the app reads at run time. Ship `drizzle/`, when the app calls `migrateDatabase`, and the `static` folder, at the same path from the working folder.
-- `brick build --compile` writes one executable that holds Bun. It needs Bun 1.5 or later and runs on the platform that built it. Type errors stop it. `eval` and `new Function` throw, unless `build.trim.allow` in `brick.config.ts` lists `interpreter`.
+- `brick build --compile` writes one executable that holds Bun. It needs Bun 1.5 or later and runs on the platform that built it. Type errors stop it. `eval` and `new Function` throw, unless `build.trim.allow` in `brick.config.ts` lists `interpreter`. `build.trim.remove: ["brick:telemetry"]` leaves out a part of Brick: files, openapi, plugins, sockets, telemetry, webhooks or workflows. The build lists the parts that the app did not use while it loaded. Name one only when the app never uses it, also not in production or in a request. `build.bundle: true` makes the executable smaller, but `import.meta.url` is then the URL of the bundle, an `import()` of a computed name throws, and an app with a dashboard or asset imports is refused.
 
 ## Inspect
 

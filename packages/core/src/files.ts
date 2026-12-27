@@ -9,6 +9,7 @@ import {
   type ScopedFiles,
   type StoredFile,
 } from "./file-storage";
+import { useFeature } from "./features";
 import type { StorageError } from "./storage-errors";
 
 /** The driver of the files named `TName`: what a handler that uses them needs. */
@@ -78,6 +79,7 @@ export function Files(
   name: string,
   options?: { driver: FileDriver },
 ): Files<string, any> {
+  useFeature("files");
   if (typeof name !== "string" || !name)
     throw new Error('Brick.Files needs a name: Brick.Files("receipts")');
   const driver = options?.driver;

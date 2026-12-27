@@ -1,4 +1,5 @@
 import type { Effect } from "effect";
+import { useFeature } from "../features";
 import { handler, type AnyHandled } from "../handler";
 import {
   nextCron,
@@ -121,6 +122,7 @@ export interface Schedule {
  * zone is invalid, or the schedule has both or neither of `cron` and `every`.
  */
 export function makeSchedule(config: ScheduleConfig): Schedule {
+  if (config.workflow) useFeature("workflows");
   const { name } = config;
   if (typeof name !== "string" || !name)
     throw new Error("A schedule needs a name");

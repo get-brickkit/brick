@@ -1,6 +1,7 @@
 import { expect, it } from "bun:test";
-import { mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { cp, mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { missingDriversThrow } from "../src/optional-drivers";
 import {
   capture,
@@ -231,6 +232,142 @@ export default Brick.App({ services: [] });
   expect(await built(false, "--compile")).toEqual(["server"]);
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.
 
+it("a compiled app keeps the parts it turns on later, and leaves out those that build.trim.remove names", async () => {
+  const dir = await tempProject("compile-features");
+  const build = (config: string) =>
+    Bun.write(
+      join(dir, "brick.config.ts"),
+      `export default { entry: "app.ts", build: { compile: true, ${config} } };`,
+    ).then(() => runCli(["build"], { cwd: dir }));
+  const run = async (use: string) => {
+    const server = Bun.spawn([join(dir, "dist/brick/server")], {
+      cwd: dir,
+      env: { PATH: "/usr/bin:/bin", PORT: String(freePort()), USE: use },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([
+      new Response(server.stdout).text(),
+      new Response(server.stderr).text(),
+      server.exited,
+    ]);
+    return out + err;
+  };
+  await Bun.write(
+    join(dir, "worker.ts"),
+    `addEventListener("message", (e: MessageEvent<number>) => postMessage(e.data * 2));`,
+  );
+  // The build sees no USE, as it sees no variable that only production has.
+  const app = `import * as Brick from "@brickkit/core";
+import { Effect, Layer, Schema } from "effect";
+const use = process.env.USE;
+// new Worker(new URL("./gone.ts", import.meta.url));
+if (use === "worker") {
+  const worker = new Worker(new URL("./worker.ts", import.meta.url));
+  worker.onmessage = (e: MessageEvent<number>) => { console.log("worker says", e.data); process.exit(0); };
+  worker.postMessage(21);
+  await new Promise(() => {});
+}
+const database = Brick.Database("late", { sqlite: ":memory:", tables: {} });
+const late = Brick.Service("late", { database });
+const Order = Brick.Workflow.make("Order", { payload: { id: Schema.String }, success: Schema.String, idempotencyKey: ({ id }) => id });
+const engine = Layer.unwrap(Effect.sync(() => Brick.workflowEngine(database)));
+const orders = Order.toLayer(({ id }) => Effect.succeed("shipped " + id)).pipe(Layer.provideMerge(engine), Layer.provideMerge(database.layer));
+if (use === "files") Brick.Files("receipts");
+if (use === "webhooks") late.webhook({ name: "paid", verify: () => Effect.succeed(true), replay: false, input: Schema.Struct({}), execute: () => Effect.void });
+if (use === "sockets") late.rawSocket({ name: "echo", public: true, message: () => Effect.void });
+if (use === "plugins") late.use(Brick.ServicePlugin({ name: "empty", setup: () => ({}) }));
+const app = Brick.App({ services: [late], docs: false, telemetry: use === "telemetry" });
+if (use) {
+  if (use === "workflows") console.log(await Effect.runPromise(Effect.scoped(Effect.provide(Order.execute({ id: "o1" }), orders))));
+  console.log("has", use);
+  process.exit(0);
+}
+export default app;
+`;
+  await Bun.write(join(dir, "app.ts"), app);
+  const parts = [
+    "files",
+    "plugins",
+    "sockets",
+    "telemetry",
+    "webhooks",
+    "workflows",
+  ];
+  // An app's plugin works on the app's files, and not on the bundle that is made of them.
+  const plugin = `{ name: "app", setup(build) { build.onLoad({ filter: /server\\.js$/ }, () => { throw new Error("loaded the bundle"); }); } }`;
+  const kept = await build(`bundle: true, plugins: [${plugin}]`);
+  expect(kept).toMatchObject({ code: 0, stderr: "" });
+  expect(kept.stdout).toContain(
+    `Not used while the app loaded: brick:files, brick:openapi, ${parts
+      .slice(1)
+      .map((part) => `brick:${part}`)
+      .join(", ")}.`,
+  );
+  expect((await readdir(join(dir, "dist/brick"))).sort()).toEqual([
+    "brick-ir.json",
+    "server",
+    "server.js.map",
+    "worker-0.js.map",
+  ]);
+  expect(await run("worker")).toContain("worker says 42");
+  for (const part of parts) expect(await run(part)).toContain(`has ${part}`);
+
+  const names = JSON.stringify(parts.map((part) => `brick:${part}`));
+  const small = await build(`trim: { remove: ${names} }`);
+  expect(small).toMatchObject({ code: 0, stderr: "" });
+  expect(small.stdout).toContain(
+    "Not used while the app loaded: brick:openapi.",
+  );
+  for (const part of parts)
+    expect(await run(part)).toContain(
+      `this executable was built without ${part}`,
+    );
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.
+
+it("brick build --compile stops for a part it cannot leave out, an asset in a bundle, and a type error", async () => {
+  const dir = await tempProject("compile-refused");
+  const app = `import * as Brick from "@brickkit/core";
+export default Brick.App({ services: [], telemetry: true });
+`;
+  const refused = async (config: string, code = app) => {
+    await Bun.write(join(dir, "app.ts"), code);
+    await Bun.write(
+      join(dir, "brick.config.ts"),
+      `export default { entry: "app.ts", build: { compile: true, ${config} } };`,
+    );
+    const { code: exit, stderr } = await runCli(["build"], { cwd: dir });
+    expect(exit).toBe(1);
+    return stderr;
+  };
+  expect(await refused(`trim: { remove: ["brick:telemetry"] }`)).toContain(
+    'the app uses telemetry, and build.trim.remove names "brick:telemetry"',
+  );
+  expect(await refused(`trim: { remove: ["brick:openapi"] }`)).toContain(
+    "or set docs: false in Brick.App()",
+  );
+  expect(await refused(`trim: { remove: ["brick:file"] }`)).toContain(
+    '"brick:file", which is no part of Brick',
+  );
+  expect(await refused(`trim: { allow: ["brick:files"] }`)).toContain(
+    "Brick keeps every part that build.trim.remove does not name",
+  );
+  for (const file of ["logo.png", "page.html", "style.css"]) {
+    await Bun.write(join(dir, file), "a {}");
+    expect(
+      await refused(
+        "bundle: true",
+        `// @ts-ignore\nimport file from "./${file}";\nconsole.log(file);\n${app}`,
+      ),
+    ).toContain(
+      `cannot put a file that the app imports into the executable (${file.replace(".png", "")}`,
+    );
+  }
+  expect(
+    await refused("bundle: true", `${app}const n: number = "text";\n`),
+  ).toContain("TS2322");
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.
+
 it("a compiled app throws for a database driver that is not installed, and only when it asks for it", async () => {
   const dir = tempDir("brick-no-driver");
   await Bun.write(
@@ -248,3 +385,94 @@ it("a compiled app throws for a database driver that is not installed, and only 
     "Cannot find package '@effect/sql-pg/PgClient'",
   );
 });
+
+it("a compiled app runs as it does uncompiled: tables of an engine without a driver, a hook on globalThis, a computed import", async () => {
+  const dir = tempDir("brick-compile-same");
+  // As after an install for production: every package of core but the SQLite driver.
+  const core = join(root, "packages/core");
+  const manifest = await Bun.file(join(core, "package.json")).json();
+  const app = join(dir, "node_modules/@brickkit");
+  await mkdir(app, { recursive: true });
+  await cp(join(core, "dist"), join(app, "core/dist"), { recursive: true });
+  await Bun.write(join(app, "core/package.json"), JSON.stringify(manifest));
+  await symlink(join(root, "packages/cli"), join(app, "cli"));
+  const { dependencies, peerDependencies } = manifest;
+  for (const name of Object.keys({ ...dependencies, ...peerDependencies })) {
+    const found = [core, root]
+      .map((from) => join(from, "node_modules", name))
+      .find((path) => existsSync(path));
+    if (!found || name === "@effect/sql-sqlite-bun") continue;
+    await mkdir(join(dir, "node_modules", dirname(name)), { recursive: true });
+    await symlink(realpathSync(found), join(dir, "node_modules", name));
+  }
+  // The transpiler refuses the comment, and the bundler does not.
+  await Bun.write(
+    join(dir, "sub/lazy.ts"),
+    `// See \`@jsxRuntime automatic\`, in the docs.
+export const lazy = "lazy";
+export const itself = () => import("./lazy");`,
+  );
+  await Bun.write(
+    join(dir, "app.ts"),
+    `import * as Brick from "@brickkit/core";
+import { Effect } from "effect";
+import "./sub/lazy";
+const tables = (engine: "sqlite") => ({
+  outbox: Brick.outboxTable(engine),
+  audit: Brick.auditTable(engine),
+  schedules: Brick.scheduleTable(engine),
+  patches: Brick.patchTable(engine),
+});
+const development = tables("sqlite");
+const production = tables("postgres" as "sqlite");
+const sqlite = Brick.Database("late", { sqlite: ":memory:", tables: development });
+const spans: unknown[] = [];
+(globalThis as Record<symbol, unknown>)[Symbol.for(Brick.GLOBAL_SYMBOL.spanListeners)] = new Set([(records: unknown[]) => spans.push(...records)]);
+const main = Brick.Service("main");
+const hello = main.action({ name: "hello", execute: () => Effect.succeed("hello") });
+const app = Brick.App({ services: [main], telemetry: true });
+export default app;
+if (process.env.USE) {
+  await app.fetch(new Request("http://localhost/api/main/hello", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+  // An apostrophe in a template starts no text.
+  const name = \`it's \${"lazy"}\`.slice(5);
+  const lazy = await import("./sub/" + name).then((m) => m.lazy, () => "not found");
+  const opened = await Effect.runPromise(Effect.scoped(Effect.provide(sqlite.Database, sqlite.layer))).then(() => "opened", (e) => String(e).includes("@effect/sql-sqlite-bun") ? "no driver" : String(e));
+  console.log(JSON.stringify({ tables: Object.keys({ ...development, ...production }), spans: spans.length > 0, lazy, opened }));
+  console.log(\`that's \${"it"}\`);
+  process.exit(0);
+}
+`,
+  );
+  const answer = async (config: string, command: string[]) => {
+    await Bun.write(
+      join(dir, "brick.config.ts"),
+      `export default { entry: "app.ts", build: { ${config} } };`,
+    );
+    const built = await runCli(["build"], { cwd: dir });
+    expect(built.code).toBe(0);
+    const ran = Bun.spawnSync(command, {
+      cwd: dir,
+      env: { ...process.env, USE: "1" },
+    });
+    return { warned: built.stderr, out: ran.stdout.toString() + ran.stderr };
+  };
+  const expected = JSON.stringify({
+    tables: ["outbox", "audit", "schedules", "patches"],
+    spans: true,
+    lazy: "lazy",
+    opened: "no driver",
+  });
+  const compiled = await answer("compile: true", ["dist/brick/server"]);
+  expect(compiled.out).toContain(expected);
+  expect(compiled.warned).toBe("");
+  const bundled = await answer("compile: true, bundle: true", [
+    "dist/brick/server",
+  ]);
+  expect(bundled.out).toContain(
+    expected.replace('"lazy":"lazy"', '"lazy":"not found"'),
+  );
+  expect(bundled.warned).toContain(
+    "app.ts has an import() of a name that is computed",
+  );
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.
