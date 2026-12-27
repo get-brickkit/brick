@@ -289,6 +289,14 @@ function itemsOf(list: string): string[] {
   return [...items, item.trim()];
 }
 
+/** The names that SQL reads, in quotes or not. */
+const namesRead = (text: string) =>
+  new Set(
+    Array.from(text.matchAll(/'(?:[^']|'')*'|"[^"]+"|`[^`]+`|\w+/g), ([it]) =>
+      it.startsWith("'") ? "" : key(it.replace(/["`]/g, "")),
+    ),
+  );
+
 /** The name, when an item is nothing but one in double quotes. SQLite reads it as a text when no column has it. */
 const quotedName = (item: string) => /^"([^"]+)"$/.exec(item)?.[1];
 
@@ -360,7 +368,7 @@ export function keepingColumns(
       /** The tags with one number that hide the snapshot of this migration, or one it follows. */
       const shared = migrations
         .slice(0, index + 1)
-        .findLast((it) => it.shared)?.shared;
+        .findLast((_, it) => !snapshots.at(it))?.shared;
       /** What was there before the branches that share a number: a guess, for what holds no value. */
       const start = (kind: "columns" | "indexes") =>
         shared && snapshots.before(shared, kind, key(old!));
@@ -374,6 +382,8 @@ export function keepingColumns(
       const present = new Set(live.map((it) => key(it.name)));
       const reads = itemsOf(from!);
       const writes = itemsOf(into!);
+      /** The columns that a copy which somebody changed reads, such as one that it renames. */
+      const used = same ? copied : namesRead(from!);
       const alone = /^\s*;?\s*$/.test(rest!);
       /** Whether the copy is as drizzle-kit 0.31 wrote it. */
       const written =
@@ -395,7 +405,6 @@ export function keepingColumns(
           const name = quote(column.name);
           const add = `${alter} ADD COLUMN ${name} ${column.type}`;
           const value = column.dflt_value;
-          if (!column.notnull) return { statements: [`${add};`], hint: "" };
           if (value !== null)
             return {
               statements: [
@@ -404,6 +413,7 @@ export function keepingColumns(
               ],
               hint: "",
             };
+          if (!column.notnull) return { statements: [`${add};`], hint: "" };
           const [reference] = (yield* tx.all(
             sql`select "table" as target from pragma_foreign_key_list(${target}) where lower("from") = ${key(column.name)}`,
           )) as { target: string }[];
@@ -454,7 +464,7 @@ export function keepingColumns(
       const added = missing.filter((it) => !known?.has(key(it.name)));
       for (const column of live) {
         const name = key(column.name);
-        if (column.hidden || copied.has(name) || made.has(name)) continue;
+        if (column.hidden || used.has(name) || made.has(name)) continue;
         if (known ? !(known.has(name) && added.length) : fresh) continue;
         if (!(yield* some(` WHERE ${quote(column.name)} IS NOT NULL`)))
           continue;
@@ -479,10 +489,15 @@ export function keepingColumns(
             )}`,
           );
         }
-        // SQLite does not drop a column that has an index or a foreign key.
+        // SQLite does not drop a column that has an index, and never one of a key.
         const indexed = (yield* tx.all(
           sql`select distinct it.name from pragma_index_list(${old!}) it, pragma_index_info(it.name) on_column where it.origin = 'c' and lower(on_column.name) = ${name}`,
         )) as { name: string }[];
+        const keyed =
+          column.pk ||
+          (yield* tx.all(
+            sql`select 1 from pragma_foreign_key_list(${old!}) where lower("from") = ${name}`,
+          )).length > 0;
         return yield* stop(
           `${migration} rebuilds ${table} and does not copy ${column.name}, which has values. Brick cannot tell whether that is on purpose or comes from another git branch, because ${
             shared
@@ -497,17 +512,21 @@ export function keepingColumns(
                 snapshots.lost(index),
                 "The next steps are only for a folder in which you never merged two git branches with migrations, and a table that nobody changed with `brick db push` or by hand.",
                 ...(rename ?? []),
-                `If ${column.name} goes on purpose, back up the database. Then ${first(
-                  column.notnull
-                    ? [
-                        ...indexed.map((it) => `DROP INDEX ${quote(it.name)};`),
-                        `${alter} DROP COLUMN ${quote(column.name)};`,
-                      ]
-                    : [
-                        `UPDATE ${quote(old!)} SET ${quote(column.name)} = NULL;`,
-                      ],
-                  now,
-                )}`,
+                column.notnull && keyed
+                  ? `If ${column.name} goes on purpose, no SQL can empty or drop it first, as it is part of a key: restore the snapshot.`
+                  : `If ${column.name} goes on purpose, back up the database. Then ${first(
+                      column.notnull
+                        ? [
+                            ...indexed.map(
+                              (it) => `DROP INDEX ${quote(it.name)};`,
+                            ),
+                            `${alter} DROP COLUMN ${quote(column.name)};`,
+                          ]
+                        : [
+                            `UPDATE ${quote(old!)} SET ${quote(column.name)} = NULL;`,
+                          ],
+                      now,
+                    )}`,
               ]),
         );
       }
@@ -555,6 +574,7 @@ export function keepingColumns(
         const holdsMoreThan = (value: string) =>
           some(` WHERE ${quote(column.name)} IS NOT (${value})`);
         if (!there && !known) {
+          if (used.has(name)) continue;
           const from = start("columns");
           if (!from || from.has(name)) {
             yield* Effect.log(
@@ -575,7 +595,7 @@ export function keepingColumns(
               snapshots.elsewhere(it, "added", key(table!), name),
           );
         if (again !== undefined || gone) {
-          const used = yield* holdsMoreThan("NULL");
+          const holds = yield* holdsMoreThan("NULL");
           if (again !== undefined) {
             const later = entriesIn(
               snapshots.at(again)!,
@@ -585,13 +605,13 @@ export function keepingColumns(
             const value = column.dflt_value;
             // Its branch adds the column later, and that gives every row the value it has now.
             if (
-              !used ||
+              !holds ||
               (value !== null &&
                 later?.default === value &&
                 !(yield* holdsMoreThan(value)))
             )
               continue;
-          } else if (used)
+          } else if (holds)
             return yield* Effect.fail(
               new Error(
                 `${migrations[index]!.name} adds ${table}.${column.name}, which another git branch added too, and a later migration drops it. The values that this database has in it would be lost, so nothing was applied.`,

@@ -354,7 +354,11 @@ describe("a folder of Brick 0.16 that does not say what a rebuild knew", () => {
       file,
       JSON.stringify({ ...(await read(file)), prevId: id }),
     );
-    await stops(await kept("main", "title"), "0001_nullable and 0001_title in");
+    await stops(
+      await kept("main", "nullable", "title"),
+      "_rebuild_drop rebuilds notes",
+      "0001_nullable and 0001_title in",
+    );
   });
 
   it("keeps an index that no one had before two migrations with one number", async () => {
@@ -642,6 +646,18 @@ describe("a column rename that drizzle-kit 0.31 left out of a rebuild", () => {
       }
     });
 
+  it("keeps the default of the new column in the SQL that it prints", async () => {
+    const { out, kept } = await merged(["rename_0", "rename_1"]);
+    await changeFile(join(out, "main", "0001_rename_1.sql"), (sql) =>
+      sql.replace("`heading` text", "`heading` text DEFAULT 'none'"),
+    );
+    const database = await kept("rename_0");
+    const message = await stops(database, "leaves out title");
+    await follow(database.at, message, "If title goes on purpose");
+    await run("migrate", database, []);
+    expect(rows(database.at)).toMatchObject([{ heading: "none" }]);
+  });
+
   it("goes on when the column that goes has no value", async () => {
     const { kept } = await merged(["rename_0", "rename_1"]);
     const database = await kept("rename_0");
@@ -737,6 +753,8 @@ describe("a copy of a rebuild that somebody changed", () => {
       ["rename_0", "rename_1"],
       `INSERT INTO \`__new_notes\`("id", "body", "heading") SELECT "id", "body", "title" FROM \`notes\`;`,
     );
+    // Also when no snapshot says that the rebuild knew the column.
+    await rm(join(right.meta, "0001_snapshot.json"));
     const database = await right.kept("rename_0");
     await run("migrate", database, []);
     expect(rows(database.at)).toEqual([
@@ -794,6 +812,29 @@ describe("a rebuild that follows a missing snapshot", () => {
     expect(rows(database.at)).toEqual([
       { id: "my id", body: "my body", old: null },
     ]);
+  });
+
+  it("names the lost snapshot, not two older migrations with one number", async () => {
+    const { meta, kept } = await merged(
+      ["main", "nullable", "title", "rebuild_drop"],
+      [0, 1, 1, 2],
+    );
+    const lost = join(meta, "0002_snapshot.json");
+    await rm(lost);
+    await stops(
+      await kept("main", "nullable", "title"),
+      `Restore ${lost} from git`,
+    );
+  });
+
+  it("prints no SQL that SQLite refuses for a primary key", async () => {
+    const { meta, kept } = await merged(["replace_0", "replace_1"]);
+    await rm(join(meta, "0001_snapshot.json"));
+    const message = await stops(
+      await kept("replace_0"),
+      "restore the snapshot",
+    );
+    expect(message).not.toContain("DROP COLUMN");
   });
 
   it("names the old place of a snapshot that a moved folder lacks", async () => {
