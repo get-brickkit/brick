@@ -1032,8 +1032,9 @@ describe("a rebuild that follows a missing snapshot", () => {
       sql.replace(/;(?=\n--> [^\n]*\nDROP)/, ` ${only};`),
     );
     await stops(database, "junk (no values in this database), title,");
+    expect(message).toContain("/* without junk, title */");
     await changeFile(file, (sql) =>
-      sql.replace(only, /\/\* without .* \*\//.exec(message)![0]),
+      sql.replace(only, '/* without junk, "my junk, old", title */'),
     );
     await run("migrate", database, []);
     expect(rows(database.at)).toEqual([{ ...row, "sub-title": "s" }]);
@@ -1157,24 +1158,23 @@ describe("a rebuild that follows a missing snapshot", () => {
 
 describe("what a message says to do keeps the values", () => {
   const row = { id: "my id", body: "my body", old: "my old" };
-  /** Does for each column what a message says: the line right after the bracket, and no second `ADD`. */
-  const addColumns = async (message: string) => {
-    const added = message.matchAll(
-      /right after the bracket of CREATE TABLE `__new_notes` in (.+?), and leave the copy as it is: (.+,)(?: Then put (.+;) in place of (.+;) in (.+))?$/gm,
+  const UNEXPLAINED =
+    "Restoring a snapshot does not keep it. The rebuild is in ";
+  const PAGE = "docs/migrations#a-column-that-no-migration-explains";
+  /** The SQL of the docs, word for word. */
+  const documented = async (title: string) => {
+    const page = join(
+      import.meta.dir,
+      "../../../www/content/docs/(docs)/migrations.mdx",
     );
-    let count = 0;
-    for (const [, files, line, instead, again, file] of added) {
-      count++;
-      for (const each of files!.split(" and "))
-        await changeFile(each, (sql) =>
-          sql.replace(
-            "CREATE TABLE `__new_notes` (",
-            () => `CREATE TABLE \`__new_notes\` (\n\t${line}`,
-          ),
-        );
-      if (file) await changeFile(file, (sql) => sql.replace(again!, instead!));
-    }
-    expect(count).toBeGreaterThan(0);
+    const text = await readFile(page, "utf8");
+    return text.split(`\`\`\`sql title="${title}"\n`)[1]!.split("```")[0]!;
+  };
+  /** Runs all commands of a text. */
+  const runAll = (at: string, text: string) => {
+    const db = new Database(at);
+    db.exec(text);
+    db.close();
   };
 
   /** Journals of one line, whose rebuild leaves out a column that this database did not get from them. */
@@ -1244,19 +1244,31 @@ describe("what a message says to do keeps the values", () => {
           ];
           if (moved) await run("generate", { out }, columns).catch(String);
 
-          for (let round = 0; ; round++) {
-            const message = await run("migrate", database, []).then(
-              () => "",
-              String,
-            );
-            if (!message) break;
-            expect(round).toBeLessThan(3);
-            expect(message).toContain(
-              `No migration that this database ran makes ${column}`,
-            );
-            expect(message).not.toContain("from git");
-            await addColumns(message);
+          const message = await stops(
+            database,
+            `without these columns: ${column}. Nothing was applied.`,
+            `No migration before it explains ${column}.`,
+            UNEXPLAINED,
+            PAGE,
+          );
+          expect(message).not.toMatch(/from git|\/\* without/);
+
+          // The example of the docs, to its end. The files stay as they are.
+          const as = (sql: string) => sql.replaceAll("title", column);
+          runAll(database.at, as(await documented("before.sql")));
+          await run("migrate", database, []);
+          // When it moved the folder, `generate` can have added the column already.
+          if (steps[1] === "drop" && moved) return;
+          if (steps[1] === "drop") {
+            expect(() =>
+              change(database.at, `UPDATE notes SET ${column} = ''`),
+            ).toThrow(`no such column: ${column}`);
+            await writeFile(at(lost), JSON.stringify(all[lost]));
+            await run("generate", { out }, columns);
+            await run("migrate", database, []);
           }
+          runAll(database.at, as(await documented("after.sql")));
+          runAll(database.at, `DROP TABLE kept_${column}`);
           expect(rows(database.at)).toMatchObject([
             { id: "my id", body: "my body", [column]: `my ${column}` },
           ]);
@@ -1267,41 +1279,39 @@ describe("what a message says to do keeps the values", () => {
             );
         });
 
-  for (const number of ["0000", "0001"])
-    for (const restore of [false, true])
-      it(`for a column that \`brick db push\` made, without ${number}${restore ? ", also when it comes back" : ""}`, async () => {
-        const { meta, kept } = await merged(["main", "nullable"]);
-        const database = await kept("main");
-        expect(
-          await run("push", database, ["body!", "old", "title", "state"]),
-        ).toContain("applied");
-        change(database.at, "UPDATE notes SET title = 'precious', state = 's'");
-        const empty = await kept();
-        const file = join(meta, `${number}_snapshot.json`);
-        const snapshot = await readFile(file, "utf8");
-        await rm(file);
-
-        const message = await stops(
-          database,
-          "without these columns: title, state.",
-          "No migration that this database ran makes title, state",
-          "Restoring a snapshot does not keep them",
-        );
-        // It does not send the person to a snapshot that does not help.
-        expect(message).not.toContain("from git");
-        await addColumns(message);
-        if (restore) await writeFile(file, snapshot);
-        await run("migrate", database, []);
-        expect(rows(database.at)).toMatchObject([
-          { ...row, title: "precious", state: "s" },
-        ]);
-        // A database without the column gets it, empty.
-        await run("migrate", empty, []);
-        for (const each of [database, empty])
-          expect(
-            await run("push", each, ["body", "old", "title", "state"]),
-          ).toContain("no schema changes");
-      });
+  it("for a pushed column that a later migration renames another one to, and for production", async () => {
+    const { meta, kept } = await merged(
+      ["main", "nullable", "renamed"],
+      undefined,
+      {
+        renamed: 'ALTER TABLE `notes` RENAME COLUMN "old" TO "title";',
+      },
+    );
+    const production = await kept("main");
+    const staging = { ...production, at: `${production.at}.staging` };
+    await copyFile(production.at, staging.at);
+    change(
+      staging.at,
+      "ALTER TABLE notes ADD COLUMN title text",
+      "UPDATE notes SET title = 'precious'",
+    );
+    const file = join(meta, "0001_snapshot.json");
+    const snapshot = await readFile(file, "utf8");
+    await rm(file);
+    await stops(staging, "explains title.", PAGE);
+    runAll(staging.at, await documented("before.sql"));
+    await run("migrate", staging, []);
+    expect(rows(staging.at)).toEqual([
+      { id: "my id", body: "my body", title: "my old" },
+    ]);
+    runAll(staging.at, await documented("after.sql"));
+    expect(rows(staging.at)).toMatchObject([{ title: "precious" }]);
+    await writeFile(file, snapshot);
+    await run("migrate", production, []);
+    expect(rows(production.at)).toEqual([
+      { id: "my id", body: "my body", title: "my old" },
+    ]);
+  });
 
   it("for a column that SQL by hand in a migration made, without its snapshot", async () => {
     const { meta, kept } = await merged(
@@ -1317,14 +1327,8 @@ describe("what a message says to do keeps the values", () => {
     await changeFile(join(meta, "0002_snapshot.json"), (json) =>
       json.replace(/"prevId": "[^"]+"/, `"prevId": "${randomUUID()}"`),
     );
-    const message = await stops(
-      database,
-      "No migration that this database ran makes extra",
-    );
+    const message = await stops(database, "explains extra.", PAGE);
     expect(message).not.toContain("from git");
-    await addColumns(message);
-    await run("migrate", database, []);
-    expect(rows(database.at)).toMatchObject([{ ...row, extra: "my extra" }]);
   });
 
   it("asks for the snapshot of a column that was made before its table got another name", async () => {
@@ -1356,86 +1360,24 @@ describe("what a message says to do keeps the values", () => {
     await stops(database, "on purpose for old", "Restore it from git");
   });
 
-  it("for a column with a reference, which stays too", async () => {
-    const { meta, kept } = await merged(["main", "nullable"]);
-    const database = await kept("main");
-    change(
-      database.at,
-      "CREATE TABLE people (id text PRIMARY KEY)",
-      "INSERT INTO people VALUES ('ann')",
-      "ALTER TABLE notes ADD COLUMN owner text REFERENCES people (id) ON DELETE CASCADE",
-      "UPDATE notes SET owner = 'ann'",
-    );
-    await rm(join(meta, "0001_snapshot.json"));
-    await addColumns(await stops(database, "without these columns: owner."));
-    await run("migrate", database, []);
-    expect(rows(database.at)).toEqual([{ ...row, owner: "ann" }]);
-    change(database.at, "PRAGMA foreign_keys = ON", "DELETE FROM people");
-    expect(rows(database.at)).toEqual([]);
-  });
-
-  it("for a column whose name has a quote or a backtick in it", async () => {
-    for (const name of ['"a""b"', "`a``b`", '[a `b` "c"]', '"a, (b)"']) {
-      const { meta, kept } = await merged(
-        ["main", "nullable", "again"],
-        undefined,
-        {
-          again: `ALTER TABLE notes ADD ${name} text;`,
-        },
-      );
-      const database = await kept("main");
-      change(
-        database.at,
-        `ALTER TABLE notes ADD ${name} text`,
-        `UPDATE notes SET ${name} = 'mine'`,
-      );
-      await rm(join(meta, "0001_snapshot.json"));
-      const message = await stops(database, "Restoring a snapshot does not");
-      // The rest of the message names it so that Brick reads it again.
-      const other = { ...database, at: `${database.at}.other` };
-      await copyFile(database.at, other.at);
-      await addColumns(message);
-      await run("migrate", database, []);
-      expect(Object.values(rows(database.at)[0]!)).toContain("mine");
-      const again = await merged(["main", "nullable"]);
-      await rm(join(again.meta, "0001_snapshot.json"));
-      const dropped = { out: again.out, at: other.at };
-      await settle(await stops(dropped, "/* without"));
-      await run("migrate", dropped, []);
-      expect(rows(dropped.at)).toEqual([row]);
-    }
-  });
-
-  it("for a column that SQL by hand made, in two rebuilds, beside one of another branch", async () => {
+  it("names a column that no migration explains apart from one of another branch", async () => {
     const { meta, kept } = await merged(
-      ["main", "title", "hand", "nullable", "rebuild_drop"],
+      ["main", "title", "hand", "nullable"],
       undefined,
       { hand: "ALTER TABLE notes ADD COLUMN extra text DEFAULT 'none';" },
     );
     const database = await kept("main", "title", "hand");
     change(database.at, "UPDATE notes SET extra = 'mine'");
-    const files = ["0000", "0001", "0003"].map((it) =>
-      join(meta, `${it}_snapshot.json`),
-    );
-    const snapshots = await Promise.all(
-      files.map((it) => readFile(it, "utf8")),
-    );
-    for (const file of files) await rm(file);
-    const message = await stops(
+    for (const number of ["0000", "0003"])
+      await rm(join(meta, `${number}_snapshot.json`));
+    await stops(
       database,
       "without these columns: title, extra.",
-      "makes extra:",
-      `"extra" TEXT DEFAULT 'none',`,
+      "explains extra.",
+      "on purpose for title,",
       "Restore it from git",
+      "/* without title */",
     );
-    // Both parts of it: the snapshots, and the column.
-    await addColumns(message);
-    for (const [at, file] of files.entries())
-      await writeFile(file, snapshots[at]!);
-    await run("migrate", database, []);
-    expect(rows(database.at)).toEqual([
-      { extra: "mine", id: "my id", body: "my body", title: "my title" },
-    ]);
   });
 
   it("for a snapshot of a merged folder, with the command that finds it", async () => {
@@ -1516,6 +1458,21 @@ describe("what a message says to do keeps the values", () => {
       }
   });
 
+  it("keeps a column that a later rebuild made, when the database ran that one first", async () => {
+    const { kept } = await merged(["main", "nullable", "rebuild_add"]);
+    const database = await kept("main", "rebuild_add");
+    const before = rows(database.at)[0] as Record<string, string>;
+    await run("migrate", database, []);
+    expect(rows(database.at)).toMatchObject([before]);
+  });
+
+  it("drops a column on purpose that a later rebuild knew, and ran first", async () => {
+    const { kept } = await merged(["main", "rebuild_drop", "nullable"]);
+    const database = await kept("main", "nullable");
+    await run("migrate", database, []);
+    expect(rows(database.at)).toEqual([{ id: "my id", body: "my body" }]);
+  });
+
   it("asks for the snapshot of a column that a migration renamed", async () => {
     // Drizzle-kit 0.31 writes the first form, and 1.0 the second.
     for (const names of ['"old" TO "heading"', "`old` TO `heading`"]) {
@@ -1532,7 +1489,7 @@ describe("what a message says to do keeps the values", () => {
         "on purpose for heading",
         "Restore it from git",
       );
-      expect(message).not.toContain("No migration that");
+      expect(message).not.toContain("explains");
     }
   });
 
@@ -1561,10 +1518,7 @@ describe("what a message says to do keeps the values", () => {
     await rm(files[1]!);
     await rm(files[2]!);
     change(database.at, "DELETE FROM __drizzle_migrations WHERE rowid = 2");
-    const message = await stops(database, "without these columns: title.");
-    await addColumns(message);
-    await run("migrate", database, []);
-    expect(rows(database.at)).toMatchObject([{ ...row, title: "my title" }]);
+    await stops(database, "without these columns: title.", "explains title.");
   });
 });
 

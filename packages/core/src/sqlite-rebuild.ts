@@ -406,21 +406,8 @@ export function keepingColumns(
     migrations.flatMap(({ sql }, it) =>
       it < index || ran !== (it > index && isApplied(it))
         ? []
-        : sql
-            .slice(it === index ? sql.indexOf(copy) + 1 : 0)
-            .map((statement) => ({ statement, index: it })),
+        : sql.slice(it === index ? sql.indexOf(copy) + 1 : 0),
     );
-
-  /** The first of some statements that adds an index or a column of the table itself, before one that expects it to be there. */
-  const addedBy = (
-    statements: { statement: string }[],
-    ...what: ["index" | "column", table: string, name: string]
-  ): string | undefined => {
-    const first = statements.find(({ statement }) =>
-      /adds|drops/.test(effectOn(statement, ...what) ?? ""),
-    )?.statement;
-    return first && effectOn(first, ...what) === "adds" ? first : undefined;
-  };
 
   /**
    * Whether the migrations before a rebuild leave a column that drizzle-kit
@@ -457,8 +444,13 @@ export function keepingColumns(
       const made = new Map(
         (yield* columnsOf(tx, target)).map((it) => [key(it.name), it]),
       );
-      const later = (kind: "index" | "column", name: string) =>
-        addedBy(after(index, statement, false), kind, table, name);
+      const pending = after(index, statement, false);
+      /** The statement still to run that makes an index or a column of the table itself, before one that expects it to be there. */
+      const later = (kind: "index" | "column", name: string) => {
+        const effect = (it: string) => effectOn(it, kind, table, name);
+        const first = pending.find((it) => /adds|drops/.test(effect(it) ?? ""));
+        return first && effect(first) === "adds" ? first : undefined;
+      };
       const some = (where = "") =>
         Effect.map(
           tx.all(sql.raw(`SELECT 1 FROM ${quote(old)}${where} LIMIT 1`)),
@@ -495,14 +487,17 @@ export function keepingColumns(
       const ran = after(index, statement, true);
       /**
        * The columns that the rebuild cannot drop on purpose. Its snapshot has
-       * them, as when a person straightened a merge. Or a later migration made
-       * them, and this database ran that one first.
+       * them, as when a person straightened a merge. Or only a later migration
+       * made them, and this database ran that one first.
        */
       const sure = [...present].filter(
         (it) =>
           !made.has(it) &&
-          (addedBy(ran, "column", table, it) ||
-            (own.includes(it) && !later("column", it))),
+          ((own.includes(it) && !later("column", it)) ||
+            (ran.some((each) =>
+              /adds|with$/.test(effectOn(each, "column", table, it) ?? ""),
+            ) &&
+              !madeBefore(index, table, it))),
       );
       // Nothing was merged: the SQL has all that this rebuild has to do.
       const unmerged = snapshots.unmerged && !sure.length;
@@ -545,31 +540,11 @@ export function keepingColumns(
     });
   type Rebuild = Effect.Success<ReturnType<typeof lookAt>>;
 
-  /** What keeps a column that a restored snapshot does not: the line to add, and the statement that would add it again. */
-  const adviceFor = (tx: Tx, of: Rebuild, column: LiveColumn) => {
-    const files = [fileOf(of.index)];
-    let again = "";
-    for (const { statement, index } of after(of.index, of.statement, false)) {
-      const effect = effectOn(statement, "column", of.table, column.name);
-      if (effect === "without") files.push(fileOf(index));
-      if (effect === "adds")
-        again = ` Then put SELECT 1; in place of ${statement.trim().replace(/;?$/, ";")} in ${fileOf(index)}`;
-      if (effect && effect !== "without") break;
-    }
-    // Without a default, a database without the column could not fill it.
-    const notnull = column.dflt_value === null ? 0 : column.notnull;
-    return Effect.map(
-      definition(tx, of.old, { ...column, notnull }),
-      (line) =>
-        `To keep ${column.name} with its values, add this right after the bracket of CREATE TABLE \`${of.target}\` in ${files.join(" and ")}, and leave the copy as it is: ${line},${again}`,
-    );
-  };
-
   /**
    * Stops before a rebuild leaves out a column that has values, when no
    * snapshot says whether that is on purpose. A comment in the copy can say so.
    */
-  const settled = (tx: Tx, of: Rebuild) =>
+  const settled = (of: Rebuild) =>
     Effect.gen(function* () {
       const { index, table, made, sure, missing } = of;
       const left = of.live.filter(({ name, hidden }) => {
@@ -597,30 +572,30 @@ export function keepingColumns(
           yield* Effect.log(`${of.name} rebuilds ${table} without ${all}`);
         return;
       }
-      const isKnown = (it: LiveColumn) => madeBefore(index, table, it.name);
-      const names = (some: LiveColumn[]) =>
-        some.map((it) => it.name).join(", ");
-      const known = left.filter(isKnown);
-      const foreign = left.filter((it) => !isKnown(it));
+      const [known, foreign] = [true, false].map((made) =>
+        left
+          .map((it) => it.name)
+          .filter((it) => madeBefore(index, table, it) === made),
+      ) as [string[], string[]];
       const lines = [
         `${of.name} rebuilds ${table} without these columns: ${all}. Nothing was applied.`,
       ];
-      if (known.length)
-        lines.push(
-          `Brick cannot tell whether that is on purpose for ${names(known)}, or another git branch made it: ${snapshots.lost(index)}`,
-        );
       if (foreign.length)
         lines.push(
-          `No migration that this database ran makes ${names(foreign)}: \`brick db push\` did, SQL by hand, or a migration that is not here now. Restoring a snapshot does not keep them.`,
-          ...(yield* Effect.forEach(foreign, (it) => adviceFor(tx, of, it))),
+          `No migration before it explains ${foreign.join(", ")}. A column like that can come from \`brick db push\`, from SQL by hand, or from a branch that was rebased. Restoring a snapshot does not keep it. The rebuild is in ${fileOf(index)}. Back up this database, and read https://www.brickkit.dev/docs/migrations#a-column-that-no-migration-explains before you go on.`,
         );
-      if (missing.length)
+      if (known.length) {
         lines.push(
-          `The copy also adds ${missing.join(", ")}. If one is a new name for a column above, its values are lost. To keep them, write the old name in its place in the SELECT, in backticks, and also name the old one in the comment below.`,
+          `Brick cannot tell whether that is on purpose for ${known.join(", ")}, or another git branch made it: ${snapshots.lost(index)}`,
         );
-      lines.push(
-        `Only when you never merged two git branches with migrations here, and nobody changed the table with \`brick db push\` or by hand, the migration drops them on purpose. Then, or when no database needs the values, name each one before the semicolon of the copy in ${fileOf(index)}, and migrate again: FROM \`${table}\` /* without ${left.map(({ name }) => (/^\w+$/.test(name) ? name : quote(name))).join(", ")} */;`,
-      );
+        if (missing.length)
+          lines.push(
+            `The copy also adds ${missing.join(", ")}. If one is a new name for a column above, its values are lost. To keep them, write the old name in its place in the SELECT, in backticks, and also name the old one in the comment below.`,
+          );
+        lines.push(
+          `Only when you never merged two git branches with migrations here, and nobody changed the table with \`brick db push\` or by hand, the migration drops them on purpose. Then, or when no database needs the values, name each one before the semicolon of the copy in ${fileOf(index)}, and migrate again: FROM \`${table}\` /* without ${known.map((it) => (/^\w+$/.test(it) ? it : quote(it))).join(", ")} */;`,
+        );
+      }
       return yield* Effect.fail(new Error(lines.join("\n")));
     });
 
@@ -702,7 +677,7 @@ export function keepingColumns(
       const of = yield* lookAt(tx, index, parts);
       const { name, table, old, target, made } = of;
       const [, , into, from, , rest] = parts;
-      if (!of.known && !of.unmerged) yield* settled(tx, of);
+      if (!of.known && !of.unmerged) yield* settled(of);
 
       const extra: string[] = [];
       for (const column of of.live) {
