@@ -24,8 +24,8 @@ export type Feature =
 
 /**
  * What an app may do without. `brick build --compile` reads which of them the
- * app used while it loaded, and defines `BRICK_WITHOUT_<FEATURE>` for the rest:
- * the code behind a missing one is then not in the executable.
+ * app used while it loaded, and defines `BRICK_WITHOUT_<FEATURE>` for each that
+ * `build.trim.remove` names: the code behind it is then not in the executable.
  */
 const used = (shared[Symbol.for("brickkit.core.features")] ??=
   new Set()) as Set<Feature>;
@@ -44,7 +44,7 @@ const without = new Set<Feature | "">([
 export function useFeature(feature: Feature): void {
   if (without.has(feature))
     throw new Error(
-      `Brick: this executable was built without ${feature}. brick build --compile leaves out what the app does not use while it loads, and what build.trim.remove names: take 'brick:${feature}' out of build.trim.remove if it is there, and build it with the same configuration it runs with, or keep it with build.trim.allow: ['brick:${feature}'].`,
+      `Brick: this executable was built without ${feature}. Take 'brick:${feature}' out of build.trim.remove in brick.config.ts, and build it again.`,
     );
   used.add(feature);
 }

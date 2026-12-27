@@ -130,9 +130,15 @@ export default defineConfig({
 
 `allow` keeps a feature. Allow `interpreter` when a dependency calls `eval()` or `new Function()`. `remove` leaves out a feature even when code uses it, so test the executable after you add a name. `locales` limits the languages that `Intl` knows on Linux and Windows.
 
-### Leave out the parts of Brick the app does not use
+### Leave out parts of Brick
 
-The executable also leaves out these parts of Brick when the app defines nothing that uses them: `files`, `plugins`, `sockets`, `telemetry`, `webhooks`, and `workflows`. Brick looks at what the app defines while the build loads it. An app that uses one of them later, or only with other environment variables, stops with an error that names the part. Keep the part with its `brick:` name:
+The executable holds every part of Brick. At the end of the build, `brick build --compile` lists the parts that the app did not use while it loaded:
+
+```text
+Not used while the app loaded: brick:files, brick:telemetry, brick:webhooks.
+```
+
+Name a part in `build.trim.remove` to leave it out:
 
 ```ts title="brick.config.ts"
 import { defineConfig } from "@brickkit/cli/config";
@@ -140,12 +146,16 @@ import { defineConfig } from "@brickkit/cli/config";
 export default defineConfig({
   build: {
     compile: true,
-    trim: { allow: ["brick:files"], remove: ["brick:openapi"] },
+    trim: { remove: ["brick:files", "brick:webhooks"] },
   },
 });
 ```
 
-`remove: ["brick:openapi"]` leaves out the OpenAPI document. `app.openApiDocument()` then throws, and so does an app that serves the document. Use it only when `Brick.App()` sets `docs: false`, as `docs` is on by default, and has no `reference`.
+The parts are `brick:files`, `brick:openapi`, `brick:plugins`, `brick:sockets`, `brick:telemetry`, `brick:webhooks`, and `brick:workflows`. All of them together are less than 1 MB.
+
+**Name only what the app never uses.** The list cannot show a part that the app turns on with an environment variable in production, such as `telemetry: Boolean(process.env.OTEL_URL)`, or a part that it first uses in a request. An app that uses a part that was left out throws an error that names the part, when it starts or in that request. The build stops when you name a part that the app uses while it loads.
+
+`brick:openapi` leaves out the OpenAPI document, and `app.openApiDocument()` then throws. It needs `docs: false` in `Brick.App()`, and no `reference`.
 
 ### Use less memory with a start profile
 
@@ -159,12 +169,12 @@ An old profile still works: Bun skips the functions it no longer finds.
 
 ### Compile one bundle
 
-The compiler reads the app module by module, and it compiles functions that nothing calls. `build.bundle: true` bundles the app into one file first, which drops those functions. One app with 1,500 modules became 2.8 MB smaller. Check these points before you turn it on:
+The compiler reads the app module by module, and it compiles functions that nothing calls. `build.bundle: true` bundles the app into one file first, which drops those functions. One app with 1,500 modules became 2.7 MB smaller. Check these points before you turn it on:
 
 - **Files beside a module**: `import.meta.url` and `import.meta.dir` belong to the bundle, not to your module. Code that finds a file with them no longer finds it. An app with a production dashboard cannot use `build.bundle`.
 - **Imported files**: an app that imports a file as an asset, such as `import logo from "./logo.png"`, cannot use `build.bundle`. The build stops and names the file.
 - **Workers**: write a worker as `new Worker(new URL("./worker.ts", import.meta.url))`, so the build finds the file.
-- **Stack traces**: they name the function and a line of `server.js`, the bundle. Keep the `server.js.map` that the build writes to find the line in your source. The server does not need it.
+- **Stack traces**: they name the function and a line of `server.js`, the bundle. Keep the `server.js.map` that the build writes to find the line in your source, and the `worker-0.js.map` of each worker. The server does not need it.
 
 ### Replace modules
 

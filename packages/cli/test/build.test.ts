@@ -232,7 +232,7 @@ export default Brick.App({ services: [] });
   expect(await built(false, "--compile")).toEqual(["server"]);
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.
 
-it("a compiled app leaves out what it does not use, and as one bundle runs its worker and has its types checked", async () => {
+it("a compiled app keeps the parts it turns on later, and leaves out those that build.trim.remove names", async () => {
   const dir = await tempProject("compile-features");
   const build = (config: string) =>
     Bun.write(
@@ -253,62 +253,114 @@ it("a compiled app leaves out what it does not use, and as one bundle runs its w
     ]);
     return out + err;
   };
-  try {
-    await Bun.write(
-      join(dir, "worker.ts"),
-      `addEventListener("message", (e: MessageEvent<number>) => postMessage(e.data * 2));`,
-    );
-    const app = `import * as Brick from "@brickkit/core";
-if (process.env.USE === "worker") {
+  await Bun.write(
+    join(dir, "worker.ts"),
+    `addEventListener("message", (e: MessageEvent<number>) => postMessage(e.data * 2));`,
+  );
+  // The build sees no USE, as it sees no variable that only production has.
+  const app = `import * as Brick from "@brickkit/core";
+import { Effect, Layer, Schema } from "effect";
+const use = process.env.USE;
+// new Worker(new URL("./gone.ts", import.meta.url));
+if (use === "worker") {
   const worker = new Worker(new URL("./worker.ts", import.meta.url));
   worker.onmessage = (e: MessageEvent<number>) => { console.log("worker says", e.data); process.exit(0); };
   worker.postMessage(21);
   await new Promise(() => {});
 }
-if (process.env.USE === "files") {
-  Brick.Files("receipts");
-  console.log("has files");
+const database = Brick.Database("late", { sqlite: ":memory:", tables: {} });
+const late = Brick.Service("late", { database });
+const Order = Brick.Workflow.make("Order", { payload: { id: Schema.String }, success: Schema.String, idempotencyKey: ({ id }) => id });
+const engine = Layer.unwrap(Effect.sync(() => Brick.workflowEngine(database)));
+const orders = Order.toLayer(({ id }) => Effect.succeed("shipped " + id)).pipe(Layer.provideMerge(engine), Layer.provideMerge(database.layer));
+if (use === "files") Brick.Files("receipts");
+if (use === "webhooks") late.webhook({ name: "paid", verify: () => Effect.succeed(true), replay: false, input: Schema.Struct({}), execute: () => Effect.void });
+if (use === "sockets") late.rawSocket({ name: "echo", public: true, message: () => Effect.void });
+if (use === "plugins") late.use(Brick.ServicePlugin({ name: "empty", setup: () => ({}) }));
+const app = Brick.App({ services: [late], docs: false, telemetry: use === "telemetry" });
+if (use) {
+  if (use === "workflows") console.log(await Effect.runPromise(Effect.scoped(Effect.provide(Order.execute({ id: "o1" }), orders))));
+  console.log("has", use);
   process.exit(0);
 }
-export default Brick.App({ services: [] });
+export default app;
 `;
-    await Bun.write(join(dir, "app.ts"), app);
-    expect((await build("bundle: true")).code).toBe(0);
-    expect(await readdir(join(dir, "dist/brick"))).toContain("server.js.map");
-    expect(await run("worker")).toContain("worker says 42");
-    expect(await run("files")).toContain(
-      "this executable was built without files",
-    );
-    // The same without the bundle, and with the feature kept.
-    expect((await build("")).code).toBe(0);
-    expect(await run("files")).toContain(
-      "this executable was built without files",
-    );
-    expect((await build(`trim: { allow: ["brick:files"] }`)).code).toBe(0);
-    expect(await run("files")).toContain("has files");
+  await Bun.write(join(dir, "app.ts"), app);
+  const parts = [
+    "files",
+    "plugins",
+    "sockets",
+    "telemetry",
+    "webhooks",
+    "workflows",
+  ];
+  const kept = await build("bundle: true");
+  expect(kept).toMatchObject({ code: 0, stderr: "" });
+  expect(kept.stdout).toContain(
+    `Not used while the app loaded: brick:files, brick:openapi, ${parts
+      .slice(1)
+      .map((part) => `brick:${part}`)
+      .join(", ")}.`,
+  );
+  expect((await readdir(join(dir, "dist/brick"))).sort()).toEqual([
+    "brick-ir.json",
+    "server",
+    "server.js.map",
+    "worker-0.js.map",
+  ]);
+  expect(await run("worker")).toContain("worker says 42");
+  for (const part of parts) expect(await run(part)).toContain(`has ${part}`);
 
-    await Bun.write(join(dir, "logo.png"), "a picture");
+  const names = JSON.stringify(parts.map((part) => `brick:${part}`));
+  const small = await build(`trim: { remove: ${names} }`);
+  expect(small).toMatchObject({ code: 0, stderr: "" });
+  expect(small.stdout).toContain(
+    "Not used while the app loaded: brick:openapi.",
+  );
+  for (const part of parts)
+    expect(await run(part)).toContain(
+      `this executable was built without ${part}`,
+    );
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.
+
+it("brick build --compile stops for a part it cannot leave out, an asset in a bundle, and a type error", async () => {
+  const dir = await tempProject("compile-refused");
+  const app = `import * as Brick from "@brickkit/core";
+export default Brick.App({ services: [], telemetry: true });
+`;
+  const refused = async (config: string, code = app) => {
+    await Bun.write(join(dir, "app.ts"), code);
     await Bun.write(
-      join(dir, "app.ts"),
-      `// @ts-ignore\nimport logo from "./logo.png";\nconsole.log(logo);\n${app}`,
+      join(dir, "brick.config.ts"),
+      `export default { entry: "app.ts", build: { compile: true, ${config} } };`,
     );
-    const asset = await build("bundle: true");
-    expect(asset.code).toBe(1);
-    expect(asset.stderr).toContain("cannot put a file that the app imports");
-    await Bun.write(join(dir, "app.ts"), app);
-
-    const unknown = await build(`trim: { allow: ["brick:file"] }`);
-    expect(unknown.code).toBe(1);
-    expect(unknown.stderr).toContain('"brick:file", which is no part of Brick');
-
-    await Bun.write(join(dir, "app.ts"), `${app}const n: number = "text";\n`);
-    const refused = await build("bundle: true");
-    expect(refused.code).toBe(1);
-    expect(refused.stderr).toContain("TS2322");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}, 120000);
+    const { code: exit, stderr } = await runCli(["build"], { cwd: dir });
+    expect(exit).toBe(1);
+    return stderr;
+  };
+  expect(await refused(`trim: { remove: ["brick:telemetry"] }`)).toContain(
+    'the app uses telemetry, and build.trim.remove names "brick:telemetry"',
+  );
+  expect(await refused(`trim: { remove: ["brick:openapi"] }`)).toContain(
+    "or set docs: false in Brick.App()",
+  );
+  expect(await refused(`trim: { remove: ["brick:file"] }`)).toContain(
+    '"brick:file", which is no part of Brick',
+  );
+  expect(await refused(`trim: { allow: ["brick:files"] }`)).toContain(
+    "Brick keeps every part that build.trim.remove does not name",
+  );
+  await Bun.write(join(dir, "logo.png"), "a picture");
+  expect(
+    await refused(
+      "bundle: true",
+      `// @ts-ignore\nimport logo from "./logo.png";\nconsole.log(logo);\n${app}`,
+    ),
+  ).toContain("cannot put a file that the app imports");
+  expect(
+    await refused("bundle: true", `${app}const n: number = "text";\n`),
+  ).toContain("TS2322");
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.
 
 it("leaves out drizzle's SQLite dialect for Brick alone, not for an app's own packages/core", async () => {
   const dir = tempDir("brick-own-core");

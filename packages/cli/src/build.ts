@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import type * as Brick from "@brickkit/core";
@@ -100,9 +101,10 @@ const dashboardInside = (wanted: boolean): BunPlugin => ({
   },
 });
 
-/** What of Brick an executable leaves out when the app does not use it. In `build.trim` each is `brick:<name>`. */
-const UNUSED = [
+/** The parts of Brick that `build.trim.remove` can name, each as `brick:<name>`. */
+const PARTS = [
   "files",
+  "openapi",
   "plugins",
   "sockets",
   "telemetry",
@@ -110,42 +112,48 @@ const UNUSED = [
   "workflows",
 ];
 const BRICK_NAME = "brick:";
-/** `openapi` is only left out by name: `app.openApiDocument()` may be called at any time. */
-const BRICK_FEATURES = [...UNUSED, "openapi"];
 
 /**
- * Defines `BRICK_WITHOUT_<FEATURE>` for what the app did not use while it
- * loaded and `trim.allow` does not keep, and for what `trim.remove` names, such
- * as `brick:openapi`: that code is not compiled in, and using it throws.
+ * Defines `BRICK_WITHOUT_<PART>` for each part of Brick that `trim.remove`
+ * names: that code is not compiled in, and using it throws. Only by name, as
+ * an app may turn a part on in production or in a request, which a build
+ * cannot see. `unused` is what the app did not use while it loaded.
  */
-function withoutUnused({ allow = [], remove = [] }: CompileTrim) {
-  for (const name of [...allow, ...remove])
-    if (
-      name.startsWith(BRICK_NAME) &&
-      !BRICK_FEATURES.includes(name.slice(BRICK_NAME.length))
-    )
-      throw new ConfigError(
-        `Brick build: build.trim names "${name}", which is no part of Brick. The parts are ${BRICK_FEATURES.map((feature) => BRICK_NAME + feature).join(", ")}.`,
-      );
-  // The set of `@brickkit/core`'s features.ts. An older core has none, and keeps everything.
+function brickParts({ allow = [], remove = [] }: CompileTrim) {
+  const named = (names: string[]) =>
+    names
+      .filter((name) => name.startsWith(BRICK_NAME))
+      .map((name) => name.slice(BRICK_NAME.length));
+  const [kept] = named(allow);
+  if (kept !== undefined)
+    throw new ConfigError(
+      `Brick build: build.trim.allow names "${BRICK_NAME}${kept}". Brick keeps every part that build.trim.remove does not name, so take it out.`,
+    );
+  const without = named(remove);
+  const unknown = without.find((part) => !PARTS.includes(part));
+  if (unknown !== undefined)
+    throw new ConfigError(
+      `Brick build: build.trim names "${BRICK_NAME}${unknown}", which is no part of Brick. The parts are ${PARTS.map((part) => BRICK_NAME + part).join(", ")}.`,
+    );
+  // The set of `@brickkit/core`'s features.ts. An older core has none.
   const used = (globalThis as Record<symbol, unknown>)[
     Symbol.for("brickkit.core.features")
   ] as Set<string> | undefined;
-  const without = [
-    ...UNUSED.filter(
-      (feature) =>
-        used && !used.has(feature) && !allow.includes(BRICK_NAME + feature),
+  const needed = without.find((part) => used?.has(part));
+  if (needed !== undefined)
+    throw new ConfigError(
+      `Brick build: the app uses ${needed}, and build.trim.remove names "${BRICK_NAME}${needed}". The executable would stop when it starts. Take the name out${needed === "openapi" ? ", or set docs: false in Brick.App()" : ""}.`,
+    );
+  return {
+    define: Object.fromEntries(
+      without.map((part) => [`BRICK_WITHOUT_${part.toUpperCase()}`, "true"]),
     ),
-    ...remove
-      .filter((name) => name.startsWith(BRICK_NAME))
-      .map((name) => name.slice(BRICK_NAME.length)),
-  ];
-  return Object.fromEntries(
-    without.map((feature) => [
-      `BRICK_WITHOUT_${feature.toUpperCase()}`,
-      "true",
-    ]),
-  );
+    unused: used
+      ? PARTS.filter((part) => !used.has(part) && !without.includes(part)).map(
+          (part) => BRICK_NAME + part,
+        )
+      : [],
+  };
 }
 
 /** Bun's `compile` options for the smallest and fastest server. */
@@ -221,8 +229,10 @@ async function bundleForCompiler(
         if (!source.includes("new Worker(")) return undefined;
         const contents = source.replace(
           /(new Worker\(\s*new URL\(\s*)(["'])(\.{1,2}\/[^"']+)\2(\s*,\s*import\.meta\.url)/g,
-          (_, before, _quote, file, after) => {
+          (match, before, _quote, file, after) => {
             const worker = resolve(dirname(path), file);
+            // Such as one in a comment.
+            if (!existsSync(worker)) return match;
             if (!workers.has(worker))
               workers.set(worker, `worker-${workers.size}.js`);
             return `${before}"./${workers.get(worker)}"${after}`;
@@ -254,7 +264,10 @@ async function bundleForCompiler(
   await toFile(main, "server.js");
   // A worker may start another, which adds it to the map this walks.
   for (const [worker, name] of workers) await toFile(worker, name);
-  return join(staging, "server.js");
+  return {
+    main: join(staging, "server.js"),
+    maps: [...workers.values()].map((name) => `${name}.map`),
+  };
 }
 
 /**
@@ -273,11 +286,14 @@ async function checkTypes(entry: string) {
     check.exited,
   ]);
   if (code === 0) return;
-  const errors = `${stdout}\n${stderr}`
-    .split("\n")
-    .filter((line) => /\berror\b/.test(line));
+  const lines = `${stdout}\n${stderr}`.trim().split("\n");
+  const errors = lines.filter((line) => /\berror\b/.test(line));
   throw new ConfigError(
-    ["Brick build: the types have errors", ...errors].join("\n  "),
+    errors.length
+      ? ["Brick build: the types have errors", ...errors].join("\n  ")
+      : [`Brick build: the type check failed (exit ${code})`, ...lines].join(
+          "\n  ",
+        ),
   );
 }
 
@@ -339,6 +355,7 @@ export async function buildApplication(options: BuildApplicationOptions) {
     diagnostics: [],
   };
   await mkdir(dirname(outdir), { recursive: true });
+  let unused: string[] = [];
   const staging = await mkdtemp(join(dirname(outdir), ".brick-build-"));
   try {
     const dashboard = (await writeDashboardExtension(
@@ -376,6 +393,8 @@ if (import.meta.main) {
           "Brick build: build.bundle does not work for an app with a dashboard, which finds its files beside its own module. Take one of them out.",
         );
       const pages = inside ? assetsDirectory() : undefined;
+      const parts = brickParts(options.trim ?? {});
+      unused = parts.unused;
       const shared = {
         target: "bun" as const,
         // Read when the server runs, as the bundle does; Bun would write "production" here.
@@ -383,7 +402,7 @@ if (import.meta.main) {
           "process.env.NODE_ENV": "process.env.NODE_ENV",
           // The CLI's dashboard reads what core shares on `globalThis`.
           ...(inside ? {} : { BRICK_COMPILED: "true" }),
-          ...withoutUnused(options.trim ?? {}),
+          ...parts.define,
         },
         plugins: [
           ...(options.plugins ?? []),
@@ -392,14 +411,14 @@ if (import.meta.main) {
           dashboardInside(inside),
         ],
       };
-      const compile = async () =>
-        bundle({
+      const compile = async () => {
+        const bundled = options.bundle
+          ? await bundleForCompiler(main, staging, shared)
+          : undefined;
+        if (bundled) outputs.unshift(...bundled.maps);
+        return bundle({
           ...shared,
-          entrypoints: [
-            options.bundle
-              ? await bundleForCompiler(main, staging, shared)
-              : main,
-          ],
+          entrypoints: [bundled?.main ?? main],
           compile: compileOptions(
             join(staging, server),
             [
@@ -409,6 +428,7 @@ if (import.meta.main) {
             options,
           ),
         });
+      };
       // Both to their end, as the staging folder goes when this throws. The types say more than what the compiler made of them.
       const [types, compiled] = await Promise.allSettled([
         options.bundle && checkTypes(entry),
@@ -437,7 +457,7 @@ if (import.meta.main) {
       await rm(dashboard, { recursive: true, force: true });
       await rename(join(staging, "dashboard"), dashboard);
     }
-    return { outdir, entry: join(outdir, server), ir, dashboard };
+    return { outdir, entry: join(outdir, server), ir, dashboard, unused };
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

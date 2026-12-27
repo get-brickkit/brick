@@ -526,6 +526,10 @@ const build = Command.make(
         ? `Run: bun ${result.entry}`
         : `Run: ${result.entry}`,
     );
+    if (result.unused.length)
+      console.log(
+        `Not used while the app loaded: ${result.unused.join(", ")}. The executable holds them. If the app never uses one, also not later or with other environment variables, name it in build.trim.remove for a smaller file.`,
+      );
   }),
 ).pipe(
   Command.withDescription("Compile the app an entry exports into a Bun server"),

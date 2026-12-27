@@ -154,14 +154,11 @@ const BrickConfigSpec: Spec = {
   },
 };
 
-/**
- * What a compiled executable holds: Bun's features by the names of its
- * `compile.trim`, and Brick's as `brick:<name>`.
- */
+/** What a compiled executable holds: Bun's features, by the names of its `compile.trim`, and the parts of Brick. */
 export interface CompileTrim {
   /** Kept though nothing seems to use them, or though Brick leaves them out: `interpreter` (for `eval`), `bundler`, `inspector`. */
   allow?: string[];
-  /** Left out though code may use them, such as `webassembly`: a call then throws. */
+  /** Left out though code may use them, such as `webassembly`, or `brick:telemetry` of Brick: a call then throws. */
   remove?: string[];
   /** The only locales `Intl` knows (Linux and Windows). */
   locales?: string[];
