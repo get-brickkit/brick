@@ -67,13 +67,78 @@ On SQLite, Drizzle Kit writes some changes as a rebuild of the table, such as a 
 A rebuild that Drizzle Kit wrote copies only the columns that its git branch knew. After you merge two branches, one can rebuild a table that the other gave a new column. `brick db migrate` and `migrateDatabase` complete the copy when they run it, from the table as it is in that database:
 
 - **A column that the rebuild did not know stays**, with its values, index, default and reference to another table. It can come from another branch, from `brick db push`, or from SQL that you ran by hand. The log names the column. Some things of the other branch hold no values and go with the old table: a `UNIQUE`, a `CHECK`, a `COLLATE`, a foreign key over several columns, and a generated column. So run [`brick db generate --merge`](/docs/cli/db#after-two-git-branches-are-merged) before you deploy the merge. Its migration writes them again.
+- **A trigger on the table goes** with every rebuild, with or without a merge. Create it again in a later migration.
 - **A column that the rebuild drops on purpose goes.** Its own branch knew the column and left it out.
 
 You do not edit the migration for this. In a folder with one line of history, a rebuild changes only to keep a column that its snapshots never knew.
 
-Brick tells these cases apart by the `snapshot.json` files, so commit and deploy them with the SQL. Without the snapshot of a rebuild or of the migration it follows, a column is kept only when the rebuild creates it. A rebuild that you wrote by hand in another form than Drizzle Kit's runs as it is, and loses every column that it does not copy.
+When such a folder still has the `meta/_journal.json` of Brick 0.16, the rebuild runs as its SQL says. Brick only adds a column to the copy that the new table has and the copy leaves out. So a column that you added by hand goes with its values, and an index that you wrote by hand goes too. One kind of column stays there too: when only a later migration in the folder makes the column, and this database already ran that one, the rebuild cannot drop it on purpose. This happens when a database ran the migrations in another order, as after a rebase.
+
+In every other folder, Brick keeps both. When a later statement creates the index again, or adds the column again while it holds nothing but the default that the statement gives it, Brick leaves it to that statement. When the column has other values, the migrations stop with `duplicate column name` and change nothing: take the second `ADD COLUMN` out of the file.
+
+One kind of migration that Brick 0.16 wrote [fills a new column with wrong values](/docs/cli/db#folders-from-brick-016-keep-working), and Brick does not correct it.
+
+Brick tells these cases apart by the `snapshot.json` files, so commit and deploy them with the SQL. In a folder that Brick 0.16 wrote, they are the files in `meta/`. Without the snapshot of a rebuild or of the migration it follows, also when somebody removed that migration from the folder, Brick cannot know whether the rebuild drops a column on purpose. When that column holds a value, the migrations stop and change nothing. A new database does not stop, and the log names the column. An index that no migration makes again goes with the old table then, and the log has a warning with its SQL.
+
+When the migrations before the rebuild leave the column in the table, the message names the snapshot to restore from git. With it, Brick knows whether the rebuild drops the column on purpose. When they do not, the message says so: then read [A column that no migration explains](#a-column-that-no-migration-explains).
+
+When the snapshot is lost, find out where the column came from. If you never merged two git branches with migrations in that folder, and nobody added the column with `brick db push` or by hand, the migration drops it on purpose. If the same copy adds a column, that can be a new name for the one that goes: then [write the old name in the `SELECT`](/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column), and name the old one in the comment too. Otherwise say that the column goes with a comment in the copy, in the migration file, and migrate again. Only this comment counts, not a column that the `SELECT` reads. Name every column that goes. The message marks those without values in this database, as another database can have some:
+
+```sql
+INSERT INTO `__new_notes`("id", "body") SELECT "id", "body" FROM `notes` /* without title */;
+```
+
+Brick trusts the snapshots that are there. When you edit a `prevId` or `prevIds` by hand so that a rebuild seems to follow a migration that it never knew, the rebuild drops the columns of that migration.
+
+A rebuild that you wrote by hand in another form than Drizzle Kit's runs as it is, and loses every column that it does not copy.
 
 Brick changes nothing but the rebuild. Branches that contradict each other can still fail: one drops or renames what the other changes, or both add or both drop the same column. The pending migrations then roll back, and the database stays as it was. [After two git branches are merged](/docs/cli/db#after-two-git-branches-are-merged) says what to do.
+
+### A column that no migration explains
+
+The migrations stopped before a rebuild that leaves out a column with values, and no migration before the rebuild accounts for that column. It can come from `brick db push`, from SQL that somebody ran by hand, or from a branch that was rebased since. Nothing was changed. Do not restore a snapshot and migrate again: with every snapshot back, a folder of Brick 0.16 without a merge drops the column with its values.
+
+First look at every database that you keep, such as staging and production. For each one, find out whether it has the column, and which migrations it ran (`SELECT * FROM __drizzle_migrations`). Back up each one before you change it.
+
+**To keep the values, move them out of the way.** Do this in every database that has the column and has not run the rebuild yet, before you migrate it. Do it there even if `brick db migrate` does not stop: with every snapshot in place, it can drop the column without a stop. Leave out a database that already ran the later migration that adds the column: Brick keeps the column there. No migration file changes, so a database without the column migrates as before. In this example, somebody tried out `title` on staging with `brick db push`, and a later migration adds `title` for everybody. While nothing writes to the database, copy the values with the primary key, and drop the column. Change `id` to the primary key of your table, with all its columns if it has more than one:
+
+```sql title="before.sql"
+CREATE TABLE kept_title AS SELECT id, title FROM notes WHERE title IS NOT NULL;
+ALTER TABLE notes DROP COLUMN title;
+```
+
+Stop at the first error. If the copy fails and the next statement still runs, the values are gone. The `sqlite3` shell goes on after an error unless you start it with `-bail`:
+
+```sh
+sqlite3 -bail app.db < before.sql
+```
+
+Use another name than `kept_title` for each table. **A table without a primary key cannot use this way:** the rebuild numbers its rows again, so `rowid` puts the values on the wrong rows. Add the column to the rebuild there, as described below.
+
+SQLite refuses to drop a column that has an index. Drop the index first. It never drops one that is `UNIQUE` in the `CREATE TABLE`: use the way below. Then run `brick db migrate`, and put the values back:
+
+```sql title="after.sql"
+UPDATE notes SET title = (SELECT kept_title.title FROM kept_title WHERE kept_title.id = notes.id)
+WHERE id IN (SELECT id FROM kept_title);
+```
+
+Compare some rows with the backup, and then run `DROP TABLE kept_title`.
+
+If the update says `no such column: title`, no migration makes the column. Declare it in the app's table, run `brick db generate` and `brick db migrate`, and then put the values back. `generate` can ask for a missing snapshot: restore it now, as the column is out of the way.
+
+This also works when a later migration renames another column to `title`. The renamed column then brings its own values, and the update writes yours over them in the rows that you copied. Decide which of the two you want before you run it.
+
+**You can also add the column to the rebuild**, in the `CREATE TABLE` of the new table, and leave the copy as it is. Brick then copies the values where the old table has the column. But that changes a file that all databases share:
+
+- **A database that already ran the rebuild** does not run it again, so it does not get the column from it.
+- **A later migration that adds the column** then fails with `duplicate column name`. If you take that `ADD COLUMN` out, a database that already ran the rebuild never gets the column. `brick db migrate` still reports success there.
+- **A later migration that renames another column to this name** fails too. Do not take the rename out: a database that never had your column, such as production, would then lose the values of the renamed one.
+
+- **When you declare the column in the app's table**, `brick db generate` writes an `ADD COLUMN` for it, and `brick db migrate` then fails with `duplicate column name` where the column is there already. Nothing is lost.
+
+So do it only when no database ran the rebuild yet, and no later migration makes the column.
+
+**To let the column go**, drop it in this database with `ALTER TABLE notes DROP COLUMN title`, and migrate again. To say it for all databases, name it in the copy with `/* without title */`, as above. Then a database that still has to run the rebuild can lose the values of that column without a stop.
 
 ## A database without a URL migrates from a script
 
