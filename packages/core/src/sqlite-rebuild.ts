@@ -558,7 +558,7 @@ export function keepingColumns(
           const from = start("columns");
           if (!from || from.has(name)) {
             yield* Effect.log(
-              `${migration} rebuilds ${table} and drops ${column.name}, which has no value that would be lost. A snapshot is missing or shared in ${folder}, so Brick cannot tell whether another git branch made it`,
+              `${migration} rebuilds ${table} and drops ${column.name}, ${fresh ? "with the values that an earlier migration gave it, if any" : "which has no value"}. A snapshot is missing or shared in ${folder}, so Brick cannot tell whether another git branch made it`,
             );
             continue;
           }

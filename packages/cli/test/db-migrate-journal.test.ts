@@ -429,7 +429,7 @@ describe("a folder of Brick 0.16 that does not say what a rebuild knew", () => {
       await rm(join(meta, `${number}_snapshot.json`));
     const empty = await kept();
     expect(await run("migrate", empty, [])).toContain(
-      "drops old, which has no value",
+      "drops old, with the values that an earlier migration gave it, if any",
     );
     expect(await run("push", empty, ["body"])).toContain("no schema changes");
     await stops(await kept("main"), "does not copy old");

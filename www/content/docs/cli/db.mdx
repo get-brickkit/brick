@@ -152,7 +152,9 @@ On SQLite, 0.16 wrote a wrong copy when one migration rebuilt a table and also a
 - **The migration adds a column.** Each old row gets the column's default, or `NULL`. A `NOT NULL` column without a default stops the migration when the table has rows, and the message says how to give them a value.
 - **The migration adds a column and leaves out another one that has values.** That can be a rename, which 0.16 left out of the SQL, so the values would be lost. The migration stops, and the message has the SQL for a rename and for a column that goes on purpose.
 
-A copy that you changed by hand runs as you wrote it. It stops only when an item of its `SELECT` is nothing but the name of a column that the table no longer has, because SQLite would write that name as a text.
+A new database does not stop for these, as all its rows come from the migrations. A `NOT NULL` column without a default gets an empty text or `0` there, and the log names a column that is left out with its values.
+
+A copy that you changed by hand runs as you wrote it, except in two cases. It stops when an item of its `SELECT` is nothing but the name of a column that the table no longer has, because SQLite would write that name as a text. It also stops when a snapshot is missing or shared, and the copy leaves out a column that has values.
 
 Up to Brick 0.19, the old rows got the name of the column as their value, as a text. This also happened after a merge, when the other branch had dropped the column. A migration that already ran does not run again, so look for the wrong values yourself. Each SQL file that makes a table named `__new_...` has a line `INSERT INTO`. Run this query for each column that the line lists, here for the column `note` of the table `notes`:
 
