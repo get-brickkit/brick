@@ -360,12 +360,26 @@ export function keepingColumns(
         const holdsMoreThan = (value: string) =>
           some(` WHERE ${quote(column.name)} IS NOT (${value})`);
         if (!there && !known) {
-          if (shared || (yield* holdsMoreThan("NULL")))
+          if (shared || (yield* holdsMoreThan("NULL"))) {
+            // SQLite does not drop a column that has an index or a foreign key.
+            const indexed = (yield* tx.all(
+              sql`select distinct it.name from pragma_index_list(${old!}) it, pragma_index_info(it.name) on_column where it.origin = 'c' and lower(on_column.name) = ${name}`,
+            )) as { name: string }[];
             return yield* unsure(
               column.name,
               "does not copy",
-              `the migration drops the column on purpose: back up the database, drop the column yourself, and migrate again. For example: ALTER TABLE ${quote(old!)} DROP COLUMN ${quote(column.name)};`,
+              `the migration drops the column on purpose: back up the database, ${
+                column.notnull ? "drop" : "empty"
+              } the column yourself, and migrate again. For example: ${
+                column.notnull
+                  ? [
+                      ...indexed.map((it) => `DROP INDEX ${quote(it.name)};`),
+                      `ALTER TABLE ${quote(old!)} DROP COLUMN ${quote(column.name)};`,
+                    ].join(" ")
+                  : `UPDATE ${quote(old!)} SET ${quote(column.name)} = NULL;`
+              }`,
             );
+          }
           // It holds no value, and a folder without a merge can drop it on purpose.
           yield* Effect.log(
             `${migration} rebuilds ${table} and drops the empty column ${column.name}. A snapshot is missing in ${folder}, so Brick cannot tell whether another git branch made it`,
@@ -443,6 +457,8 @@ export function keepingColumns(
               "copies the missing column",
               `the migration adds the column itself: ${addFirst(column)}`,
             );
+          // An empty table gets nothing from a name in double quotes, and keeps the column.
+          if (!known && key(into!).includes(`"${name}"`)) continue;
           // Another branch dropped the column or gave it another name. A merge
           // says that the app has it all the same; another rebuild did not know.
           if (

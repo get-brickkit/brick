@@ -441,15 +441,22 @@ function readSnapshots(folder: string): Map<string, Migration> {
   const byId = new Map<string, Migration>();
   let before: string | undefined;
   const names = migrationFolders(folder);
-  /** Whether `prevId` says where a branch started: it is there, or none, or missing and another names it too. */
+  /** The last folder without a snapshot. */
+  let lost = "";
+  /**
+   * Whether `prevId` says where a branch started: it is there, or none. Or it is
+   * missing, and another names it too, or the folder that lost it is not the one before.
+   */
   const branches = (prevId: string) =>
     byId.has(prevId) ||
     NO_SNAPSHOT.has(prevId) ||
+    (lost && before && lost < byId.get(before)!.name) ||
     [...byId.values()].some((it) => it.snapshot.prevId === prevId);
   for (const name of names) {
     const file = join(folder, name, "snapshot.json");
     // Only the last may not lack one: its change would be written again.
     if (!existsSync(file)) {
+      lost = name;
       if (name !== names.at(-1)) continue;
       throw new ConfigError(`Brick: ${file} is missing; restore it from git.`);
     }

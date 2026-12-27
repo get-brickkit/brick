@@ -183,7 +183,7 @@ async function stops(
 /** Runs the example that a message ends with, word for word. */
 const follow = (at: string, message: string) => {
   const db = new Database(at);
-  db.run(/For example: (ALTER TABLE .*;)$/m.exec(message)![1]!);
+  db.run(/For example: (.*;)$/m.exec(message)![1]!);
   db.close();
 };
 
@@ -566,6 +566,14 @@ describe("generate on merged branches of Brick 0.16", () => {
     expect(message).toMatch(/delete \d+_main, \d+_title, \d+_nullable and run/);
   });
 
+  it("does not follow the other branch when its own first snapshot is missing", async () => {
+    // `more` follows `title`, which is lost, and the other branch is between them.
+    const { out, meta } = await merged(["main", "title", "nullable", "more"]);
+    await rm(join(meta, "0001_snapshot.json"));
+    const message = await run("generate", { out }, APP).catch(String);
+    expect(message).toMatch(/_more follows a snapshot that is missing/);
+  });
+
   it("goes on without a snapshot in the middle, when nothing was merged", async () => {
     const { out, meta } = await merged(["main", "title", "more"]);
     await rm(join(meta, "0001_snapshot.json"));
@@ -576,6 +584,31 @@ describe("generate on merged branches of Brick 0.16", () => {
 });
 
 describe("a rebuild that follows a missing snapshot", () => {
+  it("says how to drop a NOT NULL column that has an index", async () => {
+    const { meta, kept } = await merged(["main", "rebuild_drop"]);
+    await rm(join(meta, "0001_snapshot.json"));
+    const database = await kept("main");
+    const db = new Database(database.at);
+    db.run("ALTER TABLE notes ADD COLUMN hand text NOT NULL DEFAULT 'x'");
+    db.run("CREATE INDEX on_hand ON notes (hand)");
+    db.run("UPDATE notes SET old = NULL");
+    db.close();
+    follow(database.at, await stops(database, "does not copy hand"));
+    await run("migrate", database, []);
+    expect(rows(database.at)).toEqual([{ id: "my id", body: "my body" }]);
+  });
+
+  it("keeps a column that it adds again, in a new database", async () => {
+    const { out, meta, kept } = await merged(["main", "drop", "nullable"]);
+    await rm(join(meta, "0002_snapshot.json"));
+    await run("generate", { out }, ["body", "old"]).catch(String);
+    const empty = await kept();
+    await run("migrate", empty, []);
+    expect(await run("push", empty, ["body", "old"])).toContain(
+      "no schema changes",
+    );
+  });
+
   it("does not take a drop before it for that of another branch", async () => {
     // `old` goes, and the rebuild, whose snapshot is lost, adds it again.
     const { out, meta, kept } = await merged(["main", "drop", "nullable"]);
