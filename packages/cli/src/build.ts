@@ -217,7 +217,7 @@ async function bundle(config: Bun.BuildConfig) {
  */
 /** An `import()` of more than one text, once every text is `""`. */
 const COMPUTED_IMPORT = /(?<![.\w$])import\((?!""\s*[,)])/;
-const TEXTS = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
+const TEXTS = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g;
 
 function importsByComputedName(source: string, loader: Bun.Loader) {
   if (!source.includes("import(")) return false;
@@ -225,7 +225,9 @@ function importsByComputedName(source: string, loader: Bun.Loader) {
     loader: loader as Bun.JavaScriptLoader,
   }).transformSync(source);
   // The transpiler took the comments out, and what stands inside a text is no import.
-  return COMPUTED_IMPORT.test(code.replace(TEXTS, '""'));
+  return COMPUTED_IMPORT.test(
+    code.replace(TEXTS, (text) => (text[0] === "`" ? "``" : '""')),
+  );
 }
 
 async function bundleForCompiler(

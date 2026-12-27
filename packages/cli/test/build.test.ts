@@ -428,10 +428,12 @@ const app = Brick.App({ services: [main], telemetry: true });
 export default app;
 if (process.env.USE) {
   await app.fetch(new Request("http://localhost/api/main/hello", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
-  const name = "lazy";
+  // An apostrophe in a template starts no text.
+  const name = \`it's \${"lazy"}\`.slice(5);
   const lazy = await import("./sub/" + name).then((m) => m.lazy, () => "not found");
   const opened = await Effect.runPromise(Effect.scoped(Effect.provide(sqlite.Database, sqlite.layer))).then(() => "opened", (e) => String(e).includes("@effect/sql-sqlite-bun") ? "no driver" : String(e));
   console.log(JSON.stringify({ tables: Object.keys({ ...development, ...production }), spans: spans.length > 0, lazy, opened }));
+  console.log(\`that's \${"it"}\`);
   process.exit(0);
 }
 `,
