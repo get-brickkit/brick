@@ -855,6 +855,22 @@ describe("a folder whose plain SQL is right", () => {
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "my body" }],
     },
+    "a backfill with a WITH and a list of columns": {
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: {
+        fill: "WITH it AS (SELECT id AS i, body AS b FROM notes) UPDATE notes SET (old, note) = (SELECT 'o', b FROM it WHERE i = notes.id);",
+      },
+      ran: ["main"],
+      rows: [{ ...row, old: "o", note: "my body" }],
+    },
+    "a backfill that replaces each row": {
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: {
+        fill: "INSERT OR REPLACE INTO notes (id, body, old, note) SELECT id, body, old, lower(body) FROM notes;",
+      },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "my body" }],
+    },
     "a table that a later migration empties": {
       steps: ["rename_0", "rename_1", "clear"],
       own: { clear: "DELETE FROM notes;" },
@@ -959,6 +975,49 @@ describe("a folder whose plain SQL is right", () => {
       await run("migrate", moved, []);
       expect(data(moved.at)).toEqual(data(plain.at));
     });
+
+  it("stops for a rename beside SQL that does not write the new column", async () => {
+    // Before the copy, on another table, for some rows, or only reading.
+    for (const [sql, place] of [
+      ["UPDATE notes SET title = trim(title);", "before"],
+      ["DELETE FROM tags WHERE note_id NOT IN (SELECT id FROM notes);", "next"],
+      ["DELETE FROM notes WHERE id = 'gone';", "next"],
+      ["UPDATE notes SET body = 'heading = 1', id = id || 2 * 3;", "next"],
+      ["UPDATE notes SET body = heading WHERE heading = 'x';", "next"],
+      ["INSERT INTO log SELECT count(*), heading FROM notes;", "next"],
+      [
+        "/* UPDATE notes SET heading = 1 */ UPDATE notes SET body = 'b';",
+        "next",
+      ],
+    ] as const) {
+      const { out, kept } = await merged(
+        ["rename_0", "rename_1", "by_hand"],
+        undefined,
+        { by_hand: place === "next" ? sql : "SELECT 1;" },
+      );
+      if (place === "before")
+        await changeFile(
+          join(out, "main", "0001_rename_1.sql"),
+          (written) => `${sql}\n--> statement-breakpoint\n${written}`,
+        );
+      await stops(await kept("rename_0"), "would be lost: `title`");
+    }
+  });
+
+  it("looks at each new column on its own", async () => {
+    const { kept } = await merged(
+      ["two_renames_0", "two_renames_1", "by_hand"],
+      undefined,
+      { by_hand: "UPDATE notes SET c = 'c';" },
+    );
+    await stops(await kept("two_renames_0"), "would be lost: `a`, `b`");
+    const other = await merged(["main", "rebuild_add", "by_hand"], undefined, {
+      by_hand: "UPDATE notes SET note = 'mine' WHERE note = 'note';",
+    });
+    const database = await other.kept("main");
+    await run("migrate", database, []);
+    expect(rows(database.at)).toMatchObject([{ note: "mine", state: "new" }]);
+  });
 
   it("does not take a statement on other columns, or a new row, for a repair", async () => {
     for (const by_hand of [

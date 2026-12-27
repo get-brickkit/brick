@@ -352,10 +352,16 @@ const wordsOf = (text: string) =>
   new Set(
     Array.from(
       text.matchAll(
-        /'(?:[^']|'')*'|--[^\n]*|\/\*[^]*?\*\/|"[^"]+"|`[^`]+`|\w+|\*/g,
+        /'(?:[^']|'')*'|--[^\n]*|\/\*[^]*?\*\/|"[^"]+"|`[^`]+`|\w+/g,
       ),
       ([it]) => (/^('|--|\/\*)/.test(it) ? "" : key(it.replace(/["`]/g, ""))),
     ),
+  );
+
+/** SQL without its comments. */
+const uncommented = (text: string) =>
+  text.replace(/'(?:[^']|'')*'|--[^\n]*|\/\*[^]*?\*\//g, (it) =>
+    it.startsWith("'") ? it : " ",
   );
 
 /** The name, when an item is nothing but one in double quotes. SQLite reads it as a text when no column has it. */
@@ -420,40 +426,45 @@ export function keepingColumns(
   };
 
   /**
-   * Whether a person's own statement, in this migration or in a later one that is
-   * still to run, works on the rows of a rebuilt table: it deletes some, or
-   * names one of these columns. drizzle-kit writes no such statement. It can
-   * repair what the copy does, so the copy then runs as it is.
+   * The columns of a rebuilt table that a person's own SQL writes in the rows
+   * after the copy, in this migration or in a later one that is still to run.
+   * drizzle-kit writes no such statement. It repairs what the copy does, so the
+   * copy then runs as it is.
    */
-  const repaired = (index: number, table: string, columns: string[]) => {
+  const repairedBy = (index: number, copy: string, table: string) => {
     const tables = new Set([key(table), `__new_${key(table)}`]);
-    return migrations.slice(index).some(
-      ({ name, sql }, later) =>
-        (!later || !before.applied.has(name!)) &&
-        sql.some((statement) => {
-          const [, from, to] =
-            /^\s*ALTER TABLE\s+[`"]([^`"]+)[`"]\s+RENAME TO\s+[`"]([^`"]+)[`"]/i.exec(
-              statement,
-            ) ?? [];
-          if (from && tables.has(key(from))) tables.add(key(to!));
-          // Another rebuild copies the rows that are left: it brings nothing back.
-          if (COPY.test(statement)) return false;
-          const words = wordsOf(statement);
-          const [verb] = [...words].filter(Boolean);
-          // New rows with values of their own change none of the old ones.
-          const adds =
-            verb === "insert" &&
-            !["select", "conflict", "replace"].some((it) => words.has(it));
-          return (
-            /^(update|delete|insert|replace|with)$/.test(verb ?? "") &&
-            !adds &&
-            [...tables].some((it) => words.has(it)) &&
-            (verb === "delete" ||
-              words.has("*") ||
-              columns.some((it) => words.has(key(it))))
-          );
-        }),
-    );
+    const written = new Set<string>();
+    let emptied = false;
+    const own = migrations[index]!.sql;
+    const later = migrations
+      .slice(index + 1)
+      .filter((it) => !before.applied.has(it.name!));
+    for (const statement of [
+      ...own.slice(own.indexOf(copy) + 1),
+      ...later.flatMap((it) => it.sql),
+    ]) {
+      const [, from, to] =
+        /^\s*ALTER TABLE\s+[`"]([^`"]+)[`"]\s+RENAME TO\s+[`"]([^`"]+)[`"]/i.exec(
+          statement,
+        ) ?? [];
+      if (from && tables.has(key(from))) tables.add(key(to!));
+      // Another rebuild copies the rows that are left: it brings nothing back.
+      if (COPY.test(statement)) continue;
+      const [, verb, target, rest] =
+        /(?:^|\))\s*(DELETE\s+FROM|UPDATE(?:\s+OR\s+\w+)?|INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO)\s+("[^"]+"|`[^`]+`|\w+)([^]*)$/i.exec(
+          uncommented(statement),
+        ) ?? [];
+      if (!verb || !tables.has(key(target!.replace(/["`]/g, "")))) continue;
+      if (/^DELETE/i.test(verb)) emptied ||= !/\bWHERE\b/i.test(rest!);
+      else if (/REPLACE/i.test(verb))
+        for (const word of wordsOf(rest!)) written.add(word);
+      // Of an UPDATE, or of an INSERT with ON CONFLICT DO UPDATE.
+      const [, set = ""] = /\bSET\b([^]*)$/i.exec(rest!) ?? [];
+      for (const item of itemsOf(set))
+        for (const word of wordsOf(item.slice(0, item.indexOf("="))))
+          written.add(word);
+    }
+    return ({ name }: LiveColumn) => emptied || written.has(key(name));
   };
 
   /** Runs the copy of a rebuild with every column that the old and the new table should share. */
@@ -499,8 +510,7 @@ export function keepingColumns(
       const writes = itemsOf(into!);
       /** Whether the copy reads the old table alone, with an item for each column. A comment after it changes nothing. */
       const alone =
-        /^\s*;?\s*$/.test(rest!.replace(/--[^\n]*|\/\*[^]*?\*\//g, "")) &&
-        reads.length === writes.length;
+        /^\s*;?\s*$/.test(uncommented(rest!)) && reads.length === writes.length;
       const missing = alone
         ? writes.flatMap((it, at) => {
             const column = made.get(plain(it));
@@ -547,17 +557,14 @@ export function keepingColumns(
           !it.hidden &&
           !(it.pk && keys === 1 && /^integer$/i.test(it.type)),
       );
-      const at = missing.length || left.length;
-      const own =
-        at > 0 &&
-        repaired(index, table!, [...missing.map((it) => it.name), ...left]);
+      const repaired = repairedBy(index, statement!, table!);
       const makes = isNew(index);
-      const filled = own ? [] : missing.filter((it) => !required.includes(it));
-      if (
-        !own &&
-        !makes &&
-        (left.length || (required.length && (yield* some())))
-      )
+      const lossy = left.length > 0 && !(added.length && added.every(repaired));
+      const empty = required.some((it) => !repaired(it));
+      const filled = missing.filter(
+        (it) => !required.includes(it) && !repaired(it),
+      );
+      if (!makes && (lossy || (empty && (yield* some()))))
         return yield* Effect.fail(
           new Error(
             stopped({
@@ -579,7 +586,7 @@ export function keepingColumns(
         );
       // A person can have written the rename, and another branch has dropped the column since.
       const lost =
-        alone && !own && !makes
+        alone && !makes
           ? reads
               .map(quotedName)
               .find(
@@ -601,7 +608,7 @@ export function keepingColumns(
         yield* Effect.logWarning(
           `${migration} rebuilds ${table} as its SQL says.${
             texts.length
-              ? ` Every old row gets the name of the column as its value in ${texts.map((it) => it.name).join(", ")}${own ? ", unless your own SQL replaces it" : ""}.`
+              ? ` Every old row gets the name of the column as its value in ${texts.map((it) => it.name).join(", ")}${makes ? "" : ", unless your own SQL replaces it"}.`
               : ""
           }${left.length ? ` The values of ${left.join(", ")} go, unless your own SQL keeps them.` : ""}`,
         );
