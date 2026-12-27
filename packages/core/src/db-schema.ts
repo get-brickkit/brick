@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { Cause, Effect } from "effect";
 import { BeforeSchemaChange } from "./config";
-import { keepingColumns } from "./sqlite-rebuild";
+import { keepingColumns, type Migration } from "./sqlite-rebuild";
 import {
   getTableColumns,
   getTableName,
@@ -234,7 +234,7 @@ const journalEntries = (folder: string) => {
 const readMigrations = (
   migrationsFolder: string,
   readMigrationFiles: (config: { migrationsFolder: string }) => MigrationMeta[],
-): MigrationMeta[] => {
+): Migration[] => {
   if (!existsSync(migrationsFolder))
     throw new Error(
       `migrateDatabase: the migrations folder '${migrationsFolder}' does not exist. Write it with \`brick db generate\`${isAbsolute(migrationsFolder) ? "" : `, or start the app in the folder that the path is relative to: it is ${process.cwd()} now`}. \`brick build\` does not include it, so ship it with the build.`,
@@ -249,7 +249,15 @@ const readMigrations = (
     throw new Error(
       `Brick: ${migrationsFolder} holds both meta/_journal.json and migration folders. Run \`brick db generate\` to move the journal's migrations into folders.`,
     );
-  return journalEntries(migrationsFolder).map(({ tag, when, name }) => {
+  const entries = journalEntries(migrationsFolder);
+  const numberOf = (tag: string) => tag.slice(0, tag.indexOf("_"));
+  const tags = Map.groupBy(
+    entries.map(({ tag }) => tag),
+    numberOf,
+  );
+  return entries.map(({ tag, when, name }) => {
+    const number = numberOf(tag);
+    const same = tags.get(number)!;
     const query = readFileSync(join(migrationsFolder, `${tag}.sql`), "utf8");
     return {
       sql: query.split(BREAKPOINT),
@@ -257,6 +265,8 @@ const readMigrations = (
       folderMillis: when,
       hash: createHash("sha256").update(query).digest("hex"),
       name,
+      snapshot: join(migrationsFolder, "meta", `${number}_snapshot.json`),
+      ...(same.length > 1 && { shared: same }),
     };
   });
 };
@@ -295,8 +305,9 @@ const readMigrations = (
  * back with the migration of `brick db generate --merge`. A column that the
  * rebuild drops on purpose goes. Branches that contradict each other, as when
  * both add or both drop the same column, can fail, which changes nothing. This reads the
- * `snapshot.json` files beside the migrations:
- * without them, only a column that the rebuild itself creates is kept. A rebuild
+ * snapshots beside the migrations: `snapshot.json`, or those in `meta/` for a
+ * folder of Brick 0.16. When one is missing and a rebuild leaves out a column
+ * that has values, the migrations fail and change nothing. A rebuild
  * written by hand in another form than drizzle-kit's runs as it is.
  *
  * Processes that start together take turns: the second waits for the first to

@@ -1,0 +1,344 @@
+import { Database } from "bun:sqlite";
+import { beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { join } from "node:path";
+import * as Brick from "@brickkit/core";
+import {
+  sqliteTable,
+  text,
+} from "../../core/node_modules/drizzle-orm/sqlite-core";
+import { runDbCommand } from "../src/db";
+import { tempProject } from "./helpers";
+
+// Merged git branches in a folder that Brick 0.16 wrote, with a `meta/_journal.json`.
+// fixtures/db-0.16-branches holds what `brick db generate` of @brickkit/cli 0.16.0
+// wrote on five branches of one git repository, from `notes (id, body!, old)`:
+// - title: adds `title`; more: then adds `more`
+// - nullable: rebuilds the table, as `body` drops NOT NULL
+// - rebuild_drop: the same rebuild, and drops `old` on purpose
+// - drop: drops `old` without a rebuild
+
+beforeEach(Brick.resetGlobalRegistry);
+
+const fixtures = join(import.meta.dir, "fixtures/db-0.16-branches");
+const entry = join(import.meta.dir, "fixtures/db-app.ts");
+
+type Step = "main" | "title" | "more" | "nullable" | "rebuild_drop" | "drop";
+
+/** `brick db <command>` on an app whose `notes` has these columns; `!` is NOT NULL. */
+async function run(
+  command: "generate" | "migrate" | "push",
+  { out, at }: { out: string; at?: string },
+  columns: string[],
+  merge = false,
+) {
+  Brick.resetGlobalRegistry();
+  const lines: string[] = [];
+  const log = spyOn(console, "log").mockImplementation(
+    (...args) => void lines.push(args.join(" ")),
+  );
+  try {
+    const notes = sqliteTable("notes", {
+      id: text("id").primaryKey(),
+      ...Object.fromEntries(
+        columns.map((column) =>
+          column.endsWith("!")
+            ? [column.slice(0, -1), text(column.slice(0, -1)).notNull()]
+            : [column, text(column)],
+        ),
+      ),
+    });
+    const database = Brick.Database("main", {
+      sqlite: at ?? ":memory:",
+      tables: { notes },
+    });
+    const service = Brick.Service("main", { database });
+    const app = Brick.App({ services: [service], requestLogging: false });
+    await runDbCommand(command, app, { entry, out, merge });
+    return lines.join("\n");
+  } finally {
+    log.mockRestore();
+  }
+}
+
+/**
+ * The folder after a person resolved the conflicts of the merge: the journal
+ * lists `steps`, each with its own number, or with that of `numbers`. Steps
+ * with one number share a snapshot file, which holds that of the last one.
+ */
+async function merged(steps: Step[], numbers = steps.map((_, i) => i)) {
+  const out = join(await tempProject("db-journal"), "drizzle");
+  const meta = join(out, "main", "meta");
+  await mkdir(meta, { recursive: true });
+  const entries = steps.map((step, idx) => ({
+    idx,
+    version: "6",
+    when: Date.UTC(2026, 0, 1, 0, 0, idx) + 345,
+    tag: `${String(numbers[idx]).padStart(4, "0")}_${step}`,
+    breakpoints: true,
+  }));
+  for (const { tag } of entries) {
+    const [number, step] = [tag.slice(0, 4), tag.slice(5)];
+    await copyFile(
+      join(fixtures, `${step}.sql`),
+      join(out, "main", `${tag}.sql`),
+    );
+    await copyFile(
+      join(fixtures, `${step}.json`),
+      join(meta, `${number}_snapshot.json`),
+    );
+  }
+  await writeFile(
+    join(meta, "_journal.json"),
+    JSON.stringify({ version: "7", dialect: "sqlite", entries }),
+  );
+  /** A database that 0.16 migrated with the folder of one branch, with a value in every column. */
+  const kept = async (...ran: Step[]) => {
+    const at = join(out, "..", `${ran.join("-") || "new"}.db`);
+    const db = new Database(at);
+    if (ran.length)
+      db.run(
+        "CREATE TABLE __drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)",
+      );
+    for (const step of ran) {
+      const written = await readFile(join(fixtures, `${step}.sql`), "utf8");
+      for (const statement of written.split("--> statement-breakpoint"))
+        db.run(statement);
+      db.run(
+        "INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)",
+        [
+          createHash("sha256").update(written).digest("hex"),
+          entries[steps.indexOf(step)]!.when,
+        ],
+      );
+    }
+    const names = db
+      .query<{ name: string }, []>(
+        "SELECT name FROM pragma_table_info('notes')",
+      )
+      .all();
+    if (names.length)
+      db.run(
+        `INSERT INTO notes VALUES (${names.map((it) => `'my ${it.name}'`).join(", ")})`,
+      );
+    db.close();
+    return { out, at };
+  };
+  return { out, meta, kept };
+}
+
+/** Everything in a database, to compare. */
+const contents = (at: string) => {
+  const db = new Database(at);
+  const tables = db
+    .query<{ name: string; sql: string }, []>(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name",
+    )
+    .all();
+  const all = tables.map((table) => ({
+    ...table,
+    rows: db.query(`SELECT * FROM "${table.name}"`).all(),
+  }));
+  db.close();
+  return all;
+};
+const rows = (at: string) =>
+  contents(at).find((it) => it.name === "notes")!.rows;
+const applied = (at: string) =>
+  contents(at).find((it) => it.name === "__drizzle_migrations")!.rows.length;
+
+/** Migrating stops with every one of `reasons`, and leaves the database as it was. */
+async function stops(
+  database: { out: string; at: string },
+  ...reasons: string[]
+) {
+  const before = contents(database.at);
+  const message = await run("migrate", database, []).then(
+    () => "it migrated",
+    String,
+  );
+  for (const reason of reasons) expect(message).toContain(reason);
+  expect(contents(database.at)).toEqual(before);
+}
+
+/** The columns of the app after the merge. */
+const APP = ["body", "old", "title"];
+
+const orders: Step[][] = [
+  ["main", "title", "nullable"],
+  ["main", "nullable", "title"],
+];
+
+describe("merged branches in a folder that Brick 0.16 wrote", () => {
+  for (const steps of orders)
+    for (const how of ["the journal", "a moved folder", "--merge"])
+      it(`keeps every value through ${how}, in the order ${steps.join(", ")}`, async () => {
+        const { out, kept } = await merged(steps);
+        const databases = [
+          { ...(await kept("main", "title")), title: "my title" },
+          { ...(await kept("main", "nullable")), title: null },
+          { ...(await kept("main")), title: null },
+          { ...(await kept()), title: undefined },
+        ];
+        if (how !== "the journal") {
+          const message = await run("generate", { out }, APP).catch(String);
+          expect(message).toContain("cannot be combined safely");
+          expect(await readdir(join(out, "main"))).not.toContain("meta");
+        }
+        if (how === "--merge") await run("generate", { out }, APP, true);
+        for (const { title, ...database } of databases) {
+          await run("migrate", database, APP);
+          expect(rows(database.at)).toEqual(
+            title === undefined
+              ? []
+              : [{ id: "my id", body: "my body", old: "my old", title }],
+          );
+          expect(await run("push", database, APP)).toContain(
+            "no schema changes",
+          );
+          // Each migration once, also when it runs again.
+          await run("migrate", database, APP);
+          expect(applied(database.at)).toBe(how === "--merge" ? 4 : 3);
+        }
+      });
+
+  it("drops a column that a branch drops on purpose", async () => {
+    const own = { id: "my id", body: "my body" };
+    for (const steps of [
+      ["main", "title", "rebuild_drop"],
+      ["main", "rebuild_drop", "title"],
+    ] as Step[][]) {
+      const { kept } = await merged(steps);
+      const titled = await kept("main", "title");
+      await run("migrate", titled, []);
+      expect(rows(titled.at)).toEqual([{ ...own, title: "my title" }]);
+      const main = await kept("main");
+      await run("migrate", main, []);
+      expect(rows(main.at)).toEqual([{ ...own, title: null }]);
+    }
+    // One line of history, with nothing merged.
+    const { kept } = await merged(["main", "rebuild_drop"]);
+    const line = await kept("main");
+    await run("migrate", line, []);
+    expect(rows(line.at)).toEqual([own]);
+  });
+
+  it("does not bring back a column that the other branch dropped", async () => {
+    const { kept } = await merged(["main", "drop", "nullable"]);
+    const database = await kept("main", "drop");
+    await run("migrate", database, []);
+    expect(rows(database.at)).toEqual([{ id: "my id", body: "my body" }]);
+  });
+});
+
+describe("a folder of Brick 0.16 that does not say what a rebuild knew", () => {
+  for (const steps of orders)
+    it(`stops when two migrations have one number, in the order ${steps.join(", ")}`, async () => {
+      const { out, meta, kept } = await merged(steps, [0, 1, 1]);
+      const tags = steps.slice(1).map((step) => `0001_${step}`);
+      const reason = `${tags.join(" and ")} in ${join(meta, "_journal.json")} have the same number`;
+      const database = await kept("main", "title");
+      await stops(database, reason, "does not copy title");
+      // A new database has no value to lose, and would lack the column.
+      if (steps[1] === "title") await stops(await kept(), reason);
+
+      // `generate` used to stop halfway, with some files moved.
+      const files = async () =>
+        (await readdir(join(out, "main"), { recursive: true })).sort();
+      const before = await files();
+      const message = await run("generate", { out }, APP).catch(String);
+      expect(message).toContain(`${tags.join(" and ")} have the same number`);
+      expect(await files()).toEqual(before);
+
+      // What the message says to do.
+      await rm(join(out, "main", `${tags[1]}.sql`));
+      const journal = join(meta, "_journal.json");
+      const text = await readFile(journal, "utf8");
+      await writeFile(journal, text.replace(tags[1]!, `0002_${steps[2]}`));
+      await copyFile(
+        join(fixtures, `${steps[2]}.sql`),
+        join(out, "main", `0002_${steps[2]}.sql`),
+      );
+      for (const number of [1, 2])
+        await copyFile(
+          join(fixtures, `${steps[number]}.json`),
+          join(meta, `000${number}_snapshot.json`),
+        );
+      await run("migrate", database, []);
+      expect(rows(database.at)).toEqual([
+        { id: "my id", body: "my body", old: "my old", title: "my title" },
+      ]);
+    });
+
+  it("goes on with one number twice, when the rebuild copies every column", async () => {
+    const { kept } = await merged(["main", "title", "nullable"], [0, 1, 1]);
+    const database = await kept("main", "nullable");
+    await run("migrate", database, []);
+    expect(rows(database.at)).toEqual([
+      { id: "my id", body: "my body", old: "my old", title: null },
+    ]);
+  });
+
+  it("stops when the snapshot of the rebuild, or the one it follows, is missing", async () => {
+    for (const lost of ["0000", "0002"])
+      for (const moved of [false, true]) {
+        const { out, meta, kept } = await merged(["main", "title", "nullable"]);
+        const database = await kept("main", "title");
+        await rm(join(meta, `${lost}_snapshot.json`));
+        // It moves the folder, and can stop after that.
+        if (moved) await run("generate", { out }, APP).catch(String);
+        await stops(database, "does not copy title", "is missing in");
+        if (moved) continue;
+        // What the message says, when the column should go.
+        const db = new Database(database.at);
+        db.run('ALTER TABLE "notes" DROP COLUMN "title"');
+        db.close();
+        await run("migrate", database, []);
+        expect(rows(database.at)).toEqual([
+          { id: "my id", body: "my body", old: "my old" },
+        ]);
+      }
+  });
+
+  it("migrates without snapshots when the column that goes holds no value", async () => {
+    const { meta, kept } = await merged(["main", "rebuild_drop"]);
+    for (const number of ["0000", "0001"])
+      await rm(join(meta, `${number}_snapshot.json`));
+    const empty = await kept();
+    await run("migrate", empty, []);
+    expect(await run("push", empty, ["body"])).toContain("no schema changes");
+    await stops(await kept("main"), "does not copy old");
+  });
+
+  it("makes up no value for a column that the other branch dropped", async () => {
+    // 0.16 wrote the copy with double quotes, where SQLite reads a missing name as a text.
+    const { kept } = await merged(["main", "drop", "nullable"], [0, 1, 1]);
+    await stops(await kept("main", "drop"), "copies the missing column old");
+  });
+
+  it("stops when a folder that was moved halfway has the snapshot of another migration", async () => {
+    // `more` follows `title`, so the rebuild seems to know `title` and to drop it.
+    const { out, meta, kept } = await merged([
+      "main",
+      "title",
+      "more",
+      "nullable",
+    ]);
+    const database = await kept("main", "title", "more");
+    await rm(join(meta, "0002_snapshot.json"));
+    await copyFile(
+      join(fixtures, "more.json"),
+      join(meta, "0003_snapshot.json"),
+    );
+    await run("generate", { out }, APP).catch(String);
+    await stops(database, "does not copy title", "Restore it from git");
+  });
+});

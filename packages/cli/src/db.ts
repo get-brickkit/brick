@@ -348,7 +348,8 @@ const journalEntries = (folder: string) => {
  * into drizzle-kit 1.0's layout, as `drizzle-kit up` does: each migration goes
  * to the folder `journalEntries` names, with its SQL and snapshot.
  * `migrateDatabase` reads a journal under these names, so a database keeps its
- * record. It never moves a file onto one that is there. The journal goes last,
+ * record. It never moves a file onto one that is there, and moves nothing when
+ * two migrations have one number: one snapshot is lost then. The journal goes last,
  * so a rerun after a crash finishes the move; `meta/` goes only when empty.
  * Returns whether it moved anything.
  */
@@ -356,14 +357,18 @@ function upgradeFolder(folder: string, label: string): boolean {
   const meta = join(folder, "meta");
   const journal = join(meta, "_journal.json");
   if (!existsSync(journal)) return false;
-  const moves = journalEntries(folder).flatMap(({ tag, name }) =>
+  const entries = journalEntries(folder);
+  const numberOf = (tag: string) => tag.slice(0, tag.indexOf("_"));
+  for (const [number, same] of Map.groupBy(entries, (it) => numberOf(it.tag)))
+    if (same.length > 1)
+      throw new ConfigError(
+        `Brick: in ${journal}, ${same.map((it) => it.tag).join(" and ")} have the same number, as after a merge of two git branches, and share ${number}_snapshot.json. No migration was written. Give each its own number, in the journal and in the names of its SQL file and its snapshot, and restore the snapshot of each from git. Then run \`brick db generate\` again.`,
+      );
+  const moves = entries.flatMap(({ tag, name }) =>
     (
       [
         [join(folder, `${tag}.sql`), "migration.sql"],
-        [
-          join(meta, `${tag.slice(0, tag.indexOf("_"))}_snapshot.json`),
-          "snapshot.json",
-        ],
+        [join(meta, `${numberOf(tag)}_snapshot.json`), "snapshot.json"],
       ] as const
     )
       .filter(([from]) => existsSync(from))
@@ -387,7 +392,13 @@ function upgradeFolder(folder: string, label: string): boolean {
   return true;
 }
 
-type Snapshot = { id: string; version: string; prevIds?: string[] };
+type Snapshot = {
+  id: string;
+  version: string;
+  prevIds?: string[];
+  /** The one that it follows, in drizzle-kit 0.31. */
+  prevId?: string;
+};
 
 /** A snapshot of drizzle-kit's own CLI on Postgres: what one migration changed, not the whole schema. */
 type DiffSnapshot = Snapshot & { type: "diff"; prevIds: string[] };
@@ -422,7 +433,8 @@ const isDiff = (snapshot: Snapshot): snapshot is DiffSnapshot =>
 
 /**
  * The folder's snapshots by id, in folder order. One that drizzle-kit 0.31 wrote
- * has no `prevIds`: its journal was one ordered list, so it follows the one before it.
+ * names the one it follows in `prevId`. When that is not there, it follows the
+ * one before it, as the journal was one ordered list.
  */
 function readSnapshots(folder: string): Map<string, Migration> {
   const byId = new Map<string, Migration>();
@@ -441,8 +453,11 @@ function readSnapshots(folder: string): Map<string, Migration> {
       throw new ConfigError(
         `Brick: in ${folder}, the snapshots of ${twin.name} and ${name} have the same id and differ. Give the one in ${file} an \`id\` of its own, a new UUID, and run \`brick db generate\` again.`,
       );
+    const { prevId } = snapshot;
     const parents =
-      snapshot.prevIds ?? twin?.parents ?? (before ? [before] : []);
+      snapshot.prevIds ??
+      twin?.parents ??
+      (prevId && byId.has(prevId) ? [prevId] : before ? [before] : []);
     // The first follows an empty schema, as an id that is not in the folder does.
     byId.set(snapshot.id, {
       name,

@@ -40,8 +40,10 @@ interface Entry {
 
 interface Snapshot {
   id: string;
-  /** Missing in the snapshots of drizzle-kit 0.31, whose journal was one list. */
+  /** Since drizzle-kit 1.0. */
   prevIds?: string[];
+  /** The one that it follows, in drizzle-kit 0.31. */
+  prevId?: string;
   /** Every table, column and index, since drizzle-kit 1.0. */
   ddl?: (Entry & { entityType: string; table?: string })[];
   /** The tables, in drizzle-kit 0.31. */
@@ -77,12 +79,20 @@ const tablesIn = (snapshot: Snapshot) =>
     Object.values(snapshot.tables ?? {})
   ).map((it) => key(it.name));
 
+/** A migration, with what a `meta/_journal.json` says of its snapshot. */
+export interface Migration extends MigrationMeta {
+  /** The snapshot's file, when it is not the `snapshot.json` in the migration's own folder. */
+  snapshot?: string;
+  /** The journal's tags with this migration's number, when there are several: they share one snapshot file, and nothing says whose it is. */
+  shared?: string[];
+}
+
 /** Reads the snapshots of a folder when they are asked for, so most migrations read none. */
 class Snapshots {
   readonly #read = new Map<number, Snapshot | undefined>();
   constructor(
     readonly folder: string,
-    readonly migrations: readonly MigrationMeta[],
+    readonly migrations: readonly Migration[],
   ) {}
 
   /** The snapshot of the migration at `index`, or `undefined` when there is none to read. */
@@ -90,9 +100,14 @@ class Snapshots {
     if (!this.#read.has(index)) {
       let snapshot: Snapshot | undefined;
       try {
-        const { name } = this.migrations[index]!;
-        const file = join(this.folder, name!, "snapshot.json");
-        snapshot = JSON.parse(readFileSync(file, "utf8"));
+        const { name, snapshot: file, shared } = this.migrations[index]!;
+        if (!shared)
+          snapshot = JSON.parse(
+            readFileSync(
+              file ?? join(this.folder, name!, "snapshot.json"),
+              "utf8",
+            ),
+          );
       } catch {
         // Not there, or not JSON: what the migration knew cannot be told.
       }
@@ -106,11 +121,12 @@ class Snapshots {
     const snapshot = this.at(index);
     if (!snapshot) return undefined;
     const before = Array.from({ length: index }, (_, step) => index - 1 - step);
-    if (!snapshot.prevIds) {
+    const ids = snapshot.prevIds ?? (snapshot.prevId && [snapshot.prevId]);
+    if (!ids) {
       const previous = before.find((it) => this.at(it));
       return previous === undefined ? undefined : [previous];
     }
-    const parents = snapshot.prevIds.map((id) =>
+    const parents = ids.map((id) =>
       before.find((it) => this.at(it)?.id === id),
     );
     return parents.length && parents.every((it) => it !== undefined)
@@ -133,6 +149,19 @@ class Snapshots {
           : tables.filter((each) => !after.includes(each));
         return from.flatMap((each) => namesIn(snapshot, kind, each));
       }),
+    );
+  }
+
+  /**
+   * Whether the snapshot at `index` can be that of another migration: one is
+   * missing, and this one has other columns than the rebuild makes. `brick db
+   * generate` before 0.20 left that when two tags of a journal had one number.
+   */
+  misplaced(index: number, table: string, made: ReadonlySet<string>): boolean {
+    const own = new Set(namesIn(this.at(index)!, "columns", table));
+    return (
+      own.symmetricDifference(made).size > 0 &&
+      this.migrations.some((_, it) => !this.at(it))
     );
   }
 
@@ -216,7 +245,7 @@ const MARK = /^\/\*brick (\d+)\*\//;
  */
 export function keepingColumns(
   folder: string,
-  migrations: readonly MigrationMeta[],
+  migrations: readonly Migration[],
   session: Session,
 ): { migrations: MigrationMeta[]; session: Session } {
   const snapshots = new Snapshots(folder, migrations);
@@ -248,7 +277,29 @@ export function keepingColumns(
         plain(from!).replace(/\s/g, "") === plain(into!).replace(/\s/g, "");
       const copied = new Set(names.map(plain));
 
-      const known = snapshots.known(index, "columns", key(old!));
+      const told = snapshots.known(index, "columns", key(old!));
+      const known =
+        told && snapshots.misplaced(index, key(table!), new Set(made.keys()))
+          ? undefined
+          : told;
+      const { name: migration, shared } = migrations[index]!;
+      /** Whether the old table has a row, or one that `where` finds. */
+      const some = (where = "") =>
+        Effect.map(
+          tx.all(sql.raw(`SELECT 1 FROM ${quote(old!)}${where} LIMIT 1`)),
+          (rows) => rows.length > 0,
+        );
+      /** Stops before the rebuild loses or makes up a value, when no snapshot says what it knew. */
+      const unsure = (column: string, does: string, otherwise = "") =>
+        Effect.fail(
+          new Error(
+            `${migration} rebuilds ${table} and ${does} ${column}. Brick cannot tell whether that is on purpose or another git branch changed the column, because ${
+              shared
+                ? `${shared.join(" and ")} in ${join(folder, "meta", "_journal.json")} have the same number and share one snapshot. Nothing was applied. Give each its own number, in the journal and in the names of its SQL file and its snapshot, and restore the snapshot of each from git.`
+                : `the snapshot of ${migration}, or of the migration it follows, is missing in ${folder}. Nothing was applied. Restore it from git.${otherwise}`
+            }`,
+          ),
+        );
       const merge = (snapshots.parents(index)?.length ?? 0) > 1;
       const extra: string[] = [];
       for (const column of live) {
@@ -258,9 +309,20 @@ export function keepingColumns(
         if (
           there
             ? there.hidden || (!merge && known?.has(name))
-            : !known || known.has(name)
+            : known?.has(name)
         )
           continue;
+        const holdsMoreThan = (value: string) =>
+          some(` WHERE ${quote(column.name)} IS NOT (${value})`);
+        if (!there && !known) {
+          if (shared || (yield* holdsMoreThan("NULL")))
+            return yield* unsure(
+              column.name,
+              "does not copy",
+              ` If the column should go, drop it in this database first: ALTER TABLE ${quote(old!)} DROP COLUMN ${quote(column.name)};`,
+            );
+          continue;
+        }
         const line = snapshots.line(index);
         const does = (it: number, change: "added" | "dropped") =>
           snapshots.changes(it, change, "columns", key(table!), name);
@@ -273,15 +335,6 @@ export function keepingColumns(
               snapshots.elsewhere(it, "added", key(table!), name),
           );
         if (again !== undefined || gone) {
-          const holdsMoreThan = (value: string) =>
-            Effect.map(
-              tx.all(
-                sql.raw(
-                  `SELECT 1 FROM ${quote(old!)} WHERE ${quote(column.name)} IS NOT (${value}) LIMIT 1`,
-                ),
-              ),
-              (rows) => rows.length > 0,
-            );
           const used = yield* holdsMoreThan("NULL");
           if (again !== undefined) {
             const later = entriesIn(
@@ -316,8 +369,15 @@ export function keepingColumns(
           if (present.has(name)) continue;
           // Another branch dropped the column or gave it another name. A merge
           // says that the app has it all the same; another rebuild did not know.
-          if (!merge && !snapshots.elsewhere(index, "dropped", key(old!), name))
+          if (
+            !merge &&
+            !snapshots.elsewhere(index, "dropped", key(old!), name)
+          ) {
+            // SQLite reads a missing name in double quotes, as drizzle-kit 0.31 wrote it, as a text.
+            if (!known && (shared || (yield* some())))
+              return yield* unsure(name, "copies the missing column");
             continue;
+          }
           names = names.filter((it) => plain(it) !== name);
           if (!merge)
             yield* tx.run(
