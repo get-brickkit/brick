@@ -464,6 +464,11 @@ function readSnapshots(folder: string): Map<string, Migration> {
       snapshot.prevIds ??
       twin?.parents ??
       (prevId && branches(prevId) ? [prevId] : before ? [before] : []);
+    // The earlier one that names the same missing snapshot follows it too.
+    if (prevId && parents[0] === prevId && !byId.has(prevId))
+      for (const each of byId.values())
+        if (!each.snapshot.prevIds && each.snapshot.prevId === prevId)
+          each.parents = [prevId];
     // The first follows an empty schema, as an id that is not in the folder does.
     byId.set(snapshot.id, {
       name,
@@ -627,12 +632,20 @@ async function previousSchema(
     parents.some((parent) => !NO_SNAPSHOT.has(parent) && !byId.has(parent)),
   );
   if (orphan) {
-    const [id, { name, snapshot, parents }] = orphan;
+    const [, { name, snapshot, parents }] = orphan;
     const without = migrationFolders(folder).filter(
       (each) => each < name && !existsSync(join(folder, each, "snapshot.json")),
     );
     const after = [...byId.keys()]
-      .filter((each) => historyOf(byId, each).has(id))
+      // Another branch can follow the same missing snapshot.
+      .filter((each) =>
+        parents.some(
+          (parent) =>
+            !byId.has(parent) &&
+            !NO_SNAPSHOT.has(parent) &&
+            historyOf(byId, each).has(parent),
+        ),
+      )
       .map((each) => byId.get(each)!.name);
     const found = parents.filter((parent) => byId.has(parent));
     // The one before the folder that lost its snapshot, when that is still there.

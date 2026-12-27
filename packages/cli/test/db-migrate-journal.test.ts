@@ -490,7 +490,20 @@ describe("a rebuild of Brick 0.16 that also adds a column", () => {
       file,
       written.replace('SELECT "id", "body"', `SELECT "id", trim("body")`),
     );
-    await stops(await kept("main"), "copies the column note");
+    const database = await kept("main");
+    await stops(database, "copies the column note");
+    // An alias of that name reads no column.
+    await writeFile(
+      file,
+      written.replace(
+        /SELECT .* FROM/,
+        `SELECT "id", trim("body"), "old", 'mine' AS "note", 'done' FROM`,
+      ),
+    );
+    await run("migrate", database, []);
+    expect(rows(database.at)).toMatchObject([
+      { ...own, note: "mine", state: "done" },
+    ]);
   });
 });
 
@@ -514,6 +527,7 @@ describe("the message of a folder that was never merged and lost a snapshot", ()
         `Restore ${lost} from git`,
         `git log --all -- ${lost}`,
         "If you never merged two git branches",
+        "nobody changed this table with `brick db push` or by hand",
       );
       follow(database.at, message);
       await run("migrate", database, []);
@@ -548,6 +562,8 @@ describe("generate on merged branches of Brick 0.16", () => {
     await rm(join(meta, "0000_snapshot.json"));
     const message = await run("generate", { out }, APP).catch(String);
     expect(message).toContain("follows a snapshot that is missing");
+    // All three: a branch without the `CREATE TABLE` before it could not run.
+    expect(message).toMatch(/delete \d+_main, \d+_title, \d+_nullable and run/);
   });
 
   it("goes on without a snapshot in the middle, when nothing was merged", async () => {

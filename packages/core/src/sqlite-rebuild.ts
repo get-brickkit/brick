@@ -323,7 +323,7 @@ export function keepingColumns(
             `${migration} rebuilds ${table} and ${does} ${what}. Brick cannot tell whether that is on purpose or comes from another git branch, because ${
               shared
                 ? `${shared.join(" and ")} in ${join(folder, "meta", "_journal.json")} have the same number and share one snapshot. Nothing was applied. Give each its own number, in the journal and in the names of its SQL file and its snapshot, and restore the snapshot of each from git.`
-                : `the snapshot of ${migration}, or of the migration it follows, is missing in ${folder}. Nothing was applied.\n${snapshots.lost(index)}\nIf you never merged two git branches with migrations here, ${unmerged}`
+                : `the snapshot of ${migration}, or of the migration it follows, is missing in ${folder}. Nothing was applied.\n${snapshots.lost(index)}\nIf you never merged two git branches with migrations here, and nobody changed this table with \`brick db push\` or by hand, ${unmerged}`
             }`,
           ),
         );
@@ -459,7 +459,13 @@ export function keepingColumns(
                 `ALTER TABLE ${quote(target)} DROP COLUMN ${quote(name)}`,
               ),
             );
-        } else if (key(from!).includes(`"${name}"`) && (yield* some()))
+        } else if (
+          key(from!)
+            // An alias reads no column.
+            .replace(/\bas\s+"[^"]+"/g, "")
+            .includes(`"${name}"`) &&
+          (yield* some())
+        )
           return yield* lacks(column);
       }
 
