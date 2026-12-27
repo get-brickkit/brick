@@ -99,8 +99,10 @@ The secret scan reads every commit, so a key that is on `beta` or `main` fails e
 
 For maintainers. A stable release needs its section in `CHANGELOG.md`. Rename `## Unreleased` to `## 0.19.0 (2026-12-31)`, with the version and the day, and commit it first: a release without its section stops before it publishes. A beta takes "Unreleased" as it stands.
 
-`scripts/release.ts` starts `publish-npm.yml`, which publishes every package from one commit and then pushes the release commit and its tag. Start it when CI is green. It waits for CI, but it stops before it publishes when the branch gets a new commit in the meantime. Then start it again.
+`scripts/release.ts` starts `publish-npm.yml`, which publishes every package from one commit, waits until npm serves all of them, and then pushes the release commit and its tag. Start it when CI is green. It waits for CI, but it stops before it publishes when the branch gets a new commit in the meantime. Then start it again.
 
 When `@brickkit/core` is published and `@brickkit/cli` or `@brickkit/alchemy` fails, open the failed run and choose **Re-run failed jobs**. It publishes the tarballs that this run already checked, and then makes the commit and the tag.
+
+npm needs some minutes before it serves a new package: about 7 for 0.19.0. The run waits up to 20 minutes for the tarballs, in the `wait-for-npm` job and before it publishes a package that depends on `@brickkit/core`. When that time runs out, there is no commit, tag or GitHub release yet. Open the failed run later and choose **Re-run failed jobs**. It waits again and goes on from there. It publishes nothing twice and keeps the version.
 
 Do not start a new release from a newer commit instead. There is no release commit yet, so the new run picks the same version. It skips the package that npm already has and publishes the others from other code.

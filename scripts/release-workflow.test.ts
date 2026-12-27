@@ -10,6 +10,7 @@ type Step = {
   run?: string;
   if?: string;
   with?: Record<string, string>;
+  env?: Record<string, string>;
 };
 type Job = {
   "runs-on": string;
@@ -37,6 +38,7 @@ const readWorkflow = async (
   ) as { jobs: Record<string, Job> };
 const workflow = await readWorkflow("publish-npm.yml");
 const { prepare, validate, commit, publish, release } = workflow.jobs;
+const waitForNpm = workflow.jobs["wait-for-npm"];
 const MATRIX = "${{ fromJSON(needs.prepare.outputs.packages) }}";
 
 // Read independently of scripts/published-packages.ts: every non-private package.
@@ -84,6 +86,16 @@ test("the release matrix is every non-private package, in lockstep", async () =>
       join(ROOT, "packages", PACKAGES[0]!, "package.json"),
     ).json();
     expect(outputs.tag).toBe(`v${version}`);
+    const names = await Promise.all(
+      PACKAGES.map(
+        async (pkg) =>
+          (await Bun.file(join(ROOT, "packages", pkg, "package.json")).json())
+            .name,
+      ),
+    );
+    expect(outputs.specs.split(" ")).toEqual(
+      names.map((name) => `${name}@${version}`),
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -189,13 +201,57 @@ test("release jobs pin actions to commits, share CI's pins and Bun, and use an e
   }
 });
 
-test("a package publishes only after the @brickkit versions it depends on", () => {
-  const runs = publish!.steps.map((step) => step.run ?? "");
-  const wait = runs.findIndex((run) => /npm view "\$dep@/.test(run));
+test("a package publishes only after npm serves the @brickkit versions it depends on", async () => {
+  const wait = publish!.steps.findIndex((step) =>
+    step.name?.startsWith("Wait for the @brickkit packages"),
+  );
   expect(wait).toBeGreaterThan(-1);
-  // The CLI lists core as a peer, not a dependency.
-  expect(runs[wait]).toContain("peerDependencies");
-  expect(wait).toBeLessThan(runs.findIndex((run) => /npm publish/.test(run)));
+  expect(wait).toBeLessThan(
+    publish!.steps.findIndex((step) => /npm publish/.test(step.run ?? "")),
+  );
+  const asked: string[] = [];
+  const npm = Bun.serve({
+    port: 0,
+    fetch(request) {
+      asked.push(new URL(request.url).pathname);
+      return new Response(null, { status: asked.length === 1 ? 404 : 200 });
+    },
+  });
+  const run = async (pkg: string) => {
+    asked.length = 0;
+    const child = Bun.spawn(["bash", "-e", "-c", publish!.steps[wait]!.run!], {
+      cwd: join(ROOT, "packages", pkg),
+      env: {
+        ...process.env,
+        GITHUB_WORKSPACE: ROOT,
+        NPM_POLL_SECONDS: "0.01",
+        NPM_REGISTRY: npm.url.origin,
+        PACKAGE_VERSION: "1.2.3",
+      },
+      stdout: "ignore",
+      stderr: "inherit",
+    });
+    expect(await child.exited).toBe(0);
+    return [...asked];
+  };
+  try {
+    const core = "/@brickkit/core/-/core-1.2.3.tgz";
+    // The CLI lists core as a peer, not a dependency. The first answer is a 404.
+    expect(await run("cli")).toEqual([core, core]);
+    expect(await run("core")).toEqual([]);
+  } finally {
+    await npm.stop(true);
+  }
+});
+
+test("nothing announces a release before npm serves every package, and a second try only waits", () => {
+  expect(waitForNpm!.needs).toEqual(["prepare", "publish"]);
+  expect(waitForNpm!.if).toBe(publish!.if);
+  expect(commit!.needs).toContain("wait-for-npm");
+  expect(release!.needs).toContain("commit");
+  const step = waitForNpm!.steps.at(-1)!;
+  expect(step.run).toBe('node scripts/ci/wait-for-npm.ts "$SPECS"');
+  expect(step.env).toEqual({ SPECS: "${{ needs.prepare.outputs.specs }}" });
 });
 
 test("a release reads its notes from the changelog before anything is published", () => {

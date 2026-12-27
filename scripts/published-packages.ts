@@ -1,6 +1,7 @@
 // The packages that ship to npm: every packages/*/package.json not marked private.
 // Run directly, it prints the release's GitHub step outputs: `packages`, their
-// directory names as a JSON array (the matrix), and `tag`, v<their one version>.
+// directory names as a JSON array (the matrix), `specs`, their <name>@<version> with
+// a space between them, and `tag`, v<their one version>.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -42,5 +43,8 @@ if (import.meta.main) {
       `tag ${GITHUB_REF_NAME} does not match the packages' ${tag}`,
     );
   console.log(`packages=${JSON.stringify(packages.map((p) => p.dir))}`);
+  console.log(
+    `specs=${packages.map((p) => `${p.data.name}@${p.data.version}`).join(" ")}`,
+  );
   console.log(`tag=${tag}`);
 }
