@@ -198,6 +198,10 @@ export interface AppEvents {
    * Deliver everything that is due now and wait for it. For tests and for
    * workers that drive delivery themselves.
    *
+   * Beside a running timer it leaves the deliveries of a listener with
+   * `rateLimit` that became due after the call: the timer delivers them. With
+   * `dispatch: { timer: false }` it delivers those too, while the window has room.
+   *
    * @returns How many deliveries ran.
    */
   drain(): Promise<number>;

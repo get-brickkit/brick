@@ -286,7 +286,7 @@ export default Brick.App({
 });
 ```
 
-At most `max` deliveries of the listener start in a window of `windowMs`. A retry counts like a first try. The others stay `pending`: they use no attempt, hold no claim that could run out, and do not hold up other listeners. While the timer runs, the next ones start when the window ends. `app.events.drain()` does not wait for that. It delivers what the window has room for and leaves the rest.
+At most `max` deliveries of the listener start in a window of `windowMs`. A retry counts like a first try. The others stay `pending`: they use no attempt, hold no claim that could run out, and do not hold up other listeners. While the timer runs, the next ones start when the window ends. `app.events.drain()` does not wait for that. It delivers what the window has room for and leaves the rest. Beside a running timer, it also leaves this listener's deliveries that became due after the call, such as those of an event that another listener emits, and the timer delivers them. In a test, set `dispatch: { timer: false }`: then `drain()` delivers those too. With several outboxes, a listener can emit into one that `drain()` has already finished, so call `drain()` until it returns 0.
 
 **Across servers or per process.** The limit counts in the key-value `storage` of the listener's service, or else the app's, as [every rate limit](/docs/rate-limits#the-counter-lives-in-a-storage) does:
 
@@ -299,7 +299,7 @@ The window is fixed: it begins with the first delivery, and the next one begins 
 
 A slow storage delays the deliveries of this listener and not the others, unless deliveries that wait for it fill the batch: when the `max` of the limited listeners adds up to `batchSize` or more. When the storage does not answer within two seconds, the deliveries go back in line and Brick asks again a second later. An answer that comes too late still counts, so fewer deliveries than `max` can start in that window, and never more. A storage driver of your own needs a time limit for its calls, because Brick does not cancel the ones that never answer.
 
-A delivery uses an attempt only when its listener starts. A crash or a database error before that uses none, and the time of the count does not come off its `claimTimeout`.
+A delivery uses an attempt only when its listener starts. A crash or a database error while it waits for the limit uses none, and the time of the count does not come off its `claimTimeout`.
 
 On Cloudflare, use a window of a second or more. The message that brings the next window back takes at least a second, so 50 deliveries per 500 ms run at about 50 a second there.
 
