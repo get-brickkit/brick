@@ -258,13 +258,15 @@ const readMigrations = (
   return entries.map(({ tag, when, name }) => {
     const number = numberOf(tag);
     const same = tags.get(number)!;
-    const query = readFileSync(join(migrationsFolder, `${tag}.sql`), "utf8");
+    const file = join(migrationsFolder, `${tag}.sql`);
+    const query = readFileSync(file, "utf8");
     return {
       sql: query.split(BREAKPOINT),
       bps: true,
       folderMillis: when,
       hash: createHash("sha256").update(query).digest("hex"),
       name,
+      file,
       snapshot: join(migrationsFolder, "meta", `${number}_snapshot.json`),
       ...(same.length > 1 && { shared: same }),
     };
@@ -307,7 +309,9 @@ const readMigrations = (
  * both add or both drop the same column, can fail, which changes nothing. This reads the
  * snapshots beside the migrations: `snapshot.json`, or those in `meta/` for a
  * folder of Brick 0.16. When one is missing and a rebuild leaves out a column
- * that has values, the migrations fail and change nothing. A rebuild
+ * that has values, the migrations fail and change nothing. So do they when a rebuild
+ * of drizzle-kit 0.31 may be a rename that lost its values, or adds a `NOT NULL`
+ * column without a default to a table with rows. A rebuild
  * written by hand in another form than drizzle-kit's runs as it is.
  *
  * Processes that start together take turns: the second waits for the first to

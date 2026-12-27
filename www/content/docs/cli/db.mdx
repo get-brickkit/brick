@@ -147,13 +147,20 @@ After a merge of two git branches, Git reports a conflict in `meta/_journal.json
 
 `migrate` then [keeps the columns of both branches](/docs/migrations#each-migration-runs-once-per-database), and `generate` treats the folder as [any other merge](#after-two-git-branches-are-merged).
 
-On SQLite, 0.16 wrote a wrong copy when one migration rebuilt a table and also added a column. Up to Brick 0.19, each row that was already there then got the name of the new column as its value, as a text. Now those rows get the column's default, or `NULL`. A `NOT NULL` column without a default stops the migration when the table has rows, and the message says how to give them a value. A migration that already ran does not run again, so look for the wrong values yourself. In each SQL file that makes a table named `__new_...`, find the columns that no earlier file has. For a column `note` of the table `notes`, run:
+On SQLite, 0.16 wrote a wrong copy when one migration rebuilt a table and also added or renamed a column. `migrate` now does this:
+
+- **The migration adds a column.** Each old row gets the column's default, or `NULL`. A `NOT NULL` column without a default stops the migration when the table has rows, and the message says how to give them a value.
+- **The migration adds a column and leaves out another one that has values.** That can be a rename, which 0.16 left out of the SQL, so the values would be lost. The migration stops, and the message has the SQL for a rename and for a column that goes on purpose.
+
+A copy that you changed by hand runs as you wrote it. It stops only when an item of its `SELECT` is nothing but the name of a column that the table no longer has, because SQLite would write that name as a text.
+
+Up to Brick 0.19, the old rows got the name of the column as their value, as a text. This also happened after a merge, when the other branch had dropped the column. A migration that already ran does not run again, so look for the wrong values yourself. Each SQL file that makes a table named `__new_...` has a line `INSERT INTO`. Run this query for each column that the line lists, here for the column `note` of the table `notes`:
 
 ```sql
-SELECT * FROM "notes" WHERE "note" = 'note';
+SELECT * FROM "notes" WHERE "notes"."note" = 'note';
 ```
 
-A row can also hold that text because somebody wrote it, so check each row before you change it.
+An error such as `no such column` means that the database does not have that column now. A row can also hold that text because somebody wrote it, so check each row before you change it.
 
 Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no change after the upgrade:
 
@@ -163,7 +170,7 @@ Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no
 `brick db` and `migrateDatabase` refuse these folders and name what to fix:
 
 - A journal entry whose `when` is older than the entry before it. drizzle 1.0 would run it first. Set its `when` to at least one second after the entry before it.
-- Two journal entries with the same number, which share one snapshot. `generate` moves nothing then. `migrate` stops on SQLite when a rebuild leaves out a column or an index, or copies a column that the database lacks. Give each entry its own number, as after a merge.
+- Two journal entries with the same number, which share one snapshot. `generate` moves nothing then. `migrate` stops on SQLite when a rebuild leaves out a column that has values. Give each entry its own number, as after a merge.
 - A folder with both `meta/_journal.json` and migration folders. Run `brick db generate` to move the rest of the journal into folders.
 
 ## Flags

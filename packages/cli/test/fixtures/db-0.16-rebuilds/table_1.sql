@@ -1,0 +1,1 @@
+ALTER TABLE `jots` RENAME TO `notes`;
