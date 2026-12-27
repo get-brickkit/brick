@@ -2,6 +2,81 @@
 
 What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli` and `@brickkit/alchemy`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
+## 0.20.0 (2026-12-27)
+
+**Your listeners learned to stand in line, and your executable learned to pack. The first entry is about old SQLite migrations and your data, so read it before the jokes start.**
+
+### ⚠️ Known problem: SQLite migrations that Brick 0.16 wrote
+
+This is about SQLite folders whose migrations Brick 0.16 or older wrote, also when `brick db generate` moved them since. Such a migration can change a table by building it again: its SQL makes a table named `__new_...` and copies the rows. Two bugs can then lose or change values while `brick db migrate` reports success. Both are old, and neither is fixed yet.
+
+- **A merge of two git branches.** One branch added a column, and the other built the same table again. The column can be dropped with its values ([#417](https://github.com/get-brickkit/brick/issues/417)).
+- **A new or renamed column in the same migration.** Each row that is already there gets the name of the new column as its value, and the default is ignored. After a rename, the old values are lost ([#434](https://github.com/get-brickkit/brick/issues/434)).
+
+If such migrations are still to run on a database that you keep, back it up and run them on a copy first. Compare the columns and some rows before and after. For a merged folder, the first issue also has steps that keep the column. Postgres and the migrations of Brick 0.17 and later do not have these two bugs.
+
+### 🚦 A backlog that knows the speed limit
+
+Since 0.19.0 a backlog leaves at full speed, also when the service on the other end takes five calls and then slams the door. `concurrency` did not help: it limits how many calls run at once, not how many start. Now the listener can say it:
+
+```ts
+crm.listener({
+  name: "send-to-crm",
+  on: "user.create",
+  rateLimit: { max: 5, windowMs: 2_000 },
+  run: ({ payload }) => sendToCrm(payload),
+});
+```
+
+The other deliveries wait in line. Waiting uses no attempt. The limit counts in the app's or the service's `storage`: across all your servers with `redis()`, per process with `memory()`. An app without a storage does not start with this option, and the error says what to add.
+
+Retries also stopped arriving as a group. Each one now waits its delay and a random part of up to half of it on top. With 100 events and a service that takes 5 calls in 2 seconds, 40 were delivered and 60 were dead before. Now all 100 are delivered, also without `rateLimit`. With it, that takes about 40 seconds and 100 to 105 calls, not 660. See [Events and listeners](https://www.brickkit.dev/docs/events-and-listeners#limit-how-many-deliveries-start). ([#432](https://github.com/get-brickkit/brick/pull/432) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported it in [#422](https://github.com/get-brickkit/brick/issues/422))
+
+### 🧳 Your executable packs lighter
+
+`brick build --compile` packed like a nervous traveller. A few lines in Brick held on to the whole of Bun, so the compiler took every API along, just in case.
+
+They hold on to what they need now, and you change nothing. The three example apps went from about 59 MB to about 57 MB, 3.2% to 3.3% less, measured on an Apple M-series Mac. An app that already names the Bun APIs to leave out in `build.trim.remove` had this saving before: Wakebird stayed the same.
+
+Want it smaller? There is a switch:
+
+```ts title="brick.config.ts"
+export default defineConfig({
+  build: { compile: true, bundle: true },
+});
+```
+
+`build.bundle` bundles the app before it is compiled, so functions that nothing calls are never packed. The examples end up 4.4% to 4.9% smaller than before, and Wakebird 4.5%. It is off by default, because it moves things: `import.meta.url` is then the URL of the bundle, stack traces name lines of `server.js`, an `import()` of a computed name such as `import("./jobs/" + name)` no longer finds its module, and the build refuses an app with a production dashboard or an imported page, style sheet or image. The build warns when it sees such an `import()` in your own files. [The docs](https://www.brickkit.dev/docs/cli/build#compile-one-bundle) list what to check.
+
+The build now also tells you which parts of Brick your app did not use while it loaded. Name one in `build.trim.remove`, such as `brick:telemetry`, and it stays out. All of them together are about half a megabyte, so this is for people who weigh their toothbrush. **Name only what the app never uses:** if production turns that part on, the app does not start, or the request that needs it fails.
+
+`build.plugins` gives the compiled build your own Bun plugins, and `build.order` lays the executable out by a recorded start. ([#383](https://github.com/get-brickkit/brick/pull/383) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🧩 The dashboard's UI SDK caught up by six betas
+
+The [dashboard](https://www.brickkit.dev/docs/dashboard) shipped `@ui-sdk/web` beta.20 while UI SDK kept counting. It now ships beta.26. If you wrote a [dashboard extension](https://www.brickkit.dev/docs/dashboard/build-an-extension) that imports UI SDK, move your types to the same number, or `tsc` may argue with a page that is already right:
+
+```sh
+bun add -d @ui-sdk/web@0.1.0-beta.26 @ui-sdk/core@0.1.0-beta.26
+```
+
+One key works differently: in a Segmented Control inside a Toolbar, the arrow keys now only move focus, and Space or Enter picks the item. If you do not import UI SDK yourself, there is nothing to do. ([#427](https://github.com/get-brickkit/brick/pull/427) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 📦 A release is announced when you can install it
+
+The GitHub release of 0.19.0 was out about 7 minutes before npm had the CLI for everybody. The party had started and the cake was still in the oven: `bunx @brickkit/cli new` answered with a 404. Now the release waits until npm serves the tarball of every package, and only then come the tag and the GitHub release. In the minutes before that, npm can still list a new version that it does not serve yet. ([#425](https://github.com/get-brickkit/brick/pull/425) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported it in [#421](https://github.com/get-brickkit/brick/issues/421))
+
+### Before you upgrade
+
+- Upgrade `@brickkit/core` and `@brickkit/cli` together.
+- **If you use SQLite and your migrations go back to Brick 0.16,** read the known problem above before the next `brick db migrate`.
+- A retry of a listener can come up to half of its delay later than before. A test that moves a fake clock by exactly the delay must move it by 1.5 times the delay: `TestClock.adjust("1500 millis")` for the first retry, not `"1 second"`.
+- If you wrote a dashboard extension that imports UI SDK, move `@ui-sdk/web` and `@ui-sdk/core` to `0.1.0-beta.26`.
+
+### Thank you
+
+Code and bug reports: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
 ## 0.19.0 (2026-12-25)
 
 **Your front end moved in with your API. They share a port now, and it is going well. This version also closes two security holes, so read the first two entries before the fun ones.**
