@@ -188,7 +188,7 @@ analytics.listener({
 
 ## Failed deliveries retry, then park as dead
 
-When `run` fails or dies, Brick schedules the delivery again. The longest wait starts at one second and doubles on each attempt, up to `maxBackoffMs` (five minutes). Each delivery waits a random time between half of that and all of it, so deliveries that failed together do not come back together. After `maxAttempts` attempts (eight by default), the row becomes `dead` and Brick stops trying.
+When `run` fails or dies, Brick schedules the delivery again. The delay starts at one second and doubles on each attempt, up to `maxBackoffMs` (five minutes). Each delivery waits that delay and a random part of up to half of it on top, so deliveries that failed together do not come back together. After `maxAttempts` attempts (eight by default), the row becomes `dead` and Brick stops trying.
 
 A listener can decide what to do for each error. Declare `errors`, as an action does, and return `"retry"` or `"dead"` from `retry`:
 
@@ -227,7 +227,7 @@ The dispatcher polls the outbox, claims due rows, and runs their listeners. It a
 | `batchSize`         | `50`       | Most deliveries that run at once in one process, for each outbox.          |
 | `maxAttempts`       | `8`        | Attempts before a row is dead, unless the listener sets its own.           |
 | `claimTimeoutMs`    | `60000`    | How long a claimed row may run before it is stopped and claimed again.     |
-| `maxBackoffMs`      | `300000`   | The longest wait before a retry.                                           |
+| `maxBackoffMs`      | `300000`   | The longest delay before a retry.                                          |
 | `retainDeliveredMs` | `86400000` | How long delivered rows stay. `0` deletes them at once.                    |
 
 `dispatch: false` makes the process record events without delivering them. The [process role](/docs/process-roles) decides the same thing per process: an `api` process only records, and a `worker` process delivers.
@@ -296,6 +296,10 @@ At most `max` deliveries of the listener start in a window of `windowMs`. A retr
 - While Redis is unreachable, each process counts in its own memory, and goes back to Redis after it has answered for ten seconds.
 
 The window is fixed: it begins with the first delivery, and the next one begins after it ends. Up to twice `max` can therefore start close together, at the end of one window and the start of the next. If the service counts strictly, set `max` below its limit. Something else that calls the service does not count.
+
+A slow storage delays the deliveries of this listener and not the others, unless a `max` as large as `batchSize` lets them fill the batch. When the storage does not answer within two seconds, the deliveries go back in line and Brick asks again a second later.
+
+On Cloudflare, use a window of a second or more. The message that brings the next window back takes at least a second, so 50 deliveries per 500 ms run at about 50 a second there.
 
 `rateLimit` works with `concurrency` and `claimTimeout`, but not on a listener with `workflow: true`: the workflow calls the service in its own steps, after its delivery has ended.
 

@@ -227,6 +227,18 @@ describe("makeListener", () => {
       expect(() => makeListener({ ...base, rateLimit } as any)).toThrow(
         "Event listener 'a': rateLimit needs max and windowMs as positive integers",
       );
+    for (const [option, value] of [
+      ["per", "ip"],
+      ["whenStorageDown", "reject"],
+    ] as const)
+      expect(() =>
+        makeListener({
+          ...base,
+          rateLimit: { max: 1, windowMs: 1, [option]: value },
+        }),
+      ).toThrow(
+        `Event listener 'a': \`${option}\` would be ignored in its rateLimit`,
+      );
     const rateLimit = { max: 5, windowMs: 2000 };
     expect(makeListener({ ...base, rateLimit }).rateLimit).toEqual(rateLimit);
   });
@@ -616,11 +628,11 @@ describe("delivering events", () => {
       await ctx.hub.drain();
       delays.push((await ctx.rows())[0].availableAt.getTime() - Date.now());
     }
-    // At most 1 s, then 4 to 8 s, then 30 to 60 s: the cap, not 64. A slow machine only shortens what is measured.
-    expect(delays[0]).toBeLessThanOrEqual(1_000);
+    // At most 1.5 s, then 8 to 12 s, then 60 to 90 s: the cap, not 64 to 96. A slow machine only shortens what is measured.
+    expect(delays[0]).toBeLessThanOrEqual(1_500);
     expect(delays[1]).toBeGreaterThan(delays[0]!);
     expect(delays[2]).toBeGreaterThan(delays[1]!);
-    expect(delays[2]).toBeLessThanOrEqual(60_000);
+    expect(delays[2]).toBeLessThanOrEqual(90_000);
   });
 
   it("parks a delivery as dead when its attempts run out, and retries it on request", async () => {
@@ -1270,6 +1282,50 @@ describe("delivering events", () => {
       { status: "pending", attempts: 0 },
     ]);
   });
+
+  it("stops while the storage of a rateLimit does not answer, and uses no attempt", async () => {
+    const asked = Promise.withResolvers<void>();
+    let ran = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 1, windowMs: 1000 },
+          run: () => sync(() => ran++),
+        },
+      ],
+      { timer: true, intervalMs: 60_000 },
+      ":memory:",
+      Layer.succeed(AppStorage)(
+        Brick.Storage({
+          driver: {
+            ...Brick.memory(),
+            increment: () => {
+              asked.resolve();
+              return new Promise(() => {});
+            },
+          },
+        }),
+      ),
+    );
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await startHub(ctx.hub);
+      await ctx.record();
+      await asked.promise;
+      await ctx.hub.stop();
+      expect(String(errors.mock.calls[0]![1])).toContain(
+        "did not answer within 2000 ms",
+      );
+    } finally {
+      errors.mockRestore();
+    }
+    expect(ran).toBe(0);
+    expect(await ctx.rows()).toMatchObject([
+      { status: "pending", attempts: 0, claimedAt: null },
+    ]);
+  }, 20_000);
 
   it("holds a rateLimit in a process that only records events and drains by hand", async () => {
     let ran = 0;

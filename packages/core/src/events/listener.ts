@@ -143,6 +143,11 @@ function validateListener(listener: EventListener): void {
     throw new Error(
       `Event listener '${name}': rateLimit needs max and windowMs as positive integers`,
     );
+  for (const option of Object.keys(rateLimit ?? {}))
+    if (option !== "max" && option !== "windowMs")
+      throw new Error(
+        `Event listener '${name}': \`${option}\` would be ignored in its rateLimit, which takes only max and windowMs`,
+      );
   if (claimTimeout !== undefined && !(claimTimeoutMs(claimTimeout) > 0))
     throw new Error(
       `Event listener '${name}': claimTimeout must be a positive, finite duration`,

@@ -6,6 +6,7 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { TestClock } from "effect/testing";
 import * as Brick from "../src";
 import { drainDue, fireSchedule, nextDueAt, RecordingHooks } from "../src/host";
+import { waitFor } from "./events-helpers";
 import { unique } from "./postgres";
 
 class Platform extends Context.Service<Platform, { readonly id: number }>()(
@@ -191,10 +192,10 @@ export function hostSuite(
     await host.emit();
     expect(await host.event(nextDueAt)).toEqual(host.start);
     await host.event(drainDue);
-    // Somewhere in the second half of the first wait, which is a second.
+    // The first delay is a second, and up to half of it comes on top.
     const retryAt = (await host.event(nextDueAt))!.getTime();
-    expect(retryAt).toBeGreaterThanOrEqual(host.at(500).getTime());
-    expect(retryAt).toBeLessThanOrEqual(host.at(1000).getTime());
+    expect(retryAt).toBeGreaterThanOrEqual(host.at(1000).getTime());
+    expect(retryAt).toBeLessThanOrEqual(host.at(1500).getTime());
     // Another process claims it, and dies.
     await host.event(
       host.db
@@ -223,9 +224,86 @@ export function hostSuite(
     const waits = rows.map(
       (row) => row.availableAt.getTime() - host.start.getTime(),
     );
-    expect(Math.min(...waits)).toBeGreaterThanOrEqual(500);
-    expect(Math.max(...waits)).toBeLessThanOrEqual(1000);
+    expect(Math.min(...waits)).toBeGreaterThanOrEqual(1000);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(1500);
     expect(new Set(waits).size).toBeGreaterThan(1);
+    await host.close();
+  });
+
+  it("gives up no sooner than its delays add up to, also at the longest one", async () => {
+    const host = await setup(
+      (service) =>
+        service.listener({
+          name: "down",
+          on: "thing.happened",
+          run: () => Effect.die(new Error("down")),
+        }),
+      { maxBackoffMs: 4000 },
+    );
+    await host.emit(5);
+    // 1 + 2 + 4 + 4 + 4 + 4 + 4 seconds lie between the first try and the eighth.
+    for (let second = 0; second < 23; second++) {
+      await host.event(drainDue);
+      await host.pass(1000);
+    }
+    const statuses = async () =>
+      (await host.event<any[]>(host.db.select().from(host.outbox))).map(
+        ({ status }) => status,
+      );
+    expect(await statuses()).toEqual(Array(5).fill("pending"));
+    for (let second = 0; second < 20; second++) {
+      await host.event(drainDue);
+      await host.pass(1000);
+    }
+    expect(await statuses()).toEqual(Array(5).fill("dead"));
+    await host.close();
+  });
+
+  it("delivers to the other listeners while the storage of a rateLimit does not answer", async () => {
+    const ran = { paced: 0, free: 0 };
+    const memory = Brick.memory();
+    let hangs = true;
+    const host = await setup(
+      (service) => {
+        service.listener({
+          name: "paced",
+          on: "thing.happened",
+          rateLimit: { max: 5, windowMs: MINUTE },
+          run: () => Effect.sync(() => void ran.paced++),
+        });
+        service.listener({
+          name: "free",
+          on: "*",
+          run: () => Effect.sync(() => void ran.free++),
+        });
+      },
+      {},
+      Brick.Storage({
+        driver: {
+          ...memory,
+          increment: (...args) =>
+            hangs ? new Promise(() => {}) : memory.increment(...args),
+        },
+      }),
+    );
+    await host.emit(3);
+    const drained = host.event(drainDue);
+    // The clock stands still, so the count has not timed out.
+    await waitFor(() => ran.free === 3);
+    await host.event(Brick.emitEvent("other", {}) as any);
+    expect(await host.event(drainDue)).toBe(1);
+    expect(ran).toEqual({ paced: 0, free: 4 });
+    await host.pass(2000);
+    expect(await drained).toBe(3);
+    const waiting = (
+      await host.event<any[]>(host.db.select().from(host.outbox))
+    ).filter(({ listener }) => listener === "paced");
+    for (const row of waiting)
+      expect(row).toMatchObject({ status: "pending", attempts: 0 });
+    hangs = false;
+    await host.pass(1000);
+    expect(await host.event(drainDue)).toBe(3);
+    expect(ran.paced).toBe(3);
     await host.close();
   });
 

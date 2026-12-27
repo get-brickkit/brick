@@ -140,7 +140,7 @@ export interface DispatchOptions {
   maxAttempts?: number;
   /** How long a claimed delivery may run before it is interrupted and can be claimed again, in milliseconds. Default 60000. A listener's own `claimTimeout` replaces it. */
   claimTimeoutMs?: number;
-  /** Longest wait before a retry, in milliseconds. Default 300000. */
+  /** Longest delay before a retry, in milliseconds. A random part of up to half of it comes on top. Default 300000. */
   maxBackoffMs?: number;
   /** How long delivered rows are kept, in milliseconds. Default 86400000 (one day). 0 keeps none. */
   retainDeliveredMs?: number;
