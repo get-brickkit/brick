@@ -435,9 +435,7 @@ describe("a folder of Brick 0.16 that does not say what a rebuild knew", () => {
         await stops(database, "would be lost: `title`", "is missing");
         if (moved) continue;
         // What the message says, when the column should go.
-        const db = new Database(database.at);
-        db.run('ALTER TABLE "notes" DROP COLUMN "title"');
-        db.close();
+        await settle(await stops(database, "would be lost: `title`"));
         await run("migrate", database, []);
         expect(rows(database.at)).toEqual([
           { id: "my id", body: "my body", old: "my old" },
@@ -871,6 +869,26 @@ describe("a folder whose plain SQL is right", () => {
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "my body" }],
     },
+    "a repair with an UPDATE ... FROM": {
+      steps: ["rename_0", "rename_1"],
+      change: {
+        rename_1: after(
+          "UPDATE __new_notes SET heading = n.title FROM notes AS n WHERE n.id = __new_notes.id;",
+        ),
+      },
+      ran: ["rename_0"],
+      rows: [{ ...row, heading: "my title" }],
+    },
+    "a copy with a comment that has a comma": {
+      steps: ["rename_0", "rename_1"],
+      change: {
+        rename_1: copy(
+          'SELECT "id", /* trimmed, once */ trim("body"), "title" FROM `notes`;',
+        ),
+      },
+      ran: ["rename_0"],
+      rows: [{ ...row, heading: "my title" }],
+    },
     "a table that a later migration empties": {
       steps: ["rename_0", "rename_1", "clear"],
       own: { clear: "DELETE FROM notes;" },
@@ -982,6 +1000,9 @@ describe("a folder whose plain SQL is right", () => {
       ["UPDATE notes SET title = trim(title);", "before"],
       ["DELETE FROM tags WHERE note_id NOT IN (SELECT id FROM notes);", "next"],
       ["DELETE FROM notes WHERE id = 'gone';", "next"],
+      ["UPDATE notes SET heading = 'x' WHERE id = 'other';", "next"],
+      ["UPDATE notes SET heading = 'x' WHERE heading IS NULL;", "next"],
+      ["REPLACE INTO notes (id, heading) VALUES ('other', 'x');", "next"],
       ["UPDATE notes SET body = 'heading = 1', id = id || 2 * 3;", "next"],
       ["UPDATE notes SET body = heading WHERE heading = 'x';", "next"],
       ["INSERT INTO log SELECT count(*), heading FROM notes;", "next"],
@@ -1002,6 +1023,24 @@ describe("a folder whose plain SQL is right", () => {
         );
       await stops(await kept("rename_0"), "would be lost: `title`");
     }
+  });
+
+  it("gives a backfill that looks for NULL what it looks for", async () => {
+    const { kept } = await merged(["main", "rebuild_add", "fill"], undefined, {
+      fill: "UPDATE notes SET note = lower(body) WHERE note IS NULL;",
+    });
+    const database = await kept("main");
+    await run("migrate", database, []);
+    expect(rows(database.at)).toMatchObject([
+      { note: "my body", state: "new" },
+    ]);
+    // A NOT NULL column cannot hold the NULL that it looks for.
+    const other = await merged(
+      ["main", "rebuild_add_required", "fill"],
+      undefined,
+      { fill: "UPDATE notes SET note = lower(body) WHERE note IS NULL;" },
+    );
+    await stops(await other.kept("main"), "`note`");
   });
 
   it("looks at each new column on its own", async () => {
@@ -1078,6 +1117,15 @@ describe("a copy that somebody changed", () => {
     const database = await kept("main", "drop");
     await run("migrate", database, []);
     expect(rows(database.at)).toEqual([{ id: "my id", body: "MY BODY" }]);
+  });
+
+  it("reads a comment in it as no item", async () => {
+    const { out, kept } = await merged(["main", "rebuild_add_required"]);
+    await changeFile(
+      join(out, "main", "0001_rebuild_add_required.sql"),
+      (sql) => sql.replace('SELECT "id"', 'SELECT /* a, b */ "id"'),
+    );
+    await stops(await kept("main"), "`note`");
   });
 
   it("still gets a value for a new column that the person left in it", async () => {

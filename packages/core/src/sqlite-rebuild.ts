@@ -426,14 +426,15 @@ export function keepingColumns(
   };
 
   /**
-   * The columns of a rebuilt table that a person's own SQL writes in the rows
-   * after the copy, in this migration or in a later one that is still to run.
-   * drizzle-kit writes no such statement. It repairs what the copy does, so the
-   * copy then runs as it is.
+   * What a person's own SQL does with the columns of a rebuilt table after the
+   * copy, in this migration or in a later one that is still to run. drizzle-kit
+   * writes no such statement, and it can repair the copy.
    */
   const repairedBy = (index: number, copy: string, table: string) => {
     const tables = new Set([key(table), `__new_${key(table)}`]);
     const written = new Set<string>();
+    /** The conditions. */
+    let seen = "";
     let emptied = false;
     const own = migrations[index]!.sql;
     const later = migrations
@@ -450,21 +451,32 @@ export function keepingColumns(
       if (from && tables.has(key(from))) tables.add(key(to!));
       // Another rebuild copies the rows that are left: it brings nothing back.
       if (COPY.test(statement)) continue;
+      const sql = uncommented(statement);
       const [, verb, target, rest] =
         /(?:^|\))\s*(DELETE\s+FROM|UPDATE(?:\s+OR\s+\w+)?|INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO)\s+("[^"]+"|`[^`]+`|\w+)([^]*)$/i.exec(
-          uncommented(statement),
+          sql,
         ) ?? [];
       if (!verb || !tables.has(key(target!.replace(/["`]/g, "")))) continue;
-      if (/^DELETE/i.test(verb)) emptied ||= !/\bWHERE\b/i.test(rest!);
-      else if (/REPLACE/i.test(verb))
+      seen += /\b(WHERE|WHEN)\b[^]*$/i.exec(sql)?.[0] ?? "";
+      let outer = rest!.replace(/'(?:[^']|'')*'/g, "''");
+      while (/\([^()]*\)/.test(outer)) outer = outer.replace(/\([^()]*\)/g, "");
+      // A WHERE leaves some rows as they are, except one that joins the rows of a FROM.
+      const every = !/\bWHERE\b/i.test(outer) || /\bFROM\b/i.test(outer);
+      if (/^DELETE/i.test(verb)) emptied ||= !/\bWHERE\b/i.test(outer);
+      else if (/^UPDATE/i.test(verb)) {
+        const [, set = ""] = /\bSET\b([^]*)$/i.exec(rest!) ?? [];
+        for (const item of itemsOf(set))
+          for (const word of wordsOf(item.slice(0, item.indexOf("="))))
+            if (every || sql.includes(`'${word}'`)) written.add(word);
+      } else if (/REPLACE/i.test(verb) && /\bSELECT\b/i.test(outer))
         for (const word of wordsOf(rest!)) written.add(word);
-      // Of an UPDATE, or of an INSERT with ON CONFLICT DO UPDATE.
-      const [, set = ""] = /\bSET\b([^]*)$/i.exec(rest!) ?? [];
-      for (const item of itemsOf(set))
-        for (const word of wordsOf(item.slice(0, item.indexOf("="))))
-          written.add(word);
     }
-    return ({ name }: LiveColumn) => emptied || written.has(key(name));
+    return {
+      /** Whether every row gets a value in the column, or goes. */
+      writes: ({ name }: LiveColumn) => emptied || written.has(key(name)),
+      /** Whether it looks for the text that the copy makes up. */
+      finds: ({ name }: LiveColumn) => seen.includes(`'${name}'`),
+    };
   };
 
   /** Runs the copy of a rebuild with every column that the old and the new table should share. */
@@ -506,7 +518,7 @@ export function keepingColumns(
           (rows) => rows.length > 0,
         );
       const present = new Set(live.map((it) => key(it.name)));
-      const reads = itemsOf(from!);
+      const reads = itemsOf(uncommented(from!));
       const writes = itemsOf(into!);
       /** Whether the copy reads the old table alone, with an item for each column. A comment after it changes nothing. */
       const alone =
@@ -557,12 +569,13 @@ export function keepingColumns(
           !it.hidden &&
           !(it.pk && keys === 1 && /^integer$/i.test(it.type)),
       );
-      const repaired = repairedBy(index, statement!, table!);
+      const repair = repairedBy(index, statement!, table!);
       const makes = isNew(index);
-      const lossy = left.length > 0 && !(added.length && added.every(repaired));
-      const empty = required.some((it) => !repaired(it));
+      const lossy =
+        left.length > 0 && !(added.length && added.every(repair.writes));
+      const empty = required.some((it) => !repair.writes(it));
       const filled = missing.filter(
-        (it) => !required.includes(it) && !repaired(it),
+        (it) => !required.includes(it) && !repair.finds(it),
       );
       if (!makes && (lossy || (empty && (yield* some()))))
         return yield* Effect.fail(
