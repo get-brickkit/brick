@@ -497,7 +497,10 @@ export function keepingColumns(
       const present = new Set(live.map((it) => key(it.name)));
       const reads = itemsOf(from!);
       const writes = itemsOf(into!);
-      const alone = /^\s*;?\s*$/.test(rest!) && reads.length === writes.length;
+      /** Whether the copy reads the old table alone, with an item for each column. A comment after it changes nothing. */
+      const alone =
+        /^\s*;?\s*$/.test(rest!.replace(/--[^\n]*|\/\*[^]*?\*\//g, "")) &&
+        reads.length === writes.length;
       const missing = alone
         ? writes.flatMap((it, at) => {
             const column = made.get(plain(it));
@@ -521,7 +524,8 @@ export function keepingColumns(
         : [];
       /** The columns that the rebuild adds. drizzle-kit 0.31 wrote a rename like this too. */
       const added = missing.filter((it) => !known?.has(key(it.name)));
-      const untouched = alone && reads.join() === writes.join();
+      const untouched =
+        reads.join() === writes.join() && /^\s*;?\s*$/.test(rest!);
       const words = wordsOf(from!);
       const left: string[] = [];
       if (added.length || (untouched && !known))
@@ -672,9 +676,11 @@ export function keepingColumns(
         extra.push(quote(column.name));
       }
 
-      if (same)
+      if (alone || same)
         for (const name of names.map(plain)) {
           if (present.has(name) || values.has(name)) continue;
+          // A person wrote another value for it.
+          if (alone && !reads.some((it) => plain(it) === name)) continue;
           // Another branch dropped the column or gave it another name. A merge
           // says that the app has it all the same; another rebuild did not know.
           if (!merge && !snapshots.elsewhere(index, "dropped", key(old!), name))

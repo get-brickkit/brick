@@ -1011,6 +1011,16 @@ describe("a copy that somebody changed", () => {
     await stops(await kept("rename_0", "rename_sibling"), 'reads "title"');
   });
 
+  it("leaves out a column that another branch dropped", async () => {
+    const { out, kept } = await merged(["main", "drop", "nullable"]);
+    await changeFile(join(out, "main", "0002_nullable.sql"), (sql) =>
+      sql.replace('SELECT "id", "body"', 'SELECT "id", upper("body")'),
+    );
+    const database = await kept("main", "drop");
+    await run("migrate", database, []);
+    expect(rows(database.at)).toEqual([{ id: "my id", body: "MY BODY" }]);
+  });
+
   it("still gets a value for a new column that the person left in it", async () => {
     const { out, kept } = await merged(["main", "rebuild_add"]);
     await changeFile(join(out, "main", "0001_rebuild_add.sql"), (sql) =>
@@ -1025,6 +1035,17 @@ describe("a copy that somebody changed", () => {
 });
 
 describe("a rebuild that follows a missing snapshot", () => {
+  it("still gives a new column its value beside a comment", async () => {
+    const { out, meta, kept } = await merged(["main", "rebuild_add"]);
+    await rm(join(meta, "0001_snapshot.json"));
+    await changeFile(join(out, "main", "0001_rebuild_add.sql"), (sql) =>
+      sql.replace("FROM `notes`;", "FROM `notes` /* without title; */;"),
+    );
+    const database = await kept("main");
+    await run("migrate", database, []);
+    expect(rows(database.at)).toMatchObject([{ note: null, state: "new" }]);
+  });
+
   it("says how to go on in a folder that was never merged", async () => {
     // Also for a column that no SQL can empty or drop first: it has a key or an index.
     for (const [steps, prepare, lost] of [
