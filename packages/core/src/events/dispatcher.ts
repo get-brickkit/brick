@@ -336,8 +336,8 @@ export function makeDispatcher(config: {
     );
 
   /**
-   * Counts claimed deliveries of one listener in its window, puts back those
-   * over the limit, and returns them. It runs in the deliveries' own fibers and
+   * Counts claimed deliveries of one listener in its window, and returns those
+   * over the limit, which go back in line. It runs in the deliveries' own fibers and
    * not in the turn, so a slow storage delays no other listener and no `stop`.
    */
   const pace = (name: string, { max, count }: Pacer, rows: ClaimedRow[]) =>
@@ -388,7 +388,6 @@ export function makeDispatcher(config: {
             look,
           ),
         );
-      yield* Effect.forEach(over, unclaim, { discard: true });
       return over;
     });
 
@@ -700,7 +699,10 @@ export function makeDispatcher(config: {
           paced.get(row.listener) ?? Effect.succeed(undefined),
           (over) =>
             over?.has(row)
-              ? Effect.sync(() => void started.count--)
+              ? Effect.andThen(
+                  unclaim(row),
+                  Effect.sync(() => void started.count--),
+                )
               : deliver(row),
         );
       for (const row of rows) {
