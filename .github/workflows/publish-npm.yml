@@ -1,5 +1,5 @@
-# Wait for a green CI of the commit, stage a candidate, validate every package, then publish checked tarballs and commit.
-# Only a fully successful publish creates a release commit and tag.
+# Wait for a green CI of the commit, stage a candidate, validate every package, then publish checked tarballs, wait
+# until npm serves them, and commit. Only a fully successful publish creates a release commit and tag.
 name: Publish to npm
 
 on:
@@ -71,6 +71,7 @@ jobs:
       sha: ${{ steps.target.outputs.sha }}
       tag: ${{ steps.target.outputs.tag }}
       packages: ${{ steps.target.outputs.packages }}
+      specs: ${{ steps.target.outputs.specs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,7 +106,8 @@ jobs:
         run: |
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           # packages: every non-private packages/*/package.json directory, as a JSON
-          # array; tag: v<their one version>. Fails on a version or tag mismatch.
+          # array; specs: their <name>@<version>, with a space between them; tag:
+          # v<their one version>. Fails on a version or tag mismatch.
           bun scripts/published-packages.ts >> "$GITHUB_OUTPUT"
       # A stable version without its section in CHANGELOG.md stops here, before the publish job.
       - name: Read the release notes
@@ -256,16 +258,12 @@ jobs:
         env:
           PACKAGE_VERSION: ${{ steps.meta.outputs.version }}
         # The matrix publishes in parallel, and the CLI peers on core: never publish
-        # a package before the @brickkit versions it depends or peers on.
+        # a package before npm serves the @brickkit versions it depends or peers on.
         run: |
-          for dep in $(node -p "const pkg = require('./package.json'); Object.keys({ ...pkg.dependencies, ...pkg.peerDependencies }).filter((name) => name.startsWith('@brickkit/')).join(' ')"); do
-            for _attempt in $(seq 60); do
-              npm view "$dep@$PACKAGE_VERSION" version >/dev/null 2>&1 && continue 2
-              sleep 10
-            done
-            echo "::error::$dep@$PACKAGE_VERSION is not on npm; publish it first"
-            exit 1
-          done
+          specs="$(node -p "const pkg = require('./package.json'); Object.keys({ ...pkg.dependencies, ...pkg.peerDependencies }).filter((name) => name.startsWith('@brickkit/')).map((name) => name + '@' + process.env.PACKAGE_VERSION).join(' ')")"
+          if [[ -n "$specs" ]]; then
+            node "$GITHUB_WORKSPACE/scripts/ci/wait-for-npm.ts" "$specs"
+          fi
       - name: Publish the validated tarball
         if: steps.published.outputs.skip != 'true'
         env:
@@ -273,8 +271,28 @@ jobs:
           NPM_DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
         run: npm publish "$RUNNER_TEMP/package/"*.tgz --provenance --access public --tag "$NPM_DIST_TAG"
 
+  # npm accepts a package minutes before anyone can install it. A job of its own, so that "Re-run failed jobs" only waits
+  # again: the publish jobs are green by then and do not run a second time.
+  wait-for-npm:
+    needs: [prepare, publish]
+    if: github.event_name != 'pull_request' && inputs.dry_run != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30 # More than the limit of the script, which says what to do next.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: node scripts/ci/wait-for-npm.ts "$SPECS"
+        env:
+          SPECS: ${{ needs.prepare.outputs.specs }}
+
   commit:
-    needs: [prepare, validate, publish]
+    needs: [prepare, validate, publish, wait-for-npm]
     if: github.event_name != 'pull_request' && inputs.dry_run != true
     runs-on: ubuntu-24.04
     permissions:
