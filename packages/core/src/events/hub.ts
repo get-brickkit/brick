@@ -12,6 +12,8 @@ import { nowDate } from "../clock";
 import type { ManagedRuntime } from "effect";
 import type { AnyDatabaseHandle } from "../db";
 import { DuplicateNameError } from "../errors";
+import { increment } from "../rate-limit";
+import { requireStorage, storageKey } from "../storage";
 import { checkEvent, type EventChecker } from "./catalog";
 import { makeScheduler, type Scheduler } from "../schedules/scheduler";
 import type { ScheduleState } from "../schedules/scheduler";
@@ -22,6 +24,7 @@ import {
   makeSlots,
   type Deliverable,
   type Dispatcher,
+  type Pacer,
   earliest,
   type DeadDelivery,
   type OutboxCounts,
@@ -387,13 +390,38 @@ export function createEvents(
           yield* dispatch !== false
             ? starter(part)
             : requireEngine(part, context);
+      // Checked at start, like the engine: a listener without its storage would deliver nothing, or without its limit.
+      const pacers = new Map<string, Pacer>();
+      if (dispatch !== false)
+        for (const listener of byName.values()) {
+          if (!listener.rateLimit) continue;
+          const { max, windowMs } = listener.rateLimit;
+          const owner = services.find((service) =>
+            service.listListeners().includes(listener),
+          );
+          const storage = yield* requireStorage(
+            { storage: owner?.storage },
+            `Listener '${listener.name}', which declares rateLimit,`,
+          );
+          const key = storageKey("rate-limit", [
+            owner?.name ?? null,
+            "listener",
+            listener.name,
+          ]);
+          pacers.set(listener.name, {
+            max,
+            count: increment(storage, key, windowMs, false),
+          });
+        }
       const deliverable = (name: string) => {
         const listener = byName.get(name);
         if (!listener) return undefined;
         let found = deliverables.get(name);
         if (!found) {
           const { run, errors, retry, maxAttempts, concurrency } = listener;
+          const pacer = pacers.get(name);
           found = {
+            ...(pacer ? { pacer } : {}),
             ...(concurrency !== undefined ? { concurrency } : {}),
             ...(listener.claimTimeout !== undefined
               ? { claimTimeoutMs: claimTimeoutMs(listener.claimTimeout) }
@@ -427,7 +455,7 @@ export function createEvents(
         return found;
       };
 
-      // A listener's `concurrency` counts every outbox of the process.
+      // A listener's `concurrency` and `rateLimit` count every outbox of the process.
       const slots = makeSlots();
       const recorders = new Map<
         unknown,
@@ -457,11 +485,11 @@ export function createEvents(
           table,
           owners,
           dispatcher,
-          // Only the counts are shared: a wake would run in the event that made the other dispatcher.
+          // Only what is counted is shared: a wake would run in the event that made the other dispatcher.
           forEvent: (scope) =>
             makeDispatcher({
               ...shared,
-              slots: { running: slots.running, wake: new Set() },
+              slots: { ...slots, wake: new Set() },
               scope,
             }),
           // After the outermost commit, also of a transaction the app opened itself.

@@ -113,6 +113,7 @@ mailing.listener({
   name: "typed-retry",
   on: orders.events.shipped,
   concurrency: 2,
+  rateLimit: { max: 5, windowMs: 2_000 },
   retry: (error) => (error._tag === "UnknownFailure" ? "dead" : "retry"),
   run: () => Effect.void,
 });
@@ -235,6 +236,21 @@ durable.listener({
   on: orders.events.shipped,
   workflow: true,
   concurrency: 2,
+  run: () => Effect.void,
+});
+// @ts-expect-error a workflow listener takes no rateLimit
+durable.listener({
+  name: "workflow-rate-limit",
+  on: orders.events.shipped,
+  workflow: true,
+  rateLimit: { max: 1, windowMs: 1000 },
+  run: () => Effect.void,
+});
+mailing.listener({
+  name: "rate-limit-per",
+  on: orders.events.shipped,
+  // @ts-expect-error every delivery of a listener counts together
+  rateLimit: { max: 1, windowMs: 1000, per: "ip" },
   run: () => Effect.void,
 });
 durable.schedule({

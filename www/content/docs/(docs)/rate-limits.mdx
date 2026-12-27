@@ -161,6 +161,10 @@ An endpoint's limit counts before its `middleware` runs, so it has no actor: `pe
 
 `per: "ip"` counts nothing for a request with no address, such as one handed to `app.handle` without `clientIp`. Each endpoint and action logs one warning for that, so an app mounted in-process does not run unlimited without a sign. An `action.run` has no request, so it logs nothing. See [Behind a proxy, say where the address is](#behind-a-proxy-say-where-the-address-is).
 
+## A listener takes a `rateLimit` that waits
+
+A listener's `rateLimit: { max, windowMs }` refuses nothing. It delays the deliveries over the limit until the next window, for a listener that calls a service with a limit of its own. It has no `per` and no `whenStorageDown`. See [Events and listeners](/docs/events-and-listeners#limit-how-many-deliveries-start).
+
 ## `per` picks whose calls count together
 
 | `per`      | Key                                                                                  | Counts                |

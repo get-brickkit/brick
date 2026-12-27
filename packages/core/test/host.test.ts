@@ -67,6 +67,13 @@ describe("needsOf", () => {
     });
     const own = Brick.Service("host_limited_own", { storage });
     own.action({ name: "a", rateLimit: limit, execute: () => Effect.void });
+    const paced = Brick.Service("host_paced");
+    paced.listener({
+      name: "paced",
+      on: "x",
+      rateLimit: { max: 1, windowMs: 1000 },
+      run: () => Effect.void,
+    });
     const hooks = (name: string, replay: false | undefined) => {
       const service = Brick.Service(name);
       service.webhook({
@@ -85,6 +92,7 @@ describe("needsOf", () => {
     expect(asks({ services: [limited] })).toBe(true);
     expect(asks({ services: [limited], storage })).toBe(false);
     expect(asks({ services: [own] })).toBe(false);
+    expect(asks({ services: [paced] })).toBe(true);
     expect(asks({ services: [hooks("host_hook", undefined)] })).toBe(true);
     expect(asks({ services: [hooks("host_hook_all", false)] })).toBe(false);
     expect(

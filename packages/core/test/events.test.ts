@@ -29,6 +29,7 @@ import { makeListener } from "../src/events/listener";
 import { CurrentCall } from "../src/context";
 import { DashboardIdentity } from "../src/dashboard-identity";
 import { createEvents } from "../src/events/hub";
+import { AppStorage } from "../src/storage";
 import { disposeAfter, OUTBOX_DDL, sync, waitFor } from "./events-helpers";
 import { claimSuite, type ListenerConfig } from "./events-suite";
 import { postJson, track } from "./helpers";
@@ -213,7 +214,24 @@ describe("makeListener", () => {
     ).toMatchObject({ concurrency: 2, claimTimeout: "5 minutes" });
   });
 
-  it("refuses concurrency and claimTimeout on a workflow listener", () => {
+  it("refuses a bad rateLimit", () => {
+    const base = { name: "a", on: "x", run };
+    for (const rateLimit of [
+      null,
+      {},
+      [],
+      { max: 0, windowMs: 1 },
+      { max: 1, windowMs: 1.5 },
+      { max: 1 },
+    ])
+      expect(() => makeListener({ ...base, rateLimit } as any)).toThrow(
+        "Event listener 'a': rateLimit needs max and windowMs as positive integers",
+      );
+    const rateLimit = { max: 5, windowMs: 2000 };
+    expect(makeListener({ ...base, rateLimit }).rateLimit).toEqual(rateLimit);
+  });
+
+  it("refuses concurrency, rateLimit and claimTimeout on a workflow listener", () => {
     const base = { name: "a", on: "a", workflow: true as const, run: noop };
     expect(() => makeListener({ ...base, concurrency: 2 } as any)).toThrow(
       "Event listener 'a': concurrency does not apply to a workflow listener",
@@ -222,6 +240,11 @@ describe("makeListener", () => {
       makeListener({ ...base, claimTimeout: "1 minute" } as any),
     ).toThrow(
       "Event listener 'a': claimTimeout does not apply to a workflow listener",
+    );
+    expect(() =>
+      makeListener({ ...base, rateLimit: { max: 1, windowMs: 1 } } as any),
+    ).toThrow(
+      "Event listener 'a': rateLimit does not apply to a workflow listener",
     );
     expect(makeListener(base).workflow).toBe(true);
   });
@@ -1192,6 +1215,45 @@ describe("delivering events", () => {
       expect(order.indexOf("item.abandoned")).toBeLessThan(40);
     },
   );
+
+  it("starts the next window of a rateLimit on time, not on the next interval", async () => {
+    const at: number[] = [];
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 2, windowMs: 40 },
+          run: () => sync(() => at.push(performance.now())),
+        },
+      ],
+      { timer: true, intervalMs: 60_000 },
+      ":memory:",
+      Layer.succeed(AppStorage)(Brick.Storage({ driver: Brick.memory() })),
+    );
+    for (let i = 0; i < 7; i++) await ctx.record();
+    const began = performance.now();
+    await startHub(ctx.hub);
+    await waitFor(() => at.length === 7);
+    // Three whole windows lie between the first two and the last. A slow machine only takes longer.
+    expect(at[6]! - began).toBeGreaterThan(110);
+    await waitFor(async () => (await ctx.hub.counts()).delivered === 7);
+  });
+
+  it("does not start with a rateLimit and no storage, unless it leaves delivery to another process", async () => {
+    const paced = {
+      name: "paced",
+      on: "item.create",
+      rateLimit: { max: 1, windowMs: 1000 },
+      run: noop,
+    };
+    await expect(setup([paced])).rejects.toThrow(
+      "Listener 'paced', which declares rateLimit, needs a key-value storage",
+    );
+    const recorder = await setup([paced], false);
+    await recorder.record();
+    expect(await recorder.rows()).toHaveLength(1);
+  });
 
   it("keeps no delivered rows when retention is zero", async () => {
     const ctx = await setup([{ name: "mail", on: "item.create", run: noop }], {

@@ -1,5 +1,6 @@
 import type { Duration, Effect } from "effect";
 import type { ErrorClasses } from "../errors";
+import type { RateLimit } from "../rate-limit";
 
 /** An event, as it was recorded. It is the same for every listener of it. */
 export interface EventEnvelope<TPayload = unknown> {
@@ -102,6 +103,16 @@ export interface EventListener<TPayload = any> {
    * Not for `workflow: true` listeners.
    */
   readonly concurrency?: number;
+  /**
+   * Starts at most `max` deliveries of this listener per `windowMs`, for a
+   * service that limits how often it is called. A fixed window, counted in the
+   * `storage` of the listener's service, else the app's: over every process with
+   * `redis()`, in each process with `memory()`. A retry counts like a first try.
+   * A delivery that waits for the next window stays `pending`, and uses no attempt.
+   *
+   * Not for `workflow: true` listeners.
+   */
+  readonly rateLimit?: Pick<RateLimit, "max" | "windowMs">;
   /**
    * How long a delivery of this listener may run, as a Duration (`"5 minutes"`).
    * Defaults to the dispatcher's `claimTimeoutMs`. One still running then is

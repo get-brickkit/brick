@@ -81,7 +81,7 @@ export default Brick.App({
 ## Retries and dead deliveries
 
 - Delivery is at least once. Use `deliveryId` as the idempotency key, or insert with it and `onConflictDoNothing()`.
-- A failed delivery runs again after a wait that doubles, from 1 second up to 5 minutes. After `maxAttempts` attempts (8 by default) it is dead. Set `maxAttempts` on the listener, or for all in `events: { dispatch: { maxAttempts } }`.
+- A failed delivery runs again after a random wait between half of a delay and all of it. The delay doubles, from 1 second up to 5 minutes. After `maxAttempts` attempts (8 by default) it is dead. Set `maxAttempts` on the listener, or for all in `events: { dispatch: { maxAttempts } }`.
 - `errors: [AddressRejected]` with `retry: (error) => "dead"` or `"retry"` decides per error. `retry` gets the declared instance, or `{ _tag: "UnknownFailure" }` for anything else. These errors need no `httpApiStatus`.
 - `app.events.listDead()` and `retryDead(deliveryId?)`, or `brick events [--retry <id|all>]`, show dead deliveries and put them back in line.
 
@@ -92,5 +92,13 @@ export default Brick.App({
 - `concurrency: n` is the most deliveries of that listener that run at once in one process, over all its outboxes. It does not count across processes. A listener at its cap leaves the others unclaimed.
 - Both come from the listener definition of the process that claims. In a rolling deploy, an older process still applies its own timeout.
 - Neither is allowed on a listener with `workflow: true`: see `workflows.md`.
+
+## A listener that calls a rate-limited service
+
+- `rateLimit: { max: 5, windowMs: 2_000 }` on the listener starts at most 5 deliveries per 2 seconds. Retries count too. `concurrency` does not do this: it limits how many run at once, not how many start.
+- The rest wait as `pending`, without a claim and without using an attempt. `drain()` leaves them.
+- It counts in the `storage` of the service, else the app's: across processes with `redis()`, per process with `memory()`. Without a storage, a process that delivers does not start. While Redis is down, each process counts alone.
+- The window is fixed, so up to twice `max` can start around its end. Set `max` below a strict limit.
+- It takes no `per`, no `whenStorageDown` and no list, and is not allowed with `workflow: true`.
 
 In a test, deliver with `events.drain()`: see `testing.md`.

@@ -394,9 +394,10 @@ export interface Service<
    * name, whose payload is `unknown`; or a list of either; a trailing `*` matches a prefix, as in
    * `user.*`, and `*` alone every event), `run` (an Effect, or a generator that yields them), and optionally
    * `maxAttempts`, `concurrency` (most deliveries running at once in this process),
+   * `rateLimit` (`{ max, windowMs }`: most deliveries that start per window, counted in the `storage`),
    * `claimTimeout` (how long a delivery may run before it is interrupted and can
-   * be claimed again; a Duration, default 60 seconds), `errors` and `retry`. A `workflow: true` listener takes neither
-   * `concurrency` nor `claimTimeout`.
+   * be claimed again; a Duration, default 60 seconds), `errors` and `retry`. A `workflow: true` listener takes no
+   * `concurrency`, `rateLimit` or `claimTimeout`.
    * @example
    * export const addToReport = reports.listener({
    *   name: "add-to-report",

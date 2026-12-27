@@ -19,6 +19,7 @@ import {
   Effect,
   Exit,
   Fiber,
+  Random,
   Schedule,
   Semaphore,
   type Scope,
@@ -34,9 +35,10 @@ import {
 import { runInTransaction } from "./transaction";
 import { executionContext } from "./execution";
 import { query } from "./query";
-import { pollUnref } from "./unref";
+import { pollUnref, unref } from "./unref";
 import type { DispatchOptions, EventDelivery, EventListener } from "./types";
 import { shownError } from "../validation-issues";
+import type { Counter } from "../storage";
 
 /** How many outbox rows are in each state. */
 export type OutboxCounts = Record<OutboxStatus, number>;
@@ -53,11 +55,20 @@ export interface DeadDelivery {
   traceId: string | null;
 }
 
+/** A listener's `rateLimit`: how many deliveries may start in a window, and the counter that says how many did. */
+export interface Pacer {
+  readonly max: number;
+  /** Counts one start, in the storage that every process shares. */
+  readonly count: Effect.Effect<Counter, unknown>;
+}
+
 /** What the dispatcher runs for a delivery: the listener, with the app's services already provided. */
 export interface Deliverable {
   readonly maxAttempts?: number;
   /** Most deliveries of this listener that run at once in this process. */
   readonly concurrency?: number;
+  /** Its rate limit. A delivery over it goes back in line. */
+  readonly pacer?: Pacer;
   /** Replaces the dispatcher's claim timeout for this listener, in milliseconds. */
   readonly claimTimeoutMs?: number;
   readonly errors?: EventListener["errors"];
@@ -86,6 +97,8 @@ export const drainWith = (
 type ClaimedRow = OutboxRow & {
   /** Whether an earlier claim of it ran out: that attempt ended without an outcome. */
   readonly takenOver: boolean;
+  /** Its `claimedAt` before this claim, for one that is put back. */
+  readonly claimedBefore: Date | null;
 };
 
 export interface Dispatcher {
@@ -95,7 +108,7 @@ export interface Dispatcher {
   readonly stop: Effect.Effect<void>;
   /** Look for work soon, without waiting for the timer. Safe to call often. */
   readonly notify: Effect.Effect<void>;
-  /** Deliver everything that is due now and wait for it. Deliveries that fail and are rescheduled are not waited for again. With the timer running, rows of a capped listener that wait for a slot held by one of the timer's deliveries stay `pending` for the timer. */
+  /** Deliver everything that is due now and wait for it. Deliveries that fail and are rescheduled are not waited for again. With the timer running, rows of a capped listener that wait for a slot held by one of the timer's deliveries stay `pending` for the timer, and rows that wait for the next window of a `rateLimit` stay `pending` too. */
   readonly drain: Effect.Effect<number>;
   readonly counts: Effect.Effect<OutboxCounts>;
   /** Put parked deliveries back in line, with their attempts reset. */
@@ -108,17 +121,20 @@ export interface Dispatcher {
 
 /**
  * What the dispatchers of one process share: a listener matches events by name,
- * so it can have rows in several outboxes, and its `concurrency` counts them all.
+ * so it can have rows in several outboxes, and its `concurrency` and `rateLimit` count them all.
  */
 export interface Slots {
   /** Deliveries running now, or about to start from a claim, per capped listener. */
   readonly running: Map<string, number>;
+  /** What was left of each rate-limited listener's window when it last counted, and when that window ends. */
+  readonly windows: Map<string, { left: number; until: number }>;
   /** Asks each dispatcher to look for work: a slot is free. */
   readonly wake: Set<Effect.Effect<void>>;
 }
 
 export const makeSlots = (): Slots => ({
   running: new Map(),
+  windows: new Map(),
   wake: new Set(),
 });
 
@@ -143,9 +159,16 @@ export function resolveDispatchOptions(
   };
 }
 
-export function backoffMs(attempt: number, maxBackoffMs: number): number {
-  return Math.min(1_000 * 2 ** Math.max(0, attempt - 1), maxBackoffMs);
-}
+/**
+ * The wait before the next try: a random time between half of a doubling delay
+ * and all of it, so deliveries that failed together do not come back together.
+ */
+const backoffMs = (attempt: number, maxBackoffMs: number) => {
+  const longest = Math.min(1_000 * 2 ** Math.max(0, attempt - 1), maxBackoffMs);
+  return Effect.map(Random.next, (random) =>
+    Math.round((longest * (1 + random)) / 2),
+  );
+};
 
 /** The first of `dates`, or `undefined` when there is none. */
 export const earliest = (
@@ -247,25 +270,108 @@ export function makeDispatcher(config: {
   const purge = config.purge ?? { last: 0 };
 
   // What the listeners ask for, read from their definitions: nothing is stored on a row.
+  // A listener with a rate limit alone has a cap that is never reached.
   const caps = new Map<string, number>();
+  const pacers = new Map<string, Pacer>();
   const timeouts = new Map<number, string[]>();
   for (const name of config.names()) {
     const found = listenerOf(name);
-    if (found?.concurrency !== undefined) caps.set(name, found.concurrency);
+    if (found?.pacer) pacers.set(name, found.pacer);
+    if (found?.concurrency !== undefined || found?.pacer)
+      caps.set(name, found.concurrency ?? Infinity);
     if (found?.claimTimeoutMs !== undefined)
       timeouts.set(found.claimTimeoutMs, [
         ...(timeouts.get(found.claimTimeoutMs) ?? []),
         name,
       ]);
   }
-  const { running, wake: wakers } = config.slots ?? makeSlots();
+  const { running, windows, wake: wakers } = config.slots ?? makeSlots();
   const withTimeout = [...timeouts.values()].flat();
 
   /** Whether the last claim may have left due rows behind. */
   let more = false;
 
-  const claim = (limit: number) =>
-    Effect.flatMap(nowDate, (now) => claimAt(limit, now));
+  /** When a rate-limited listener may start again, while its window is known to be full. */
+  const pausedUntil = (name: string, now: Date): number | undefined => {
+    const window = windows.get(name);
+    return window && !window.left && window.until > now.getTime()
+      ? window.until
+      : undefined;
+  };
+
+  /** How many deliveries of a listener its rate limit lets this process claim. Another process may have used them up since: `pace` finds out. */
+  const paceRoom = (name: string, now: Date): number => {
+    const window = windows.get(name);
+    return window && window.until > now.getTime()
+      ? window.left
+      : (pacers.get(name)?.max ?? Infinity);
+  };
+
+  /** Puts a claimed row back as it was, so the claim used no attempt. */
+  const unclaim = (row: ClaimedRow) =>
+    logged(
+      db
+        .update(table)
+        .set({
+          status: row.takenOver ? "claimed" : "pending",
+          claimedAt: row.claimedBefore,
+          attempts: row.attempts - 1,
+        })
+        .where(held(row)),
+    );
+
+  /**
+   * Counts the claimed deliveries in the windows of their listeners, and puts
+   * back those over a limit. It counts after the claim, outside the transaction,
+   * so a slow storage holds no lock and no window is spent on a claim that found nothing.
+   */
+  const pace = (rows: ClaimedRow[]) =>
+    Effect.gen(function* () {
+      let kept = rows;
+      for (const [name, { max, count }] of pacers) {
+        const mine = rows.filter((row) => row.listener === name);
+        if (!mine.length) continue;
+        const counters = yield* Effect.forEach(mine, () => count, {
+          concurrency: "unbounded",
+        }).pipe(
+          Effect.catchCause((cause) =>
+            // Not counted, so not started: look again in a second.
+            Effect.as(logError(Cause.squash(cause)), [
+              { count: Infinity, expiresInMs: 1_000 },
+            ]),
+          ),
+        );
+        const last = counters.reduce((a, b) => (b.count > a.count ? b : a));
+        const left = Math.max(0, max - last.count);
+        const until = (yield* nowDate).getTime() + last.expiresInMs;
+        windows.set(name, { left, until });
+        const over = new Set(
+          mine.slice(counters.filter(({ count }) => count <= max).length),
+        );
+        if (over.size) {
+          kept = kept.filter((row) => !over.has(row));
+          yield* Effect.forEach(over, unclaim, { discard: true });
+        }
+        // The next window starts on time, not on the next interval. A millisecond more, because a timer can be early.
+        if (!left && worker)
+          yield* fork(
+            Effect.andThen(
+              unref(Effect.sleep(last.expiresInMs + 1)),
+              Effect.suspend(() => Effect.all([...wakers], { discard: true })),
+            ),
+          );
+      }
+      return kept;
+    });
+
+  const claim = (limit: number): Effect.Effect<ClaimedRow[], unknown> =>
+    Effect.gen(function* () {
+      for (;;) {
+        const { claimed, kept } = yield* claimAt(limit, yield* nowDate);
+        // All of it went back: the rows of other listeners may be behind it.
+        if (kept.length || !claimed) return kept;
+      }
+    });
 
   const claimAt = (limit: number, now: Date) => {
     const staleBy = (ms: number) =>
@@ -293,15 +399,15 @@ export function makeDispatcher(config: {
       // No tie-break by seq: the database would sort every row due at the same time.
       order: [asc(table.availableAt)],
     };
-    // A listener at its cap is left out of the select: a claim that waits for a
-    // free slot would run out its timeout, and another worker would take it.
+    // A listener at its cap or its rate limit is left out of the select: a claim
+    // that waits for a free slot or the next window would run out its timeout, and another worker would take it.
     // The slots of the others are taken now, before the select, so a dispatcher
     // of another outbox cannot take them too; `release` gives back what is unused.
     const room = new Map<string, number>();
     const full: string[] = [];
     for (const [name, cap] of caps) {
       const used = running.get(name) ?? 0;
-      const free = Math.min(limit, cap - used);
+      const free = Math.min(limit, cap - used, paceRoom(name, now));
       if (free > 0) {
         room.set(name, free);
         running.set(name, used + free);
@@ -394,13 +500,20 @@ export function makeDispatcher(config: {
           claimedAt: now,
           attempts: row.attempts + 1,
           takenOver: row.status === "claimed",
+          claimedBefore: row.claimedAt,
         }));
       }),
     ).pipe(
-      Effect.onExit((exit) =>
-        release(Exit.isSuccess(exit) ? (exit.value as ClaimedRow[]) : []),
+      Effect.flatMap((rows) =>
+        Effect.map(pace(rows as ClaimedRow[]), (kept) => ({
+          claimed: (rows as ClaimedRow[]).length,
+          kept,
+        })),
       ),
-    ) as Effect.Effect<ClaimedRow[], unknown>;
+      Effect.onExit((exit) =>
+        release(Exit.isSuccess(exit) ? exit.value.kept : []),
+      ),
+    ) as Effect.Effect<{ claimed: number; kept: ClaimedRow[] }, unknown>;
   };
 
   const purgeDelivered = Effect.flatMap(nowDate, (date) => {
@@ -466,21 +579,21 @@ export function makeDispatcher(config: {
     const message = error instanceof Error ? error.message : String(error);
     if (decision === "dead" || row.attempts >= maxAttempts)
       return park(row, message);
-    return Effect.flatMap(nowDate, (now) =>
-      logged(
+    return Effect.gen(function* () {
+      const wait = yield* backoffMs(row.attempts, options.maxBackoffMs);
+      const now = yield* nowDate;
+      yield* logged(
         db
           .update(table)
           .set({
             status: "pending",
             lastError: message,
             claimedAt: null,
-            availableAt: new Date(
-              now.getTime() + backoffMs(row.attempts, options.maxBackoffMs),
-            ),
+            availableAt: new Date(now.getTime() + wait),
           })
           .where(held(row)),
-      ),
-    );
+      );
+    });
   };
 
   /** Interrupts `run` once the row's claim could be taken over, and logs it. The row is left claimed, as a stale claim. */
@@ -660,12 +773,40 @@ export function makeDispatcher(config: {
           })),
       ).pipe(Effect.orDie),
     nextAt: Effect.gen(function* () {
+      const now = yield* nowDate;
+      // A row is not due while its listener's window is full, or a host would drain in a circle until it ends.
+      const paused = [...pacers.keys()].filter((name) =>
+        pausedUntil(name, now),
+      );
       const [waiting] = yield* query<{ at: Date | null }[]>(
         db
           .select({ at: min(table.availableAt) })
           .from(table)
-          .where(eq(table.status, "pending")),
+          .where(
+            paused.length
+              ? and(
+                  eq(table.status, "pending"),
+                  notInArray(table.listener, paused),
+                )
+              : eq(table.status, "pending"),
+          ),
       );
+      const behind = paused.length
+        ? yield* query<{ listener: string; at: Date }[]>(
+            db
+              .select({ listener: table.listener, at: min(table.availableAt) })
+              .from(table)
+              .where(
+                and(
+                  eq(table.status, "pending"),
+                  inArray(table.listener, paused),
+                ),
+              )
+              .groupBy(table.listener),
+          )
+        : [];
+      const once = (listener: string, at: number) =>
+        new Date(Math.max(at, pausedUntil(listener, now) ?? at));
       const claimed = yield* query<{ listener: string; at: Date }[]>(
         db
           .select({ listener: table.listener, at: min(table.claimedAt) })
@@ -675,13 +816,13 @@ export function makeDispatcher(config: {
       );
       return earliest([
         waiting?.at,
-        ...claimed.map(
-          ({ listener, at }) =>
-            new Date(
-              at.getTime() +
-                (listenerOf(listener)?.claimTimeoutMs ??
-                  options.claimTimeoutMs),
-            ),
+        ...behind.map(({ listener, at }) => once(listener, at.getTime())),
+        ...claimed.map(({ listener, at }) =>
+          once(
+            listener,
+            at.getTime() +
+              (listenerOf(listener)?.claimTimeoutMs ?? options.claimTimeoutMs),
+          ),
         ),
       ]);
     }).pipe(Effect.orDie),

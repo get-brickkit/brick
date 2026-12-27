@@ -1,6 +1,7 @@
 import { Duration, Effect, Option } from "effect";
 import { handler, type AnyHandled } from "../handler";
 import type { ErrorClasses } from "../errors";
+import type { RateLimit } from "../rate-limit";
 import { decodePayload, isEventRef, type EventRef } from "./catalog";
 import type {
   EventDelivery,
@@ -40,14 +41,17 @@ export type ListenerConfig<
       workflow?: false;
       /** Most deliveries of this listener that run at once in this process, across all its outboxes. Default: only `dispatch.batchSize` limits them. */
       concurrency?: number;
+      /** Most deliveries of this listener that start per window, counted in the `storage` of the service or the app: across processes when they share it, as with `redis()`. Default: no limit. */
+      rateLimit?: Pick<RateLimit, "max" | "windowMs">;
       /** How long a delivery may run before it is interrupted and can be claimed again (`"5 minutes"`). Default: the dispatcher's `claimTimeoutMs`, 60 seconds. */
       claimTimeout?: Duration.Input;
     }
   | {
-      /** `run` is a durable workflow: see `EventListener.workflow`. It takes neither `concurrency` nor `claimTimeout`: its delivery ends once the run has started. */
+      /** `run` is a durable workflow: see `EventListener.workflow`. It takes no `concurrency`, `rateLimit` or `claimTimeout`: its delivery ends once the run has started. */
       workflow: true;
       run: ((event: WorkflowEvent<TPayload> & TExtra) => TRun) & TWorkflowCheck;
       concurrency?: never;
+      rateLimit?: never;
       claimTimeout?: never;
     }
 );
@@ -56,9 +60,9 @@ export type ListenerConfig<
  * Makes the listener that `service.listener` keeps.
  *
  * @throws When the name is empty or contains `:`, `on` is empty, or
- * `maxAttempts` or `concurrency` is not a positive integer, `claimTimeout`
- * is not a positive finite duration, or `workflow` is true with `concurrency`
- * or `claimTimeout`.
+ * `maxAttempts`, `concurrency` or a number of `rateLimit` is not a positive
+ * integer, `claimTimeout` is not a positive finite duration, or `workflow` is
+ * true with `concurrency`, `rateLimit` or `claimTimeout`.
  */
 export function makeListener(
   config: ListenerConfig<any, unknown, any>,
@@ -90,19 +94,21 @@ export function makeListener(
     retry: config.retry,
     maxAttempts: config.maxAttempts,
     concurrency: config.concurrency,
+    rateLimit: config.rateLimit,
     claimTimeout: config.claimTimeout,
   });
 }
 
 /**
- * @throws When the name is empty or contains `:`, `on` is empty, `maxAttempts`
- * or `concurrency` is not a positive integer, `claimTimeout` is not a positive
- * finite duration, `run` is not a function, or `workflow` is true with
- * `concurrency` or `claimTimeout`.
+ * @throws When the name is empty or contains `:`, `on` is empty, `maxAttempts`,
+ * `concurrency` or a number of `rateLimit` is not a positive integer,
+ * `claimTimeout` is not a positive finite duration, `run` is not a function, or
+ * `workflow` is true with `concurrency`, `rateLimit` or `claimTimeout`.
  */
 function validateListener(listener: EventListener): void {
   const { name, on, maxAttempts, concurrency, claimTimeout, run, workflow } =
     listener;
+  const { rateLimit } = listener;
   if (typeof name !== "string" || !name)
     throw new Error("An event listener needs a name");
   // A listener's name ends its delivery ids: see `deliveryId`.
@@ -128,6 +134,15 @@ function validateListener(listener: EventListener): void {
     throw new Error(
       `Event listener '${name}': concurrency must be a positive integer`,
     );
+  if (
+    rateLimit !== undefined &&
+    ![rateLimit?.max, rateLimit?.windowMs].every(
+      (value) => Number.isSafeInteger(value) && value > 0,
+    )
+  )
+    throw new Error(
+      `Event listener '${name}': rateLimit needs max and windowMs as positive integers`,
+    );
   if (claimTimeout !== undefined && !(claimTimeoutMs(claimTimeout) > 0))
     throw new Error(
       `Event listener '${name}': claimTimeout must be a positive, finite duration`,
@@ -139,6 +154,7 @@ function validateListener(listener: EventListener): void {
   // A workflow listener's delivery ends once its run has started: nothing to cap or to time.
   for (const [option, value] of [
     ["concurrency", concurrency],
+    ["rateLimit", rateLimit],
     ["claimTimeout", claimTimeout],
   ] as const)
     if (workflow && value !== undefined)

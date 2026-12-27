@@ -42,6 +42,7 @@ export default Brick.App({
 - `per: "actor"` counts after the middleware, by the `id` of its `identity`. A caller with no identity counts by IP. It needs a middleware with an `identity`: see `auth.md`.
 - Trust a header in `clientIp` only when every request passes through your proxy.
 - `crud`, commands and webhooks take `rateLimit` too: see `crud.md` for the map by operation. `brick lint` (`public-rate-limit`) warns about a public action without one.
+- A listener takes `rateLimit: { max, windowMs }`, which delays deliveries and refuses none: see `events.md`.
 
 ## The storage
 

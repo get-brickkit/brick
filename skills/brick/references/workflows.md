@@ -53,5 +53,5 @@ export default Brick.App({
 - A service whose listener or schedule uses these steps needs `uses: [WorkflowEngine.WorkflowEngine]`.
 - A finished activity does not run again after a restart. The code between activities does. Keep every side effect inside an activity.
 - Give `success` when the activity returns a value and `error` when it can fail. An activity without `error` may not fail.
-- `concurrency` and `claimTimeout` are not allowed on a workflow listener.
+- `concurrency`, `rateLimit` and `claimTimeout` are not allowed on a workflow listener.
 - `DurableDeferred` waits for something outside the run, such as an approval. `/docs/workflows.md` has the example.

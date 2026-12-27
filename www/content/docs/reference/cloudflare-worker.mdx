@@ -52,7 +52,7 @@ A queue holds a message for at most 12 hours. For a retry that is further away, 
 
 ### Batches run beside each other
 
-Cloudflare delivers batches at the same time, also to one isolate. A listener's `concurrency` counts within an isolate, and not over all of them.
+Cloudflare delivers batches at the same time, also to one isolate. A listener's `concurrency` counts within an isolate, and not over all of them. Its `rateLimit` counts over all of them, in the [storage](#storage).
 
 Each batch opens connections of its own, at most five over all of the app's databases, because Cloudflare allows six per event.
 
