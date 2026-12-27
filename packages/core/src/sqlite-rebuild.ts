@@ -211,6 +211,15 @@ class Snapshots {
     return history;
   }
 
+  /** Whether the snapshots tell all that the migration at `index` follows, back to a first one. */
+  whole(index: number): boolean {
+    return [...this.history(index)].every((it) => {
+      const snapshot = this.at(it);
+      const id = snapshot?.prevIds?.[0] ?? snapshot?.prevId;
+      return this.parents(it) || /^[0-]+$/.test(id ?? "");
+    });
+  }
+
   /** Whether the migration at `index` itself adds or drops a column of a table. */
   changes(
     index: number,
@@ -652,7 +661,8 @@ export function keepingColumns(
     // A merge says that the app has it all the same; another rebuild did not know.
     (of.merge ||
       // Without a snapshot, the drop can be of its own branch, and this copy adds the column again.
-      ((of.known !== undefined || !of.missing.includes(name)) &&
+      (((of.known && snapshots.whole(of.index)) ||
+        !of.missing.includes(name)) &&
         snapshots.elsewhere(of.index, "dropped", key(of.old), unquoted(name))));
 
   /** The indexes of the old table that the rebuild did not know, and nothing makes again. */

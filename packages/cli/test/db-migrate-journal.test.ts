@@ -1114,6 +1114,29 @@ describe("a rebuild that follows a missing snapshot", () => {
     }
   });
 
+  it("keeps a column that it adds again, when an older snapshot is missing", async () => {
+    const steps = ["main", "drop", "one", "two", "nullable"];
+    const { meta, kept } = await merged(steps, undefined, {
+      one: "SELECT 1;",
+      two: "SELECT 2;",
+    });
+    const at = (number: number) => join(meta, `000${number}_snapshot.json`);
+    // In one line: the rebuild follows `two`.
+    const { id } = JSON.parse(await readFile(at(3), "utf8"));
+    await changeFile(at(4), (json) =>
+      json.replace(/"prevId": "[^"]+"/, `"prevId": "${id}"`),
+    );
+    await rm(at(2));
+    const database = await kept("main", "drop");
+    const empty = await kept();
+    for (const each of [database, empty]) {
+      await run("migrate", each, []);
+      expect(await run("push", each, ["body", "old"])).toContain(
+        "no schema changes",
+      );
+    }
+  });
+
   it("names the lost snapshot, not two older migrations with one number", async () => {
     const { meta, kept } = await merged(
       ["main", "nullable", "title", "rebuild_drop"],
