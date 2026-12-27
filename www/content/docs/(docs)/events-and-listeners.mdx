@@ -297,7 +297,7 @@ At most `max` deliveries of the listener start in a window of `windowMs`. A retr
 
 The window is fixed: it begins with the first delivery, and the next one begins after it ends. Up to twice `max` can therefore start close together, at the end of one window and the start of the next. If the service counts strictly, set `max` below its limit. Something else that calls the service does not count.
 
-A slow storage delays the deliveries of this listener and not the others, unless a `max` as large as `batchSize` lets them fill the batch. When the storage does not answer within two seconds, the deliveries go back in line and Brick asks again a second later.
+A slow storage delays the deliveries of this listener and not the others, unless a `max` as large as `batchSize` lets them fill the batch. When the storage does not answer within two seconds, the deliveries go back in line and Brick asks again a second later. An answer that comes too late still counts, so fewer deliveries than `max` can start in that window, and never more.
 
 On Cloudflare, use a window of a second or more. The message that brings the next window back takes at least a second, so 50 deliveries per 500 ms run at about 50 a second there.
 
