@@ -2,13 +2,39 @@
 
 What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli` and `@brickkit/alchemy`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
+## 0.20.1 (2026-12-27)
+
+**One fix, and it is about your data, so no jokes in this one.**
+
+### 🗃️ A merged migrations folder from Brick 0.16 keeps its columns on SQLite
+
+This fixes the first of the two [known problems of 0.20.0](https://www.brickkit.dev/changelog). The second one, a new or renamed column in the same migration, is still there ([#434](https://github.com/get-brickkit/brick/issues/434)): `migrate` now logs a warning that names the file and the columns.
+
+If your migrations still have a `meta/_journal.json`, or `brick db generate` moved them from one, a merge of two git branches could lose data on SQLite. When one branch added a column and the other rebuilt the same table, `brick db migrate` could drop the column with its values and report success. 0.19.0 fixed this only for folders that Brick 0.17 or later wrote, so 0.20.0 still has the bug for the others.
+
+Now `migrate` and `migrateDatabase` read the snapshots of 0.16 too. The column stays with its values, and a column that a migration drops on purpose still goes.
+
+When no snapshot says which of the two it is, and the column has values, the migrations stop, change nothing, and tell you what to do. This happens when a snapshot is missing, or when two entries of the journal have the same number. `brick db generate` also moves nothing in a folder with one number twice, where it used to stop with half of the files moved. And an index that you create again by hand after a rebuild no longer fails with `already exists`. [The docs](https://www.brickkit.dev/docs/cli/db#folders-from-brick-016-keep-working) say how to resolve the conflict in the journal.
+
+A column that is already gone comes back only from a backup. ([#433](https://github.com/get-brickkit/brick/pull/433) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported it in [#417](https://github.com/get-brickkit/brick/issues/417))
+
+### Before you upgrade
+
+- Upgrade `@brickkit/core` and `@brickkit/cli` together.
+- **Deploy the snapshots with the SQL**: the `snapshot.json` files, or `meta/` in a folder of Brick 0.16. Without them, a SQLite migration can stop and ask for them.
+- **If a SQLite migration from Brick 0.16 that rebuilds a table and adds or renames a column is still to run,** correct its `SELECT` first, as [the docs](https://www.brickkit.dev/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column) show.
+
+### Thank you
+
+Code and the report: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
 ## 0.20.0 (2026-12-27)
 
 **Your listeners learned to stand in line, and your executable learned to pack. The first entry is about old SQLite migrations and your data, so read it before the jokes start.**
 
 ### ⚠️ Known problem: SQLite migrations that Brick 0.16 wrote
 
-This is about SQLite folders whose migrations Brick 0.16 or older wrote, also when `brick db generate` moved them since. Such a migration can change a table by building it again: its SQL makes a table named `__new_...` and copies the rows. Two bugs can then lose or change values while `brick db migrate` reports success. Both are old, and neither is fixed yet.
+This is about SQLite folders whose migrations Brick 0.16 or older wrote, also when `brick db generate` moved them since. Such a migration can change a table by building it again: its SQL makes a table named `__new_...` and copies the rows. Two bugs can then lose or change values while `brick db migrate` reports success. Both are old, and neither is fixed in this version. 0.20.1 fixes the first.
 
 - **A merge of two git branches.** One branch added a column, and the other built the same table again. The column can be dropped with its values ([#417](https://github.com/get-brickkit/brick/issues/417)).
 - **A new or renamed column in the same migration.** Each row that is already there gets the name of the new column as its value, and the default is ignored. After a rename, the old values are lost ([#434](https://github.com/get-brickkit/brick/issues/434)).
