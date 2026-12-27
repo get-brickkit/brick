@@ -234,6 +234,10 @@ interface LiveColumn {
   hidden: number;
 }
 
+/** A default that `ADD COLUMN` takes without brackets: any other is an expression. */
+const LITERAL =
+  /^([+-]?[\d.]+(e[+-]?\d+)?|x?'([^']|'')*'|"[^"]*"|null|true|false|current_\w+)$/i;
+
 /** Marks a statement with the migration it is from: the migrator hands over the text alone. */
 const mark = (index: number, statement: string) =>
   `/*brick ${index}*/${statement}`;
@@ -304,6 +308,24 @@ export function keepingColumns(
             }`,
           ),
         );
+      /** How to give a column of the new table a value before the rebuild copies it. */
+      const addFirst = ({ name, type, notnull, dflt_value }: LiveColumn) => {
+        const value =
+          dflt_value !== null &&
+          LITERAL.test(dflt_value) &&
+          !/^(null|current_)/i.test(dflt_value)
+            ? dflt_value
+            : /int|real|num/i.test(type)
+              ? "0"
+              : "'a value'";
+        return `add the column to this database, with the value that the old rows should have, and migrate again. For example: ALTER TABLE ${quote(old!)} ADD COLUMN ${quote(name)} ${type}${notnull ? ` NOT NULL DEFAULT ${value}` : ""};`;
+      };
+      const lacks = (column: LiveColumn) =>
+        Effect.fail(
+          new Error(
+            `${migration} rebuilds ${table} and copies the column ${column.name}, which this database lacks. Nothing was applied. First ${addFirst(column)}`,
+          ),
+        );
       const merge = (snapshots.parents(index)?.length ?? 0) > 1;
       const extra: string[] = [];
       for (const column of live) {
@@ -367,19 +389,33 @@ export function keepingColumns(
         extra.push(quote(column.name));
       }
 
-      if (same) {
-        const present = new Set(live.map((it) => key(it.name)));
-        for (const name of copied) {
-          if (present.has(name)) continue;
+      const present = new Set(live.map((it) => key(it.name)));
+      // drizzle-kit 0.31 copied a column that the rebuild adds from the old table
+      // too, in double quotes: SQLite reads a missing name in those as a text.
+      for (const name of copied) {
+        const column = made.get(name);
+        if (present.has(name) || !column) continue;
+        const adds = known && !known.has(name);
+        if (same) {
+          if (adds) {
+            if (column.notnull && column.dflt_value === null && (yield* some()))
+              return yield* Effect.fail(
+                new Error(
+                  `${migration} adds the column ${column.name} to ${table}. It is NOT NULL and has no default, and ${table} has rows. Nothing was applied. First ${addFirst(column)}`,
+                ),
+              );
+            names = names.filter((it) => plain(it) !== name);
+            continue;
+          }
           // Another branch dropped the column or gave it another name. A merge
           // says that the app has it all the same; another rebuild did not know.
           if (
             !merge &&
             !snapshots.elsewhere(index, "dropped", key(old!), name)
           ) {
-            // SQLite reads a missing name in double quotes, as drizzle-kit 0.31 wrote it, as a text.
             if (!known && (shared || (yield* some())))
-              return yield* unsure(name, "copies the missing column");
+              return yield* unsure(column.name, "copies the missing column");
+            if (known && (yield* some())) return yield* lacks(column);
             continue;
           }
           names = names.filter((it) => plain(it) !== name);
@@ -389,7 +425,8 @@ export function keepingColumns(
                 `ALTER TABLE ${quote(target)} DROP COLUMN ${quote(name)}`,
               ),
             );
-        }
+        } else if (key(from!).includes(`"${name}"`) && (yield* some()))
+          return yield* lacks(column);
       }
 
       const columns = [...names, ...extra].join(", ");
@@ -475,11 +512,7 @@ export function keepingColumns(
       const alone =
         own && references.filter((it) => it.id === own.id).length === 1;
       const value = column.dflt_value;
-      const literal =
-        value !== null &&
-        /^([+-]?[\d.]+(e[+-]?\d+)?|x?'([^']|'')*'|"[^"]*"|null|true|false|current_\w+)$/i.test(
-          value,
-        );
+      const literal = value !== null && LITERAL.test(value);
       return [
         `ALTER TABLE ${quote(target)} ADD COLUMN ${quote(column.name)} ${column.type}`,
         ...(column.notnull ? ["NOT NULL"] : []),

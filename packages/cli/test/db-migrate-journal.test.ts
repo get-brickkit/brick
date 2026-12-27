@@ -20,18 +20,28 @@ import { tempProject } from "./helpers";
 
 // Merged git branches in a folder that Brick 0.16 wrote, with a `meta/_journal.json`.
 // fixtures/db-0.16-branches holds what `brick db generate` of @brickkit/cli 0.16.0
-// wrote on five branches of one git repository, from `notes (id, body!, old)`:
+// wrote on seven branches of one git repository, from `notes (id, body!, old)`:
 // - title: adds `title`; more: then adds `more`
 // - nullable: rebuilds the table, as `body` drops NOT NULL
 // - rebuild_drop: the same rebuild, and drops `old` on purpose
 // - drop: drops `old` without a rebuild
+// - rebuild_add: the same rebuild, and adds `note` and `state` (NOT NULL, default 'new')
+// - rebuild_add_required: the same rebuild, and adds `note` (NOT NULL, no default)
 
 beforeEach(Brick.resetGlobalRegistry);
 
 const fixtures = join(import.meta.dir, "fixtures/db-0.16-branches");
 const entry = join(import.meta.dir, "fixtures/db-app.ts");
 
-type Step = "main" | "title" | "more" | "nullable" | "rebuild_drop" | "drop";
+type Step =
+  | "main"
+  | "title"
+  | "more"
+  | "nullable"
+  | "rebuild_drop"
+  | "drop"
+  | "rebuild_add"
+  | "rebuild_add_required";
 
 /** `brick db <command>` on an app whose `notes` has these columns; `!` is NOT NULL. */
 async function run(
@@ -159,7 +169,7 @@ const applied = (at: string) =>
 async function stops(
   database: { out: string; at: string },
   ...reasons: string[]
-) {
+): Promise<string> {
   const before = contents(database.at);
   const message = await run("migrate", database, []).then(
     () => "it migrated",
@@ -167,7 +177,15 @@ async function stops(
   );
   for (const reason of reasons) expect(message).toContain(reason);
   expect(contents(database.at)).toEqual(before);
+  return message;
 }
+
+/** Runs the example that a message ends with, word for word. */
+const follow = (at: string, message: string) => {
+  const db = new Database(at);
+  db.run(/For example: (ALTER TABLE .*;)$/m.exec(message)![1]!);
+  db.close();
+};
 
 /** The columns of the app after the merge. */
 const APP = ["body", "old", "title"];
@@ -382,5 +400,90 @@ describe("a folder of Brick 0.16 that does not say what a rebuild knew", () => {
     );
     await run("generate", { out }, APP).catch(String);
     await stops(database, "does not copy title", "Restore it from git");
+  });
+});
+
+describe("a rebuild of Brick 0.16 that also adds a column", () => {
+  // 0.16 wrote the new column in the copy too: SELECT "id", "body", "old", "note" FROM `notes`.
+  const own = { id: "my id", body: "my body", old: "my old" };
+
+  for (const moved of [false, true])
+    it(`gives old rows its default or NULL, in ${moved ? "a moved folder" : "a journal"}`, async () => {
+      const { out, kept } = await merged(["main", "rebuild_add"]);
+      const database = await kept("main");
+      const empty = await kept();
+      const done = await kept("main", "rebuild_add");
+      if (moved)
+        await run("generate", { out }, ["body", "old", "note", "state"]).catch(
+          String,
+        );
+      await run("migrate", database, []);
+      expect(rows(database.at)).toMatchObject([
+        { ...own, note: null, state: "new" },
+      ]);
+      await run("migrate", empty, []);
+      expect(rows(empty.at)).toEqual([]);
+
+      // A migration that ran does not run again, and changes no value that it wrote before.
+      const db = new Database(done.at);
+      db.run("UPDATE notes SET note = 'note', state = 'state'");
+      db.close();
+      await run("migrate", done, []);
+      expect(rows(done.at)).toMatchObject([
+        { ...own, note: "note", state: "state" },
+      ]);
+    });
+
+  it("keeps the column of the other branch too", async () => {
+    for (const steps of [
+      ["main", "title", "rebuild_add"],
+      ["main", "rebuild_add", "title"],
+    ] as Step[][]) {
+      const { kept } = await merged(steps);
+      const database = await kept("main", "title");
+      await run("migrate", database, []);
+      expect(rows(database.at)).toEqual([
+        { ...own, title: "my title", note: null, state: "new" },
+      ]);
+    }
+  });
+
+  it("stops for a NOT NULL column without a default when the table has rows", async () => {
+    const { kept } = await merged(["main", "rebuild_add_required"]);
+    const database = await kept("main");
+    follow(
+      database.at,
+      await stops(database, "adds the column note to notes. It is NOT NULL"),
+    );
+    await run("migrate", database, []);
+    expect(rows(database.at)).toEqual([{ ...own, note: "a value" }]);
+    const empty = await kept();
+    await run("migrate", empty, []);
+    expect(rows(empty.at)).toEqual([]);
+  });
+
+  it("stops when the database lacks a column that the rebuild knew", async () => {
+    const { kept } = await merged(["main", "nullable"]);
+    const database = await kept("main");
+    const db = new Database(database.at);
+    db.run("ALTER TABLE notes DROP COLUMN old");
+    db.close();
+    follow(
+      database.at,
+      await stops(database, "copies the column old, which this database lacks"),
+    );
+    await run("migrate", database, []);
+    expect(rows(database.at)).toEqual([{ ...own, old: null }]);
+  });
+
+  it("stops when somebody changed the copy and left the new column in it", async () => {
+    const { out, kept } = await merged(["main", "rebuild_add"]);
+    const file = join(out, "main", "0001_rebuild_add.sql");
+    const written = await readFile(file, "utf8");
+    await writeFile(
+      file,
+      written.replace('SELECT "id", "body"', `SELECT "id", trim("body")`),
+    );
+    await stops(await kept("main"), "copies the column note");
   });
 });

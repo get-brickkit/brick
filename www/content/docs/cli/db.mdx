@@ -147,6 +147,14 @@ After a merge of two git branches, Git reports a conflict in `meta/_journal.json
 
 `migrate` then [keeps the columns of both branches](/docs/migrations#each-migration-runs-once-per-database), and `generate` treats the folder as [any other merge](#after-two-git-branches-are-merged).
 
+On SQLite, 0.16 wrote a wrong copy when one migration rebuilt a table and also added a column. Up to Brick 0.19, each row that was already there then got the name of the new column as its value, as a text. Now those rows get the column's default, or `NULL`. A `NOT NULL` column without a default stops the migration when the table has rows, and the message says how to give them a value. A migration that already ran does not run again, so look for the wrong values yourself. In each SQL file that makes a table named `__new_...`, find the columns that no earlier file has. For a column `note` of the table `notes`, run:
+
+```sql
+SELECT * FROM "notes" WHERE "note" = 'note';
+```
+
+A row can also hold that text because somebody wrote it, so check each row before you change it.
+
 Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no change after the upgrade:
 
 - A `.unique()` column's Postgres constraint is named `<table>_<column>_unique`, not drizzle-kit 1.0's `<table>_<column>_key`.
