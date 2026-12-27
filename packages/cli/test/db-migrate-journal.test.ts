@@ -339,8 +339,8 @@ describe("a folder of Brick 0.16 that does not say what a rebuild knew", () => {
   });
 
   it("goes on with one number twice, when the rebuild copies every column", async () => {
-    const { kept } = await merged(["main", "title", "nullable"], [0, 1, 1]);
-    const database = await kept("main", "nullable");
+    const { kept } = await merged(["main", "nullable", "title"], [0, 1, 1]);
+    const database = await kept("main");
     await run("migrate", database, []);
     expect(rows(database.at)).toEqual([
       { id: "my id", body: "my body", old: "my old", title: null },
