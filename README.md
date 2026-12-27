@@ -92,7 +92,7 @@ The docs site is in `www/`, with content in `www/content/docs`. Example apps are
 
 ## Star history
 
-[![Star History Chart](https://api.star-history.com/svg?repos=get-brickkit/brick&type=date&legend=top-left)](https://www.star-history.com/?repos=get-brickkit%2Fbrick&type=date&legend=top-left)
+[![Stars of Brick over time, with a line for each release](./star-history.png)](https://www.star-history.com/?repos=get-brickkit%2Fbrick&type=timeline&releases=&legend=bottom-right)
 
 ## Contribute
 
