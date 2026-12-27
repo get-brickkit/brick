@@ -373,7 +373,9 @@ describe("a folder of Brick 0.16 that does not say what a rebuild knew", () => {
     for (const number of ["0000", "0001"])
       await rm(join(meta, `${number}_snapshot.json`));
     const empty = await kept();
-    await run("migrate", empty, []);
+    expect(await run("migrate", empty, [])).toContain(
+      "drops the empty column old",
+    );
     expect(await run("push", empty, ["body"])).toContain("no schema changes");
     await stops(await kept("main"), "does not copy old");
   });
@@ -517,5 +519,78 @@ describe("the message of a folder that was never merged and lost a snapshot", ()
       await run("migrate", database, []);
       expect(rows(database.at)).toEqual([row]);
     }
+  });
+});
+
+describe("generate on merged branches of Brick 0.16", () => {
+  /** Changes the snapshot with this number in `meta/`. */
+  const edit = async (
+    meta: string,
+    number: string,
+    change: Record<string, unknown>,
+  ) => {
+    const file = join(meta, `${number}_snapshot.json`);
+    const snapshot = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(file, JSON.stringify({ ...snapshot, ...change }));
+  };
+
+  it("sees two branches that each wrote a first migration", async () => {
+    const { out, meta } = await merged(["main", "title"]);
+    await edit(meta, "0001", {
+      prevId: "00000000-0000-0000-0000-000000000000",
+    });
+    const message = await run("generate", { out }, APP).catch(String);
+    expect(message).toContain("two git branches with migrations were merged");
+  });
+
+  it("names the missing snapshot that two branches started from", async () => {
+    const { out, meta } = await merged(["main", "title", "nullable"]);
+    await rm(join(meta, "0000_snapshot.json"));
+    const message = await run("generate", { out }, APP).catch(String);
+    expect(message).toContain("follows a snapshot that is missing");
+  });
+
+  it("goes on without a snapshot in the middle, when nothing was merged", async () => {
+    const { out, meta } = await merged(["main", "title", "more"]);
+    await rm(join(meta, "0001_snapshot.json"));
+    expect(
+      await run("generate", { out }, ["body!", "old", "title", "more"]),
+    ).toContain("no schema changes");
+  });
+});
+
+describe("a rebuild that follows a missing snapshot", () => {
+  it("does not take a drop before it for that of another branch", async () => {
+    // `old` goes, and the rebuild, whose snapshot is lost, adds it again.
+    const { out, meta, kept } = await merged(["main", "drop", "nullable"]);
+    const database = await kept("main", "drop");
+    await rm(join(meta, "0002_snapshot.json"));
+    const reason = "copies the missing column old";
+    await stops(database, reason);
+    // The folder that `generate` moved: git had the snapshot in `meta/`.
+    await run("generate", { out }, ["body"]).catch(String);
+    await stops(database, reason, `snapshot.json ${meta}`);
+  });
+
+  it("lets SQLite number an INTEGER PRIMARY KEY that it adds", async () => {
+    const { out, meta, kept } = await merged(["main", "rebuild_add"]);
+    const file = join(out, "main", "0001_rebuild_add.sql");
+    const written = await readFile(file, "utf8");
+    await writeFile(
+      file,
+      written
+        .replace("`id` text PRIMARY KEY NOT NULL", "`id` text NOT NULL")
+        .replace("`note` text", "`note` integer PRIMARY KEY NOT NULL"),
+    );
+    expect(await readdir(meta)).toContain("0001_snapshot.json");
+    const database = await kept("main");
+    const db = new Database(database.at);
+    db.run("INSERT INTO notes VALUES ('second', 'b', 'o')");
+    db.close();
+    await run("migrate", database, []);
+    expect(rows(database.at)).toMatchObject([
+      { id: "my id", note: 1 },
+      { id: "second", note: 2 },
+    ]);
   });
 });

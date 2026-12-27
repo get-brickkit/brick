@@ -433,13 +433,19 @@ const isDiff = (snapshot: Snapshot): snapshot is DiffSnapshot =>
 
 /**
  * The folder's snapshots by id, in folder order. One that drizzle-kit 0.31 wrote
- * names the one it follows in `prevId`. When that is not there, it follows the
- * one before it, as the journal was one ordered list.
+ * names the one it follows in `prevId`. When that is missing and nothing says
+ * that branches were merged, it follows the one before it, as the journal was
+ * one ordered list.
  */
 function readSnapshots(folder: string): Map<string, Migration> {
   const byId = new Map<string, Migration>();
   let before: string | undefined;
   const names = migrationFolders(folder);
+  /** Whether `prevId` says where a branch started: it is there, or none, or missing and another names it too. */
+  const branches = (prevId: string) =>
+    byId.has(prevId) ||
+    NO_SNAPSHOT.has(prevId) ||
+    [...byId.values()].some((it) => it.snapshot.prevId === prevId);
   for (const name of names) {
     const file = join(folder, name, "snapshot.json");
     // Only the last may not lack one: its change would be written again.
@@ -457,7 +463,7 @@ function readSnapshots(folder: string): Map<string, Migration> {
     const parents =
       snapshot.prevIds ??
       twin?.parents ??
-      (prevId && byId.has(prevId) ? [prevId] : before ? [before] : []);
+      (prevId && branches(prevId) ? [prevId] : before ? [before] : []);
     // The first follows an empty schema, as an id that is not in the folder does.
     byId.set(snapshot.id, {
       name,

@@ -564,7 +564,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           notNull: false,
         };
         // As after 0.16 branches: it does not name the snapshot before it.
-        const second = { ...old, id: randomUUID() };
+        const second = { ...old, id: randomUUID(), prevId: randomUUID() };
         await writeFile(join(meta, "_journal.json"), JSON.stringify(journal));
         await writeFile(
           join(meta, "0001_snapshot.json"),

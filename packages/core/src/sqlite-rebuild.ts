@@ -176,7 +176,10 @@ class Snapshots {
     const file = missing.findLast((it) => it <= index) ?? missing[0];
     return file === undefined
       ? `Restore the snapshot that ${fileOf(index)} follows from git, and deploy it with the SQL.`
-      : `Restore ${fileOf(file)} from git, and deploy it with the SQL. This lists the commits that had it: git log --all -- ${fileOf(file)}`;
+      : `Restore ${fileOf(file)} from git, and deploy it with the SQL. This lists the commits that had it: git log --all -- ${fileOf(file)}${
+          // `brick db generate` can have moved the folder without it.
+          this.migrations[file]!.snapshot ? "" : ` ${join(this.folder, "meta")}`
+        }`;
   }
 
   /** The migration at `index` and every one that it follows. */
@@ -244,6 +247,8 @@ interface LiveColumn {
   type: string;
   notnull: number;
   dflt_value: string | null;
+  /** Not 0 for a column of the primary key. */
+  pk: number;
   /** Not 0 for a generated column, which no rebuild copies. */
   hidden: number;
 }
@@ -272,7 +277,7 @@ export function keepingColumns(
 
   const columnsOf = (tx: Tx, table: string) =>
     tx.all(
-      sql`select name, type, "notnull", dflt_value, hidden from pragma_table_xinfo(${table})`,
+      sql`select name, type, "notnull", dflt_value, pk, hidden from pragma_table_xinfo(${table})`,
     ) as Effect.Effect<LiveColumn[], unknown>;
 
   /** Runs the copy of a rebuild with every column that the old and the new table should share. */
@@ -361,6 +366,10 @@ export function keepingColumns(
               "does not copy",
               `the migration drops the column on purpose: back up the database, drop the column yourself, and migrate again. For example: ALTER TABLE ${quote(old!)} DROP COLUMN ${quote(column.name)};`,
             );
+          // It holds no value, and a folder without a merge can drop it on purpose.
+          yield* Effect.log(
+            `${migration} rebuilds ${table} and drops the empty column ${column.name}. A snapshot is missing in ${folder}, so Brick cannot tell whether another git branch made it`,
+          );
           continue;
         }
         const line = snapshots.line(index);
@@ -412,7 +421,14 @@ export function keepingColumns(
         const adds = known && !known.has(name);
         if (same) {
           if (adds) {
-            if (column.notnull && column.dflt_value === null && (yield* some()))
+            // SQLite numbers an INTEGER PRIMARY KEY itself.
+            const numbered = column.pk && /^integer$/i.test(column.type);
+            if (
+              column.notnull &&
+              column.dflt_value === null &&
+              !numbered &&
+              (yield* some())
+            )
               return yield* Effect.fail(
                 new Error(
                   `${migration} adds the column ${column.name} to ${table}. It is NOT NULL and has no default, and ${table} has rows. Nothing was applied. First ${addFirst(column)}`,
@@ -421,19 +437,19 @@ export function keepingColumns(
             names = names.filter((it) => plain(it) !== name);
             continue;
           }
+          if (!known && (shared || (yield* some())))
+            return yield* unsure(
+              column.name,
+              "copies the missing column",
+              `the migration adds the column itself: ${addFirst(column)}`,
+            );
           // Another branch dropped the column or gave it another name. A merge
           // says that the app has it all the same; another rebuild did not know.
           if (
             !merge &&
             !snapshots.elsewhere(index, "dropped", key(old!), name)
           ) {
-            if (!known && (shared || (yield* some())))
-              return yield* unsure(
-                column.name,
-                "copies the missing column",
-                `the migration adds the column itself: ${addFirst(column)}`,
-              );
-            if (known && (yield* some())) return yield* lacks(column);
+            if (yield* some()) return yield* lacks(column);
             continue;
           }
           names = names.filter((it) => plain(it) !== name);
