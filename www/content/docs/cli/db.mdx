@@ -143,7 +143,7 @@ After a merge of two git branches, Git reports a conflict in `meta/_journal.json
 
 1. Keep the entries of both branches in the journal, the older `when` first.
 2. Give each entry its own number: in `idx` and `tag`, in the name of its SQL file, and in `meta/<number>_snapshot.json`.
-3. Keep the snapshot of both branches, each under the number of its own migration. `git show <branch>:<path>` prints the one that the conflict hides.
+3. Keep the SQL file and the snapshot of both branches, each under the number of its own migration. When both branches used the same file name, such as `0001_migration.sql`, Git reports a conflict in the SQL file too. `git show <branch>:<path>` prints the file of one branch.
 
 `migrate` then [keeps the columns of both branches](/docs/migrations#each-migration-runs-once-per-database), and `generate` treats the folder as [any other merge](#after-two-git-branches-are-merged).
 
