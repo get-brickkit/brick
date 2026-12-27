@@ -1327,6 +1327,160 @@ describe("delivering events", () => {
     ]);
   }, 20_000);
 
+  /** The storage of a rateLimit whose answers a test gives. */
+  const answering = (increment: Brick.KeyValueDriver["increment"]) =>
+    Layer.succeed(AppStorage)(
+      Brick.Storage({ driver: { ...Brick.memory(), increment } }),
+    );
+  /** Makes every claim an old one, whose process is gone. */
+  const abandon = (ctx: Awaited<ReturnType<typeof setup>>) =>
+    ctx.run(ctx.db.update(outbox).set({ claimedAt: new Date(0) }));
+
+  it("uses no attempt for a delivery that the database fails to put back", async () => {
+    const attempts: number[] = [];
+    let count = 2;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          maxAttempts: 1,
+          rateLimit: { max: 1, windowMs: 1 },
+          run: ({ attempt }) => sync(() => attempts.push(attempt)),
+        },
+      ],
+      {},
+      ":memory:",
+      answering(async () => ({ count, expiresInMs: 1 })),
+    );
+    await ctx.record();
+    await ctx.run(
+      ctx.db.run(
+        sql`create trigger no_put_back before update on brick_outbox when old.status = 'claimed' and new.status = 'pending' begin select raise(abort, 'no'); end`,
+      ),
+    );
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await ctx.hub.drain()).toBe(0);
+      expect(errors).toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+    await ctx.run(ctx.db.run(sql`drop trigger no_put_back`));
+    expect((await ctx.rows())[0].status).toBe("claimed");
+    await abandon(ctx);
+    count = 1;
+    await settle(ctx.hub, () => attempts.length > 0);
+    expect(attempts).toEqual([1]);
+    expect(await ctx.hub.counts()).toMatchObject({ delivered: 1, dead: 0 });
+  });
+
+  it("uses no attempt for a delivery whose process was killed while it counted", async () => {
+    const file = join(dir, "count-crash.db");
+    const attempts: number[] = [];
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          maxAttempts: 1,
+          rateLimit: { max: 5, windowMs: 1000 },
+          run: ({ attempt }) => sync(() => attempts.push(attempt)),
+        },
+      ],
+      {},
+      file,
+      Layer.succeed(AppStorage)(Brick.Storage({ driver: Brick.memory() })),
+    );
+    for (let i = 0; i < 3; i++) await ctx.record();
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "fixtures", "count-crash.ts"),
+        file,
+      ],
+      { stdout: "pipe", stderr: "inherit" },
+    );
+    try {
+      const { value } = await child.stdout.getReader().read();
+      expect(new TextDecoder().decode(value)).toContain("counting");
+    } finally {
+      child.kill("SIGKILL");
+      await child.exited;
+    }
+    expect((await ctx.hub.counts()).claimed).toBe(3);
+    await abandon(ctx);
+    await ctx.hub.drain();
+    expect(attempts).toEqual([1, 1, 1]);
+    expect(await ctx.hub.counts()).toMatchObject({ delivered: 3, dead: 0 });
+  }, 20_000);
+
+  it("drains what is due while the timer counts the same listener", async () => {
+    const memory = Brick.memory();
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    let ran = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 100, windowMs: 3_600_000 },
+          run: () => sync(() => ran++),
+        },
+      ],
+      { timer: true, intervalMs: 60_000 },
+      ":memory:",
+      answering(async (...args) => {
+        asked.resolve();
+        await answer.promise;
+        return memory.increment(...args);
+      }),
+    );
+    await ctx.record();
+    await asked.promise;
+    for (let i = 0; i < 4; i++) await ctx.record();
+    const drained = ctx.hub.drain();
+    answer.resolve();
+    await drained;
+    expect(ran).toBe(5);
+    expect(await ctx.hub.counts()).toMatchObject({ pending: 0, delivered: 5 });
+  });
+
+  it("ends a drain beside a timer that never stops counting new events", async () => {
+    const memory = Brick.memory();
+    let busy = true;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 1_000_000, windowMs: 3_600_000 },
+          run: noop,
+        },
+      ],
+      { timer: true, intervalMs: 5 },
+      ":memory:",
+      answering(async (...args) => {
+        await Bun.sleep(2);
+        return memory.increment(...args);
+      }),
+    );
+    const traffic = (async () => {
+      // In-memory SQLite never leaves the microtasks, where no timer fires.
+      while (busy) {
+        await ctx.record();
+        await Bun.sleep(0);
+      }
+    })();
+    try {
+      for (let i = 0; i < 5; i++) await ctx.hub.drain();
+    } finally {
+      busy = false;
+      await traffic;
+    }
+  }, 20_000);
+
   it("counts in memory when the storage is found gone after the count was given up", async () => {
     let ran = 0;
     const ctx = await setup(

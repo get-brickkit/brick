@@ -290,6 +290,12 @@ export function hostSuite(
     const drained = host.event(drainDue);
     // The clock stands still, so the count has not timed out.
     await waitFor(() => ran.free === 3);
+    const counted = (
+      await host.event<any[]>(host.db.select().from(host.outbox))
+    ).filter(({ listener }) => listener === "paced");
+    expect(counted.map((row) => [row.status, row.attempts])).toEqual(
+      Array(3).fill(["claimed", 0]),
+    );
     await host.event(Brick.emitEvent("other", {}) as any);
     expect(await host.event(drainDue)).toBe(1);
     expect(ran).toEqual({ paced: 0, free: 4 });
@@ -386,7 +392,7 @@ export function hostSuite(
     await host.close();
   });
 
-  it("puts back what another process left no room for, as it was", async () => {
+  it("puts back what another process left no room for, with its attempts", async () => {
     const ran: string[] = [];
     const { storage, usedElsewhere } = sharedStorage();
     const host = await setup(
@@ -418,15 +424,14 @@ export function hostSuite(
     const open: any[] = (
       await host.event<any[]>(host.db.select().from(host.outbox))
     ).filter((row: any) => row.status === "pending");
-    const died = {
-      status: "claimed",
-      attempts: 2,
-      claimedAt: host.at(-2 * MINUTE),
-    };
     await host.event(
       host.db
         .update(host.outbox)
-        .set(died)
+        .set({
+          status: "claimed",
+          attempts: 2,
+          claimedAt: host.at(-2 * MINUTE),
+        })
         .where(eq(host.outbox.id, open[0].id)),
     );
     // Behind both, in a batch of two.
@@ -436,13 +441,140 @@ export function hostSuite(
     expect(await host.event(drainDue)).toBe(1);
     expect(ran).toEqual(["free"]);
     const rows: any[] = await host.event(host.db.select().from(host.outbox));
-    expect(rows.find((row) => row.id === open[0].id)).toMatchObject(died);
+    expect(rows.find((row) => row.id === open[0].id)).toMatchObject({
+      status: "pending",
+      attempts: 2,
+    });
     expect(rows.find((row) => row.id === open[1].id)).toEqual(open[1]);
     expect(await host.event(nextDueAt)).toEqual(host.at(MINUTE));
 
     await host.pass(MINUTE);
     expect(await host.event(drainDue)).toBe(2);
     expect(ran.sort()).toEqual(["free", "paced 1", "paced 3"]);
+    await host.close();
+  });
+
+  /** A storage that holds back its answers until the test lets them go. */
+  const heldStorage = () => {
+    const memory = Brick.memory();
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    return {
+      asked: asked.promise,
+      answer: answer.resolve,
+      storage: Brick.Storage({
+        driver: {
+          ...memory,
+          increment: async (...args) => {
+            asked.resolve();
+            await answer.promise;
+            return memory.increment(...args);
+          },
+        },
+      }),
+    };
+  };
+
+  it("gives a delivery its whole claimTimeout, however long the count took", async () => {
+    const { asked, answer, storage } = heldStorage();
+    const seen: string[] = [];
+    const host = await setup(
+      (service) =>
+        service.listener({
+          name: "paced",
+          on: "thing.happened",
+          maxAttempts: 1,
+          claimTimeout: 500,
+          rateLimit: { max: 5, windowMs: MINUTE },
+          run: () =>
+            Effect.sync(() => void seen.push("began")).pipe(
+              Effect.andThen(Effect.sleep(400)),
+              Effect.andThen(Effect.sync(() => void seen.push("ended"))),
+            ),
+        }),
+      {},
+      storage,
+    );
+    await host.emit();
+    const drained = host.event(drainDue);
+    await asked;
+    // Longer than the claimTimeout, and no other process takes it meanwhile.
+    await host.pass(1500);
+    expect((await host.event(nextDueAt))!.getTime()).toBeGreaterThan(
+      host.at(1500).getTime(),
+    );
+    answer();
+    await waitFor(() => seen.length === 1);
+    await host.pass(400);
+    expect(await drained).toBe(1);
+    expect(seen).toEqual(["began", "ended"]);
+    expect(await host.event(nextDueAt)).toBeUndefined();
+    await host.close();
+  });
+
+  it("does not run a delivery whose claim was gone when the count came back", async () => {
+    const { asked, answer, storage } = heldStorage();
+    let ran = 0;
+    const host = await setup(
+      (service) =>
+        service.listener({
+          name: "paced",
+          on: "thing.happened",
+          rateLimit: { max: 5, windowMs: MINUTE },
+          run: () => Effect.sync(() => void ran++),
+        }),
+      {},
+      storage,
+    );
+    await host.emit();
+    const drained = host.event(drainDue);
+    await asked;
+    // Another process took it over, and runs it.
+    const theirs = { attempts: 1, claimedAt: host.at(1) };
+    await host.event(host.db.update(host.outbox).set(theirs));
+    answer();
+    expect(await drained).toBe(0);
+    expect(ran).toBe(0);
+    expect(
+      await host.event<any[]>(host.db.select().from(host.outbox)),
+    ).toMatchObject([{ status: "claimed", ...theirs }]);
+    await host.close();
+  });
+
+  it("parks a rate-limited delivery that ends its process each time it runs", async () => {
+    let ran = 0;
+    const host = await setup(
+      (service) =>
+        service.listener({
+          name: "paced",
+          on: "thing.happened",
+          maxAttempts: 2,
+          rateLimit: { max: 5, windowMs: 1000 },
+          // As far as the outbox can tell: it is claimed, and nothing follows.
+          run: () =>
+            Effect.andThen(
+              Effect.sync(() => void ran++),
+              Effect.interrupt,
+            ),
+        }),
+      {},
+      Brick.Storage({ driver: Brick.memory() }),
+    );
+    await host.emit();
+    for (let i = 0; i < 4; i++) {
+      await host.event(drainDue);
+      await host.pass(2 * MINUTE);
+    }
+    expect(ran).toBe(2);
+    expect(
+      await host.event<any[]>(host.db.select().from(host.outbox)),
+    ).toMatchObject([
+      {
+        status: "dead",
+        attempts: 2,
+        lastError: expect.stringContaining("Its last attempt never finished"),
+      },
+    ]);
     await host.close();
   });
 

@@ -96,7 +96,7 @@ export default Brick.App({
 ## A listener that calls a rate-limited service
 
 - `rateLimit: { max: 5, windowMs: 2_000 }` on the listener starts at most 5 deliveries per 2 seconds. Retries count too. `concurrency` does not do this: it limits how many run at once, not how many start.
-- The rest wait as `pending`, without a claim and without using an attempt. `drain()` leaves them.
+- The rest wait as `pending`, without a claim. An attempt is used only when the listener starts, also after a crash. `drain()` leaves them.
 - It counts in the `storage` of the service, else the app's: across processes with `redis()`, per process with `memory()`. Without a storage, a process that delivers does not start. While Redis is down, each process counts alone.
 - The window is fixed, so up to twice `max` can start around its end. Set `max` below a strict limit.
 - On Cloudflare, use a window of a second or more: the next window comes back by a message that takes at least a second.

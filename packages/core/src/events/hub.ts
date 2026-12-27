@@ -491,11 +491,11 @@ export function createEvents(
           table,
           owners,
           dispatcher,
-          // Only what is counted is shared: a wake would run in the event that made the other dispatcher.
+          // Only what is counted is shared: a wake would run in the event that made the other dispatcher, and an event cannot wait for a count of another.
           forEvent: (scope) =>
             makeDispatcher({
               ...shared,
-              slots: { ...slots, wake: new Set() },
+              slots: { ...slots, counting: new Map(), wake: new Set() },
               scope,
             }),
           // After the outermost commit, also of a transaction the app opened itself.

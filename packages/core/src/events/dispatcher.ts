@@ -40,6 +40,25 @@ import type { DispatchOptions, EventDelivery, EventListener } from "./types";
 import { shownError } from "../validation-issues";
 import type { Counter } from "../storage";
 
+/** What the ticks of one drain did. */
+interface Round {
+  /**
+   * When the drain was asked, beside a running timer. It takes the rows of a
+   * rate-limited listener that were due then, and leaves newer ones to the
+   * timer: more come while it waits for each count, so it might never end.
+   */
+  readonly asked?: Date | undefined;
+  /** How many deliveries ran: not those that a rate limit put back. */
+  started: number;
+  /** The listeners that were left out while they were counted, with their counts. */
+  readonly skipped: Map<string, Fiber.Fiber<unknown>>;
+}
+const newRound = (asked?: Date): Round => ({
+  asked,
+  started: 0,
+  skipped: new Map(),
+});
+
 /** How many outbox rows are in each state. */
 export type OutboxCounts = Record<OutboxStatus, number>;
 
@@ -93,12 +112,16 @@ export const drainWith = (
     }
   });
 
-/** An outbox row this process claimed. */
+/**
+ * An outbox row this process claimed. Its `attempts` count this claim's run. The
+ * table counts it from the claim on, but for a rate-limited listener only once
+ * the delivery begins: what waits for the limit has used no attempt.
+ */
 type ClaimedRow = OutboxRow & {
   /** Whether an earlier claim of it ran out: that attempt ended without an outcome. */
   readonly takenOver: boolean;
-  /** Its `claimedAt` before this claim, for one that is put back. */
-  readonly claimedBefore: Date | null;
+  /** The attempts it used before this claim. */
+  readonly used: number;
 };
 
 export interface Dispatcher {
@@ -108,7 +131,7 @@ export interface Dispatcher {
   readonly stop: Effect.Effect<void>;
   /** Look for work soon, without waiting for the timer. Safe to call often. */
   readonly notify: Effect.Effect<void>;
-  /** Deliver everything that is due now and wait for it. Deliveries that fail and are rescheduled are not waited for again. With the timer running, rows of a capped listener that wait for a slot held by one of the timer's deliveries stay `pending` for the timer, as do those of a rate-limited listener while the timer counts it, and rows that wait for the next window of a `rateLimit` stay `pending` too. */
+  /** Deliver everything that is due now and wait for it. Deliveries that fail and are rescheduled are not waited for again. With the timer running, rows of a capped listener that wait for a slot held by one of the timer's deliveries stay `pending` for the timer, and rows that wait for the next window of a `rateLimit` stay `pending` too. */
   readonly drain: Effect.Effect<number>;
   readonly counts: Effect.Effect<OutboxCounts>;
   /** Put parked deliveries back in line, with their attempts reset. */
@@ -128,6 +151,8 @@ export interface Slots {
   readonly running: Map<string, number>;
   /** What was left of each rate-limited listener's window when it last counted, and when that window ends. */
   readonly windows: Map<string, { left: number; until: number }>;
+  /** The counts of rate-limited listeners that are still out. Their listeners are not claimed until then. */
+  readonly counting: Map<string, Fiber.Fiber<unknown>>;
   /** Asks each dispatcher to look for work: a slot is free. */
   readonly wake: Set<Effect.Effect<void>>;
 }
@@ -135,6 +160,7 @@ export interface Slots {
 export const makeSlots = (): Slots => ({
   running: new Map(),
   windows: new Map(),
+  counting: new Map(),
   wake: new Set(),
 });
 
@@ -146,6 +172,8 @@ export interface Purge {
 const PURGE_INTERVAL_MS = 60_000;
 /** How long the count of a rate limit may take. Longer than `redis()` waits, which then counts in memory. */
 const COUNT_TIMEOUT_MS = 2_000;
+/** How long a claim lasts at least while it is counted, and how long no other claim of the listener is made. */
+const COUNT_LEASE_MS = COUNT_TIMEOUT_MS + 1_000;
 /** The longest wait a timer takes: a longer one fires at once. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
@@ -290,7 +318,12 @@ export function makeDispatcher(config: {
         name,
       ]);
   }
-  const { running, windows, wake: wakers } = config.slots ?? makeSlots();
+  const {
+    running,
+    windows,
+    counting,
+    wake: wakers,
+  } = config.slots ?? makeSlots();
   const withTimeout = [...timeouts.values()].flat();
 
   /** Whether the last claim may have left due rows behind. */
@@ -316,49 +349,64 @@ export function makeDispatcher(config: {
     listenerOf(name)?.maxAttempts ?? options.maxAttempts;
 
   /**
-   * Whether a claim has no attempt left to run. Attempts count at the claim. The last one ended without an outcome: its
-   * process died, or it was interrupted, and would again for as long as it is claimed.
+   * Whether a claim has no attempt left to run. The last one ended without an outcome: its process died, or it was
+   * interrupted, and would again for as long as it is claimed. A claim that was only counted has attempts left.
    */
   const exhausted = (row: ClaimedRow, maxAttempts: number) =>
-    row.takenOver && row.attempts > maxAttempts;
+    row.takenOver && row.used >= maxAttempts;
 
-  /** Puts a claimed row back as it was, so the claim used no attempt. */
+  const claimTimeoutOf = (name: string) =>
+    listenerOf(name)?.claimTimeoutMs ?? options.claimTimeoutMs;
+
+  /**
+   * Begins a delivery that its rate limit let through: from here it uses an
+   * attempt, and has its whole claim timeout. `undefined` when the claim is gone,
+   * or the database cannot say so: then it must not run.
+   */
+  const begin = (row: ClaimedRow) =>
+    Effect.gen(function* () {
+      const claimedAt = yield* nowDate;
+      const rows = yield* query<{ seq: number }[]>(
+        db
+          .update(table)
+          .set({ attempts: row.attempts, claimedAt })
+          .where(held(row))
+          .returning({ seq: table.seq }),
+      );
+      return rows.length ? { ...row, claimedAt } : undefined;
+    }).pipe(
+      Effect.catch((error) => Effect.as(logError(error), undefined)),
+      Effect.catchDefect((error) => Effect.as(logError(error), undefined)),
+    );
+
+  /** Puts a claimed row back in line. If this fails, its claim runs out, and it has still used no attempt. */
   const unclaim = (row: ClaimedRow) =>
     logged(
       db
         .update(table)
-        .set({
-          status: row.takenOver ? "claimed" : "pending",
-          claimedAt: row.claimedBefore,
-          attempts: row.attempts - 1,
-        })
+        .set({ status: "pending", claimedAt: null })
         .where(held(row)),
     );
 
   /**
    * Counts claimed deliveries of one listener in its window, and returns those
-   * over the limit, which go back in line. It runs in the deliveries' own fibers and
+   * over the limit, which go back in line. It runs in a fiber of its own and
    * not in the turn, so a slow storage delays no other listener and no `stop`.
    */
   const pace = (name: string, { max, count }: Pacer, rows: ClaimedRow[]) =>
     Effect.gen(function* () {
-      // Well within the claim, or it could run out before the delivery starts.
-      const patience = Math.min(
-        COUNT_TIMEOUT_MS,
-        (listenerOf(name)?.claimTimeoutMs ?? options.claimTimeoutMs) / 2,
-      );
-      // In a fiber of its own: past our patience it goes on, and can still find the storage gone and count in memory.
-      const counting = yield* Effect.forkIn(
+      // In a fiber of its own: past the timeout it goes on, and can still find the storage gone and count in memory.
+      const answers = yield* Effect.forkIn(
         Effect.forEach(rows, () => count, { concurrency: "unbounded" }),
         scope,
       );
-      const counters = yield* Fiber.join(counting).pipe(
+      const counters = yield* Fiber.join(answers).pipe(
         Effect.timeoutOrElse({
-          duration: patience,
+          duration: COUNT_TIMEOUT_MS,
           orElse: () =>
             Effect.fail(
               new Error(
-                `The storage that counts the rateLimit of listener '${name}' did not answer within ${patience} ms. Its deliveries wait and are tried again.`,
+                `The storage that counts the rateLimit of listener '${name}' did not answer within ${COUNT_TIMEOUT_MS} ms. Its deliveries wait and are tried again.`,
               ),
             ),
         }),
@@ -391,10 +439,10 @@ export function makeDispatcher(config: {
       return over;
     });
 
-  const claim = (limit: number) =>
-    Effect.flatMap(nowDate, (now) => claimAt(limit, now));
+  const claim = (limit: number, asked: Date | undefined) =>
+    Effect.flatMap(nowDate, (now) => claimAt(limit, now, asked));
 
-  const claimAt = (limit: number, now: Date) => {
+  const claimAt = (limit: number, now: Date, asked: Date | undefined) => {
     const staleBy = (ms: number) =>
       lt(table.claimedAt, new Date(now.getTime() - ms));
     // One arm per distinct timeout, not per listener.
@@ -472,7 +520,9 @@ export function makeDispatcher(config: {
         const take = (rows: readonly OutboxRow[]) => {
           for (const row of rows) {
             if (taken.has(row.seq) || taken.size === limit) continue;
-            const free = left.get(row.listener);
+            const later =
+              asked && pacers.has(row.listener) && row.availableAt > asked;
+            const free = later ? 0 : left.get(row.listener);
             if (free === undefined) taken.set(row.seq, row);
             else if (free > 0) {
               left.set(row.listener, free - 1);
@@ -500,28 +550,43 @@ export function makeDispatcher(config: {
         more = cut || taken.size === limit;
         const picked = [...taken.values()].sort((a, b) => a.seq - b.seq);
         if (!picked.length) return [] as ClaimedRow[];
-        yield* query(
-          tx
-            .update(table)
-            .set({
-              status: "claimed",
-              claimedAt: now,
-              attempts: sql`${table.attempts} + 1`,
-            })
-            .where(
-              inArray(
-                table.seq,
-                picked.map((row) => row.seq),
-              ),
-            ),
+        // A rate-limited listener's rows apart: they use an attempt when they
+        // begin, and with a short claim timeout their claim starts later, to last until they are counted.
+        const claimedAtOf = (name: string) =>
+          pacers.has(name)
+            ? new Date(
+                now.getTime() +
+                  Math.max(0, COUNT_LEASE_MS - claimTimeoutOf(name)),
+              )
+            : now;
+        const groups = Map.groupBy(picked, ({ listener }) =>
+          pacers.has(listener) ? listener : undefined,
         );
+        for (const [paced, rows] of groups)
+          yield* query(
+            tx
+              .update(table)
+              .set({
+                status: "claimed",
+                claimedAt: paced === undefined ? now : claimedAtOf(paced),
+                ...(paced === undefined && {
+                  attempts: sql`${table.attempts} + 1`,
+                }),
+              })
+              .where(
+                inArray(
+                  table.seq,
+                  rows.map((row) => row.seq),
+                ),
+              ),
+          );
         return picked.map((row) => ({
           ...row,
           status: "claimed" as const,
-          claimedAt: now,
+          claimedAt: claimedAtOf(row.listener),
           attempts: row.attempts + 1,
           takenOver: row.status === "claimed",
-          claimedBefore: row.claimedAt,
+          used: row.attempts,
         }));
       }),
     ).pipe(
@@ -644,14 +709,14 @@ export function makeDispatcher(config: {
     if (exhausted(row, maxAttempts))
       return park(
         // This claim runs nothing, so it is no attempt.
-        { ...row, attempts: row.attempts - 1 },
+        { ...row, attempts: row.used },
         "Its last attempt never finished: the process stopped, or the listener ran past its claim timeout",
       );
     // A run holds a slot of the batch until it ends, so runs that never return
     // would stop delivery for good: free the slot when the claim runs out.
     return pastClaim(
       row,
-      listener.claimTimeoutMs ?? options.claimTimeoutMs,
+      claimTimeoutOf(row.listener),
       Effect.suspend(() => listener.run(deliveryOf(row))),
     ).pipe(
       Effect.matchCauseEffect({
@@ -671,15 +736,17 @@ export function makeDispatcher(config: {
     );
   };
 
-  /** Forks what is due, and adds to `started` how many run: not those that a rate limit puts back. */
-  const claimAndRun = (started: { count: number }) =>
+  /** Forks what is due, and notes in `round` what came of it. */
+  const claimAndRun = (round: Round) =>
     Effect.gen(function* () {
       const room = options.batchSize - inFlight.size;
       // Without a delivery to wait for, there is no room to come: `batchSize` is 0.
       if (room <= 0) return inFlight.size ? ("full" as const) : 0;
-      const rows = yield* claim(room);
-      started.count += rows.length;
-      const paced = new Map<string, Effect.Effect<Set<ClaimedRow>>>();
+      for (const [name, fiber] of counting)
+        if (pacers.has(name)) round.skipped.set(name, fiber);
+      const rows = yield* claim(room, round.asked);
+      round.started += rows.length;
+      const counts = new Map<ClaimedRow, Fiber.Fiber<Set<ClaimedRow>>>();
       for (const [name, pacer] of pacers) {
         // One that is only parked does not start, so it takes no place.
         const mine = rows.filter(
@@ -690,21 +757,27 @@ export function makeDispatcher(config: {
         // Full until the count is back, so the next claims do not take rows only to put them back.
         windows.set(name, {
           left: 0,
-          until: (yield* nowDate).getTime() + COUNT_TIMEOUT_MS + 1_000,
+          until: (yield* nowDate).getTime() + COUNT_LEASE_MS,
         });
-        paced.set(name, yield* Effect.cached(pace(name, pacer, mine)));
+        const fiber = yield* forkDelivery(
+          Effect.interruptible(pace(name, pacer, mine)),
+        );
+        counting.set(name, fiber);
+        fiber.addObserver(() => {
+          if (counting.get(name) === fiber) counting.delete(name);
+        });
+        for (const row of mine) counts.set(row, fiber);
       }
       const run = (row: ClaimedRow) =>
-        Effect.flatMap(
-          paced.get(row.listener) ?? Effect.succeed(undefined),
-          (over) =>
-            over?.has(row)
-              ? Effect.andThen(
-                  unclaim(row),
-                  Effect.sync(() => void started.count--),
-                )
-              : deliver(row),
-        );
+        Effect.gen(function* () {
+          const count = counts.get(row);
+          if (!count) return yield* deliver(row);
+          const over = (yield* Fiber.join(count)).has(row);
+          const begun = over ? undefined : yield* begin(row);
+          if (begun) return yield* deliver(begun);
+          if (over) yield* unclaim(row);
+          round.started--;
+        });
       for (const row of rows) {
         const capped = caps.has(row.listener);
         const fiber = yield* forkDelivery(
@@ -737,12 +810,12 @@ export function makeDispatcher(config: {
   // Uninterruptible: stopping must not abandon rows that are claimed but not yet started.
   const tickWhen = (
     allowed: () => boolean,
-    started = { count: 0 },
+    round = newRound(),
   ): Effect.Effect<number | "full"> =>
     turn.withPermits(1)(
       Effect.uninterruptible(
         Effect.suspend(() =>
-          allowed() ? claimAndRun(started) : Effect.succeed(0 as const),
+          allowed() ? claimAndRun(round) : Effect.succeed(0 as const),
         ),
       ),
     );
@@ -781,15 +854,35 @@ export function makeDispatcher(config: {
       yield* settled;
     }),
     notify: wake,
-    drain: Effect.suspend(() => {
-      const started = { count: 0 };
-      return Effect.map(
-        drainWith(
-          tickWhen(() => true, started),
+    drain: Effect.gen(function* () {
+      const asked = yield* nowDate;
+      let total = 0;
+      for (;;) {
+        const round = newRound(worker && asked);
+        yield* drainWith(
+          tickWhen(() => true, round),
           settled,
-        ),
-        () => started.count,
-      );
+        );
+        total += round.started;
+        // The timer was counting a listener, which kept its rows from this
+        // drain. Go on while some of them were due when it was asked.
+        if (!round.skipped.size) return total;
+        const behind = yield* query<{ seq: number }[]>(
+          db
+            .select({ seq: table.seq })
+            .from(table)
+            .where(
+              and(
+                eq(table.status, "pending"),
+                lte(table.availableAt, asked),
+                inArray(table.listener, [...round.skipped.keys()]),
+              ),
+            )
+            .limit(1),
+        ).pipe(Effect.catch((error) => Effect.as(logError(error), [])));
+        if (!behind.length) return total;
+        yield* Fiber.awaitAll([...round.skipped.values()]);
+      }
     }),
     counts: Effect.gen(function* () {
       const rows = yield* query<{ status: OutboxStatus; count: number }[]>(
@@ -872,11 +965,7 @@ export function makeDispatcher(config: {
         waiting?.at,
         ...behind.map(({ listener, at }) => once(listener, at.getTime())),
         ...claimed.map(({ listener, at }) =>
-          once(
-            listener,
-            at.getTime() +
-              (listenerOf(listener)?.claimTimeoutMs ?? options.claimTimeoutMs),
-          ),
+          once(listener, at.getTime() + claimTimeoutOf(listener)),
         ),
       ]);
     }).pipe(Effect.orDie),
