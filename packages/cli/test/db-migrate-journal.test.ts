@@ -792,6 +792,8 @@ describe("a folder whose plain SQL is right", () => {
     written.replace(/SELECT [^;]* FROM `notes`;/, sql);
 
   interface Folder {
+    /** Not solved yet: https://github.com/get-brickkit/brick/issues/434 */
+    open?: boolean;
     steps: Step[];
     /** What a person changed in the SQL of a step. */
     change?: Record<string, (sql: string) => string>;
@@ -913,6 +915,108 @@ describe("a folder whose plain SQL is right", () => {
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "MY BODY" }],
     },
+    "a backfill from a table with the same column": {
+      open: true,
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: {
+        fill: "CREATE TABLE legacy (id text, note text);--> statement-breakpoint\nINSERT INTO legacy VALUES ('my id', 'real');--> statement-breakpoint\nUPDATE notes SET note = (SELECT note FROM legacy WHERE legacy.id = notes.id);",
+      },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "real" }],
+    },
+    "a backfill with a FROM and the same column": {
+      open: true,
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: {
+        fill: "CREATE TABLE legacy (id text, note text);--> statement-breakpoint\nINSERT INTO legacy VALUES ('my id', 'real');--> statement-breakpoint\nUPDATE notes SET note = legacy.note FROM legacy WHERE legacy.id = notes.id;",
+      },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "real" }],
+    },
+    "a backfill with a condition on the new column": {
+      open: true,
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: {
+        fill: "UPDATE notes SET note = lower(body) WHERE note NOT LIKE '%-%';",
+      },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "my body" }],
+    },
+    "a new column that the next migration makes NOT NULL": {
+      open: true,
+      steps: ["strict_0", "strict_1", "strict_2"],
+      ran: ["strict_0"],
+      rows: [{ ...row, note: "note" }],
+    },
+    "the same in a new database with a row": {
+      open: true,
+      steps: ["strict_0", "strict_1", "strict_2"],
+      change: { strict_0: seeded("INSERT INTO notes VALUES ('s', 'b');") },
+      rows: [{ id: "s", body: "b", note: "note" }],
+    },
+    "a value that is the name of its column": {
+      open: true,
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: { fill: "UPDATE notes SET note = 'note';" },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "note" }],
+    },
+    "a trigger that fills the new column": {
+      open: true,
+      steps: ["unique_0", "unique_1"],
+      change: {
+        unique_1: (sql) =>
+          sql.replace(
+            "INSERT INTO `__new_",
+            "CREATE TRIGGER fill AFTER INSERT ON `__new_notes` BEGIN UPDATE `__new_notes` SET slug = lower(new.body) WHERE id = new.id; END;\n--> statement-breakpoint\nINSERT INTO `__new_",
+          ),
+      },
+      ran: ["unique_0"],
+      rows: [{ ...row, slug: "my body" }],
+    },
+    "a new NOT NULL column that a later migration drops": {
+      open: true,
+      steps: ["main", "rebuild_add_required", "gone"],
+      own: { gone: "ALTER TABLE `notes` DROP COLUMN `note`;" },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old" }],
+    },
+    "a hand-written rebuild that fills the new column": {
+      open: true,
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: {
+        fill: 'CREATE TABLE `__new_notes` (`id` text PRIMARY KEY NOT NULL, `body` text, `old` text, `note` text NOT NULL);--> statement-breakpoint\nINSERT INTO `__new_notes`("id", "body", "old", "note") SELECT "id", "body", "old", lower("body") FROM `notes`;--> statement-breakpoint\nDROP TABLE `notes`;--> statement-breakpoint\nALTER TABLE `__new_notes` RENAME TO `notes`;',
+      },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "my body" }],
+    },
+    "a backfill of main.notes": {
+      open: true,
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: { fill: "UPDATE main.notes SET note = lower(body);" },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "my body" }],
+    },
+    "a real value that is the name of its column": {
+      open: true,
+      steps: ["rename_0", "rename_1", "fill"],
+      change: {
+        rename_1: after(
+          "UPDATE `__new_notes` SET `heading` = (SELECT `title` FROM `notes` WHERE `notes`.`id` = `__new_notes`.`id`);",
+        ),
+      },
+      own: { fill: "SELECT 1;" },
+      ran: ["rename_0"],
+      prepare: "UPDATE notes SET title = 'heading'",
+      rows: [{ ...row, heading: "heading" }],
+    },
+    "a new database beside a table that has the name of a column": {
+      open: true,
+      steps: ["unique_0", "unique_1"],
+      change: { unique_0: seeded("INSERT INTO notes VALUES ('s', 'b');") },
+      prepare: "CREATE TABLE body (n integer)",
+      rows: [{ id: "s", body: "b", slug: "slug" }],
+    },
     "a table that a later migration empties": {
       steps: ["rename_0", "rename_1", "clear"],
       own: { clear: "DELETE FROM notes;" },
@@ -987,7 +1091,7 @@ describe("a folder whose plain SQL is right", () => {
     },
   };
   for (const [name, folder] of Object.entries(FOLDERS))
-    it(`migrates the same: ${name}`, async () => {
+    (folder.open ? it.failing : it)(`migrates the same: ${name}`, async () => {
       const { steps, ran = [], prepare } = folder;
       const { out, meta, kept } = await merged(steps, undefined, folder.own);
       for (const [step, by] of Object.entries(folder.change ?? {}))
@@ -1294,4 +1398,56 @@ describe("generate on merged branches of Brick 0.16", () => {
       await run("generate", { out }, ["body!", "old", "title", "more"]),
     ).toContain("no schema changes");
   });
+});
+
+describe("open cases of the new column, see #434", () => {
+  /** A database for staging, and one for production with a value in every column. */
+  const two = async (steps: Step[], prepare: string) => {
+    const { kept } = await merged(steps);
+    const staging = await kept(steps[0]!);
+    const production = { ...staging, at: `${staging.at}.production` };
+    await copyFile(staging.at, production.at);
+    change(staging.at, prepare);
+    return { staging, production };
+  };
+
+  it.failing(
+    "an edit made for staging loses no column that only production fills",
+    async () => {
+      const { staging, production } = await two(
+        ["two_renames_0", "two_renames_1"],
+        "UPDATE notes SET b = NULL",
+      );
+      await settle(await stops(staging, "`a`"), { c: "`a`", d: "NULL" });
+      await run("migrate", staging, []);
+      await stops(production, "`b`");
+    },
+  );
+
+  it.failing(
+    "names a column without values here, when it can be the old name of a NOT NULL one",
+    async () => {
+      const { staging } = await two(
+        ["rename_required_0", "rename_required_1"],
+        "UPDATE notes SET title = ''",
+      );
+      change(staging.at, "ALTER TABLE notes ADD COLUMN junk text");
+      await stops(staging, "`title`", "`junk`");
+    },
+  );
+
+  it.failing(
+    "a DELETE of some rows does not hide text that a later UPDATE changes",
+    async () => {
+      const { kept } = await merged(
+        ["rename_0", "rename_1", "by_hand"],
+        undefined,
+        {
+          by_hand:
+            "DELETE FROM notes WHERE id = 'zz';--> statement-breakpoint\nUPDATE notes SET heading = upper(heading);",
+        },
+      );
+      await stops(await kept("rename_0"), "`title`");
+    },
+  );
 });
