@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -20,7 +21,8 @@ const core = join(root, "packages/core");
 it("lets a project emit declarations for all it makes with @brickkit/core", () => {
   if (!existsSync(join(core, "dist/index.d.ts")))
     throw new Error("Build @brickkit/core first: bun run build");
-  const dir = mkdtempSync(join(tmpdir(), "brick-declarations-"));
+  // The temporary folder of macOS is behind a symlink, and tsc 7.1 reports TS2883 for a project that it opens through one.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "brick-declarations-")));
   try {
     // Copied, not linked: tsc then sees an installed package, not a source folder that it may import from.
     const installed = join(dir, "node_modules/@brickkit/core");

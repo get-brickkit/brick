@@ -808,12 +808,14 @@ function defineCommand(
 
           let reply: unknown = { id };
           if (config.output) {
-            const [updated]: Record<string, unknown>[] = yield* tx
-              .select()
-              .from(resource.table)
-              // `set` may have changed the id.
-              .where(eq(resource.id, set?.[resource.idField] ?? id))
-              .limit(1);
+            const [updated]: Record<string, unknown>[] = yield* (
+              tx
+                .select()
+                .from(resource.table)
+                // `set` may have changed the id.
+                .where(eq(resource.id, set?.[resource.idField] ?? id))
+                .limit(1)
+            );
             for (const child of loaded)
               updated![child.name] = yield* tx
                 .select()

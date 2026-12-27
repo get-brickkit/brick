@@ -234,13 +234,11 @@ export const devServer = (options: DevServerOptions = {}) =>
         try {
           process.kill(-child.pid, "SIGTERM");
         } catch (error) {
-          if (
-            !(
-              error instanceof Error &&
-              "code" in error &&
-              error.code === "ESRCH"
-            )
-          )
+          if (!(
+            error instanceof Error &&
+            "code" in error &&
+            error.code === "ESRCH"
+          ))
             throw error;
         }
       }
