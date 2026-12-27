@@ -227,7 +227,7 @@ The dispatcher polls the outbox, claims due rows, and runs their listeners. It a
 | `batchSize`         | `50`       | Most deliveries that run at once in one process, for each outbox.          |
 | `maxAttempts`       | `8`        | Attempts before a row is dead, unless the listener sets its own.           |
 | `claimTimeoutMs`    | `60000`    | How long a claimed row may run before it is stopped and claimed again.     |
-| `maxBackoffMs`      | `300000`   | The longest delay before a retry.                                          |
+| `maxBackoffMs`      | `300000`   | The longest delay before a retry. Up to half of it comes on top.           |
 | `retainDeliveredMs` | `86400000` | How long delivered rows stay. `0` deletes them at once.                    |
 
 `dispatch: false` makes the process record events without delivering them. The [process role](/docs/process-roles) decides the same thing per process: an `api` process only records, and a `worker` process delivers.

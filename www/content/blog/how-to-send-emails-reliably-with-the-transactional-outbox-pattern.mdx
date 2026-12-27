@@ -371,7 +371,7 @@ Events are also not ordered once retries happen, so don't write a listener that 
 
 ## Test it
 
-`dispatch: { timer: false }` leaves delivery to `drain()`, and the retry's 1 second backoff is a `TestClock.adjust` away. `placeOrder.run` has no request for the middleware to read, so the test provides Ada as the `Actor`. The migrations run on the in-memory database from `.env.test`, so each test starts empty:
+`dispatch: { timer: false }` leaves delivery to `drain()`, and the retry's backoff of 1 to 1.5 seconds is a `TestClock.adjust` away. `placeOrder.run` has no request for the middleware to read, so the test provides Ada as the `Actor`. The migrations run on the in-memory database from `.env.test`, so each test starts empty:
 
 ```ts title="src/services/orders/listeners/send-order-confirmation.test.ts"
 import { expect, test } from "bun:test";
