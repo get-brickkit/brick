@@ -1489,8 +1489,6 @@ describe("delivering events", () => {
           name: "paced",
           on: "item.create",
           rateLimit: { max: 1, windowMs: 1000 },
-          // The count gets half of it, less than the storage takes to fail.
-          claimTimeout: 200,
           run: () => sync(() => ran++),
         },
       ],
@@ -1501,7 +1499,8 @@ describe("delivering events", () => {
           driver: {
             ...Brick.memory(),
             increment: async () => {
-              await Bun.sleep(400);
+              // Past the two seconds that the count waits.
+              await Bun.sleep(2_400);
               throw new Brick.StorageUnavailableError({ message: "gone" });
             },
           },
@@ -1511,7 +1510,7 @@ describe("delivering events", () => {
     await startHub(ctx.hub);
     await ctx.record();
     await waitFor(() => ran === 1);
-  });
+  }, 20_000);
 
   it("holds a rateLimit in a process that only records events and drains by hand", async () => {
     let ran = 0;

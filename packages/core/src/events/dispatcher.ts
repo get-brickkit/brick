@@ -264,7 +264,8 @@ const logged = (write: Effect.Effect<unknown, unknown>) =>
  * dead after its attempts run out. Several dispatchers can share a table: on
  * Postgres they claim with `FOR UPDATE SKIP LOCKED`, and a claim that is not
  * finished within `claimTimeoutMs` (the process died) is taken by another. A
- * delivery still running then is interrupted. Each claim counts as an attempt.
+ * delivery still running then is interrupted. Each claim counts as an attempt, for a
+ * rate-limited listener once the delivery begins.
  * Delivery is at least once, so a listener should tolerate running twice for the
  * same `deliveryId`.
  *

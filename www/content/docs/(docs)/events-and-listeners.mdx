@@ -232,7 +232,7 @@ The dispatcher polls the outbox, claims due rows, and runs their listeners. It a
 
 `dispatch: false` makes the process record events without delivering them. The [process role](/docs/process-roles) decides the same thing per process: an `api` process only records, and a `worker` process delivers.
 
-Several processes can share one outbox. Each one claims rows before it runs them, so a delivery runs in one process at a time. A process that dies mid-delivery leaves a claimed row, and another process takes it over after `claimTimeoutMs`. Each claim counts as an attempt, so an event that crashes its process every time is parked as dead once its attempts run out.
+Several processes can share one outbox. Each one claims rows before it runs them, so a delivery runs in one process at a time. A process that dies mid-delivery leaves a claimed row, and another process takes it over after `claimTimeoutMs`. Each claim counts as an attempt (with a [`rateLimit`](#limit-how-many-deliveries-start), each start), so an event that crashes its process every time is parked as dead once its attempts run out.
 
 A delivery that runs past `claimTimeoutMs` is interrupted. Brick frees its slot, logs a warning with the listener name, the event id and the time since the claim, and tries the delivery again while it has attempts left. A listener that never returns therefore cannot stop the other deliveries. If a listener needs more than a minute, set its [`claimTimeout`](#cap-a-listeners-concurrency-and-claim-time).
 
