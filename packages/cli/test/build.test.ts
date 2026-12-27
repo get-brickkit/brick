@@ -294,7 +294,9 @@ export default app;
     "webhooks",
     "workflows",
   ];
-  const kept = await build("bundle: true");
+  // An app's plugin works on the app's files, and not on the bundle that is made of them.
+  const plugin = `{ name: "app", setup(build) { build.onLoad({ filter: /server\\.js$/ }, () => { throw new Error("loaded the bundle"); }); } }`;
+  const kept = await build(`bundle: true, plugins: [${plugin}]`);
   expect(kept).toMatchObject({ code: 0, stderr: "" });
   expect(kept.stdout).toContain(
     `Not used while the app loaded: brick:files, brick:openapi, ${parts

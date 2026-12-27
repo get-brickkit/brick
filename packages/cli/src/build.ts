@@ -404,20 +404,20 @@ if (import.meta.main) {
           ...(inside ? {} : { BRICK_COMPILED: "true" }),
           ...parts.define,
         },
-        plugins: [
-          ...(options.plugins ?? []),
-          missingDriversThrow,
-          sqliteOutside,
-          dashboardInside(inside),
-        ],
+        plugins: [missingDriversThrow, sqliteOutside, dashboardInside(inside)],
+      };
+      const withAppPlugins = {
+        ...shared,
+        plugins: [...(options.plugins ?? []), ...shared.plugins],
       };
       const compile = async () => {
         const bundled = options.bundle
-          ? await bundleForCompiler(main, staging, shared)
+          ? await bundleForCompiler(main, staging, withAppPlugins)
           : undefined;
         if (bundled) outputs.unshift(...bundled.maps);
         return bundle({
-          ...shared,
+          // The bundle already went through the app's plugins.
+          ...(bundled ? shared : withAppPlugins),
           entrypoints: [bundled?.main ?? main],
           compile: compileOptions(
             join(staging, server),

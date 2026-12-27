@@ -178,7 +178,7 @@ The compiler reads the app module by module, and it compiles functions that noth
 
 ### Replace modules
 
-`build.plugins` takes [Bun plugins](https://bun.com/docs/bundler/plugins) for the compiled app, for example to replace a module that the server never runs.
+`build.plugins` takes [Bun plugins](https://bun.com/docs/bundler/plugins) for the compiled app, for example to replace a module that the server never runs. With `build.bundle`, a plugin whose `onLoad` returns a module that starts a worker hides that worker from the build, and the executable does not find it.
 
 ## Flags
 
