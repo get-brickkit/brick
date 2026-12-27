@@ -230,6 +230,9 @@ async function settle(message: string, answers: Record<string, string> = {}) {
   await writeFile(file!, lines.join("\n"));
 }
 
+/** A folder with the first step alone. */
+const only = async (step: Step) => (await merged([step])).out;
+
 /** Runs SQL on a database. */
 const change = (at: string, ...statements: string[]) => {
   const db = new Database(at);
@@ -557,6 +560,25 @@ describe("a rebuild of Brick 0.16 that also adds a column", () => {
     expect(rows(database.at)).toEqual([{ ...own, old: null }]);
   });
 
+  it("writes no generated column, which SQLite refuses", async () => {
+    const { kept } = await merged(["generated_0", "generated_1"]);
+    const database = await kept();
+    await run("migrate", { ...database, out: await only("generated_0") }, []);
+    change(database.at, "INSERT INTO notes (id, body) VALUES ('1', 'b')");
+    await run("migrate", database, []);
+    expect(rows(database.at)).toEqual([{ id: "1", body: "b", up: "B" }]);
+    // Also in a copy that a person changed.
+    const edited = await merged(["generated_0", "generated_1"]);
+    await changeFile(join(edited.out, "main", "0001_generated_1.sql"), (sql) =>
+      sql.replace('SELECT "id", "body"', 'SELECT "id", trim("body")'),
+    );
+    const other = await edited.kept();
+    await run("migrate", { ...other, out: await only("generated_0") }, []);
+    change(other.at, "INSERT INTO notes (id, body) VALUES ('1', ' b ')");
+    await run("migrate", other, []);
+    expect(rows(other.at)).toEqual([{ id: "1", body: "b", up: "B" }]);
+  });
+
   it("keeps the column of another branch in a copy that a person changed", async () => {
     const { kept } = await merged(["main", "rebuild_add_required", "title"]);
     const database = await kept("main", "title");
@@ -662,6 +684,28 @@ describe("a column rename that drizzle-kit 0.31 left out of a rebuild", () => {
     await settle(await stops(database, "would be lost: `b`."), { d: "`b`" });
     await run("migrate", database, []);
     expect(rows(database.at)).toEqual([{ ...row, c: "my a", d: "my b" }]);
+  });
+
+  it("does not take a later rebuild that a person settled for a repair of this one", async () => {
+    const again =
+      "CREATE TABLE `__new_notes` (`id` text PRIMARY KEY NOT NULL, `body` text, `heading` text, `more` text);--> statement-breakpoint\n" +
+      'INSERT INTO `__new_notes`("id", "body", "heading", "more") SELECT "id", "body", "heading", upper("heading") FROM `notes`;--> statement-breakpoint\n' +
+      "DROP TABLE `notes`;--> statement-breakpoint\nALTER TABLE `__new_notes` RENAME TO `notes`;";
+    const { kept } = await merged(
+      ["rename_0", "rename_1", "again"],
+      undefined,
+      {
+        again,
+      },
+    );
+    const database = await kept("rename_0");
+    await settle(await stops(database, "would be lost: `title`"), {
+      heading: "`title`",
+    });
+    await run("migrate", database, []);
+    expect(rows(database.at)).toEqual([
+      { ...row, heading: "my title", more: "MY TITLE" },
+    ]);
   });
 
   it("keeps what an earlier pending migration does with the column", async () => {

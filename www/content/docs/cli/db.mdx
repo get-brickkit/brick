@@ -165,7 +165,7 @@ INSERT INTO `__new_notes`("id", "heading") SELECT "id", `title` FROM `notes`;
 INSERT INTO `__new_notes`("id", "heading") SELECT "id", NULL FROM `notes`;
 ```
 
-Brick leaves the SQL as it is, and only logs a warning, when you repair the copy yourself: an `UPDATE` or a `DELETE` in the same file, or in a later migration that is still to run. It also does so in a new database, where every row comes from the migrations.
+Brick leaves the SQL as it is, and only logs a warning, when you repair the copy yourself: an `UPDATE` or a `DELETE` in the same file, or in a later migration that is still to run. A new database, where every row comes from the migrations, does not stop either. A new column gets its default or `NULL` there too, and a `NOT NULL` column without a default gets its own name as a text, with a warning in the log.
 
 Up to Brick 0.19, the old rows got the name of the column as their value, as a text. This also happened after a merge, when the other branch had dropped the column. A migration that already ran does not run again, so look for the wrong values yourself. Each SQL file that makes a table named `__new_...` has a line `INSERT INTO`. Run this query for each column that the line lists, here for the column `note` of the table `notes`:
 

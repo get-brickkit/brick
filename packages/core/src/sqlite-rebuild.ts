@@ -436,13 +436,8 @@ export function keepingColumns(
               statement,
             ) ?? [];
           if (from && tables.has(key(from))) tables.add(key(to!));
-          const copying = COPY.exec(statement);
-          if (
-            copying &&
-            ((!later && key(copying[1]!) === key(table)) ||
-              itemsOf(copying[2]!).join() === itemsOf(copying[3]!).join())
-          )
-            return false;
+          // Another rebuild copies the rows that are left: it brings nothing back.
+          if (COPY.test(statement)) return false;
           const words = wordsOf(statement);
           const [verb] = [...words].filter(Boolean);
           // New rows with values of their own change none of the old ones.
@@ -694,18 +689,18 @@ export function keepingColumns(
         }
 
       // No statement writes a generated column.
-      names = names.filter((it) => !made.get(plain(it))?.hidden || !same);
+      if (alone || same)
+        names = names.filter((it) => !made.get(plain(it))?.hidden);
       const columns = [...names, ...extra].join(", ");
-      const selected = [
-        ...(same
-          ? names.map((it) => values.get(plain(it)) ?? it)
-          : values.size
-            ? reads.map((it, at) =>
-                it === writes[at] ? (values.get(plain(it)) ?? it) : it,
-              )
-            : [from]),
-        ...extra,
-      ].join(", ");
+      const kept = alone
+        ? reads.flatMap((it, at) => {
+            if (!names.includes(writes[at]!)) return [];
+            return it === writes[at] ? (values.get(plain(it)) ?? it) : it;
+          })
+        : same
+          ? names
+          : [from];
+      const selected = [...kept, ...extra].join(", ");
       yield* tx.run(
         sql.raw(
           `INSERT INTO ${quote(target)} (${columns}) SELECT ${selected} FROM ${quote(old!)}${rest}`,
