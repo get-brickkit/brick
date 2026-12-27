@@ -408,7 +408,7 @@ const migrated = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 
-test("a failed receipt is sent again after one second", () =>
+test("a failed receipt is sent again after its delay", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const { app } = yield* TestApp;
@@ -417,7 +417,7 @@ test("a failed receipt is sent again after one second", () =>
       yield* Effect.promise(() => app.events!.drain());
       expect(sent).toEqual([]);
 
-      yield* TestClock.adjust("1 second");
+      yield* TestClock.adjust("1500 millis");
       yield* Effect.promise(() => app.events!.drain());
       expect(sent).toEqual(["Order o1 has shipped."]);
     }).pipe(

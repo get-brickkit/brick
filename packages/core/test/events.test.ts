@@ -1327,6 +1327,38 @@ describe("delivering events", () => {
     ]);
   }, 20_000);
 
+  it("counts in memory when the storage is found gone after the count was given up", async () => {
+    let ran = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 1, windowMs: 1000 },
+          // The count gets half of it, less than the storage takes to fail.
+          claimTimeout: 200,
+          run: () => sync(() => ran++),
+        },
+      ],
+      { timer: true, intervalMs: 20 },
+      ":memory:",
+      Layer.succeed(AppStorage)(
+        Brick.Storage({
+          driver: {
+            ...Brick.memory(),
+            increment: async () => {
+              await Bun.sleep(400);
+              throw new Brick.StorageUnavailableError({ message: "gone" });
+            },
+          },
+        }),
+      ),
+    );
+    await startHub(ctx.hub);
+    await ctx.record();
+    await waitFor(() => ran === 1);
+  });
+
   it("holds a rateLimit in a process that only records events and drains by hand", async () => {
     let ran = 0;
     const ctx = await setup(

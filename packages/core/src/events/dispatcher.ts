@@ -108,7 +108,7 @@ export interface Dispatcher {
   readonly stop: Effect.Effect<void>;
   /** Look for work soon, without waiting for the timer. Safe to call often. */
   readonly notify: Effect.Effect<void>;
-  /** Deliver everything that is due now and wait for it. Deliveries that fail and are rescheduled are not waited for again. With the timer running, rows of a capped listener that wait for a slot held by one of the timer's deliveries stay `pending` for the timer, and rows that wait for the next window of a `rateLimit` stay `pending` too. */
+  /** Deliver everything that is due now and wait for it. Deliveries that fail and are rescheduled are not waited for again. With the timer running, rows of a capped listener that wait for a slot held by one of the timer's deliveries stay `pending` for the timer, as do those of a rate-limited listener while the timer counts it, and rows that wait for the next window of a `rateLimit` stay `pending` too. */
   readonly drain: Effect.Effect<number>;
   readonly counts: Effect.Effect<OutboxCounts>;
   /** Put parked deliveries back in line, with their attempts reset. */
@@ -347,9 +347,12 @@ export function makeDispatcher(config: {
         COUNT_TIMEOUT_MS,
         (listenerOf(name)?.claimTimeoutMs ?? options.claimTimeoutMs) / 2,
       );
-      const counters = yield* Effect.forEach(rows, () => count, {
-        concurrency: "unbounded",
-      }).pipe(
+      // In a fiber of its own: past our patience it goes on, and can still find the storage gone and count in memory.
+      const counting = yield* Effect.forkIn(
+        Effect.forEach(rows, () => count, { concurrency: "unbounded" }),
+        scope,
+      );
+      const counters = yield* Fiber.join(counting).pipe(
         Effect.timeoutOrElse({
           duration: patience,
           orElse: () =>
@@ -371,7 +374,6 @@ export function makeDispatcher(config: {
       const over = new Set(
         rows.slice(counters.filter(({ count }) => count <= max).length),
       );
-      yield* Effect.forEach(over, unclaim, { discard: true });
       const until = (yield* nowDate).getTime() + last.expiresInMs;
       windows.set(name, { left, until });
       const look = Effect.suspend(() =>
@@ -386,6 +388,7 @@ export function makeDispatcher(config: {
             look,
           ),
         );
+      yield* Effect.forEach(over, unclaim, { discard: true });
       return over;
     });
 
