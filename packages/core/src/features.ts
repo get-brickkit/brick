@@ -1,9 +1,6 @@
-import { shared } from "./shared";
-
 declare global {
   // What `brick build --compile` defines, with Bun's `define`. Read each with `typeof` where the code is, as the
   // bundler drops a branch only when it can see the test.
-  var BRICK_COMPILED: true | undefined;
   var BRICK_WITHOUT_FILES: true | undefined;
   var BRICK_WITHOUT_OPENAPI: true | undefined;
   var BRICK_WITHOUT_PLUGINS: true | undefined;
@@ -27,8 +24,10 @@ export type Feature =
  * app used while it loaded, and defines `BRICK_WITHOUT_<FEATURE>` for each that
  * `build.trim.remove` names: the code behind it is then not in the executable.
  */
-const used = (shared[Symbol.for("brickkit.core.features")] ??=
+const FEATURES = Symbol.for("brickkit.core.features");
+const used = ((globalThis as Record<symbol, unknown>)[FEATURES] ??
   new Set()) as Set<Feature>;
+(globalThis as Record<symbol, unknown>)[FEATURES] = used;
 
 const without = new Set<Feature | "">([
   typeof BRICK_WITHOUT_FILES === "undefined" ? "" : "files",

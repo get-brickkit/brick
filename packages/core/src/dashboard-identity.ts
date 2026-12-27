@@ -1,7 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Context } from "effect";
-import { GLOBAL_SYMBOL } from "./client/telemetry-names";
-import { shared } from "./shared";
+import type { GLOBAL_SYMBOL } from "./client/telemetry-names";
 
 /** The person `dashboard.auth.authorize` let in. */
 export interface DashboardUser {
@@ -32,12 +31,14 @@ export const DASHBOARD_IDENTITY_HEADER = "x-brick-dashboard";
 /** How `brick dev` hands the signing key to the app's process. */
 export const DASHBOARD_KEY_ENV = "BRICK_DASHBOARD_KEY";
 const SIGNATURE_TTL_MS = 60_000;
-const KEY = Symbol.for(GLOBAL_SYMBOL.dashboardKey);
-const global = shared as Record<symbol, string | undefined>;
+// The name is written out, as in `telemetry.ts`.
+const KEY = Symbol.for(
+  "brickkit.dashboard.key" satisfies typeof GLOBAL_SYMBOL.dashboardKey,
+);
 function hideKeyFromChildProcesses(): void {
   const handedOver = process.env[DASHBOARD_KEY_ENV];
   if (!handedOver) return;
-  global[KEY] = handedOver;
+  (globalThis as Record<symbol, unknown>)[KEY] = handedOver;
   delete process.env[DASHBOARD_KEY_ENV];
 }
 hideKeyFromChildProcesses();
@@ -47,7 +48,11 @@ hideKeyFromChildProcesses();
  * `brick dev` or the Vite plugin handed the app.
  */
 export function dashboardKey(): string {
-  return (global[KEY] ??= randomBytes(32).toString("base64url"));
+  const known = (globalThis as Record<symbol, unknown>)[KEY];
+  if (typeof known === "string") return known;
+  const key = randomBytes(32).toString("base64url");
+  (globalThis as Record<symbol, unknown>)[KEY] = key;
+  return key;
 }
 
 // When each request reached the app, so a slow upload's body does not age its signature.

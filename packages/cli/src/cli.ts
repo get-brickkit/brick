@@ -526,6 +526,7 @@ const build = Command.make(
         ? `Run: bun ${result.entry}`
         : `Run: ${result.entry}`,
     );
+    for (const warning of result.warnings) console.warn(`Warning: ${warning}`);
     if (result.unused.length)
       console.log(
         `Not used while the app loaded: ${result.unused.join(", ")}. The executable holds them. If the app never uses one, also not later or with other environment variables, name it in build.trim.remove for a smaller file.`,

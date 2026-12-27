@@ -7,7 +7,7 @@ import {
   Scope,
   Semaphore,
 } from "effect";
-import { GLOBAL_SYMBOL } from "../client/telemetry-names";
+import type { GLOBAL_SYMBOL } from "../client/telemetry-names";
 import { nowDate } from "../clock";
 import type { ManagedRuntime } from "effect";
 import type { AnyDatabaseHandle } from "../db";
@@ -54,7 +54,6 @@ import {
   runInTransaction,
 } from "./transaction";
 import type { Role } from "../role";
-import { shared } from "../shared";
 import type { EventListener, EventsOptions } from "./types";
 
 export function matchesEvent(pattern: string, name: string): boolean {
@@ -131,8 +130,13 @@ export class Events extends Context.Service<Events, EventsHub>()(
 ) {}
 
 // Shared by name: the CLI that stops the hubs may hold another copy of this package.
-const startedHubs = (shared[Symbol.for(GLOBAL_SYMBOL.eventsStarted)] ??=
+// The name is written out, as in `telemetry.ts`.
+const STARTED = Symbol.for(
+  "brickkit.events.started" satisfies typeof GLOBAL_SYMBOL.eventsStarted,
+);
+const startedHubs = ((globalThis as Record<symbol, unknown>)[STARTED] ??
   new Set()) as Set<{ stop(): Promise<void> }>;
+(globalThis as Record<symbol, unknown>)[STARTED] = startedHubs;
 
 /**
  * Stop every events hub started in this process, by any copy of Brick, and

@@ -5,9 +5,8 @@ import { FetchHttpClient, Headers, HttpTraceContext } from "effect/http";
 import { OtlpSerialization, OtlpTracer } from "effect/observability";
 import { Statement } from "effect/sql";
 import { codeOf, failureOfCause, statusOf } from "./errors";
-import { ATTR, GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
+import { ATTR, type GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
 import { shownCause } from "./validation-issues";
-import { shared } from "./shared";
 
 const MAX_TEXT_LENGTH = 500;
 const MAX_STATEMENT_LENGTH = 2000;
@@ -70,9 +69,24 @@ export interface FinishedSpan {
   events: SpanEventRecord[];
 }
 
+// The names of `GLOBAL_SYMBOL`, written out: for a name that is computed, or set with `??=`, on `globalThis`, the
+// compiler of `brick build --compile` keeps every API of Bun, which is 2 MB.
+const LISTENERS = Symbol.for(
+  "brickkit.core.telemetry.listeners" satisfies typeof GLOBAL_SYMBOL.spanListeners,
+);
+const SPANS = Symbol.for(
+  "brickkit.core.telemetry.spans" satisfies typeof GLOBAL_SYMBOL.spans,
+);
+const LOGS_CAPTURE = Symbol.for(
+  "brickkit.logs.capture" satisfies typeof GLOBAL_SYMBOL.logsCapture,
+);
+const LOGS_RECORD = Symbol.for(
+  "brickkit.logs.record" satisfies typeof GLOBAL_SYMBOL.logsRecord,
+);
+
 /** The span listeners `brick dev` or the Vite plugin registered by name for their dashboard. */
 export const cliListeners = () =>
-  shared[Symbol.for(GLOBAL_SYMBOL.spanListeners)] as
+  (globalThis as Record<symbol, unknown>)[LISTENERS] as
     | Set<(records: TelemetryRecord[]) => void>
     | undefined;
 
@@ -131,9 +145,10 @@ export class SpanStore {
   }
 }
 
-/** Shared by name, because the CLI and the app may each hold their own copy of Brick. */
-export const spanStore: SpanStore = (shared[Symbol.for(GLOBAL_SYMBOL.spans)] ??=
+/** Shared through `globalThis`, because the CLI and the app may each hold their own copy of Brick. */
+export const spanStore = ((globalThis as Record<symbol, unknown>)[SPANS] ??
   new SpanStore()) as SpanStore;
+(globalThis as Record<symbol, unknown>)[SPANS] = spanStore;
 
 const truncate = (text: string, limit = MAX_TEXT_LENGTH) =>
   text.length > limit ? `${text.slice(0, limit)}…` : text;
@@ -738,7 +753,8 @@ const render = (args: unknown[]) =>
  * `GLOBAL_SYMBOL.logsCapture`).
  */
 function recordLog(level: string, args: unknown[]): boolean {
-  if (shared[Symbol.for(GLOBAL_SYMBOL.logsCapture)] !== true) return false;
+  if ((globalThis as Record<symbol, unknown>)[LOGS_CAPTURE] !== true)
+    return false;
   const span = running.getStore();
   if (!span) return false;
   span.log(level, render(args));
@@ -767,9 +783,11 @@ export function logLine(
 }
 
 // The CLI's console capture calls this by name; another copy of this package may have set one first, so both record.
-const LOGS_RECORD = Symbol.for(GLOBAL_SYMBOL.logsRecord);
-const recordBefore = shared[LOGS_RECORD] as
+const recordBefore = (globalThis as Record<symbol, unknown>)[LOGS_RECORD] as
   | ((level: string, args: unknown[]) => boolean)
   | undefined;
-shared[LOGS_RECORD] = (level: string, args: unknown[]) =>
+(globalThis as Record<symbol, unknown>)[LOGS_RECORD] = (
+  level: string,
+  args: unknown[],
+) =>
   (!printing && recordLog(level, args)) || recordBefore?.(level, args) === true;

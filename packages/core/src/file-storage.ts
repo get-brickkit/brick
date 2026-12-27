@@ -23,7 +23,6 @@ import { holdConfigs, configsOf, readSetting, type Setting } from "./config";
 import { fetchS3Client, type S3Client, type S3Settings } from "./s3-client";
 import { StorageError } from "./storage-errors";
 import { useFeature } from "./features";
-import { shared } from "./shared";
 
 /** What `put` returns: the id to keep, and what was stored. */
 export interface StoredFile {
@@ -440,9 +439,10 @@ export function scoped(
 }
 
 /** The driver behind each handle `fileStorage` made. Global, so a second copy of this package finds them. */
-const drivers: WeakMap<object, FileDriver> = ((shared as any)[
-  Symbol.for("brickkit.core.storage.files")
-] ??= new WeakMap());
+const DRIVERS = Symbol.for("brickkit.core.storage.files");
+const drivers: WeakMap<object, FileDriver> =
+  (globalThis as any)[DRIVERS] ?? new WeakMap();
+(globalThis as any)[DRIVERS] = drivers;
 
 /** How `in(tenant, options)` names files. Throws for a tenant or an option that is not valid. */
 export function idsOf(tenant: string, options?: FileIdOptions): "uuid" | "key" {

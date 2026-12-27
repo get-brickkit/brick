@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { existsSync, realpathSync } from "node:fs";
 import { cp, mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { missingDriversThrow, sqliteOutside } from "../src/optional-drivers";
+import { missingDriversThrow } from "../src/optional-drivers";
 import {
   capture,
   freePort,
@@ -352,85 +352,21 @@ export default Brick.App({ services: [], telemetry: true });
   expect(await refused(`trim: { allow: ["brick:files"] }`)).toContain(
     "Brick keeps every part that build.trim.remove does not name",
   );
-  await Bun.write(join(dir, "logo.png"), "a picture");
-  expect(
-    await refused(
-      "bundle: true",
-      `// @ts-ignore\nimport logo from "./logo.png";\nconsole.log(logo);\n${app}`,
-    ),
-  ).toContain("cannot put a file that the app imports");
+  for (const file of ["logo.png", "page.html", "style.css"]) {
+    await Bun.write(join(dir, file), "a {}");
+    expect(
+      await refused(
+        "bundle: true",
+        `// @ts-ignore\nimport file from "./${file}";\nconsole.log(file);\n${app}`,
+      ),
+    ).toContain(
+      `cannot put a file that the app imports into the executable (${file.replace(".png", "")}`,
+    );
+  }
   expect(
     await refused("bundle: true", `${app}const n: number = "text";\n`),
   ).toContain("TS2322");
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.
-
-it("leaves out drizzle's SQLite dialect for Brick alone, not for an app's own packages/core", async () => {
-  const dir = tempDir("brick-own-core");
-  const bundled = async (name: string) => {
-    await Bun.write(
-      join(dir, "packages/core/package.json"),
-      `{
-        // Bun accepts a comment here.
-        "name": "${name}",
-      }`,
-    );
-    const result = await Bun.build({
-      entrypoints: [join(dir, "packages/core/src/tables.js")],
-      target: "bun",
-      plugins: [sqliteOutside],
-    });
-    return result.outputs[0]!.text();
-  };
-  await Bun.write(
-    join(dir, "packages/core/src/tables.js"),
-    `import { sqliteTable } from "drizzle-orm/sqlite-core"; console.log(sqliteTable);`,
-  );
-  await Bun.write(
-    join(dir, "node_modules/drizzle-orm/sqlite-core.js"),
-    `export const sqliteTable = "the real one";`,
-  );
-  await Bun.write(
-    join(dir, "node_modules/drizzle-orm/package.json"),
-    `{"name":"drizzle-orm","exports":{"./sqlite-core":"./sqlite-core.js"}}`,
-  );
-  expect(await bundled("@acme/core")).toContain("the real one");
-  expect(await bundled("@brickkit/core")).toContain("Cannot find package");
-});
-
-it("bundles all of core for an app without the SQLite driver, and it loads", async () => {
-  const dir = tempDir("brick-no-sqlite");
-  const core = join(root, "packages/core");
-  const app = join(dir, "node_modules/@brickkit/core");
-  await cp(join(core, "dist"), join(app, "dist"), { recursive: true });
-  const manifest = await Bun.file(join(core, "package.json")).json();
-  await Bun.write(join(app, "package.json"), JSON.stringify(manifest));
-  const { dependencies, peerDependencies } = manifest;
-  for (const name of Object.keys({ ...dependencies, ...peerDependencies })) {
-    if (name === "@effect/sql-sqlite-bun") continue;
-    const found = [core, root]
-      .map((from) => join(from, "node_modules", name))
-      .find((path) => existsSync(path));
-    if (!found) continue;
-    await mkdir(join(dir, "node_modules", dirname(name)), { recursive: true });
-    await symlink(realpathSync(found), join(dir, "node_modules", name));
-  }
-  await Bun.write(
-    join(dir, "entry.js"),
-    `import * as Brick from "@brickkit/core"; console.log(typeof { ...Brick }.App);`,
-  );
-  // A name that the stub does not have fails here, or when the bundle loads.
-  await Bun.build({
-    entrypoints: [join(dir, "entry.js")],
-    outdir: join(dir, "out"),
-    target: "bun",
-    plugins: [missingDriversThrow, sqliteOutside],
-  });
-  const bundle = await Bun.file(join(dir, "out/entry.js")).text();
-  expect(bundle).toContain("Cannot find package '@effect/sql-sqlite-bun'");
-  const ran = Bun.spawnSync(["bun", join(dir, "out/entry.js")]);
-  expect(ran.stderr.toString()).toBe("");
-  expect(ran.stdout.toString()).toBe("function\n");
-});
 
 it("a compiled app throws for a database driver that is not installed, and only when it asks for it", async () => {
   const dir = tempDir("brick-no-driver");
@@ -449,3 +385,86 @@ it("a compiled app throws for a database driver that is not installed, and only 
     "Cannot find package '@effect/sql-pg/PgClient'",
   );
 });
+
+it("a compiled app runs as it does uncompiled: tables of an engine without a driver, a hook on globalThis, a computed import", async () => {
+  const dir = tempDir("brick-compile-same");
+  // As after an install for production: every package of core but the SQLite driver.
+  const core = join(root, "packages/core");
+  const manifest = await Bun.file(join(core, "package.json")).json();
+  const app = join(dir, "node_modules/@brickkit");
+  await mkdir(app, { recursive: true });
+  await cp(join(core, "dist"), join(app, "core/dist"), { recursive: true });
+  await Bun.write(join(app, "core/package.json"), JSON.stringify(manifest));
+  await symlink(join(root, "packages/cli"), join(app, "cli"));
+  const { dependencies, peerDependencies } = manifest;
+  for (const name of Object.keys({ ...dependencies, ...peerDependencies })) {
+    const found = [core, root]
+      .map((from) => join(from, "node_modules", name))
+      .find((path) => existsSync(path));
+    if (!found || name === "@effect/sql-sqlite-bun") continue;
+    await mkdir(join(dir, "node_modules", dirname(name)), { recursive: true });
+    await symlink(realpathSync(found), join(dir, "node_modules", name));
+  }
+  await Bun.write(join(dir, "sub/lazy.ts"), `export const lazy = "lazy";`);
+  await Bun.write(
+    join(dir, "app.ts"),
+    `import * as Brick from "@brickkit/core";
+import { Effect } from "effect";
+import "./sub/lazy";
+const tables = (engine: "sqlite") => ({
+  outbox: Brick.outboxTable(engine),
+  audit: Brick.auditTable(engine),
+  schedules: Brick.scheduleTable(engine),
+  patches: Brick.patchTable(engine),
+});
+const development = tables("sqlite");
+const production = tables("postgres" as "sqlite");
+const sqlite = Brick.Database("late", { sqlite: ":memory:", tables: development });
+const spans: unknown[] = [];
+(globalThis as Record<symbol, unknown>)[Symbol.for(Brick.GLOBAL_SYMBOL.spanListeners)] = new Set([(records: unknown[]) => spans.push(...records)]);
+const main = Brick.Service("main");
+const hello = main.action({ name: "hello", execute: () => Effect.succeed("hello") });
+const app = Brick.App({ services: [main], telemetry: true });
+export default app;
+if (process.env.USE) {
+  await app.fetch(new Request("http://localhost/api/main/hello", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+  const name = "lazy";
+  const lazy = await import("./sub/" + name).then((m) => m.lazy, () => "not found");
+  const opened = await Effect.runPromise(Effect.scoped(Effect.provide(sqlite.Database, sqlite.layer))).then(() => "opened", (e) => String(e).includes("@effect/sql-sqlite-bun") ? "no driver" : String(e));
+  console.log(JSON.stringify({ tables: Object.keys({ ...development, ...production }), spans: spans.length > 0, lazy, opened }));
+  process.exit(0);
+}
+`,
+  );
+  const answer = async (config: string, command: string[]) => {
+    await Bun.write(
+      join(dir, "brick.config.ts"),
+      `export default { entry: "app.ts", build: { ${config} } };`,
+    );
+    const built = await runCli(["build"], { cwd: dir });
+    expect(built.code).toBe(0);
+    const ran = Bun.spawnSync(command, {
+      cwd: dir,
+      env: { ...process.env, USE: "1" },
+    });
+    return { warned: built.stderr, out: ran.stdout.toString() + ran.stderr };
+  };
+  const expected = JSON.stringify({
+    tables: ["outbox", "audit", "schedules", "patches"],
+    spans: true,
+    lazy: "lazy",
+    opened: "no driver",
+  });
+  const compiled = await answer("compile: true", ["dist/brick/server"]);
+  expect(compiled.out).toContain(expected);
+  expect(compiled.warned).toBe("");
+  const bundled = await answer("compile: true, bundle: true", [
+    "dist/brick/server",
+  ]);
+  expect(bundled.out).toContain(
+    expected.replace('"lazy":"lazy"', '"lazy":"not found"'),
+  );
+  expect(bundled.warned).toContain(
+    "app.ts has an import() of a name that is computed",
+  );
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.

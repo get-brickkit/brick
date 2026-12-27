@@ -1,11 +1,11 @@
 import { pathToFileURL } from "node:url";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type * as Brick from "@brickkit/core";
 import type { BunPlugin } from "bun";
 import { loadBrickApp } from "./app-entry";
-import { missingDriversThrow, sqliteOutside } from "./optional-drivers";
+import { missingDriversThrow } from "./optional-drivers";
 import { ownModule } from "./own-module";
 import {
   ConfigError,
@@ -215,17 +215,42 @@ async function bundle(config: Bun.BuildConfig) {
  * them first. A worker is bundled into a file beside it, where the compiler
  * finds it.
  */
+/** An `import()` of more than one text, once every text is `""`. */
+const COMPUTED_IMPORT = /(?<![.\w$])import\((?!""\s*[,)])/;
+const TEXTS = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
+
+function importsByComputedName(source: string, loader: Bun.Loader) {
+  if (!source.includes("import(")) return false;
+  const code = new Bun.Transpiler({
+    loader: loader as Bun.JavaScriptLoader,
+  }).transformSync(source);
+  // The transpiler took the comments out, and what stands inside a text is no import.
+  return COMPUTED_IMPORT.test(code.replace(TEXTS, '""'));
+}
+
 async function bundleForCompiler(
   main: string,
   staging: string,
   options: { plugins: BunPlugin[] } & Partial<Bun.BuildConfig>,
 ) {
   const workers = new Map<string, string>();
+  const computed = new Set<string>();
+  let page: string | undefined;
   const besideTheBundle: BunPlugin = {
     name: "brick:workers",
     setup(build) {
+      build.onResolve({ filter: /\.(css|html?)$/ }, ({ path }) => {
+        page ??= path;
+        return undefined;
+      });
       build.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, async ({ path, loader }) => {
         const source = await Bun.file(path).text();
+        if (
+          !/[\\/]node_modules[\\/]/.test(path) &&
+          !path.startsWith(dirname(ownModule("config"))) &&
+          importsByComputedName(source, loader)
+        )
+          computed.add(path);
         if (!source.includes("new Worker(")) return undefined;
         const contents = source.replace(
           /(new Worker\(\s*new URL\(\s*)(["'])(\.{1,2}\/[^"']+)\2(\s*,\s*import\.meta\.url)/g,
@@ -242,6 +267,10 @@ async function bundleForCompiler(
       });
     },
   };
+  const cannotHold = (file: string) =>
+    new ConfigError(
+      `Brick build: build.bundle cannot put a file that the app imports into the executable (${basename(file)}). Build without build.bundle, or read the file from disk.`,
+    );
   const toFile = async (entry: string, naming: string) => {
     const { outputs } = await bundle({
       ...options,
@@ -253,13 +282,15 @@ async function bundleForCompiler(
       sourcemap: "external",
       // Bun takes the first answer for a file, and the app's own plugins come first.
       plugins: [...options.plugins, besideTheBundle],
+    }).catch((error: Error) => {
+      // A page or a style sheet gets the name of the bundle, and Bun then names neither.
+      throw page && error.message.includes("share the same output path")
+        ? cannotHold(page)
+        : error;
     });
     // It would be left behind with the staging folder, and the executable would open a file that is not there.
     const asset = outputs.find(({ kind }) => kind === "asset");
-    if (asset)
-      throw new ConfigError(
-        `Brick build: build.bundle cannot put a file that the app imports into the executable (${basename(asset.path)}). Build without build.bundle, or read the file from disk.`,
-      );
+    if (asset) throw cannotHold(asset.path);
   };
   await toFile(main, "server.js");
   // A worker may start another, which adds it to the map this walks.
@@ -267,6 +298,10 @@ async function bundleForCompiler(
   return {
     main: join(staging, "server.js"),
     maps: [...workers.values()].map((name) => `${name}.map`),
+    warnings: [...computed].map(
+      (path) =>
+        `${relative(process.cwd(), path)} has an import() of a name that is computed. build.bundle leaves no modules to find by name, so that import throws when it runs. Import by a fixed name, or build without build.bundle.`,
+    ),
   };
 }
 
@@ -356,6 +391,7 @@ export async function buildApplication(options: BuildApplicationOptions) {
   };
   await mkdir(dirname(outdir), { recursive: true });
   let unused: string[] = [];
+  let warnings: string[] = [];
   const staging = await mkdtemp(join(dirname(outdir), ".brick-build-"));
   try {
     const dashboard = (await writeDashboardExtension(
@@ -400,11 +436,9 @@ if (import.meta.main) {
         // Read when the server runs, as the bundle does; Bun would write "production" here.
         define: {
           "process.env.NODE_ENV": "process.env.NODE_ENV",
-          // The CLI's dashboard reads what core shares on `globalThis`.
-          ...(inside ? {} : { BRICK_COMPILED: "true" }),
           ...parts.define,
         },
-        plugins: [missingDriversThrow, sqliteOutside, dashboardInside(inside)],
+        plugins: [missingDriversThrow, dashboardInside(inside)],
       };
       const withAppPlugins = {
         ...shared,
@@ -414,7 +448,10 @@ if (import.meta.main) {
         const bundled = options.bundle
           ? await bundleForCompiler(main, staging, withAppPlugins)
           : undefined;
-        if (bundled) outputs.unshift(...bundled.maps);
+        if (bundled) {
+          outputs.unshift(...bundled.maps);
+          warnings = bundled.warnings;
+        }
         return bundle({
           // The bundle already went through the app's plugins.
           ...(bundled ? shared : withAppPlugins),
@@ -457,7 +494,14 @@ if (import.meta.main) {
       await rm(dashboard, { recursive: true, force: true });
       await rename(join(staging, "dashboard"), dashboard);
     }
-    return { outdir, entry: join(outdir, server), ir, dashboard, unused };
+    return {
+      outdir,
+      entry: join(outdir, server),
+      ir,
+      dashboard,
+      unused,
+      warnings,
+    };
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
