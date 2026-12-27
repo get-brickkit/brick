@@ -404,7 +404,8 @@ export function keepingColumns(
           `${migrations[index]!.name} rebuilds ${table} and did not know ${extra.join(", ")}: kept. A UNIQUE, CHECK or COLLATE on them is gone until the migration of \`brick db generate --merge\` runs`,
         );
 
-      const knownIndexes = snapshots.known(index, "indexes", key(old!));
+      const knownIndexes =
+        known && snapshots.known(index, "indexes", key(old!));
       const found = (yield* tx.all(
         sql`select name, sql from sqlite_master where type = 'index' and sql is not null and lower(tbl_name) = ${key(old!)}`,
       )) as { name: string; sql: string }[];
@@ -417,8 +418,13 @@ export function keepingColumns(
               /^\s*CREATE\s+(UNIQUE\s+)?INDEX/i.test(it) &&
               it.toLowerCase().includes(`\`${name}\``),
           );
-          if (shared && !again)
+          if (again) continue;
+          if (shared)
             return yield* unsure(each.name, "does not make again the index");
+          // It holds no value, and a folder without a merge can drop it on purpose.
+          yield* Effect.log(
+            `${migration} rebuilds ${table} and drops the index ${each.name}. A snapshot is missing in ${folder}, so Brick cannot tell whether another git branch made it`,
+          );
           continue;
         }
         if (knownIndexes.has(name)) continue;

@@ -305,6 +305,21 @@ describe("a folder of Brick 0.16 that does not say what a rebuild knew", () => {
     await stops(database, "does not make again the index on_body");
   });
 
+  it("says which index goes when a snapshot is missing", async () => {
+    const { meta, kept } = await merged(["main", "nullable"]);
+    await rm(join(meta, "0001_snapshot.json"));
+    const database = await kept("main");
+    const db = new Database(database.at);
+    db.run("CREATE INDEX on_body ON notes (body)");
+    db.close();
+    expect(await run("migrate", database, [])).toContain(
+      "drops the index on_body",
+    );
+    expect(rows(database.at)).toEqual([
+      { id: "my id", body: "my body", old: "my old" },
+    ]);
+  });
+
   it("goes on with one number twice, when the rebuild copies every column", async () => {
     const { kept } = await merged(["main", "title", "nullable"], [0, 1, 1]);
     const database = await kept("main", "nullable");
