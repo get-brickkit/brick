@@ -209,27 +209,33 @@ async function bundle(config: Bun.BuildConfig) {
   );
 }
 
-/**
- * The app as one JavaScript file, for the compiler to read. The compiler works
- * on whole modules and compiles functions that nothing calls; the bundler drops
- * them first. A worker is bundled into a file beside it, where the compiler
- * finds it.
- */
 /** An `import()` of more than one text, once every text is `""`. */
 const COMPUTED_IMPORT = /(?<![.\w$])import\((?!""\s*[,)])/;
 const TEXTS = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g;
 
 function importsByComputedName(source: string, loader: Bun.Loader) {
   if (!source.includes("import(")) return false;
-  const code = new Bun.Transpiler({
-    loader: loader as Bun.JavaScriptLoader,
-  }).transformSync(source);
+  let code: string;
+  try {
+    code = new Bun.Transpiler({
+      loader: loader as Bun.JavaScriptLoader,
+    }).transformSync(source);
+  } catch {
+    // It refuses some files that the bundler takes. This only warns, so the bundler decides.
+    return false;
+  }
   // The transpiler took the comments out, and what stands inside a text is no import.
   return COMPUTED_IMPORT.test(
     code.replace(TEXTS, (text) => (text[0] === "`" ? "``" : '""')),
   );
 }
 
+/**
+ * The app as one JavaScript file, for the compiler to read. The compiler works
+ * on whole modules and compiles functions that nothing calls; the bundler drops
+ * them first. A worker is bundled into a file beside it, where the compiler
+ * finds it.
+ */
 async function bundleForCompiler(
   main: string,
   staging: string,

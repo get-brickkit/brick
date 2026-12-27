@@ -405,7 +405,13 @@ it("a compiled app runs as it does uncompiled: tables of an engine without a dri
     await mkdir(join(dir, "node_modules", dirname(name)), { recursive: true });
     await symlink(realpathSync(found), join(dir, "node_modules", name));
   }
-  await Bun.write(join(dir, "sub/lazy.ts"), `export const lazy = "lazy";`);
+  // The transpiler refuses the comment, and the bundler does not.
+  await Bun.write(
+    join(dir, "sub/lazy.ts"),
+    `// See \`@jsxRuntime automatic\`, in the docs.
+export const lazy = "lazy";
+export const itself = () => import("./lazy");`,
+  );
   await Bun.write(
     join(dir, "app.ts"),
     `import * as Brick from "@brickkit/core";
