@@ -311,7 +311,8 @@ const readMigrations = (
  * folder of Brick 0.16. When one is missing and a rebuild leaves out a column
  * that has values, the migrations fail and change nothing. So do they when a rebuild
  * of drizzle-kit 0.31 may be a rename that lost its values, or adds a `NOT NULL`
- * column without a default to a table with rows. A rebuild
+ * column without a default to a table with rows. The message names the line of
+ * the migration file to change. A rebuild
  * written by hand in another form than drizzle-kit's runs as it is.
  *
  * Processes that start together take turns: the second waits for the first to

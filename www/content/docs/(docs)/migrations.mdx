@@ -74,13 +74,11 @@ You do not edit the migration for this. In a folder with one line of history, a 
 
 Brick tells these cases apart by the `snapshot.json` files, so commit and deploy them with the SQL. In a folder that Brick 0.16 wrote, they are the files in `meta/`. Without the snapshot of a rebuild or of the migration it follows, also when somebody removed that migration from the folder, Brick cannot know whether the rebuild drops a column on purpose. When that column holds a value, the migrations stop and change nothing. A new database does not stop, and the log names the column.
 
-The message names the snapshot to restore from git. When it is lost, find out where the column came from. If you never merged two git branches with migrations in that folder, and nobody added the column with `brick db push` or by hand, the migration drops it on purpose, or renames it when it also adds a column. The message has the SQL to drop it, and for a migration that Brick 0.16 wrote also the SQL for a rename. To drop it, back up the database, empty the column, and migrate again:
+The message names the snapshot to restore from git. When it is lost, find out where the column came from. If you never merged two git branches with migrations in that folder, and nobody added the column with `brick db push` or by hand, the migration drops it on purpose. Say so with a comment in the copy, in the migration file, and migrate again:
 
 ```sql
-UPDATE "notes" SET "title" = NULL;
+INSERT INTO `__new_notes`("id", "body") SELECT "id", "body" FROM `notes` /* without title */;
 ```
-
-A `NOT NULL` column cannot be empty: the message then has the `ALTER TABLE ... DROP COLUMN` for it, after a `DROP INDEX` when it has one. SQLite cannot drop a column of a primary or foreign key, so restore the snapshot for that.
 
 A rebuild that you wrote by hand in another form than Drizzle Kit's runs as it is, and loses every column that it does not copy.
 

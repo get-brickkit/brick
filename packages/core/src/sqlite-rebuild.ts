@@ -25,7 +25,7 @@ const START = "^(?:\\s|--[^\\n]*\\n)*";
 
 /** The statements this file acts on, as drizzle-kit writes them. A rebuild written another way runs as it is. */
 const COPY = new RegExp(
-  `${START}INSERT INTO\\s+[\`"]__new_([^\`"]+)[\`"]\\s*\\(((?:[\`"][^\`"]+[\`"]|[^)\`"])*)\\)\\s*SELECT\\s+([^]*?)\\s+FROM\\s+${NAME}([^]*)$`,
+  `${START}INSERT INTO\\s+[\`"]__new_([^\`"]+)[\`"]\\s*\\(((?:[\`"][^\`"]+[\`"]|[^)\`"])*)\\)\\s*SELECT\\s+([^]*?)\\s+FROM\\s+[\`"](\\1)[\`"]([^]*)$`,
   "i",
 );
 const RENAME = new RegExp(
@@ -252,6 +252,72 @@ interface Session {
   transaction(use: (tx: Tx) => Effect.Effect<any, any>): any;
 }
 
+/** What a stop says: every column at stake, and the one place where a person settles it. */
+function stopped(stop: {
+  migration: string;
+  table: string;
+  file: string;
+  copy: string;
+  /** The columns that go with their values. */
+  left: string[];
+  missing: LiveColumn[];
+  required: LiveColumn[];
+  /** Why nothing tells what the rebuild knew. */
+  unknown?: string;
+  /** Whether two migrations share a number. */
+  shared: boolean;
+}): string {
+  const { migration, table, file, copy, left, missing, required } = stop;
+  const { unknown, shared } = stop;
+  let line = "";
+  try {
+    const [start] = readFileSync(file, "utf8").split(copy.trim());
+    if (start !== undefined) line = `:${start.split("\n").length}`;
+  } catch {
+    // The message names the file without the line.
+  }
+  const change = [
+    ...(unknown
+      ? [
+          "Go on without that only when you never merged two git branches with migrations here, and nobody changed the table with `brick db push` or by hand.",
+        ]
+      : []),
+    `Change the copy in ${file}${line}, and migrate again. Do not change the database.`,
+    ...missing.map(({ name, dflt_value }) => {
+      const needs = required.some((it) => it.name === name);
+      return `  In the SELECT, in place of "${name}", write ${
+        left.length
+          ? `${left.map((it) => `\`${it}\``).join(" or ")} if that column was renamed to ${name}. Else write `
+          : ""
+      }${needs ? "a value or an expression for the old rows: it is NOT NULL and has no default. Each row needs a different one when it is UNIQUE" : (dflt_value ?? "NULL")}.`;
+    }),
+    ...(missing.length
+      ? []
+      : [
+          `  If they go on purpose, say so before the semicolon: FROM \`${table}\` /* without ${left.join(", ")} */;`,
+        ]),
+  ];
+  const list = (of: string[]) => of.map((it) => `\`${it}\``).join(", ");
+  return [
+    `${migration} rebuilds ${table}, and nothing was applied.`,
+    ...(left.length
+      ? [`These columns have values that would be lost: ${list(left)}.`]
+      : []),
+    ...(missing.length
+      ? [
+          `The old table does not have these columns: ${list(missing.map((it) => it.name))}.`,
+        ]
+      : []),
+    ...(unknown
+      ? [
+          `Brick cannot tell whether this is on purpose or comes from another git branch. ${unknown}`,
+        ]
+      : []),
+    // A shared number says that branches were merged: only their snapshots help.
+    ...(shared ? [] : change),
+  ].join("\n");
+}
+
 interface LiveColumn {
   name: string;
   type: string;
@@ -262,14 +328,6 @@ interface LiveColumn {
   /** Not 0 for a generated column, which no rebuild copies. */
   hidden: number;
 }
-
-/** An empty value that fits a column. */
-const blank = ({ type }: LiveColumn) =>
-  /int|real|num/i.test(type) ? "0" : "''";
-
-/** A default that `ADD COLUMN` takes without brackets: any other is an expression. */
-const LITERAL =
-  /^([+-]?[\d.]+(e[+-]?\d+)?|x?'([^']|'')*'|"[^"]*"|null|true|false|current_\w+)$/i;
 
 /** The items of a list in SQL: a comma in quotes or in brackets is part of one. */
 function itemsOf(list: string): string[] {
@@ -289,11 +347,14 @@ function itemsOf(list: string): string[] {
   return [...items, item.trim()];
 }
 
-/** The names that SQL reads, in quotes or not. */
-const namesRead = (text: string) =>
+/** The names in SQL, in quotes or not, without its texts and comments. */
+const wordsOf = (text: string) =>
   new Set(
-    Array.from(text.matchAll(/'(?:[^']|'')*'|"[^"]+"|`[^`]+`|\w+/g), ([it]) =>
-      it.startsWith("'") ? "" : key(it.replace(/["`]/g, "")),
+    Array.from(
+      text.matchAll(
+        /'(?:[^']|'')*'|--[^\n]*|\/\*[^]*?\*\/|"[^"]+"|`[^`]+`|\w+|\*/g,
+      ),
+      ([it]) => (/^('|--|\/\*)/.test(it) ? "" : key(it.replace(/["`]/g, ""))),
     ),
   );
 
@@ -315,8 +376,8 @@ export function keepingColumns(
   session: Session,
 ): { migrations: MigrationMeta[]; session: Session } {
   const snapshots = new Snapshots(folder, migrations);
-  /** The tables before the first statement, each with its SQL. A new database has none. */
-  let before = new Map<string, string>();
+  /** The migrations that had run, and the words of their tables, before the first statement. */
+  let before = { applied: new Set<string>(), tables: [] as string[] };
   /** The indexes to make again once a new table has its name. */
   const indexes = new Map<string, { sql: string; columns: string[] }[]>();
 
@@ -325,25 +386,86 @@ export function keepingColumns(
       sql`select name, type, "notnull", dflt_value, pk, hidden from pragma_table_xinfo(${table})`,
     ) as Effect.Effect<LiveColumn[], unknown>;
 
-  const tablesOf = (tx: Tx) =>
-    Effect.map(
-      tx.all(
-        sql`select name, sql from sqlite_master where type = 'table' and name not like 'sqlite\\_%' escape '\\' and name != '__drizzle_migrations'`,
-      ),
-      (tables) =>
-        new Map(
-          (tables as { name: string; sql: string }[]).map((it) => [
-            key(it.name),
-            it.sql,
-          ]),
-        ),
+  const namesFrom = (tx: Tx, query: SQL) =>
+    tx.all(query).pipe(
+      Effect.map((rows) => (rows as { name: string }[]).map((it) => it.name)),
+      // The record of a database that 0.16 made has no names until drizzle adds them.
+      Effect.orElseSucceed(() => []),
     );
+  const stateOf = (tx: Tx) =>
+    Effect.gen(function* () {
+      const applied = yield* namesFrom(
+        tx,
+        sql`select name from __drizzle_migrations`,
+      );
+      const tables = yield* namesFrom(
+        tx,
+        sql`select name from sqlite_master where type = 'table'`,
+      );
+      return { applied: new Set(applied), tables: tables.map(key) };
+    });
+
+  /** Whether every row of a table comes from the migrations: none had run, and no table that they name was there. */
+  const isNew = (index: number) => {
+    const words = wordsOf(
+      migrations
+        .slice(0, index + 1)
+        .flatMap((it) => it.sql)
+        .join("\n"),
+    );
+    return (
+      !migrations.some((it) => before.applied.has(it.name!)) &&
+      !before.tables.some((it) => words.has(it))
+    );
+  };
+
+  /**
+   * Whether a person's own statement, in this migration or in a later one that is
+   * still to run, works on the rows of a rebuilt table: it deletes some, or
+   * names one of these columns. drizzle-kit writes no such statement. It can
+   * repair what the copy does, so the copy then runs as it is.
+   */
+  const repaired = (index: number, table: string, columns: string[]) => {
+    const tables = new Set([key(table), `__new_${key(table)}`]);
+    return migrations.slice(index).some(
+      ({ name, sql }, later) =>
+        (!later || !before.applied.has(name!)) &&
+        sql.some((statement) => {
+          const [, from, to] =
+            /^\s*ALTER TABLE\s+[`"]([^`"]+)[`"]\s+RENAME TO\s+[`"]([^`"]+)[`"]/i.exec(
+              statement,
+            ) ?? [];
+          if (from && tables.has(key(from))) tables.add(key(to!));
+          const copying = COPY.exec(statement);
+          if (
+            copying &&
+            ((!later && key(copying[1]!) === key(table)) ||
+              itemsOf(copying[2]!).join() === itemsOf(copying[3]!).join())
+          )
+            return false;
+          const words = wordsOf(statement);
+          const [verb] = [...words].filter(Boolean);
+          // New rows with values of their own change none of the old ones.
+          const adds =
+            verb === "insert" &&
+            !["select", "conflict", "replace"].some((it) => words.has(it));
+          return (
+            /^(update|delete|insert|replace|with)$/.test(verb ?? "") &&
+            !adds &&
+            [...tables].some((it) => words.has(it)) &&
+            (verb === "delete" ||
+              words.has("*") ||
+              columns.some((it) => words.has(key(it))))
+          );
+        }),
+    );
+  };
 
   /** Runs the copy of a rebuild with every column that the old and the new table should share. */
   const copy = (
     tx: Tx,
     index: number,
-    [, table, into, from, old, rest]: string[],
+    [statement, table, into, from, old, rest]: string[],
   ) =>
     Effect.gen(function* () {
       const target = `__new_${table}`;
@@ -364,7 +486,7 @@ export function keepingColumns(
         told && snapshots.misplaced(index, key(table!), new Set(made.keys()))
           ? undefined
           : told;
-      const { name: migration, file } = migrations[index]!;
+      const { name: migration, file: tagged } = migrations[index]!;
       /** The tags with one number that hide the snapshot of this migration, or one it follows. */
       const shared = migrations
         .slice(0, index + 1)
@@ -372,8 +494,6 @@ export function keepingColumns(
       /** What was there before the branches that share a number: a guess, for what holds no value. */
       const start = (kind: "columns" | "indexes") =>
         shared && snapshots.before(shared, kind, key(old!));
-      /** Every row of a new database comes from the migrations. */
-      const fresh = before.size === 0;
       const some = (where = "") =>
         Effect.map(
           tx.all(sql.raw(`SELECT 1 FROM ${quote(old!)}${where} LIMIT 1`)),
@@ -382,190 +502,117 @@ export function keepingColumns(
       const present = new Set(live.map((it) => key(it.name)));
       const reads = itemsOf(from!);
       const writes = itemsOf(into!);
-      /** The columns that a copy which somebody changed reads, such as one that it renames. */
-      const used = same ? copied : namesRead(from!);
-      const alone = /^\s*;?\s*$/.test(rest!);
-      /** Whether the copy is as drizzle-kit 0.31 wrote it. */
-      const written =
-        alone &&
-        reads.length === writes.length &&
-        reads.every((it, at) => it === writes[at] && quotedName(it));
-
-      /** Names SQL to run before the rebuild. When this run changed the table already, that is only possible in the file. */
-      const first = (statements: string[], now?: string) =>
-        now === before.get(key(old!))
-          ? `run this on the database, and migrate again:\n${statements.map((it) => `  ${it}`).join("\n")}`
-          : `put this in ${file ?? join(folder, migration!, "migration.sql")}, right before the CREATE TABLE of __new_${table}, as an earlier migration that changes ${old} has to run first. Then migrate again:\n${statements.map((it) => `  ${it}\n  --> statement-breakpoint`).join("\n")}`;
-      const now = (yield* tablesOf(tx)).get(key(old!));
-      const alter = `ALTER TABLE ${quote(old!)}`;
-
-      const isUnique = (column: LiveColumn) =>
-        column.pk > 0 ||
-        migrations[index]!.sql.some((it) =>
-          /^\s*CREATE\s+UNIQUE\s+INDEX[^(]*\(([^)]*)\)/i
-            .exec(it)?.[1]
-            ?.toLowerCase()
-            .includes(`\`${key(column.name)}\``),
-        );
-      /** The SQL that gives the old table a column of the new one, and what to change in it. */
-      const adding = (column: LiveColumn) =>
-        Effect.gen(function* () {
-          const name = quote(column.name);
-          const add = `${alter} ADD COLUMN ${name} ${column.type}`;
-          const value = column.dflt_value;
-          if (value !== null)
-            return {
-              statements: [
-                `${add};`,
-                `UPDATE ${quote(old!)} SET ${name} = (${value});`,
-              ],
-              hint: "",
-            };
-          if (!column.notnull) return { statements: [`${add};`], hint: "" };
-          const [reference] = (yield* tx.all(
-            sql`select "table" as target from pragma_foreign_key_list(${target}) where lower("from") = ${key(column.name)}`,
-          )) as { target: string }[];
-          const unique = isUnique(column);
-          const example = blank(column) === "''" ? "'a value'" : blank(column);
-          return reference || unique
-            ? {
-                statements: [
-                  `${add};`,
-                  `UPDATE ${quote(old!)} SET ${name} = ${example} WHERE rowid = 1;`,
-                ],
-                hint: ` Write one UPDATE for each row, with a value ${[
-                  ...(unique ? ["that no other row has"] : []),
-                  ...(reference ? [`that ${reference.target} has`] : []),
-                ].join(" and ")}.`,
-              }
-            : {
-                statements: [`${add} NOT NULL DEFAULT ${example};`],
-                hint: ` Write the value that the old rows should have in place of ${example}.`,
-              };
-        });
-      const stop = (...lines: string[]) =>
-        Effect.fail(new Error(lines.join("\n")));
-
-      // The columns that the new table has and the old one lacks. drizzle-kit 0.31
-      // copied them too, and a rename in the same migration looks the same.
-      const missing = written
-        ? writes
-            .map((it) => made.get(plain(it)))
-            .filter((it) => it !== undefined)
-            .filter(
-              ({ name }) =>
-                !present.has(key(name)) &&
-                // Without a snapshot, a drop before it can be of its own branch.
-                !(
-                  known &&
-                  snapshots.elsewhere(index, "dropped", key(old!), key(name))
-                ),
-            )
+      const alone = /^\s*;?\s*$/.test(rest!) && reads.length === writes.length;
+      const missing = alone
+        ? writes.flatMap((it, at) => {
+            const column = made.get(plain(it));
+            return column &&
+              it === reads[at] &&
+              quotedName(it) &&
+              !present.has(key(column.name)) &&
+              // Without a snapshot, a drop before it can be of its own branch.
+              !(
+                known &&
+                snapshots.elsewhere(
+                  index,
+                  "dropped",
+                  key(old!),
+                  key(column.name),
+                )
+              )
+              ? [column]
+              : [];
+          })
         : [];
+      /** The columns that the rebuild adds. drizzle-kit 0.31 wrote a rename like this too. */
       const added = missing.filter((it) => !known?.has(key(it.name)));
-      for (const column of live) {
-        const name = key(column.name);
-        if (column.hidden || used.has(name) || made.has(name)) continue;
-        if (known ? !(known.has(name) && added.length) : fresh) continue;
-        if (!(yield* some(` WHERE ${quote(column.name)} IS NOT NULL`)))
-          continue;
-        if (fresh) {
-          yield* Effect.log(
-            `${migration} rebuilds ${table}, adds ${added.map((it) => it.name).join(", ")} and leaves out ${column.name}, with the values that an earlier migration gave it. If this was a rename, write them again in a new migration`,
-          );
-          continue;
-        }
-        const [next] = added;
-        const rename = next && [
-          `If ${column.name} was renamed to ${next.name}, keep its values: ${first([`${alter} RENAME COLUMN ${quote(column.name)} TO ${quote(next.name)};`], now)}`,
-        ];
-        if (known) {
-          const adds = yield* Effect.forEach(added, adding);
-          return yield* stop(
-            `${migration} rebuilds ${table}, adds ${added.map((it) => it.name).join(", ")} and leaves out ${column.name}, which has values. drizzle-kit 0.31 wrote a rename like this too, and the values would be lost. Nothing was applied.`,
-            ...rename!,
-            `If ${column.name} goes on purpose, back up the database.${adds.map((it) => it.hint).join("")} Then ${first(
-              adds.flatMap((it) => it.statements),
-              now,
-            )}`,
-          );
-        }
-        // SQLite does not drop a column that has an index, and never one of a key.
-        const indexed = (yield* tx.all(
-          sql`select distinct it.name from pragma_index_list(${old!}) it, pragma_index_info(it.name) on_column where it.origin = 'c' and lower(on_column.name) = ${name}`,
-        )) as { name: string }[];
-        const keyed =
-          column.pk ||
-          (yield* tx.all(
-            sql`select 1 from pragma_foreign_key_list(${old!}) where lower("from") = ${name}`,
-          )).length > 0;
-        return yield* stop(
-          `${migration} rebuilds ${table} and does not copy ${column.name}, which has values. Brick cannot tell whether that is on purpose or comes from another git branch, because ${
-            shared
-              ? `${shared.join(" and ")} in ${join(folder, "meta", "_journal.json")} have the same number and share one snapshot`
-              : `the snapshot of ${migration}, or of the migration it follows, is missing in ${folder}`
-          }. Nothing was applied.`,
-          ...(shared
-            ? [
-                "Give each its own number, in the journal and in the names of its SQL file and its snapshot, and restore the snapshot of each from git.",
-              ]
-            : [
-                snapshots.lost(index),
-                "The next steps are only for a folder in which you never merged two git branches with migrations, and a table that nobody changed with `brick db push` or by hand.",
-                ...(rename ?? []),
-                column.notnull && keyed
-                  ? `If ${column.name} goes on purpose, no SQL can empty or drop it first, as it is part of a key: restore the snapshot.`
-                  : `If ${column.name} goes on purpose, back up the database. Then ${first(
-                      column.notnull
-                        ? [
-                            ...indexed.map(
-                              (it) => `DROP INDEX ${quote(it.name)};`,
-                            ),
-                            `${alter} DROP COLUMN ${quote(column.name)};`,
-                          ]
-                        : [
-                            `UPDATE ${quote(old!)} SET ${quote(column.name)} = NULL;`,
-                          ],
-                      now,
-                    )}`,
-              ]),
+      const untouched = alone && reads.join() === writes.join();
+      const words = wordsOf(from!);
+      const left: string[] = [];
+      if (added.length || (untouched && !known))
+        for (const { name, hidden } of live)
+          if (
+            !hidden &&
+            !words.has(key(name)) &&
+            !made.has(key(name)) &&
+            (!known || known.has(key(name))) &&
+            (yield* some(` WHERE ${quote(name)} IS NOT NULL`))
+          )
+            left.push(name);
+      const keys = [...made.values()].filter((it) => it.pk).length;
+      /** The columns that need a value which nothing gives. SQLite numbers an INTEGER PRIMARY KEY itself. */
+      const required = missing.filter(
+        (it) =>
+          it.notnull &&
+          it.dflt_value === null &&
+          !it.hidden &&
+          !(it.pk && keys === 1 && /^integer$/i.test(it.type)),
+      );
+      const at = missing.length || left.length;
+      const own =
+        at > 0 &&
+        repaired(index, table!, [...missing.map((it) => it.name), ...left]);
+      const makes = isNew(index);
+      const filled = own ? [] : missing.filter((it) => !required.includes(it));
+      if (
+        !own &&
+        !makes &&
+        (left.length || (required.length && (yield* some())))
+      )
+        return yield* Effect.fail(
+          new Error(
+            stopped({
+              migration: migration!,
+              table: table!,
+              file: tagged ?? join(folder, migration!, "migration.sql"),
+              copy: statement!,
+              left,
+              missing,
+              required,
+              shared: !known && shared !== undefined,
+              unknown: known
+                ? undefined
+                : shared
+                  ? `${shared.join(" and ")} in ${join(folder, "meta", "_journal.json")} have the same number and share one snapshot. Give each its own number, in the journal and in the names of its SQL file and its snapshot, and restore the snapshot of each from git.`
+                  : `The snapshot of ${migration}, or of the migration it follows, is missing. ${snapshots.lost(index)}`,
+            }),
+          ),
         );
-      }
-      /** The values of the copy that are not a column of the old table. */
-      const blanks: [name: string, value: string][] = [];
-      for (const column of missing) {
-        names = names.filter((it) => plain(it) !== key(column.name));
-        // SQLite numbers an INTEGER PRIMARY KEY itself.
-        const numbered =
-          column.pk &&
-          /^integer$/i.test(column.type) &&
-          [...made.values()].filter((it) => it.pk).length === 1;
-        if (!column.notnull || column.dflt_value !== null || numbered) continue;
-        if (!fresh && (yield* some())) {
-          const { statements, hint } = yield* adding(column);
-          return yield* stop(
-            `${migration} rebuilds ${table} and adds ${column.name}, which is NOT NULL and has no default, and ${table} has rows. Nothing was applied.`,
-            `Give the old rows a value.${hint} Then ${first(statements, now)}`,
-          );
-        }
-        blanks.push([
-          quote(column.name),
-          isUnique(column) ? "CAST(rowid AS TEXT)" : blank(column),
-        ]);
-      }
-      // In a copy that somebody changed, an item that is only a name, of a column that is gone.
-      if (!written && alone && reads.length === writes.length && !fresh)
-        for (const [at, item] of reads.entries()) {
-          const name = quotedName(item);
-          if (!name || present.has(key(name))) continue;
-          if (!known?.has(key(name)) && plain(writes[at]!) !== key(name))
-            continue;
-          if (yield* some())
-            return yield* stop(
-              `${migration} rebuilds ${table} and copies "${name}", a column that this database lacks: SQLite would write the text ${name} in every row. Nothing was applied.`,
-              `Somebody changed this copy. In ${file ?? join(folder, migration!, "migration.sql")}, write a value such as NULL in place of "${name}" in the SELECT, and migrate again.`,
-            );
-        }
+      // A person can have written the rename, and another branch has dropped the column since.
+      const lost =
+        alone && !own && !makes
+          ? reads
+              .map(quotedName)
+              .find(
+                (it, at) =>
+                  it &&
+                  reads[at] !== writes[at] &&
+                  !present.has(key(it)) &&
+                  known?.has(key(it)),
+              )
+          : undefined;
+      if (lost && (yield* some()))
+        return yield* Effect.fail(
+          new Error(
+            `${migration} rebuilds ${table}, and nothing was applied. Its SELECT reads "${lost}", which the table no longer has, and SQLite would write that name as a text in every row. Write a value or NULL there in ${tagged ?? join(folder, migration!, "migration.sql")}, and migrate again.`,
+          ),
+        );
+      const texts = missing.filter((it) => !filled.includes(it));
+      if ((texts.length || left.length) && (yield* some()))
+        yield* Effect.logWarning(
+          `${migration} rebuilds ${table} as its SQL says.${
+            texts.length
+              ? ` Every old row gets the name of the column as its value in ${texts.map((it) => it.name).join(", ")}${own ? ", unless your own SQL replaces it" : ""}.`
+              : ""
+          }${left.length ? ` The values of ${left.join(", ")} go, unless your own SQL keeps them.` : ""}`,
+        );
+      /** What the copy reads for a column that the old table lacks. */
+      const values = new Map(
+        filled.map((it) => [
+          key(it.name),
+          it.dflt_value === null ? "NULL" : `(${it.dflt_value})`,
+        ]),
+      );
       const merge = (snapshots.parents(index)?.length ?? 0) > 1;
       const extra: string[] = [];
       for (const column of live) {
@@ -581,11 +628,11 @@ export function keepingColumns(
         const holdsMoreThan = (value: string) =>
           some(` WHERE ${quote(column.name)} IS NOT (${value})`);
         if (!there && !known) {
-          if (used.has(name)) continue;
+          if (words.has(name)) continue;
           const from = start("columns");
           if (!from || from.has(name)) {
             yield* Effect.log(
-              `${migration} rebuilds ${table} and drops ${column.name}, ${fresh ? "with the values that an earlier migration gave it, if any" : "which has no value"}. A snapshot is missing or shared in ${folder}, so Brick cannot tell whether another git branch made it`,
+              `${migration} rebuilds ${table} and leaves out ${column.name}. A snapshot is missing or shared in ${folder}, so Brick cannot tell whether another git branch made it`,
             );
             continue;
           }
@@ -632,7 +679,7 @@ export function keepingColumns(
 
       if (same)
         for (const name of names.map(plain)) {
-          if (present.has(name)) continue;
+          if (present.has(name) || values.has(name)) continue;
           // Another branch dropped the column or gave it another name. A merge
           // says that the app has it all the same; another rebuild did not know.
           if (!merge && !snapshots.elsewhere(index, "dropped", key(old!), name))
@@ -646,21 +693,22 @@ export function keepingColumns(
             );
         }
 
-      // Every old column goes: each row still needs one to be made with.
-      if (same && names.length + extra.length + blanks.length === 0) {
-        const [column] = missing;
-        if (column)
-          blanks.push([quote(column.name), `(${column.dflt_value ?? "NULL"})`]);
-      }
-      const columns = [...names, ...extra, ...blanks.map(([name]) => name)];
-      const values = [
-        ...(same ? names : [from]),
+      // No statement writes a generated column.
+      names = names.filter((it) => !made.get(plain(it))?.hidden || !same);
+      const columns = [...names, ...extra].join(", ");
+      const selected = [
+        ...(same
+          ? names.map((it) => values.get(plain(it)) ?? it)
+          : values.size
+            ? reads.map((it, at) =>
+                it === writes[at] ? (values.get(plain(it)) ?? it) : it,
+              )
+            : [from]),
         ...extra,
-        ...blanks.map(([, value]) => value),
       ].join(", ");
       yield* tx.run(
         sql.raw(
-          `INSERT INTO ${quote(target)} (${columns.join(", ")}) SELECT ${values} FROM ${quote(old!)}${rest}`,
+          `INSERT INTO ${quote(target)} (${columns}) SELECT ${selected} FROM ${quote(old!)}${rest}`,
         ),
       );
       if (extra.length)
@@ -738,7 +786,11 @@ export function keepingColumns(
       const alone =
         own && references.filter((it) => it.id === own.id).length === 1;
       const value = column.dflt_value;
-      const literal = value !== null && LITERAL.test(value);
+      const literal =
+        value !== null &&
+        /^([+-]?[\d.]+(e[+-]?\d+)?|x?'([^']|'')*'|"[^"]*"|null|true|false|current_\w+)$/i.test(
+          value,
+        );
       return [
         `ALTER TABLE ${quote(target)} ADD COLUMN ${quote(column.name)} ${column.type}`,
         ...(column.notnull ? ["NOT NULL"] : []),
@@ -781,8 +833,7 @@ export function keepingColumns(
     const run = tx.run(sql.raw(statement));
 
     const copying = COPY.exec(statement);
-    if (copying && key(copying[1]!) === key(copying[4]!))
-      return copy(tx, index, [...copying]);
+    if (copying) return copy(tx, index, [...copying]);
     const renaming = RENAME.exec(statement);
     if (renaming) return Effect.andThen(run, restoreIndexes(tx, renaming[2]!));
     return run;
@@ -803,7 +854,7 @@ export function keepingColumns(
       transaction: (use) =>
         session.transaction((tx) =>
           Effect.gen(function* () {
-            before = yield* tablesOf(tx);
+            before = yield* stateOf(tx);
             return yield* use({
               run: (query) => step(tx, query),
               all: (query) => tx.all(query),

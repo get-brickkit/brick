@@ -147,14 +147,25 @@ After a merge of two git branches, Git reports a conflict in `meta/_journal.json
 
 `migrate` then [keeps the columns of both branches](/docs/migrations#each-migration-runs-once-per-database), and `generate` treats the folder as [any other merge](#after-two-git-branches-are-merged).
 
-On SQLite, 0.16 wrote a wrong copy when one migration rebuilt a table and also added or renamed a column. `migrate` now does this:
+On SQLite, 0.16 wrote a wrong copy when one migration rebuilt a table and also added or renamed a column. `migrate` corrects it: each old row gets the default of the new column, or `NULL`.
 
-- **The migration adds a column.** Each old row gets the column's default, or `NULL`. A `NOT NULL` column without a default stops the migration when the table has rows, and the message says how to give them a value.
-- **The migration adds a column and leaves out another one that has values.** That can be a rename, which 0.16 left out of the SQL, so the values would be lost. The migration stops, and the message has the SQL for a rename and for a column that goes on purpose.
+The migration stops and changes nothing in two cases, because the values are yours to choose:
 
-A new database does not stop for these, as all its rows come from the migrations. A `NOT NULL` column without a default gets an empty text or `0` there, or the number of the row when each value must be different, and the log names a column that is left out with its values.
+- **It adds a column and leaves out another one that has values.** That can be a rename, which 0.16 left out of the SQL.
+- **It adds a `NOT NULL` column without a default**, and the table has rows.
 
-Brick leaves a copy that you changed by hand as you wrote it, and adds only the columns that its snapshots never knew. It stops in two cases. It stops when an item of its `SELECT` is nothing but the name of a column that the table no longer has, because SQLite would write that name as a text. Brick does not check this when the copy has a `WHERE`, a `JOIN` or other SQL after the table name. It also stops when a snapshot is missing or shared, and the copy leaves out a column that has values.
+The message names the columns, and the file and the line of the copy. Change the `SELECT` there, and do not change the database. The migration then does the same in every database:
+
+```sql
+-- 0.16 wrote this. The table has no column "heading" yet.
+INSERT INTO `__new_notes`("id", "heading") SELECT "id", "heading" FROM `notes`;
+-- `title` was renamed to `heading`:
+INSERT INTO `__new_notes`("id", "heading") SELECT "id", `title` FROM `notes`;
+-- `title` goes on purpose, and `heading` is new:
+INSERT INTO `__new_notes`("id", "heading") SELECT "id", NULL FROM `notes`;
+```
+
+Brick leaves the SQL as it is, and only logs a warning, when you repair the copy yourself: an `UPDATE` or a `DELETE` in the same file, or in a later migration that is still to run. It also does so in a new database, where every row comes from the migrations.
 
 Up to Brick 0.19, the old rows got the name of the column as their value, as a text. This also happened after a merge, when the other branch had dropped the column. A migration that already ran does not run again, so look for the wrong values yourself. Each SQL file that makes a table named `__new_...` has a line `INSERT INTO`. Run this query for each column that the line lists, here for the column `note` of the table `notes`:
 
@@ -172,7 +183,7 @@ Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no
 `brick db` and `migrateDatabase` refuse these folders and name what to fix:
 
 - A journal entry whose `when` is older than the entry before it. drizzle 1.0 would run it first. Set its `when` to at least one second after the entry before it.
-- Two journal entries with the same number, which share one snapshot. `generate` moves nothing then. `migrate` stops on SQLite when a rebuild leaves out a column that has values. Give each entry its own number, as after a merge.
+- Two journal entries with the same number, which share one snapshot. `generate` moves nothing then. `migrate` stops on SQLite when it needs that snapshot to know whether a column with values goes on purpose. Give each entry its own number, as after a merge.
 - A folder with both `meta/_journal.json` and migration folders. Run `brick db generate` to move the rest of the journal into folders.
 
 ## Flags
