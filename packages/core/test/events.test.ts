@@ -1256,7 +1256,39 @@ describe("delivering events", () => {
     );
     const recorder = await setup([paced], false);
     await recorder.record();
-    expect(await recorder.rows()).toHaveLength(1);
+    // Drained by hand, it starts nothing that it cannot count.
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await recorder.hub.drain()).toBe(0);
+      expect(String(errors.mock.calls[0]![1])).toContain(
+        "needs a key-value storage",
+      );
+    } finally {
+      errors.mockRestore();
+    }
+    expect(await recorder.rows()).toMatchObject([
+      { status: "pending", attempts: 0 },
+    ]);
+  });
+
+  it("holds a rateLimit in a process that only records events and drains by hand", async () => {
+    let ran = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 1, windowMs: 3_600_000 },
+          run: () => sync(() => ran++),
+        },
+      ],
+      false,
+      ":memory:",
+      Layer.succeed(AppStorage)(Brick.Storage({ driver: Brick.memory() })),
+    );
+    for (let i = 0; i < 3; i++) await ctx.record();
+    expect(await ctx.hub.drain()).toBe(1);
+    expect(ran).toBe(1);
   });
 
   it("keeps no delivered rows when retention is zero", async () => {

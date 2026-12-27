@@ -390,29 +390,35 @@ export function createEvents(
           yield* dispatch !== false
             ? starter(part)
             : requireEngine(part, context);
-      // Checked at start, like the engine: a listener without its storage would deliver nothing, or without its limit.
       const pacers = new Map<string, Pacer>();
-      if (dispatch !== false)
-        for (const listener of byName.values()) {
-          if (!listener.rateLimit) continue;
-          const { max, windowMs } = listener.rateLimit;
-          const owner = services.find((service) =>
-            service.listListeners().includes(listener),
-          );
-          const storage = yield* requireStorage(
-            { storage: owner?.storage },
-            `Listener '${listener.name}', which declares rateLimit,`,
-          );
-          const key = storageKey("rate-limit", [
-            owner?.name ?? null,
-            "listener",
-            listener.name,
-          ]);
-          pacers.set(listener.name, {
-            max,
-            count: increment(storage, key, windowMs, false),
-          });
-        }
+      for (const listener of byName.values()) {
+        if (!listener.rateLimit) continue;
+        const { max, windowMs } = listener.rateLimit;
+        const owner = services.find((service) =>
+          service.listListeners().includes(listener),
+        );
+        const storage = requireStorage(
+          { storage: owner?.storage },
+          `Listener '${listener.name}', which declares rateLimit,`,
+        );
+        // A process that delivers finds out at start. One that only records needs none,
+        // unless it drains by hand: then each count fails, and nothing starts without its limit.
+        if (dispatch !== false) yield* storage;
+        const key = storageKey("rate-limit", [
+          owner?.name ?? null,
+          "listener",
+          listener.name,
+        ]);
+        pacers.set(listener.name, {
+          max,
+          count: Effect.provideContext(
+            Effect.flatMap(storage, (found) =>
+              increment(found, key, windowMs, false),
+            ),
+            context,
+          ),
+        });
+      }
       const deliverable = (name: string) => {
         const listener = byName.get(name);
         if (!listener) return undefined;
