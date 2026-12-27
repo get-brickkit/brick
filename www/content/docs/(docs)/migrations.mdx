@@ -71,7 +71,15 @@ A rebuild that Drizzle Kit wrote copies only the columns that its git branch kne
 
 You do not edit the migration for this. In a folder with one line of history, a rebuild changes only to keep a column that its snapshots never knew.
 
-Brick tells these cases apart by the `snapshot.json` files, so commit and deploy them with the SQL. In a folder that Brick 0.16 wrote, they are the files in `meta/`. Without the snapshot of a rebuild or of the migration it follows, Brick cannot know whether the rebuild drops a column on purpose. When that column holds a value, the migrations stop and change nothing, and the message says what to restore. A rebuild that you wrote by hand in another form than Drizzle Kit's runs as it is, and loses every column that it does not copy.
+Brick tells these cases apart by the `snapshot.json` files, so commit and deploy them with the SQL. In a folder that Brick 0.16 wrote, they are the files in `meta/`. Without the snapshot of a rebuild or of the migration it follows, Brick cannot know whether the rebuild drops a column on purpose. When that column holds a value, the migrations stop and change nothing.
+
+The message names the snapshot to restore from git. When it is lost, and you never merged two git branches with migrations in that folder, the migration drops the column on purpose. Back up the database, drop the column yourself, and migrate again:
+
+```sql
+ALTER TABLE "notes" DROP COLUMN "title";
+```
+
+A rebuild that you wrote by hand in another form than Drizzle Kit's runs as it is, and loses every column that it does not copy.
 
 Brick changes nothing but the rebuild. Branches that contradict each other can still fail: one drops or renames what the other changes, or both add or both drop the same column. The pending migrations then roll back, and the database stays as it was. [After two git branches are merged](/docs/cli/db#after-two-git-branches-are-merged) says what to do.
 

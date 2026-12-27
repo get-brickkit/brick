@@ -399,7 +399,11 @@ describe("a folder of Brick 0.16 that does not say what a rebuild knew", () => {
       join(meta, "0003_snapshot.json"),
     );
     await run("generate", { out }, APP).catch(String);
-    await stops(database, "does not copy title", "Restore it from git");
+    await stops(
+      database,
+      "does not copy title",
+      "_more/snapshot.json from git",
+    );
   });
 });
 
@@ -485,5 +489,33 @@ describe("a rebuild of Brick 0.16 that also adds a column", () => {
       written.replace('SELECT "id", "body"', `SELECT "id", trim("body")`),
     );
     await stops(await kept("main"), "copies the column note");
+  });
+});
+
+describe("the message of a folder that was never merged and lost a snapshot", () => {
+  it("says how to go on when the migration drops or adds a column", async () => {
+    for (const [step, reason, row] of [
+      ["rebuild_drop", "does not copy old", { id: "my id", body: "my body" }],
+      [
+        "rebuild_add_required",
+        "copies the missing column note",
+        { id: "my id", body: "my body", old: "my old", note: "a value" },
+      ],
+    ] as const) {
+      const { meta, kept } = await merged(["main", step]);
+      const lost = join(meta, "0001_snapshot.json");
+      await rm(lost);
+      const database = await kept("main");
+      const message = await stops(
+        database,
+        reason,
+        `Restore ${lost} from git`,
+        `git log --all -- ${lost}`,
+        "If you never merged two git branches",
+      );
+      follow(database.at, message);
+      await run("migrate", database, []);
+      expect(rows(database.at)).toEqual([row]);
+    }
   });
 });

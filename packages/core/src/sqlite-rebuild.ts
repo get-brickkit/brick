@@ -165,6 +165,20 @@ class Snapshots {
     );
   }
 
+  /** What to restore when nothing tells what the migration at `index` started from. */
+  lost(index: number): string {
+    const fileOf = (it: number) => {
+      const { name, snapshot } = this.migrations[it]!;
+      return snapshot ?? join(this.folder, name!, "snapshot.json");
+    };
+    const missing = [...this.migrations.keys()].filter((it) => !this.at(it));
+    // The nearest one before it is the likely one. A misplaced snapshot can belong to a later one.
+    const file = missing.findLast((it) => it <= index) ?? missing[0];
+    return file === undefined
+      ? `Restore the snapshot that ${fileOf(index)} follows from git, and deploy it with the SQL.`
+      : `Restore ${fileOf(file)} from git, and deploy it with the SQL. This lists the commits that had it: git log --all -- ${fileOf(file)}`;
+  }
+
   /** The migration at `index` and every one that it follows. */
   history(index: number): Set<number> {
     const history = new Set([index]);
@@ -298,13 +312,13 @@ export function keepingColumns(
           (rows) => rows.length > 0,
         );
       /** Stops before the rebuild loses or makes up a value, when no snapshot says what it knew. */
-      const unsure = (what: string, does: string, otherwise = "") =>
+      const unsure = (what: string, does: string, unmerged: string) =>
         Effect.fail(
           new Error(
             `${migration} rebuilds ${table} and ${does} ${what}. Brick cannot tell whether that is on purpose or comes from another git branch, because ${
               shared
                 ? `${shared.join(" and ")} in ${join(folder, "meta", "_journal.json")} have the same number and share one snapshot. Nothing was applied. Give each its own number, in the journal and in the names of its SQL file and its snapshot, and restore the snapshot of each from git.`
-                : `the snapshot of ${migration}, or of the migration it follows, is missing in ${folder}. Nothing was applied. Restore it from git.${otherwise}`
+                : `the snapshot of ${migration}, or of the migration it follows, is missing in ${folder}. Nothing was applied.\n${snapshots.lost(index)}\nIf you never merged two git branches with migrations here, ${unmerged}`
             }`,
           ),
         );
@@ -345,7 +359,7 @@ export function keepingColumns(
             return yield* unsure(
               column.name,
               "does not copy",
-              ` If the column should go, drop it in this database first: ALTER TABLE ${quote(old!)} DROP COLUMN ${quote(column.name)};`,
+              `the migration drops the column on purpose: back up the database, drop the column yourself, and migrate again. For example: ALTER TABLE ${quote(old!)} DROP COLUMN ${quote(column.name)};`,
             );
           continue;
         }
@@ -414,7 +428,11 @@ export function keepingColumns(
             !snapshots.elsewhere(index, "dropped", key(old!), name)
           ) {
             if (!known && (shared || (yield* some())))
-              return yield* unsure(column.name, "copies the missing column");
+              return yield* unsure(
+                column.name,
+                "copies the missing column",
+                `the migration adds the column itself: ${addFirst(column)}`,
+              );
             if (known && (yield* some())) return yield* lacks(column);
             continue;
           }
@@ -457,7 +475,11 @@ export function keepingColumns(
           );
           if (again) continue;
           if (shared)
-            return yield* unsure(each.name, "does not make again the index");
+            return yield* unsure(
+              each.name,
+              "does not make again the index",
+              "",
+            );
           // It holds no value, and a folder without a merge can drop it on purpose.
           yield* Effect.log(
             `${migration} rebuilds ${table} and drops the index ${each.name}. A snapshot is missing in ${folder}, so Brick cannot tell whether another git branch made it`,
