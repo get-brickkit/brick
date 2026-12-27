@@ -167,7 +167,7 @@ $ sqlite3 -header -column shop.db \\
 ------------  -------  --------  ------------
 send-receipt  pending         1  SMTP timeout
 
-# One second later
+# A moment later
   listener     status    attempts  last_error
 ------------  ---------  --------  ----------
 send-receipt  delivered         2`,
