@@ -384,6 +384,8 @@ export function keepingColumns(
   const snapshots = new Snapshots(folder, migrations);
   /** The migrations that had run, and the words of their tables, before the first statement. */
   let before = { applied: new Set<string>(), tables: [] as string[] };
+  /** The columns that got their own name as a text, for a person's own SQL to replace. */
+  let unrepaired: { tables: Set<string>; column: string; stop: Error }[] = [];
   /** The indexes to make again once a new table has its name. */
   const indexes = new Map<string, { sql: string; columns: string[] }[]>();
 
@@ -428,14 +430,15 @@ export function keepingColumns(
   /**
    * What a person's own SQL does with the columns of a rebuilt table after the
    * copy, in this migration or in a later one that is still to run. drizzle-kit
-   * writes no such statement, and it can repair the copy.
+   * writes no such statement, and it can repair the copy. Whether it did for
+   * every row is for the rows to say, once all has run.
    */
   const repairedBy = (index: number, copy: string, table: string) => {
     const tables = new Set([key(table), `__new_${key(table)}`]);
     const written = new Set<string>();
     /** The conditions. */
     let seen = "";
-    let emptied = false;
+    let deletes = false;
     const own = migrations[index]!.sql;
     const later = migrations
       .slice(index + 1)
@@ -458,22 +461,19 @@ export function keepingColumns(
         ) ?? [];
       if (!verb || !tables.has(key(target!.replace(/["`]/g, "")))) continue;
       seen += /\b(WHERE|WHEN)\b[^]*$/i.exec(sql)?.[0] ?? "";
-      let outer = rest!.replace(/'(?:[^']|'')*'/g, "''");
-      while (/\([^()]*\)/.test(outer)) outer = outer.replace(/\([^()]*\)/g, "");
-      // A WHERE leaves some rows as they are, except one that joins the rows of a FROM.
-      const every = !/\bWHERE\b/i.test(outer) || /\bFROM\b/i.test(outer);
-      if (/^DELETE/i.test(verb)) emptied ||= !/\bWHERE\b/i.test(outer);
+      if (/^DELETE/i.test(verb)) deletes = true;
       else if (/^UPDATE/i.test(verb)) {
         const [, set = ""] = /\bSET\b([^]*)$/i.exec(rest!) ?? [];
         for (const item of itemsOf(set))
           for (const word of wordsOf(item.slice(0, item.indexOf("="))))
-            if (every || sql.includes(`'${word}'`)) written.add(word);
-      } else if (/REPLACE/i.test(verb) && /\bSELECT\b/i.test(outer))
+            written.add(word);
+      } else if (/REPLACE/i.test(verb) || /\bCONFLICT\b/i.test(rest!))
         for (const word of wordsOf(rest!)) written.add(word);
     }
     return {
-      /** Whether every row gets a value in the column, or goes. */
-      writes: ({ name }: LiveColumn) => emptied || written.has(key(name)),
+      tables,
+      /** Whether rows get a value in the column, or go. */
+      writes: ({ name }: LiveColumn) => deletes || written.has(key(name)),
       /** Whether it looks for the text that the copy makes up. */
       finds: ({ name }: LiveColumn) => seen.includes(`'${name}'`),
     };
@@ -575,28 +575,30 @@ export function keepingColumns(
         left.length > 0 && !(added.length && added.every(repair.writes));
       const empty = required.some((it) => !repair.writes(it));
       const filled = missing.filter(
-        (it) => !required.includes(it) && !repair.finds(it),
+        (it) =>
+          !(left.length && !makes) &&
+          !required.includes(it) &&
+          !repair.finds(it),
+      );
+      const stop = new Error(
+        stopped({
+          migration: migration!,
+          table: table!,
+          file: tagged ?? join(folder, migration!, "migration.sql"),
+          copy: statement!,
+          left,
+          missing,
+          required,
+          shared: !known && shared !== undefined,
+          unknown: known
+            ? undefined
+            : shared
+              ? `${shared.join(" and ")} in ${join(folder, "meta", "_journal.json")} have the same number and share one snapshot. Give each its own number, in the journal and in the names of its SQL file and its snapshot, and restore the snapshot of each from git.`
+              : `The snapshot of ${migration}, or of the migration it follows, is missing. ${snapshots.lost(index)}`,
+        }),
       );
       if (!makes && (lossy || (empty && (yield* some()))))
-        return yield* Effect.fail(
-          new Error(
-            stopped({
-              migration: migration!,
-              table: table!,
-              file: tagged ?? join(folder, migration!, "migration.sql"),
-              copy: statement!,
-              left,
-              missing,
-              required,
-              shared: !known && shared !== undefined,
-              unknown: known
-                ? undefined
-                : shared
-                  ? `${shared.join(" and ")} in ${join(folder, "meta", "_journal.json")} have the same number and share one snapshot. Give each its own number, in the journal and in the names of its SQL file and its snapshot, and restore the snapshot of each from git.`
-                  : `The snapshot of ${migration}, or of the migration it follows, is missing. ${snapshots.lost(index)}`,
-            }),
-          ),
-        );
+        return yield* Effect.fail(stop);
       // A person can have written the rename, and another branch has dropped the column since.
       const lost =
         alone && !makes
@@ -617,13 +619,24 @@ export function keepingColumns(
           ),
         );
       const texts = missing.filter((it) => !filled.includes(it));
-      if ((texts.length || left.length) && (yield* some()))
+      if (!makes)
+        for (const { name } of texts)
+          unrepaired.push({ tables: repair.tables, column: name, stop });
+      const warnings = [
+        ...(left.length
+          ? [
+              `the values of ${left.join(", ")} go, unless your own SQL keeps them`,
+            ]
+          : []),
+        ...(makes && texts.length
+          ? [
+              `every old row gets the name of the column as its value in ${texts.map((it) => it.name).join(", ")}`,
+            ]
+          : []),
+      ];
+      if (warnings.length && (yield* some()))
         yield* Effect.logWarning(
-          `${migration} rebuilds ${table} as its SQL says.${
-            texts.length
-              ? ` Every old row gets the name of the column as its value in ${texts.map((it) => it.name).join(", ")}${makes ? "" : ", unless your own SQL replaces it"}.`
-              : ""
-          }${left.length ? ` The values of ${left.join(", ")} go, unless your own SQL keeps them.` : ""}`,
+          `${migration} rebuilds ${table} as its SQL says: ${warnings.join(", and ")}`,
         );
       /** What the copy reads for a column that the old table lacks. */
       const values = new Map(
@@ -876,10 +889,23 @@ export function keepingColumns(
         session.transaction((tx) =>
           Effect.gen(function* () {
             before = yield* stateOf(tx);
-            return yield* use({
+            unrepaired = [];
+            const result = yield* use({
               run: (query) => step(tx, query),
               all: (query) => tx.all(query),
             });
+            for (const { tables, column, stop } of unrepaired)
+              for (const table of tables)
+                if (
+                  (yield* columnsOf(tx, table)).some(
+                    (it) => key(it.name) === key(column),
+                  ) &&
+                  (yield* tx.all(
+                    sql`select 1 from ${sql.identifier(table)} where ${sql.identifier(column)} = ${column} limit 1`,
+                  )).length
+                )
+                  return yield* Effect.fail(stop);
+            return result;
           }),
         ),
     },

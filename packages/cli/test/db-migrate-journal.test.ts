@@ -889,6 +889,22 @@ describe("a folder whose plain SQL is right", () => {
       ran: ["rename_0"],
       rows: [{ ...row, heading: "my title" }],
     },
+    "a backfill of some rows that are all there": {
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: {
+        fill: "UPDATE notes SET note = lower(body) WHERE body IS NOT NULL;",
+      },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "my body" }],
+    },
+    "a backfill in two parts": {
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: {
+        fill: "UPDATE notes SET note = 'a' WHERE old = 'my old';--> statement-breakpoint\nUPDATE notes SET note = 'b' WHERE old IS NOT 'my old';",
+      },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "a" }],
+    },
     "a table that a later migration empties": {
       steps: ["rename_0", "rename_1", "clear"],
       own: { clear: "DELETE FROM notes;" },
@@ -1001,6 +1017,14 @@ describe("a folder whose plain SQL is right", () => {
       ["DELETE FROM tags WHERE note_id NOT IN (SELECT id FROM notes);", "next"],
       ["DELETE FROM notes WHERE id = 'gone';", "next"],
       ["UPDATE notes SET heading = 'x' WHERE id = 'other';", "next"],
+      [
+        "UPDATE notes SET heading = 'x' FROM (SELECT 'other' AS i) WHERE id = i;",
+        "next",
+      ],
+      [
+        "UPDATE notes SET heading = 'x' WHERE id IS DISTINCT FROM 'my id';",
+        "next",
+      ],
       ["UPDATE notes SET heading = 'x' WHERE heading IS NULL;", "next"],
       ["REPLACE INTO notes (id, heading) VALUES ('other', 'x');", "next"],
       ["UPDATE notes SET body = 'heading = 1', id = id || 2 * 3;", "next"],
@@ -1075,17 +1099,14 @@ describe("a folder whose plain SQL is right", () => {
     }
   });
 
-  it("does not count a repair that ran before, and warns of what it leaves", async () => {
+  it("does not count a repair that ran before", async () => {
     const own = { fill: "UPDATE notes SET note = lower(body);" };
     const { kept } = await merged(
       ["main", "rebuild_add_required", "fill"],
       undefined,
       own,
     );
-    const database = await kept("main");
-    expect(await run("migrate", database, [])).toContain(
-      "gets the name of the column as its value in note, unless your own SQL replaces it",
-    );
+    await run("migrate", await kept("main"), []);
     // It names the column, and ran before the rebuild.
     const before = await merged(
       ["main", "rebuild_add_required", "fill"],
