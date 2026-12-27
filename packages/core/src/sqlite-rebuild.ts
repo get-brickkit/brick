@@ -282,7 +282,11 @@ export function keepingColumns(
         told && snapshots.misplaced(index, key(table!), new Set(made.keys()))
           ? undefined
           : told;
-      const { name: migration, shared } = migrations[index]!;
+      const { name: migration } = migrations[index]!;
+      /** The tags with one number that hide the snapshot of this migration, or one it follows. */
+      const shared = migrations
+        .slice(0, index + 1)
+        .findLast((it) => it.shared)?.shared;
       /** Whether the old table has a row, or one that `where` finds. */
       const some = (where = "") =>
         Effect.map(
@@ -290,10 +294,10 @@ export function keepingColumns(
           (rows) => rows.length > 0,
         );
       /** Stops before the rebuild loses or makes up a value, when no snapshot says what it knew. */
-      const unsure = (column: string, does: string, otherwise = "") =>
+      const unsure = (what: string, does: string, otherwise = "") =>
         Effect.fail(
           new Error(
-            `${migration} rebuilds ${table} and ${does} ${column}. Brick cannot tell whether that is on purpose or another git branch changed the column, because ${
+            `${migration} rebuilds ${table} and ${does} ${what}. Brick cannot tell whether that is on purpose or comes from another git branch, because ${
               shared
                 ? `${shared.join(" and ")} in ${join(folder, "meta", "_journal.json")} have the same number and share one snapshot. Nothing was applied. Give each its own number, in the journal and in the names of its SQL file and its snapshot, and restore the snapshot of each from git.`
                 : `the snapshot of ${migration}, or of the migration it follows, is missing in ${folder}. Nothing was applied. Restore it from git.${otherwise}`
@@ -407,7 +411,17 @@ export function keepingColumns(
       const unknown: { sql: string; columns: string[] }[] = [];
       for (const each of found) {
         const name = key(each.name);
-        if (!knownIndexes || knownIndexes.has(name)) continue;
+        if (!knownIndexes) {
+          const again = migrations[index]!.sql.some(
+            (it) =>
+              /^\s*CREATE\s+(UNIQUE\s+)?INDEX/i.test(it) &&
+              it.toLowerCase().includes(`\`${name}\``),
+          );
+          if (shared && !again)
+            return yield* unsure(each.name, "does not make again the index");
+          continue;
+        }
+        if (knownIndexes.has(name)) continue;
         const on = (yield* tx.all(
           sql`select name from pragma_index_info(${each.name}) where name is not null`,
         )) as { name: string }[];

@@ -155,7 +155,7 @@ Two naming rules of drizzle-kit 0.31 stay, so a database that 0.16 built sees no
 `brick db` and `migrateDatabase` refuse these folders and name what to fix:
 
 - A journal entry whose `when` is older than the entry before it. drizzle 1.0 would run it first. Set its `when` to at least one second after the entry before it.
-- Two journal entries with the same number, which share one snapshot. `generate` moves nothing then. `migrate` stops on SQLite when a rebuild leaves out a column, or copies one that the database lacks. Give each entry its own number, as after a merge.
+- Two journal entries with the same number, which share one snapshot. `generate` moves nothing then. `migrate` stops on SQLite when a rebuild leaves out a column or an index, or copies a column that the database lacks. Give each entry its own number, as after a merge.
 - A folder with both `meta/_journal.json` and migration folders. Run `brick db generate` to move the rest of the journal into folders.
 
 ## Flags

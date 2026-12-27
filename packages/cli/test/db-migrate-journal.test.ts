@@ -278,6 +278,33 @@ describe("a folder of Brick 0.16 that does not say what a rebuild knew", () => {
       ]);
     });
 
+  it("stops at a rebuild that follows one of two migrations with one number", async () => {
+    const { meta, kept } = await merged(
+      ["main", "nullable", "title", "rebuild_drop"],
+      [0, 1, 1, 2],
+    );
+    const read = async (file: string) =>
+      JSON.parse(await readFile(file, "utf8"));
+    const { id } = await read(join(fixtures, "title.json"));
+    const file = join(meta, "0002_snapshot.json");
+    await writeFile(
+      file,
+      JSON.stringify({ ...(await read(file)), prevId: id }),
+    );
+    const reason = "0001_nullable and 0001_title in";
+    await stops(await kept(), reason, "does not copy old");
+    await stops(await kept("main", "title"), reason);
+  });
+
+  it("stops with one number twice, when an index would go", async () => {
+    const { kept } = await merged(["main", "nullable", "title"], [0, 1, 1]);
+    const database = await kept("main");
+    const db = new Database(database.at);
+    db.run("CREATE INDEX on_body ON notes (body)");
+    db.close();
+    await stops(database, "does not make again the index on_body");
+  });
+
   it("goes on with one number twice, when the rebuild copies every column", async () => {
     const { kept } = await merged(["main", "title", "nullable"], [0, 1, 1]);
     const database = await kept("main", "nullable");
