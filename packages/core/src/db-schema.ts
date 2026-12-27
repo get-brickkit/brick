@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { Cause, Effect } from "effect";
 import { BeforeSchemaChange } from "./config";
-import { keepingColumns, type Migration } from "./sqlite-rebuild";
+import { keepingColumns, sqliteToken, type Migration } from "./sqlite-rebuild";
 import {
   getTableColumns,
   getTableName,
@@ -123,10 +123,6 @@ const runnable = (statement: string) => {
   while (statement.includes(tag)) tag += "_";
   return `do $${tag}_do$ begin execute $${tag}$${statement}$${tag}$; end $${tag}_do$`;
 };
-
-/** `token` for SQLite, which also quotes names with backticks and brackets. */
-const sqliteToken =
-  /\s+|--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|(;)|[\w$\u0080-\uffff]+|[\s\S]/g;
 
 /**
  * The commands of a SQLite statement, which the driver runs only the first of.

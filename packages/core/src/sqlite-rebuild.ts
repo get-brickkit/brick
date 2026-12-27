@@ -32,6 +32,15 @@ const RENAME = new RegExp(
   `${START}ALTER TABLE\\s+[\`"]__new_([^\`"]+)[\`"]\\s+RENAME TO\\s+${NAME}\\s*;?\\s*$`,
   "i",
 );
+/** A table that gets another name, and is not the new one of a rebuild. */
+const MOVE = new RegExp(
+  `${START}ALTER TABLE\\s+[\`"](?!__new_)([^\`"]+)[\`"]\\s+RENAME TO\\s+${NAME}`,
+  "i",
+);
+/** How drizzle-kit starts a statement that makes a column. */
+const KIT =
+  /^\s*(CREATE TABLE `|ALTER TABLE `[^`]+` (ADD `|RENAME COLUMN ["`]))/;
+
 interface Entry {
   name: string;
   /** The SQL of a column's default. */
@@ -178,28 +187,6 @@ class Snapshots {
     );
   }
 
-  /** Whether drizzle-kit made a column of a table in this folder, as far as the snapshots and its SQL tell. */
-  makes(table: string, name: string): boolean {
-    const [on, column] = [`\`${table}\``, `\`${name}\``];
-    return this.migrations.some((migration, it) => {
-      const snapshot = this.at(it);
-      if (snapshot)
-        return namesIn(snapshot, "columns", key(table)).includes(key(name));
-      return migration.sql.some(
-        (sql) =>
-          sql.includes(`ALTER TABLE ${on} ADD ${column} `) ||
-          (sql.includes(`ALTER TABLE ${on} RENAME COLUMN `) &&
-            // 0.31 has these names in double quotes.
-            sql.replaceAll('"', "`").includes(` TO ${column}`)) ||
-          (/^\s*CREATE TABLE `/.test(sql) &&
-            [on, `\`__new_${table}\``].some((it) =>
-              sql.includes(`TABLE ${it} (`),
-            ) &&
-            sql.includes(`\t${column} `)),
-      );
-    });
-  }
-
   /** Why nothing tells what the migration at `index` started from, and what to restore. */
   lost(index: number): string {
     const missing = [...this.migrations.keys()].filter((it) => !this.at(it));
@@ -224,18 +211,17 @@ class Snapshots {
     return history;
   }
 
-  /** Whether the migration at `index` itself adds or drops a column or an index of a table. */
+  /** Whether the migration at `index` itself adds or drops a column of a table. */
   changes(
     index: number,
     change: "added" | "dropped",
-    kind: "columns" | "indexes",
     table: string,
     name: string,
   ): boolean {
     const snapshot = this.at(index);
     if (!snapshot) return false;
-    const before = this.known(index, kind, table)?.has(name) ?? false;
-    const after = namesIn(snapshot, kind, table).includes(name);
+    const before = this.known(index, "columns", table)?.has(name) ?? false;
+    const after = namesIn(snapshot, "columns", table).includes(name);
     return change === "added" ? !before && after : before && !after;
   }
 
@@ -256,8 +242,7 @@ class Snapshots {
   ): boolean {
     const own = this.history(index).union(new Set(this.line(index)));
     return this.migrations.some(
-      (_, it) =>
-        !own.has(it) && this.changes(it, change, "columns", table, name),
+      (_, it) => !own.has(it) && this.changes(it, change, table, name),
     );
   }
 }
@@ -275,6 +260,9 @@ interface Session {
   transaction(use: (tx: Tx) => Effect.Effect<any, any>): any;
 }
 
+/** What `COPY` finds: the statement, the table, the names, the SELECT, the old table and the rest. */
+type Parts = readonly [string, string, string, string, string, string];
+
 interface LiveColumn {
   name: string;
   type: string;
@@ -287,30 +275,72 @@ interface LiveColumn {
 /** The key of a name, in quotes or not. */
 const unquoted = (name: string) => key(name.replace(/[`"]/g, ""));
 
-/** The names, texts, numbers and signs of SQL, without its comments. */
+/** The tokens of SQLite's SQL. A name can be in double quotes, backticks or brackets. */
+export const sqliteToken =
+  /\s+|--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|(;)|[\w$\u0080-\uffff]+|[\s\S]/g;
+
+/** The names, texts and signs of SQL, without its comments. */
 const tokensOf = (text: string) =>
-  Array.from(
-    text.matchAll(
-      /'(?:[^']|'')*'|--[^\n]*|\/\*[^]*?\*\/|"[^"]+"|`[^`]+`|\[[^\]]+\]|\d[\w.]*(?:(?<=[eE])[+-]\d+)?|[\p{L}\p{N}_$]+|\S/gu,
-    ),
-    ([it]) => it,
-  ).filter((it) => !/^(--|\/\*)/.test(it));
+  (text.match(sqliteToken) ?? []).filter((it) => !/^(\s|--|\/\*)/.test(it));
+
 /** The key of one whole name, in quotes or not. */
-const nameOf = (token = "") => key(token.replace(/^["`[]([^]*)["`\]]$/, "$1"));
-
-/** What can stand before a value: nothing, a sign or one of these words. A name after something else is an alias. */
-const OPERAND_AFTER =
-  /^([^\p{L}\p{N}_$'"`[)]?|distinct|all|case|when|then|else|and|or|not|is|in|like|glob|between|from|where|on|by)$/iu;
-
-/** A column's default in SQL: an expression in brackets. */
-const defaultOf = ({ dflt_value: value }: LiveColumn) => {
-  if (value === null) return "";
-  const literal =
-    /^([+-]?[\d.]+(e[+-]?\d+)?|x?'([^']|'')*'|"[^"]*"|null|true|false|current_\w+)$/i.test(
-      value,
-    );
-  return ` DEFAULT ${literal ? value : `(${value})`}`;
+const nameOf = (token = "") => {
+  const quoted = /^["`'[]/.exec(token)?.[0];
+  if (!quoted) return key(token);
+  return key(token.slice(1, -1).replaceAll(quoted + quoted, quoted));
 };
+
+/**
+ * What a statement does with a column or an index of a table: it adds or drops
+ * it, or makes the table, or the new one of a rebuild, `with` or `without` it.
+ */
+const effectOn = (
+  statement: string,
+  kind: "index" | "column",
+  table: string,
+  name: string,
+): "adds" | "drops" | "with" | "without" | undefined => {
+  const tokens = tokensOf(statement);
+  const next = (words: RegExp) =>
+    words.test(tokens[0] ?? "") ? key(tokens.shift()!) : "";
+  const nextName = () => {
+    if (tokens[1] === ".") tokens.splice(0, 2);
+    return nameOf(tokens.shift());
+  };
+  const verb = next(/^(create|drop|alter)$/i);
+  next(/^unique$/i);
+  if (!verb || next(/^(index|table)$/i) !== (kind === "index" ? kind : "table"))
+    return undefined;
+  while (next(/^(if|not|exists)$/i));
+  const on = nextName();
+  if (kind === "index") {
+    if (on !== key(name)) return undefined;
+    return verb === "create" ? "adds" : "drops";
+  }
+  if (verb === "create" && [key(table), `__new_${key(table)}`].includes(on)) {
+    let depth = 0;
+    const made = tokens.some((token, at) => {
+      depth += token === "(" ? 1 : token === ")" ? -1 : 0;
+      return (
+        depth === 1 &&
+        /^[(,]$/.test(token) &&
+        nameOf(tokens[at + 1]) === key(name)
+      );
+    });
+    return made ? "with" : "without";
+  }
+  if (verb !== "alter" || on !== key(table)) return undefined;
+  const change = next(/^(add|drop|rename)$/i);
+  next(/^column$/i);
+  if (change && nextName() === key(name))
+    return change === "add" ? "adds" : "drops";
+  const renamed = change === "rename" && next(/^to$/i);
+  return renamed && nextName() === key(name) ? "adds" : undefined;
+};
+
+/** A default that needs no brackets: anything else is an expression. */
+const LITERAL =
+  /^([+-]?[\d.]+(e[+-]?\d+)?|x?'([^']|'')*'|"[^"]*"|null|true|false|current_\w+)$/i;
 
 /** Marks a statement with the migration it is from: the migrator hands over the text alone. */
 const mark = (index: number, statement: string) =>
@@ -359,324 +389,340 @@ export function keepingColumns(
     migrations[index]!.file ??
     join(folder, migrations[index]!.name!, "migration.sql");
 
-  /**
-   * The statement still to run after a copy that makes an index or a column of
-   * the table itself, before one that expects it to be there.
-   */
-  const madeLater = (
-    index: number,
-    copy: string,
-    kind: "index" | "column",
-    table: string,
-    name: string,
+  const isApplied = (index: number) =>
+    before.applied.has(migrations[index]!.name!);
+
+  /** The statements after a copy: those still to run, or those that ran before it. */
+  const after = (index: number, copy: string, ran: boolean) =>
+    migrations.flatMap(({ sql }, it) =>
+      it < index || ran !== (it > index && isApplied(it))
+        ? []
+        : sql
+            .slice(it === index ? sql.indexOf(copy) + 1 : 0)
+            .map((statement) => ({ statement, index: it })),
+    );
+
+  /** The first of some statements that adds an index or a column of the table itself, before one that expects it to be there. */
+  const addedBy = (
+    statements: { statement: string }[],
+    ...what: ["index" | "column", table: string, name: string]
   ): string | undefined => {
-    const own = migrations[index]!.sql;
-    for (const statement of [
-      ...own.slice(own.indexOf(copy) + 1),
-      ...migrations
-        .slice(index + 1)
-        .filter((it) => !before.applied.has(it.name!))
-        .flatMap((it) => it.sql),
-    ]) {
-      const tokens = tokensOf(statement);
-      const next = (...words: string[]) =>
-        words.includes(key(tokens[0] ?? "")) ? key(tokens.shift()!) : undefined;
-      const nextName = () => {
-        if (tokens[1] === ".") tokens.splice(0, 2);
-        return nameOf(tokens.shift());
-      };
-      let verb: string | undefined;
-      if (kind === "index") {
-        verb = next("create", "drop");
-        next("unique");
-        if (!verb || !next("index")) continue;
-        if (next("if")) {
-          next("not");
-          next("exists");
-        }
-      } else {
-        if (!next("alter") || !next("table") || nextName() !== key(table))
-          continue;
-        verb = next("add", "drop", "rename");
-        next("column");
-      }
-      if (verb && nextName() === key(name))
-        return /create|add/.test(verb) ? statement : undefined;
-    }
-    return undefined;
-  };
-
-  /** The rows with a value in a column, apart from the default that a later statement gives them again. */
-  const valued = (column: LiveColumn, later: string | undefined) => {
-    const name = quote(column.name);
-    const value = column.dflt_value;
-    const flat = (text: string) =>
-      `${tokensOf(text)
-        .map((it) => it.replace(/^default$/i, "DEFAULT"))
-        .join(" ")} `;
-    const again =
-      value !== null &&
-      later !== undefined &&
-      [value, `(${value})`].some((it) =>
-        flat(later).includes(` DEFAULT ${flat(it)}`),
-      );
-    return ` WHERE ${name} IS NOT NULL${again ? ` AND ${name} IS NOT (${value})` : ""}`;
+    const first = statements.find(({ statement }) =>
+      /adds|drops/.test(effectOn(statement, ...what) ?? ""),
+    )?.statement;
+    return first && effectOn(first, ...what) === "adds" ? first : undefined;
   };
 
   /**
-   * Stops before a rebuild leaves out a column that has values, when no
-   * snapshot says whether that is on purpose. The copy itself can say so: it
-   * reads the column, or names it in a comment.
+   * Whether the migrations before a rebuild leave a column that drizzle-kit
+   * made in the table. Only then does the folder with its snapshot back keep
+   * the column, or drop it on purpose.
    */
-  const settled = (
-    index: number,
-    [statement, table, select, rest]: string[],
-    live: LiveColumn[],
-    made: ReadonlyMap<string, LiveColumn>,
-    missing: string[],
-    some: (where: string) => Effect.Effect<boolean, unknown>,
-  ) =>
-    Effect.gen(function* () {
-      const comment =
-        /\/\*\s*without\b([^]*?)\*\//i.exec(select! + rest!)?.[1] ?? "";
-      const mentioned = new Set(
-        comment
-          .match(/"[^"]+"|`[^`]+`|[^,"`]+/g)
-          ?.map((it) => nameOf(it.trim())),
-      );
-      const tokens = tokensOf(select!);
-      // With a subquery, a name without its table can be of another one.
-      const alone = tokens.some((it) => key(it) === "select") ? "" : table;
-      for (const [at, token] of tokens.entries()) {
-        const owner = tokens[at - 1] === "." ? tokens[at - 2] : alone;
-        // Not a table or a function, and not a column of another table in a JOIN.
-        if (
-          !/^[.(]$/.test(tokens[at + 1] ?? "") &&
-          OPERAND_AFTER.test(tokens[at - 1] ?? "") &&
-          nameOf(owner) === key(table!)
-        )
-          mentioned.add(nameOf(token));
-      }
-      const left: { column: LiveColumn; held: boolean }[] = [];
-      for (const column of live) {
-        if (column.hidden || made.has(key(column.name))) continue;
-        const later = madeLater(
-          index,
-          statement!,
-          "column",
-          table!,
-          column.name,
+  const madeBefore = (index: number, table: string, name: string) => {
+    for (let it = index - 1; it >= 0; it--)
+      for (const statement of migrations[it]!.sql.toReversed()) {
+        // Before this one, the table had another name.
+        const [, from, to] = MOVE.exec(statement) ?? [];
+        if (from && key(to!) === key(table)) table = from;
+        const effect = effectOn(statement, "column", table, name);
+        if (!effect) continue;
+        const snapshot = snapshots.at(it);
+        // Not a column that somebody wrote by hand, which no snapshot has.
+        return (
+          (effect === "adds" || effect === "with") &&
+          (snapshot
+            ? namesIn(snapshot, "columns", key(table)).includes(key(name))
+            : KIT.test(statement))
         );
-        left.push({ column, held: yield* some(valued(column, later)) });
       }
-      const names = (of: typeof left, note = "") =>
-        of.map((it) => it.column.name + (it.held ? "" : note)).join(", ");
-      const all = names(left, " (no values in this database)");
-      // Every row of a new database comes from the migrations.
-      const isNew =
-        !migrations.some((it) => before.applied.has(it.name!)) &&
-        !before.tables.has(key(table!));
-      if (
-        isNew ||
-        !left.some((it) => it.held && !mentioned.has(key(it.column.name)))
-      ) {
-        if (left.length)
-          yield* Effect.log(
-            `${migrations[index]!.name} rebuilds ${table} without ${all}`,
-          );
-        return;
-      }
-      const known = left.filter((it) =>
-        snapshots.makes(table!, it.column.name),
-      );
-      const foreign = left.filter((it) => !known.includes(it));
-      // Each rebuild that is still to run would leave the column out again.
-      const files = migrations.flatMap(({ name, sql }, it) =>
-        it >= index &&
-        !before.applied.has(name!) &&
-        sql.some((each) => key(COPY.exec(each)?.[1] ?? "") === key(table!))
-          ? [fileOf(it)]
-          : [],
-      );
-      return yield* Effect.fail(
-        new Error(
-          [
-            `${migrations[index]!.name} rebuilds ${table} without these columns: ${all}. Nothing was applied.`,
-            ...(known.length
-              ? [
-                  `Brick cannot tell whether that is on purpose for ${names(known)}, or another git branch made it: ${snapshots.lost(index)}`,
-                ]
-              : []),
-            ...(foreign.length
-              ? [
-                  `No migration of drizzle-kit in this folder makes ${names(foreign)}: \`brick db push\` did, SQL by hand, or a migration that is not here. Restoring a snapshot does not keep them. To keep them with their values, add this right after the bracket of CREATE TABLE \`__new_${table}\` in ${files.join(" and ")}, and leave the copy as it is: ${foreign
-                    .map(
-                      ({ column }) =>
-                        `\`${column.name}\` ${column.type}${column.notnull && column.dflt_value !== null ? " NOT NULL" : ""}${defaultOf(column)},`,
-                    )
-                    .join(" ")}`,
-                ]
-              : []),
-            ...(missing.length
-              ? [
-                  `The copy also adds ${missing.join(", ")}. If one is a new name for a column above, write the old name in its place in the SELECT, in backticks, or its values are lost.`,
-                ]
-              : []),
-            `Only when you never merged two git branches with migrations here, and nobody changed the table with \`brick db push\` or by hand, the migration drops them on purpose. Then, or when no database needs the values, name each one before the semicolon of the copy in ${fileOf(index)}, and migrate again: FROM \`${table}\` /* without ${left.map(({ column: { name } }) => (/^\w+$/.test(name) ? name : quote(name))).join(", ")} */;`,
-          ].join("\n"),
-        ),
-      );
-    });
+    return false;
+  };
 
-  /** Runs the copy of a rebuild with every column that the old and the new table should share. */
-  const copy = (
-    tx: Tx,
-    index: number,
-    [statement, table, into, from, old, rest]: string[],
-  ) =>
+  /** What a copy that is about to run finds. */
+  const lookAt = (tx: Tx, index: number, parts: Parts) =>
     Effect.gen(function* () {
+      const [statement, table, into, from, old, rest] = parts;
       const target = `__new_${table}`;
-      const live = yield* columnsOf(tx, old!);
+      const live = yield* columnsOf(tx, old);
+      const present = new Set(live.map((it) => key(it.name)));
       const made = new Map(
         (yield* columnsOf(tx, target)).map((it) => [key(it.name), it]),
       );
-      // A name can hold a comma or a bracket, so a quoted one is read as a whole.
-      let names: string[] = into!.match(/[`"][^`"]+[`"]|[^\s,`"]+/g) ?? [];
-      // A list that somebody changed can hold expressions: what is there stays, and columns are added.
-      const same =
-        unquoted(from!).replace(/\s/g, "") ===
-        unquoted(into!).replace(/\s/g, "");
-      const copied = new Set(names.map(unquoted));
-
       const later = (kind: "index" | "column", name: string) =>
-        madeLater(index, statement!, kind, table!, name);
-      const present = new Set(live.map((it) => key(it.name)));
-      const makes = new Set(made.keys());
-      const own = snapshots.at(index);
-      const misplaced = own && snapshots.misplaced(index, key(table!), makes);
-      /** The columns that the snapshot of this rebuild has, and its SQL does not make: a merge that a person straightened. */
-      const straightened = new Set(
-        own && !misplaced
-          ? namesIn(own, "columns", key(table!)).filter(
-              (it) => present.has(it) && !makes.has(it) && !later("column", it),
-            )
-          : [],
+        addedBy(after(index, statement, false), kind, table, name);
+      const some = (where = "") =>
+        Effect.map(
+          tx.all(sql.raw(`SELECT 1 FROM ${quote(old)}${where} LIMIT 1`)),
+          (rows) => rows.length > 0,
+        );
+      /** Whether a column has values, other than the default that a later statement gives every row again. */
+      const holds = ({ name, dflt_value: value }: LiveColumn) =>
+        Effect.gen(function* () {
+          if (!(yield* some(` WHERE ${quote(name)} IS NOT NULL`))) return false;
+          const adds = tokensOf(later("column", name) ?? "");
+          const given = adds.slice(
+            adds.findIndex((it) => key(it) === "default") + 1,
+          );
+          const same = [value, `(${value})`].some((it) => {
+            const tokens = tokensOf(it ?? "");
+            // Not the 1 of 1.5.
+            return (
+              tokens.length > 0 &&
+              tokens.every((token, at) => token === given[at]) &&
+              given[tokens.length] !== "."
+            );
+          });
+          return (
+            !same || (yield* some(` WHERE ${quote(name)} IS NOT (${value})`))
+          );
+        });
+
+      const snapshot = snapshots.at(index);
+      const misplaced =
+        snapshot &&
+        snapshots.misplaced(index, key(table), new Set(made.keys()));
+      const own =
+        snapshot && !misplaced ? namesIn(snapshot, "columns", key(table)) : [];
+      const ran = after(index, statement, true);
+      /**
+       * The columns that the rebuild cannot drop on purpose. Its snapshot has
+       * them, as when a person straightened a merge. Or a later migration made
+       * them, and this database ran that one first.
+       */
+      const sure = [...present].filter(
+        (it) =>
+          !made.has(it) &&
+          (addedBy(ran, "column", table, it) ||
+            (own.includes(it) && !later("column", it))),
       );
       // Nothing was merged: the SQL has all that this rebuild has to do.
-      const unmerged = snapshots.unmerged && !straightened.size;
+      const unmerged = snapshots.unmerged && !sure.length;
+      /** The columns that the rebuild knew, or `undefined` when nothing tells. */
       const known =
         unmerged || misplaced
           ? undefined
-          : snapshots.known(index, "columns", key(old!));
-      const some = (where = "") =>
-        Effect.map(
-          tx.all(sql.raw(`SELECT 1 FROM ${quote(old!)}${where} LIMIT 1`)),
-          (rows) => rows.length > 0,
-        );
+          : snapshots.known(index, "columns", key(old));
+      // A name can hold a comma or a bracket, so a quoted one is read as a whole.
+      const names: string[] = into.match(/[`"][^`"]+[`"]|[^\s,`"]+/g) ?? [];
       // In a copy as drizzle-kit 0.31 wrote it: SQLite reads a missing name in double quotes as a text.
       const missing =
-        into!.trim() === from!.trim() &&
-        /^\s*;?\s*$/.test(rest!.replace(/--[^\n]*|\/\*[^]*?\*\//g, ""))
+        into.trim() === from.trim() && tokensOf(rest).every((it) => it === ";")
           ? names.filter(
               (it) => it.startsWith('"') && !present.has(unquoted(it)),
             )
           : [];
-      if (!known && !unmerged)
-        yield* settled(
-          index,
-          [statement!, table!, from!, rest!],
-          live.filter((it) => !straightened.has(key(it.name))),
-          made,
-          missing,
-          some,
-        );
+      /** Whether it follows two migrations: `brick db generate --merge` wrote it. */
       const merge = (snapshots.parents(index)?.length ?? 0) > 1;
-      const extra: string[] = [];
-      for (const column of live) {
-        const name = key(column.name);
-        if (column.hidden || copied.has(name)) continue;
-        const there = made.get(name);
-        if (
-          there
-            ? there.hidden || (!merge && known?.has(name))
-            : !straightened.has(name) && (!known || known.has(name))
-        )
+      return {
+        index,
+        name: migrations[index]!.name,
+        statement,
+        table,
+        old,
+        target,
+        live,
+        present,
+        made,
+        names,
+        missing,
+        later,
+        some,
+        holds,
+        sure,
+        unmerged,
+        known,
+        merge,
+      };
+    });
+  type Rebuild = Effect.Success<ReturnType<typeof lookAt>>;
+
+  /** What keeps a column that a restored snapshot does not: the line to add, and the statement that would add it again. */
+  const adviceFor = (tx: Tx, of: Rebuild, column: LiveColumn) => {
+    const files = [fileOf(of.index)];
+    let again = "";
+    for (const { statement, index } of after(of.index, of.statement, false)) {
+      const effect = effectOn(statement, "column", of.table, column.name);
+      if (effect === "without") files.push(fileOf(index));
+      if (effect === "adds")
+        again = ` Then put SELECT 1; in place of ${statement.trim().replace(/;?$/, ";")} in ${fileOf(index)}`;
+      if (effect && effect !== "without") break;
+    }
+    // Without a default, a database without the column could not fill it.
+    const notnull = column.dflt_value === null ? 0 : column.notnull;
+    return Effect.map(
+      definition(tx, of.old, { ...column, notnull }),
+      (line) =>
+        `To keep ${column.name} with its values, add this right after the bracket of CREATE TABLE \`${of.target}\` in ${files.join(" and ")}, and leave the copy as it is: ${line},${again}`,
+    );
+  };
+
+  /**
+   * Stops before a rebuild leaves out a column that has values, when no
+   * snapshot says whether that is on purpose. A comment in the copy can say so.
+   */
+  const settled = (tx: Tx, of: Rebuild) =>
+    Effect.gen(function* () {
+      const { index, table, made, sure, missing } = of;
+      const left = of.live.filter(({ name, hidden }) => {
+        const it = key(name);
+        return !hidden && !made.has(it) && !sure.includes(it);
+      });
+      const comment = of.statement
+        .match(sqliteToken)!
+        .find((it) => /^\/\*\s*without\b/i.test(it));
+      const named = tokensOf(comment?.replace(/^..\s*without|..$/gi, "") ?? "")
+        .join(" ")
+        .split(" , ")
+        .map(nameOf);
+      const held = yield* Effect.filter(left, of.holds);
+      const none = " (no values in this database)";
+      const all = left
+        .map((it) => it.name + (held.includes(it) ? "" : none))
+        .join(", ");
+      // Every row of a new database comes from the migrations.
+      const isNew =
+        !migrations.some((_, it) => isApplied(it)) &&
+        !before.tables.has(key(table));
+      if (isNew || held.every((it) => named.includes(key(it.name)))) {
+        if (left.length)
+          yield* Effect.log(`${of.name} rebuilds ${table} without ${all}`);
+        return;
+      }
+      const isKnown = (it: LiveColumn) => madeBefore(index, table, it.name);
+      const names = (some: LiveColumn[]) =>
+        some.map((it) => it.name).join(", ");
+      const known = left.filter(isKnown);
+      const foreign = left.filter((it) => !isKnown(it));
+      const lines = [
+        `${of.name} rebuilds ${table} without these columns: ${all}. Nothing was applied.`,
+      ];
+      if (known.length)
+        lines.push(
+          `Brick cannot tell whether that is on purpose for ${names(known)}, or another git branch made it: ${snapshots.lost(index)}`,
+        );
+      if (foreign.length)
+        lines.push(
+          `No migration that this database ran makes ${names(foreign)}: \`brick db push\` did, SQL by hand, or a migration that is not here now. Restoring a snapshot does not keep them.`,
+          ...(yield* Effect.forEach(foreign, (it) => adviceFor(tx, of, it))),
+        );
+      if (missing.length)
+        lines.push(
+          `The copy also adds ${missing.join(", ")}. If one is a new name for a column above, its values are lost. To keep them, write the old name in its place in the SELECT, in backticks, and also name the old one in the comment below.`,
+        );
+      lines.push(
+        `Only when you never merged two git branches with migrations here, and nobody changed the table with \`brick db push\` or by hand, the migration drops them on purpose. Then, or when no database needs the values, name each one before the semicolon of the copy in ${fileOf(index)}, and migrate again: FROM \`${table}\` /* without ${left.map(({ name }) => (/^\w+$/.test(name) ? name : quote(name))).join(", ")} */;`,
+      );
+      return yield* Effect.fail(new Error(lines.join("\n")));
+    });
+
+  /** Whether a column of the old table that the copy does not have stays. */
+  const stays = (of: Rebuild, column: LiveColumn) =>
+    Effect.gen(function* () {
+      const { table, known } = of;
+      const name = key(column.name);
+      if (column.hidden || of.names.some((it) => unquoted(it) === name))
+        return false;
+      const target = of.made.get(name);
+      if (!target)
+        return (
+          (of.sure.includes(name) || (known && !known.has(name))) &&
+          // A later statement makes it, and gives every row what it has now.
+          (!of.later("column", name) || (yield* of.holds(column)))
+        );
+      if (target.hidden || (!of.merge && known?.has(name))) return false;
+      const goes = snapshots
+        .line(of.index)
+        .some(
+          (it) =>
+            snapshots.changes(it, "dropped", key(table), name) &&
+            snapshots.elsewhere(it, "added", key(table), name),
+        );
+      if (goes && (yield* of.holds(column)))
+        return yield* Effect.fail(
+          new Error(
+            `${of.name} adds ${table}.${column.name}, which another git branch added too, and a later migration drops it. The values that this database has in it would be lost, so nothing was applied.`,
+          ),
+        );
+      return true;
+    });
+
+  /** Whether a name in the copy goes, as another branch dropped or renamed the column. */
+  const goes = (of: Rebuild, name: string) =>
+    !of.present.has(unquoted(name)) &&
+    // A merge says that the app has it all the same; another rebuild did not know.
+    (of.merge ||
+      // Without a snapshot, the drop can be of its own branch, and this copy adds the column again.
+      ((of.known !== undefined || !of.missing.includes(name)) &&
+        snapshots.elsewhere(of.index, "dropped", key(of.old), unquoted(name))));
+
+  /** The indexes of the old table that the rebuild did not know, and nothing makes again. */
+  const returning = (tx: Tx, of: Rebuild) =>
+    Effect.gen(function* () {
+      const found = (yield* tx.all(
+        sql`select name, sql from sqlite_master where type = 'index' and sql is not null and lower(tbl_name) = ${key(of.old)}`,
+      )) as { name: string; sql: string }[];
+      const known =
+        of.known && snapshots.known(of.index, "indexes", key(of.old));
+      const back: { sql: string; columns: string[] }[] = [];
+      for (const each of of.unmerged ? [] : found) {
+        if (known?.has(key(each.name)) || of.later("index", each.name))
           continue;
-        if (!there) {
-          const again = later("column", column.name);
-          if (again && !(yield* some(valued(column, again)))) continue;
-        }
-        const line = snapshots.line(index);
-        const does = (it: number, change: "added" | "dropped") =>
-          snapshots.changes(it, change, "columns", key(table!), name);
-        const again =
-          there || straightened.has(name)
-            ? undefined
-            : line.find((it) => does(it, "added"));
-        const gone =
-          there &&
-          line.some(
-            (it) =>
-              does(it, "dropped") &&
-              snapshots.elsewhere(it, "added", key(table!), name),
+        const on = (yield* tx.all(
+          sql`select name from pragma_index_info(${each.name}) where name is not null`,
+        )) as { name: string }[];
+        const columns = on.map((it) => key(it.name));
+        // SQLite does not drop a column that has an index.
+        const dropped = (it: number) =>
+          columns.some((column) =>
+            snapshots.changes(it, "dropped", key(of.table), column),
           );
-        if (again !== undefined || gone) {
-          const holdsMoreThan = (value: string) =>
-            some(` WHERE ${quote(column.name)} IS NOT (${value})`);
-          const used = yield* holdsMoreThan("NULL");
-          if (again !== undefined) {
-            const later = entriesIn(
-              snapshots.at(again)!,
-              "columns",
-              key(table!),
-            ).find((it) => key(it.name) === name);
-            const value = column.dflt_value;
-            // Its branch adds the column later, and that gives every row the value it has now.
-            if (
-              !used ||
-              (value !== null &&
-                later?.default === value &&
-                !(yield* holdsMoreThan(value)))
-            )
-              continue;
-          } else if (used)
-            return yield* Effect.fail(
-              new Error(
-                `${migrations[index]!.name} adds ${table}.${column.name}, which another git branch added too, and a later migration drops it. The values that this database has in it would be lost, so nothing was applied.`,
-              ),
-            );
-        }
-        if (!there)
-          yield* tx.run(sql.raw(yield* definition(tx, target, old!, column)));
+        if (!known)
+          yield* Effect.logWarning(
+            `${of.name} rebuilds ${of.table} without the index ${each.name}, and no snapshot says whether that is on purpose. If it should stay, add it in a later migration: ${each.sql};`,
+          );
+        else if (!snapshots.line(of.index).some(dropped))
+          back.push({ sql: each.sql, columns });
+      }
+      return back;
+    });
+
+  /** Runs the copy of a rebuild with every column that the old and the new table should share. */
+  const copy = (tx: Tx, index: number, parts: Parts) =>
+    Effect.gen(function* () {
+      const of = yield* lookAt(tx, index, parts);
+      const { name, table, old, target, made } = of;
+      const [, , into, from, , rest] = parts;
+      if (!of.known && !of.unmerged) yield* settled(tx, of);
+
+      const extra: string[] = [];
+      for (const column of of.live) {
+        if (!(yield* stays(of, column))) continue;
+        if (!made.has(key(column.name)))
+          yield* tx.run(
+            sql.raw(
+              `ALTER TABLE ${quote(target)} ADD COLUMN ${yield* definition(tx, old, column)}`,
+            ),
+          );
         extra.push(quote(column.name));
       }
 
-      if (same) {
-        // SQLite refuses to write a generated column, which drizzle-kit 0.31 copied.
-        names = names.filter((it) => !made.get(unquoted(it))?.hidden);
-        for (const name of copied) {
-          if (present.has(name)) continue;
-          // Another branch dropped the column or gave it another name. A merge
-          // says that the app has it all the same; another rebuild did not know.
-          // Without a snapshot, the drop can be of its own branch, and this copy adds the column again.
-          const again = !known && missing.some((it) => unquoted(it) === name);
-          if (
-            !merge &&
-            (again || !snapshots.elsewhere(index, "dropped", key(old!), name))
-          )
-            continue;
-          names = names.filter((it) => unquoted(it) !== name);
-          if (!merge)
-            yield* tx.run(
-              sql.raw(
-                `ALTER TABLE ${quote(target)} DROP COLUMN ${quote(name)}`,
-              ),
-            );
-        }
-      }
+      // A list that somebody changed can hold expressions: what is there stays, and columns are added.
+      const same =
+        unquoted(from).replace(/\s/g, "") === unquoted(into).replace(/\s/g, "");
+      const gone = same ? of.names.filter((it) => goes(of, it)) : [];
+      // SQLite refuses to write a generated column, which drizzle-kit 0.31 copied.
+      const names = of.names.filter(
+        (it) => !gone.includes(it) && !(same && made.get(unquoted(it))?.hidden),
+      );
+      for (const it of of.merge ? [] : gone)
+        yield* tx.run(
+          sql.raw(
+            `ALTER TABLE ${quote(target)} DROP COLUMN ${quote(unquoted(it))}`,
+          ),
+        );
 
-      const texts = missing.filter((it) => names.includes(it));
-      if (texts.length && (yield* some()))
+      const texts = of.missing.filter((it) => names.includes(it));
+      if (texts.length && (yield* of.some()))
         yield* Effect.logWarning(
           `${fileOf(index)} copies ${texts.join(", ")} to ${table}, and the old table has no such column. Every old row gets the name of the column as a text. If the column was renamed, its old values are lost. See https://www.brickkit.dev/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column`,
         );
@@ -685,60 +731,18 @@ export function keepingColumns(
       const values = same ? columns : [from, ...extra].join(", ");
       yield* tx.run(
         sql.raw(
-          `INSERT INTO ${quote(target)} (${columns}) SELECT ${values} FROM ${quote(old!)}${rest}`,
+          `INSERT INTO ${quote(target)} (${columns}) SELECT ${values} FROM ${quote(old)}${rest}`,
         ),
       );
       if (extra.length)
         yield* Effect.log(
-          `${migrations[index]!.name} rebuilds ${table} and did not know ${extra.join(", ")}: kept. A UNIQUE, CHECK or COLLATE on them is gone until the migration of \`brick db generate --merge\` runs`,
+          `${name} rebuilds ${table} and did not know ${extra.join(", ")}: kept. A UNIQUE, CHECK or COLLATE on them is gone until the migration of \`brick db generate --merge\` runs`,
         );
-
-      const knownIndexes =
-        known && snapshots.known(index, "indexes", key(old!));
-      const found = (yield* tx.all(
-        sql`select name, sql from sqlite_master where type = 'index' and sql is not null and lower(tbl_name) = ${key(old!)}`,
-      )) as { name: string; sql: string }[];
-      const unknown: { sql: string; columns: string[] }[] = [];
-      for (const each of found) {
-        const name = key(each.name);
-        if (!known && !unmerged && !later("index", each.name))
-          yield* Effect.logWarning(
-            `${migrations[index]!.name} rebuilds ${table} without the index ${each.name}, and no snapshot says whether that is on purpose. If it should stay, add it in a later migration: ${each.sql};`,
-          );
-        if (!knownIndexes || knownIndexes.has(name)) continue;
-        const on = (yield* tx.all(
-          sql`select name from pragma_index_info(${each.name}) where name is not null`,
-        )) as { name: string }[];
-        const columns = on.map((it) => key(it.name));
-        // This migration or one that follows makes the index itself, or drops a column of it.
-        const own = snapshots
-          .line(index)
-          .some(
-            (it) =>
-              snapshots.changes(it, "added", "indexes", key(table!), name) ||
-              columns.some((column) =>
-                snapshots.changes(
-                  it,
-                  "dropped",
-                  "columns",
-                  key(table!),
-                  column,
-                ),
-              ),
-          );
-        if (!own && !later("index", each.name))
-          unknown.push({ sql: each.sql, columns });
-      }
-      indexes.set(key(table!), unknown);
+      indexes.set(key(table), yield* returning(tx, of));
     });
 
-  /** Adds a column to the new, empty table as the old one has it. */
-  const definition = (
-    tx: Tx,
-    target: string,
-    old: string,
-    column: LiveColumn,
-  ) =>
+  /** The SQL of a column as the old table has it. */
+  const definition = (tx: Tx, old: string, column: LiveColumn) =>
     Effect.gen(function* () {
       const references = (yield* tx.all(
         sql`select id, "table" as target, "from" as source, "to" as reference, on_update, on_delete from pragma_foreign_key_list(${old})`,
@@ -750,12 +754,15 @@ export function keepingColumns(
         on_update: string;
         on_delete: string;
       }[];
+      const value = column.dflt_value;
       const own = references.find((it) => key(it.source) === key(column.name));
       const alone =
         own && references.filter((it) => it.id === own.id).length === 1;
       return [
-        `ALTER TABLE ${quote(target)} ADD COLUMN ${quote(column.name)} ${column.type}`,
-        `${column.notnull ? "NOT NULL" : ""}${defaultOf(column)}`,
+        `${quote(column.name)} ${column.type}${column.notnull ? " NOT NULL" : ""}`,
+        ...(value === null
+          ? []
+          : [`DEFAULT ${LITERAL.test(value) ? value : `(${value})`}`]),
         ...(alone
           ? [
               `REFERENCES ${quote(own.target)}${own.reference ? ` (${quote(own.reference)})` : ""} ON UPDATE ${own.on_update} ON DELETE ${own.on_delete}`,
@@ -793,7 +800,7 @@ export function keepingColumns(
 
     const copying = COPY.exec(statement);
     if (copying && key(copying[1]!) === key(copying[4]!))
-      return copy(tx, index, [...copying]);
+      return copy(tx, index, copying as unknown as Parts);
     const renaming = RENAME.exec(statement);
     if (renaming) return Effect.andThen(run, restoreIndexes(tx, renaming[2]!));
     return run;

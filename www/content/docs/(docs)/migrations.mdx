@@ -82,16 +82,16 @@ Brick tells these cases apart by the `snapshot.json` files, so commit and deploy
 
 The message says what to do for each column:
 
-- **A migration in the folder makes the column.** Restore the snapshot that the message names from git.
-- **No migration in the folder makes it.** `brick db push` did, SQL that you ran by hand, or a migration that is no longer there. A restored snapshot does not keep such a column: in a folder of Brick 0.16 without a merge, the rebuild then drops it with its values. Add the column to the `CREATE TABLE` of the new table instead, as the message shows. Leave the copy as it is: Brick copies the values where the old table has the column. Do the same for a column that you added by hand in the SQL of a migration.
+- **The migrations before the rebuild leave the column in the table.** Restore the snapshot that the message names from git. Then Brick knows whether the rebuild drops the column on purpose.
+- **They do not.** `brick db push` made it, SQL that you ran by hand, or a migration that is no longer there. That is also so when a later migration makes the same column, or when an earlier one dropped it and `brick db push` made it again. A restored snapshot does not keep such a column: in a folder of Brick 0.16 without a merge, the rebuild then drops it with its values. Add the column to the `CREATE TABLE` of the new table instead, as the message shows. Leave the copy as it is: Brick copies the values where the old table has the column. When a later migration adds the column again, put `SELECT 1;` in place of that `ALTER TABLE`, as the message shows too. Do the same for a column that you added by hand in the SQL of a migration.
 
 ```sql
 CREATE TABLE `__new_notes` (
-	`title` TEXT,
+	"title" TEXT,
 	`id` text PRIMARY KEY NOT NULL,
 ```
 
-When the snapshot is lost, find out where the column came from. If you never merged two git branches with migrations in that folder, and nobody added the column with `brick db push` or by hand, the migration drops it on purpose. If the same copy adds a column, that can be a new name for the one that goes: then [write the old name in the `SELECT`](/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column) instead. Otherwise say so with a comment in the copy, in the migration file, and migrate again. Name every column that goes. The message marks those without values in this database, as another database can have some:
+When the snapshot is lost, find out where the column came from. If you never merged two git branches with migrations in that folder, and nobody added the column with `brick db push` or by hand, the migration drops it on purpose. If the same copy adds a column, that can be a new name for the one that goes: then [write the old name in the `SELECT`](/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column), and name the old one in the comment too. Say that a column goes with a comment in the copy, in the migration file, and migrate again. Only this comment counts, not a column that the `SELECT` reads. Name every column that goes. The message marks those without values in this database, as another database can have some:
 
 ```sql
 INSERT INTO `__new_notes`("id", "body") SELECT "id", "body" FROM `notes` /* without title */;
