@@ -905,6 +905,14 @@ describe("a folder whose plain SQL is right", () => {
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "a" }],
     },
+    "a backfill that a second statement works on": {
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: {
+        fill: "UPDATE notes SET note = body;--> statement-breakpoint\nUPDATE notes SET note = upper(note);--> statement-breakpoint\nUPDATE notes SET note = CASE WHEN note = 'note' THEN 'x' ELSE note END;",
+      },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "MY BODY" }],
+    },
     "a table that a later migration empties": {
       steps: ["rename_0", "rename_1", "clear"],
       own: { clear: "DELETE FROM notes;" },
@@ -1016,6 +1024,11 @@ describe("a folder whose plain SQL is right", () => {
       ["UPDATE notes SET title = trim(title);", "before"],
       ["DELETE FROM tags WHERE note_id NOT IN (SELECT id FROM notes);", "next"],
       ["DELETE FROM notes WHERE id = 'gone';", "next"],
+      ["UPDATE notes SET heading = upper(heading);", "next"],
+      [
+        "DELETE FROM notes WHERE id = 'gone';--> statement-breakpoint\nALTER TABLE `notes` RENAME COLUMN `heading` TO `headline`;",
+        "next",
+      ],
       ["UPDATE notes SET heading = 'x' WHERE id = 'other';", "next"],
       [
         "UPDATE notes SET heading = 'x' FROM (SELECT 'other' AS i) WHERE id = i;",

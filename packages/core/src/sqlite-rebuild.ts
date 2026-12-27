@@ -385,7 +385,12 @@ export function keepingColumns(
   /** The migrations that had run, and the words of their tables, before the first statement. */
   let before = { applied: new Set<string>(), tables: [] as string[] };
   /** The columns that got their own name as a text, for a person's own SQL to replace. */
-  let unrepaired: { tables: Set<string>; column: string; stop: Error }[] = [];
+  let unrepaired: {
+    tables: Set<string>;
+    column: string;
+    text: string;
+    stop: Error;
+  }[] = [];
   /** The indexes to make again once a new table has its name. */
   const indexes = new Map<string, { sql: string; columns: string[] }[]>();
 
@@ -439,6 +444,7 @@ export function keepingColumns(
     /** The conditions. */
     let seen = "";
     let deletes = false;
+    let renamed: [was: string, is: string][] = [];
     const own = migrations[index]!.sql;
     const later = migrations
       .slice(index + 1)
@@ -452,6 +458,11 @@ export function keepingColumns(
           statement,
         ) ?? [];
       if (from && tables.has(key(from))) tables.add(key(to!));
+      const [, on, was, is] =
+        /^\s*ALTER TABLE\s+[`"]([^`"]+)[`"]\s+RENAME (?:COLUMN\s+)?[`"]([^`"]+)[`"]\s+TO\s+[`"]([^`"]+)[`"]/i.exec(
+          statement,
+        ) ?? [];
+      if (on && tables.has(key(on))) renamed = [...renamed, [key(was!), is!]];
       // Another rebuild copies the rows that are left: it brings nothing back.
       if (COPY.test(statement)) continue;
       const sql = uncommented(statement);
@@ -464,14 +475,22 @@ export function keepingColumns(
       if (/^DELETE/i.test(verb)) deletes = true;
       else if (/^UPDATE/i.test(verb)) {
         const [, set = ""] = /\bSET\b([^]*)$/i.exec(rest!) ?? [];
-        for (const item of itemsOf(set))
-          for (const word of wordsOf(item.slice(0, item.indexOf("="))))
-            written.add(word);
+        for (const item of itemsOf(set)) {
+          const at = item.indexOf("=");
+          const value = item.slice(at);
+          for (const word of wordsOf(item.slice(0, at)))
+            // One that is made from the wrong text is as wrong, unless it looks for that text.
+            if (!wordsOf(value).has(word) || key(value).includes(`'${word}'`))
+              written.add(word);
+        }
       } else if (/REPLACE/i.test(verb) || /\bCONFLICT\b/i.test(rest!))
         for (const word of wordsOf(rest!)) written.add(word);
     }
     return {
       tables,
+      /** The name of a column in the end. */
+      last: ({ name }: LiveColumn) =>
+        renamed.reduce((now, [was, is]) => (key(now) === was ? is : now), name),
       /** Whether rows get a value in the column, or go. */
       writes: ({ name }: LiveColumn) => deletes || written.has(key(name)),
       /** Whether it looks for the text that the copy makes up. */
@@ -620,8 +639,13 @@ export function keepingColumns(
         );
       const texts = missing.filter((it) => !filled.includes(it));
       if (!makes)
-        for (const { name } of texts)
-          unrepaired.push({ tables: repair.tables, column: name, stop });
+        for (const it of texts)
+          unrepaired.push({
+            tables: repair.tables,
+            column: repair.last(it),
+            text: it.name,
+            stop,
+          });
       const warnings = [
         ...(left.length
           ? [
@@ -894,14 +918,14 @@ export function keepingColumns(
               run: (query) => step(tx, query),
               all: (query) => tx.all(query),
             });
-            for (const { tables, column, stop } of unrepaired)
+            for (const { tables, column, text, stop } of unrepaired)
               for (const table of tables)
                 if (
                   (yield* columnsOf(tx, table)).some(
                     (it) => key(it.name) === key(column),
                   ) &&
                   (yield* tx.all(
-                    sql`select 1 from ${sql.identifier(table)} where ${sql.identifier(column)} = ${column} limit 1`,
+                    sql`select 1 from ${sql.identifier(table)} where ${sql.identifier(column)} = ${text} limit 1`,
                   )).length
                 )
                   return yield* Effect.fail(stop);
