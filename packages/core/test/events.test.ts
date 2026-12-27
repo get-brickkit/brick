@@ -1234,8 +1234,9 @@ describe("delivering events", () => {
       ":memory:",
       Layer.succeed(AppStorage)(Brick.Storage({ driver: Brick.memory() })),
     );
-    for (let i = 0; i < 7; i++) await ctx.record();
+    // The first commit starts delivery.
     const began = performance.now();
+    for (let i = 0; i < 7; i++) await ctx.record();
     await startHub(ctx.hub);
     await waitFor(() => at.length === 7);
     // Three whole windows lie between the first two and the last. A slow machine only takes longer.
