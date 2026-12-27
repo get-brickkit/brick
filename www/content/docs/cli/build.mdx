@@ -172,7 +172,7 @@ An old profile still works: Bun skips the functions it no longer finds.
 The compiler reads the app module by module, and it compiles functions that nothing calls. `build.bundle: true` bundles the app into one file first, which drops those functions. One app with 1,500 modules became 2.7 MB smaller. Check these points before you turn it on:
 
 - **Files beside a module**: `import.meta.url` and `import.meta.dir` belong to the bundle, not to your module. Code that finds a file with them no longer finds it. An app with a production dashboard cannot use `build.bundle`.
-- **Computed imports**: `import("./jobs/" + name)` finds no module in a bundle, and throws when it runs. The build warns about such an import in your own files, and not about one inside a package. Import by a fixed name.
+- **Computed imports**: `import("./jobs/" + name)` finds no module in a bundle, and throws when it runs. The build warns when it sees such an import in your own files. It does not look inside packages, and it can miss one, so search your code for `import(` too. Import by a fixed name.
 - **Imported files**: an app that imports a page, a style sheet or an asset, such as `import logo from "./logo.png"`, cannot use `build.bundle`. The build stops and names the file.
 - **Workers**: write a worker as `new Worker(new URL("./worker.ts", import.meta.url))`, so the build finds the file.
 - **Stack traces**: they name the function and a line of `server.js`, the bundle. Keep the `server.js.map` that the build writes to find the line in your source, and the `worker-0.js.map` of each worker. The server does not need it.
