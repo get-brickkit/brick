@@ -42,6 +42,7 @@
         "tutorial-runtime/{routes,worker}.ts",
         "tutorial-runtime/shims/*.js",
         "test/fixtures/no-node-globals.ts",
+        "test/fixtures/slow-wrangler.mjs",
       ],
       "ignoreDependencies": [
         // The code blocks of the docs import these.
