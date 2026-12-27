@@ -74,7 +74,7 @@ You do not edit the migration for this. In a folder with one line of history, a 
 
 Brick tells these cases apart by the `snapshot.json` files, so commit and deploy them with the SQL. In a folder that Brick 0.16 wrote, they are the files in `meta/`. Without the snapshot of a rebuild or of the migration it follows, also when somebody removed that migration from the folder, Brick cannot know whether the rebuild drops a column on purpose. When that column holds a value, the migrations stop and change nothing. A new database does not stop, and the log names the column.
 
-The message names the snapshot to restore from git. When it is lost, find out where the column came from. If you never merged two git branches with migrations in that folder, and nobody added the column with `brick db push` or by hand, the migration drops it on purpose, or renames it when it also adds a column. The message has the SQL for both. To drop it, back up the database, empty the column, and migrate again:
+The message names the snapshot to restore from git. When it is lost, find out where the column came from. If you never merged two git branches with migrations in that folder, and nobody added the column with `brick db push` or by hand, the migration drops it on purpose, or renames it when it also adds a column. The message has the SQL to drop it, and for a migration that Brick 0.16 wrote also the SQL for a rename. To drop it, back up the database, empty the column, and migrate again:
 
 ```sql
 UPDATE "notes" SET "title" = NULL;

@@ -588,6 +588,21 @@ describe("a rebuild of Brick 0.16 that also adds a column", () => {
     }
   });
 
+  it("gives each row of a new database its own value in a UNIQUE column", async () => {
+    const { out, kept } = await merged(["unique_0", "unique_1"]);
+    await changeFile(
+      join(out, "main", "0000_unique_0.sql"),
+      (sql) =>
+        `${sql}\n--> statement-breakpoint\nINSERT INTO notes VALUES ('a', 'b'), ('c', 'd');`,
+    );
+    const empty = await kept();
+    await run("migrate", empty, []);
+    expect(rows(empty.at)).toEqual([
+      { id: "a", body: "b", slug: "1" },
+      { id: "c", body: "d", slug: "2" },
+    ]);
+  });
+
   it("replaces every column of a table", async () => {
     const { kept } = await merged(["replace_0", "replace_1"]);
     const empty = await kept();

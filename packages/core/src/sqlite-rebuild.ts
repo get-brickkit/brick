@@ -399,6 +399,14 @@ export function keepingColumns(
       const now = (yield* tablesOf(tx)).get(key(old!));
       const alter = `ALTER TABLE ${quote(old!)}`;
 
+      const isUnique = (column: LiveColumn) =>
+        column.pk > 0 ||
+        migrations[index]!.sql.some((it) =>
+          /^\s*CREATE\s+UNIQUE\s+INDEX[^(]*\(([^)]*)\)/i
+            .exec(it)?.[1]
+            ?.toLowerCase()
+            .includes(`\`${key(column.name)}\``),
+        );
       /** The SQL that gives the old table a column of the new one, and what to change in it. */
       const adding = (column: LiveColumn) =>
         Effect.gen(function* () {
@@ -417,14 +425,7 @@ export function keepingColumns(
           const [reference] = (yield* tx.all(
             sql`select "table" as target from pragma_foreign_key_list(${target}) where lower("from") = ${key(column.name)}`,
           )) as { target: string }[];
-          const unique =
-            column.pk ||
-            migrations[index]!.sql.some((it) =>
-              /^\s*CREATE\s+UNIQUE\s+INDEX[^(]*\(([^)]*)\)/i
-                .exec(it)?.[1]
-                ?.toLowerCase()
-                .includes(`\`${key(column.name)}\``),
-            );
+          const unique = isUnique(column);
           const example = blank(column) === "''" ? "'a value'" : blank(column);
           return reference || unique
             ? {
@@ -535,7 +536,10 @@ export function keepingColumns(
       for (const column of missing) {
         names = names.filter((it) => plain(it) !== key(column.name));
         // SQLite numbers an INTEGER PRIMARY KEY itself.
-        const numbered = column.pk && /^integer$/i.test(column.type);
+        const numbered =
+          column.pk &&
+          /^integer$/i.test(column.type) &&
+          [...made.values()].filter((it) => it.pk).length === 1;
         if (!column.notnull || column.dflt_value !== null || numbered) continue;
         if (!fresh && (yield* some())) {
           const { statements, hint } = yield* adding(column);
@@ -544,7 +548,10 @@ export function keepingColumns(
             `Give the old rows a value.${hint} Then ${first(statements, now)}`,
           );
         }
-        blanks.push([quote(column.name), blank(column)]);
+        blanks.push([
+          quote(column.name),
+          isUnique(column) ? "CAST(rowid AS TEXT)" : blank(column),
+        ]);
       }
       // In a copy that somebody changed, an item that is only a name, of a column that is gone.
       if (!written && alone && reads.length === writes.length && !fresh)
