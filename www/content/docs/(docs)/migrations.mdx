@@ -100,14 +100,22 @@ The migrations stopped before a rebuild that leaves out a column with values, an
 
 First look at every database that you keep, such as staging and production. For each one, find out whether it has the column, and which migrations it ran (`SELECT * FROM __drizzle_migrations`). Back up each one before you change it.
 
-**To keep the values, move them out of the way.** You do this only in the database that stopped. No migration file changes, so the other databases migrate as before. In this example, somebody tried out `title` on staging with `brick db push`, and a later migration adds `title` for everybody. While nothing writes to the database, copy the values with the primary key, and drop the column:
+**To keep the values, move them out of the way.** Do this in every database that has the column and has not run the rebuild yet, before you migrate it. Do it there even if `brick db migrate` does not stop: with every snapshot in place, it can drop the column without a stop. Leave out a database that already ran the later migration that adds the column: Brick keeps the column there. No migration file changes, so a database without the column migrates as before. In this example, somebody tried out `title` on staging with `brick db push`, and a later migration adds `title` for everybody. While nothing writes to the database, copy the values with the primary key, and drop the column. Change `id` to the primary key of your table, with all its columns if it has more than one:
 
 ```sql title="before.sql"
 CREATE TABLE kept_title AS SELECT id, title FROM notes WHERE title IS NOT NULL;
 ALTER TABLE notes DROP COLUMN title;
 ```
 
-SQLite refuses to drop a column that has an index or is `UNIQUE`. Drop the index first. Then run `brick db migrate`, and put the values back:
+Stop at the first error. If the copy fails and the next statement still runs, the values are gone. The `sqlite3` shell goes on after an error unless you start it with `-bail`:
+
+```sh
+sqlite3 -bail app.db < before.sql
+```
+
+Use another name than `kept_title` for each table. **A table without a primary key cannot use this way:** the rebuild numbers its rows again, so `rowid` puts the values on the wrong rows. Add the column to the rebuild there, as described below.
+
+SQLite refuses to drop a column that has an index. Drop the index first. It never drops one that is `UNIQUE` in the `CREATE TABLE`: use the way below. Then run `brick db migrate`, and put the values back:
 
 ```sql title="after.sql"
 UPDATE notes SET title = (SELECT kept_title.title FROM kept_title WHERE kept_title.id = notes.id)
@@ -126,9 +134,11 @@ This also works when a later migration renames another column to `title`. The re
 - **A later migration that adds the column** then fails with `duplicate column name`. If you take that `ADD COLUMN` out, a database that already ran the rebuild never gets the column. `brick db migrate` still reports success there.
 - **A later migration that renames another column to this name** fails too. Do not take the rename out: a database that never had your column, such as production, would then lose the values of the renamed one.
 
+- **When you declare the column in the app's table**, `brick db generate` writes an `ADD COLUMN` for it, and `brick db migrate` then fails with `duplicate column name` where the column is there already. Nothing is lost.
+
 So do it only when no database ran the rebuild yet, and no later migration makes the column.
 
-**To let the column go**, drop it in this database with `ALTER TABLE notes DROP COLUMN title`, and migrate again. To say it for all databases, name it in the copy with `/* without title */`, as above. Then every database that still has to run the rebuild loses the values of that column.
+**To let the column go**, drop it in this database with `ALTER TABLE notes DROP COLUMN title`, and migrate again. To say it for all databases, name it in the copy with `/* without title */`, as above. Then a database that still has to run the rebuild can lose the values of that column without a stop.
 
 ## A database without a URL migrates from a script
 
