@@ -118,7 +118,7 @@ curl -X POST http://localhost:4000/api/accounts/sign-up \
 	-H "content-type: application/json" -d '{"email":"bob@example.invalid"}'
 ```
 
-The first terminal shows Ada's delivery retried within 1 second and again within 2 seconds, then delivered. Bob's delivery runs once:
+The first terminal shows Ada's delivery retried twice, then delivered. The waits are at most 1 second and 2 seconds, and each retry runs at the next poll, up to a second later. Bob's delivery runs once:
 
 ```txt
 [INFO] add-to-crm attempt 1 for ada@example.com

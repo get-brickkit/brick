@@ -609,15 +609,18 @@ describe("delivering events", () => {
     );
     await ctx.record();
     const delays: number[] = [];
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      await ctx.run(ctx.db.update(outbox).set({ availableAt: new Date() }));
+    for (const attempts of [0, 3, 6]) {
+      await ctx.run(
+        ctx.db.update(outbox).set({ availableAt: new Date(), attempts }),
+      );
       await ctx.hub.drain();
       delays.push((await ctx.rows())[0].availableAt.getTime() - Date.now());
     }
-    expect((await ctx.rows())[0].attempts).toBe(2);
-    expect(delays[0]).toBeGreaterThan(500);
+    // At most 1 s, then 4 to 8 s, then 30 to 60 s: the cap, not 64. A slow machine only shortens what is measured.
+    expect(delays[0]).toBeLessThanOrEqual(1_000);
     expect(delays[1]).toBeGreaterThan(delays[0]!);
-    expect(delays[1]).toBeLessThanOrEqual(60_000);
+    expect(delays[2]).toBeGreaterThan(delays[1]!);
+    expect(delays[2]).toBeLessThanOrEqual(60_000);
   });
 
   it("parks a delivery as dead when its attempts run out, and retries it on request", async () => {

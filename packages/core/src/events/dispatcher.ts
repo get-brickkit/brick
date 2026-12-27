@@ -307,6 +307,16 @@ export function makeDispatcher(config: {
       : (pacers.get(name)?.max ?? Infinity);
   };
 
+  const maxAttemptsOf = (name: string) =>
+    listenerOf(name)?.maxAttempts ?? options.maxAttempts;
+
+  /**
+   * Whether a claim has no attempt left to run. Attempts count at the claim. The last one ended without an outcome: its
+   * process died, or it was interrupted, and would again for as long as it is claimed.
+   */
+  const exhausted = (row: ClaimedRow, maxAttempts: number) =>
+    row.takenOver && row.attempts > maxAttempts;
+
   /** Puts a claimed row back as it was, so the claim used no attempt. */
   const unclaim = (row: ClaimedRow) =>
     logged(
@@ -329,7 +339,11 @@ export function makeDispatcher(config: {
     Effect.gen(function* () {
       let kept = rows;
       for (const [name, { max, count }] of pacers) {
-        const mine = rows.filter((row) => row.listener === name);
+        // One that is only parked does not start, so it takes no place.
+        const mine = rows.filter(
+          (row) =>
+            row.listener === name && !exhausted(row, maxAttemptsOf(name)),
+        );
         if (!mine.length) continue;
         const counters = yield* Effect.forEach(mine, () => count, {
           concurrency: "unbounded",
@@ -625,10 +639,8 @@ export function makeDispatcher(config: {
     const listener = listenerOf(row.listener);
     if (!listener)
       return park(row, `No listener named '${row.listener}' is registered`);
-    const maxAttempts = listener.maxAttempts ?? options.maxAttempts;
-    // Attempts count at the claim. The last one ended without an outcome: its
-    // process died, or it was interrupted, and would again for as long as it is claimed.
-    if (row.takenOver && row.attempts > maxAttempts)
+    const maxAttempts = maxAttemptsOf(row.listener);
+    if (exhausted(row, maxAttempts))
       return park(
         // This claim runs nothing, so it is no attempt.
         { ...row, attempts: row.attempts - 1 },

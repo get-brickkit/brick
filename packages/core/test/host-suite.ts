@@ -368,6 +368,39 @@ export function hostSuite(
     await host.close();
   });
 
+  it("takes no place in a window for a delivery that is only parked as dead", async () => {
+    let ran = 0;
+    const host = await setup(
+      (service) =>
+        service.listener({
+          name: "paced",
+          on: "thing.happened",
+          maxAttempts: 1,
+          rateLimit: { max: 1, windowMs: MINUTE },
+          run: () => Effect.sync(() => void ran++),
+        }),
+      {},
+      Brick.Storage({ driver: Brick.memory() }),
+    );
+    // Its process died in the only attempt.
+    await host.emit();
+    await host.event(
+      host.db.update(host.outbox).set({
+        status: "claimed",
+        attempts: 1,
+        claimedAt: host.at(-2 * MINUTE),
+      }),
+    );
+    await host.emit();
+    await host.event(drainDue);
+    const rows = await host.event<any[]>(
+      host.db.select().from(host.outbox).orderBy(host.outbox.seq),
+    );
+    expect(rows.map(({ status }) => status)).toEqual(["dead", "delivered"]);
+    expect(ran).toBe(1);
+    await host.close();
+  });
+
   it("starts nothing that it could not count, and uses no attempt for it", async () => {
     const attempts: number[] = [];
     const { storage, state } = sharedStorage();
