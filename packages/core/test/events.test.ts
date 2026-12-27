@@ -29,6 +29,7 @@ import { makeListener } from "../src/events/listener";
 import { CurrentCall } from "../src/context";
 import { DashboardIdentity } from "../src/dashboard-identity";
 import { createEvents } from "../src/events/hub";
+import { AppStorage } from "../src/storage";
 import { disposeAfter, OUTBOX_DDL, sync, waitFor } from "./events-helpers";
 import { claimSuite, type ListenerConfig } from "./events-suite";
 import { postJson, track } from "./helpers";
@@ -213,7 +214,36 @@ describe("makeListener", () => {
     ).toMatchObject({ concurrency: 2, claimTimeout: "5 minutes" });
   });
 
-  it("refuses concurrency and claimTimeout on a workflow listener", () => {
+  it("refuses a bad rateLimit", () => {
+    const base = { name: "a", on: "x", run };
+    for (const rateLimit of [
+      null,
+      {},
+      [],
+      { max: 0, windowMs: 1 },
+      { max: 1, windowMs: 1.5 },
+      { max: 1 },
+    ])
+      expect(() => makeListener({ ...base, rateLimit } as any)).toThrow(
+        "Event listener 'a': rateLimit needs max and windowMs as positive integers",
+      );
+    for (const [option, value] of [
+      ["per", "ip"],
+      ["whenStorageDown", "reject"],
+    ] as const)
+      expect(() =>
+        makeListener({
+          ...base,
+          rateLimit: { max: 1, windowMs: 1, [option]: value },
+        }),
+      ).toThrow(
+        `Event listener 'a': \`${option}\` would be ignored in its rateLimit`,
+      );
+    const rateLimit = { max: 5, windowMs: 2000 };
+    expect(makeListener({ ...base, rateLimit }).rateLimit).toEqual(rateLimit);
+  });
+
+  it("refuses concurrency, rateLimit and claimTimeout on a workflow listener", () => {
     const base = { name: "a", on: "a", workflow: true as const, run: noop };
     expect(() => makeListener({ ...base, concurrency: 2 } as any)).toThrow(
       "Event listener 'a': concurrency does not apply to a workflow listener",
@@ -222,6 +252,11 @@ describe("makeListener", () => {
       makeListener({ ...base, claimTimeout: "1 minute" } as any),
     ).toThrow(
       "Event listener 'a': claimTimeout does not apply to a workflow listener",
+    );
+    expect(() =>
+      makeListener({ ...base, rateLimit: { max: 1, windowMs: 1 } } as any),
+    ).toThrow(
+      "Event listener 'a': rateLimit does not apply to a workflow listener",
     );
     expect(makeListener(base).workflow).toBe(true);
   });
@@ -586,15 +621,18 @@ describe("delivering events", () => {
     );
     await ctx.record();
     const delays: number[] = [];
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      await ctx.run(ctx.db.update(outbox).set({ availableAt: new Date() }));
+    for (const attempts of [0, 3, 6]) {
+      await ctx.run(
+        ctx.db.update(outbox).set({ availableAt: new Date(), attempts }),
+      );
       await ctx.hub.drain();
       delays.push((await ctx.rows())[0].availableAt.getTime() - Date.now());
     }
-    expect((await ctx.rows())[0].attempts).toBe(2);
-    expect(delays[0]).toBeGreaterThan(500);
+    // At most 1.5 s, then 8 to 12 s, then 60 to 90 s: the cap, not 64 to 96. A slow machine only shortens what is measured.
+    expect(delays[0]).toBeLessThanOrEqual(1_500);
     expect(delays[1]).toBeGreaterThan(delays[0]!);
-    expect(delays[1]).toBeLessThanOrEqual(60_000);
+    expect(delays[2]).toBeGreaterThan(delays[1]!);
+    expect(delays[2]).toBeLessThanOrEqual(90_000);
   });
 
   it("parks a delivery as dead when its attempts run out, and retries it on request", async () => {
@@ -1192,6 +1230,307 @@ describe("delivering events", () => {
       expect(order.indexOf("item.abandoned")).toBeLessThan(40);
     },
   );
+
+  it("starts the next window of a rateLimit on time, not on the next interval", async () => {
+    const at: number[] = [];
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 2, windowMs: 40 },
+          run: () => sync(() => at.push(performance.now())),
+        },
+      ],
+      { timer: true, intervalMs: 60_000 },
+      ":memory:",
+      Layer.succeed(AppStorage)(Brick.Storage({ driver: Brick.memory() })),
+    );
+    // The first commit starts delivery.
+    const began = performance.now();
+    for (let i = 0; i < 7; i++) await ctx.record();
+    await startHub(ctx.hub);
+    await waitFor(() => at.length === 7);
+    // Three whole windows lie between the first two and the last. A slow machine only takes longer.
+    expect(at[6]! - began).toBeGreaterThan(110);
+    await waitFor(async () => (await ctx.hub.counts()).delivered === 7);
+  });
+
+  it("does not start with a rateLimit and no storage, unless it leaves delivery to another process", async () => {
+    const paced = {
+      name: "paced",
+      on: "item.create",
+      rateLimit: { max: 1, windowMs: 1000 },
+      run: noop,
+    };
+    await expect(setup([paced])).rejects.toThrow(
+      "Listener 'paced', which declares rateLimit, needs a key-value storage",
+    );
+    const recorder = await setup([paced], false);
+    await recorder.record();
+    // Drained by hand, it starts nothing that it cannot count.
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await recorder.hub.drain()).toBe(0);
+      expect(String(errors.mock.calls[0]![1])).toContain(
+        "needs a key-value storage",
+      );
+    } finally {
+      errors.mockRestore();
+    }
+    expect(await recorder.rows()).toMatchObject([
+      { status: "pending", attempts: 0 },
+    ]);
+  });
+
+  it("stops while the storage of a rateLimit does not answer, and uses no attempt", async () => {
+    const asked = Promise.withResolvers<void>();
+    let ran = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 1, windowMs: 1000 },
+          run: () => sync(() => ran++),
+        },
+      ],
+      { timer: true, intervalMs: 60_000 },
+      ":memory:",
+      Layer.succeed(AppStorage)(
+        Brick.Storage({
+          driver: {
+            ...Brick.memory(),
+            increment: () => {
+              asked.resolve();
+              return new Promise(() => {});
+            },
+          },
+        }),
+      ),
+    );
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await startHub(ctx.hub);
+      await ctx.record();
+      await asked.promise;
+      await ctx.hub.stop();
+      expect(String(errors.mock.calls[0]![1])).toContain(
+        "did not answer within 2000 ms",
+      );
+    } finally {
+      errors.mockRestore();
+    }
+    expect(ran).toBe(0);
+    expect(await ctx.rows()).toMatchObject([
+      { status: "pending", attempts: 0, claimedAt: null },
+    ]);
+  }, 20_000);
+
+  /** The storage of a rateLimit whose answers a test gives. */
+  const answering = (increment: Brick.KeyValueDriver["increment"]) =>
+    Layer.succeed(AppStorage)(
+      Brick.Storage({ driver: { ...Brick.memory(), increment } }),
+    );
+  /** Makes every claim an old one, whose process is gone. */
+  const abandon = (ctx: Awaited<ReturnType<typeof setup>>) =>
+    ctx.run(ctx.db.update(outbox).set({ claimedAt: new Date(0) }));
+
+  it("uses no attempt for a delivery that the database fails to put back", async () => {
+    const attempts: number[] = [];
+    let count = 2;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          maxAttempts: 1,
+          rateLimit: { max: 1, windowMs: 1 },
+          run: ({ attempt }) => sync(() => attempts.push(attempt)),
+        },
+      ],
+      {},
+      ":memory:",
+      answering(async () => ({ count, expiresInMs: 1 })),
+    );
+    await ctx.record();
+    await ctx.run(
+      ctx.db.run(
+        sql`create trigger no_put_back before update on brick_outbox when old.status = 'claimed' and new.status = 'pending' begin select raise(abort, 'no'); end`,
+      ),
+    );
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await ctx.hub.drain()).toBe(0);
+      expect(errors).toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+    await ctx.run(ctx.db.run(sql`drop trigger no_put_back`));
+    expect((await ctx.rows())[0].status).toBe("claimed");
+    await abandon(ctx);
+    count = 1;
+    await settle(ctx.hub, () => attempts.length > 0);
+    expect(attempts).toEqual([1]);
+    expect(await ctx.hub.counts()).toMatchObject({ delivered: 1, dead: 0 });
+  });
+
+  it("uses no attempt for a delivery whose process was killed while it counted", async () => {
+    const file = join(dir, "count-crash.db");
+    const attempts: number[] = [];
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          maxAttempts: 1,
+          rateLimit: { max: 5, windowMs: 1000 },
+          run: ({ attempt }) => sync(() => attempts.push(attempt)),
+        },
+      ],
+      {},
+      file,
+      Layer.succeed(AppStorage)(Brick.Storage({ driver: Brick.memory() })),
+    );
+    for (let i = 0; i < 3; i++) await ctx.record();
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "fixtures", "count-crash.ts"),
+        file,
+      ],
+      { stdout: "pipe", stderr: "inherit" },
+    );
+    try {
+      const { value } = await child.stdout.getReader().read();
+      expect(new TextDecoder().decode(value)).toContain("counting");
+    } finally {
+      child.kill("SIGKILL");
+      await child.exited;
+    }
+    expect((await ctx.hub.counts()).claimed).toBe(3);
+    await abandon(ctx);
+    await ctx.hub.drain();
+    expect(attempts).toEqual([1, 1, 1]);
+    expect(await ctx.hub.counts()).toMatchObject({ delivered: 3, dead: 0 });
+  }, 20_000);
+
+  it("drains what is due while the timer counts the same listener", async () => {
+    const memory = Brick.memory();
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    let ran = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 100, windowMs: 3_600_000 },
+          run: () => sync(() => ran++),
+        },
+      ],
+      { timer: true, intervalMs: 60_000 },
+      ":memory:",
+      answering(async (...args) => {
+        asked.resolve();
+        await answer.promise;
+        return memory.increment(...args);
+      }),
+    );
+    await ctx.record();
+    await asked.promise;
+    for (let i = 0; i < 4; i++) await ctx.record();
+    const drained = ctx.hub.drain();
+    answer.resolve();
+    await drained;
+    expect(ran).toBe(5);
+    expect(await ctx.hub.counts()).toMatchObject({ pending: 0, delivered: 5 });
+  });
+
+  it("ends a drain beside a timer that never stops counting new events", async () => {
+    const memory = Brick.memory();
+    let busy = true;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 1_000_000, windowMs: 3_600_000 },
+          run: noop,
+        },
+      ],
+      { timer: true, intervalMs: 5 },
+      ":memory:",
+      answering(async (...args) => {
+        await Bun.sleep(2);
+        return memory.increment(...args);
+      }),
+    );
+    const traffic = (async () => {
+      // In-memory SQLite never leaves the microtasks, where no timer fires.
+      while (busy) {
+        await ctx.record();
+        await Bun.sleep(0);
+      }
+    })();
+    try {
+      for (let i = 0; i < 5; i++) await ctx.hub.drain();
+    } finally {
+      busy = false;
+      await traffic;
+    }
+  }, 20_000);
+
+  it("counts in memory when the storage is found gone after the count was given up", async () => {
+    let ran = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 1, windowMs: 1000 },
+          run: () => sync(() => ran++),
+        },
+      ],
+      { timer: true, intervalMs: 20 },
+      ":memory:",
+      Layer.succeed(AppStorage)(
+        Brick.Storage({
+          driver: {
+            ...Brick.memory(),
+            increment: async () => {
+              // Past the two seconds that the count waits.
+              await Bun.sleep(2_400);
+              throw new Brick.StorageUnavailableError({ message: "gone" });
+            },
+          },
+        }),
+      ),
+    );
+    await startHub(ctx.hub);
+    await ctx.record();
+    await waitFor(() => ran === 1);
+  }, 20_000);
+
+  it("holds a rateLimit in a process that only records events and drains by hand", async () => {
+    let ran = 0;
+    const ctx = await setup(
+      [
+        {
+          name: "paced",
+          on: "item.create",
+          rateLimit: { max: 1, windowMs: 3_600_000 },
+          run: () => sync(() => ran++),
+        },
+      ],
+      false,
+      ":memory:",
+      Layer.succeed(AppStorage)(Brick.Storage({ driver: Brick.memory() })),
+    );
+    for (let i = 0; i < 3; i++) await ctx.record();
+    expect(await ctx.hub.drain()).toBe(1);
+    expect(ran).toBe(1);
+  });
 
   it("keeps no delivered rows when retention is zero", async () => {
     const ctx = await setup([{ name: "mail", on: "item.create", run: noop }], {

@@ -9,6 +9,7 @@ export interface ListenerConfig {
   run: (delivery: Brick.EventDelivery) => Effect.Effect<void, unknown, any>;
   maxAttempts?: number;
   concurrency?: number;
+  rateLimit?: { max: number; windowMs: number };
   claimTimeout?: Duration.Input;
   errors?: Brick.ErrorClasses;
   retry?: (error: any) => "retry" | "dead";

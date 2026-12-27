@@ -167,7 +167,7 @@ $ sqlite3 -header -column shop.db \\
 ------------  -------  --------  ------------
 send-receipt  pending         1  SMTP timeout
 
-# One second later
+# A moment later
   listener     status    attempts  last_error
 ------------  ---------  --------  ----------
 send-receipt  delivered         2`,
@@ -263,7 +263,7 @@ claude mcp add --transport http brick http://127.0.0.1:9400/mcp`,
     id: "testing",
     label: "Testing",
     title: "Test with a fake clock.",
-    text: "TestApp.layer runs your app and your test on one TestClock. Move the clock and the retry, the schedule or the sleep fires. This test waits one second of app time and finishes in about 150 ms.",
+    text: "TestApp.layer runs your app and your test on one TestClock. Move the clock and the retry, the schedule or the sleep fires. This test waits 1.5 seconds of app time and finishes in about 150 ms.",
     docs: {
       label: "Test with a fake clock",
       slug: "guides/test-with-a-fake-clock",

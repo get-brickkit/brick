@@ -2552,11 +2552,12 @@ export function createApp(
           (services.some(
             (service) =>
               !service.storage &&
-              service
+              (service
                 .listActions()
                 .some(({ config, webhook }) =>
                   Boolean(config.rateLimit || webhook?.replay),
-                ),
+                ) ||
+                service.listListeners().some(({ rateLimit }) => rateLimit)),
           ) ||
             endpointDefs.some(
               (def) => def.rateLimit && !storageOfEndpoint(def),

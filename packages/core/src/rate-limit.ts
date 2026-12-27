@@ -303,7 +303,7 @@ const unavailable = (cause?: unknown) =>
  * such wait: it fails with 503 until the probe is due, then tries the storage
  * itself and goes on using it as soon as it answers, whatever the traffic.
  */
-function increment(
+export function increment(
   storage: FrameworkStorage,
   key: string,
   windowMs: number,

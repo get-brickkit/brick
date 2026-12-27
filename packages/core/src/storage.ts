@@ -54,6 +54,8 @@ interface KeyValueMethods {
  * keys. `now` is the caller's Effect `Clock` in milliseconds, a `TestClock` in a
  * test; a driver that keeps its own time, as Redis does, ignores it.
  * Brick always passes it; it is optional so a driver can be called directly.
+ * Give every call a time limit, as `redis()` does: Brick does not cancel one
+ * that never answers, so they pile up.
  */
 export interface KeyValueDriver {
   readonly kind: "key-value";

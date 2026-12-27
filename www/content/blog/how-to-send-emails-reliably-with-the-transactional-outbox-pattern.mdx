@@ -361,7 +361,7 @@ I read the dispatcher before writing this section, because "reliable" means noth
 
 - The event is recorded if and only if the order commits. One outbox row per listener goes in with your insert.
 - Listeners run after the commit, never for a rollback. The dispatcher runs right after the commit and also polls every second, so a row left behind by a crash gets picked up by the next process.
-- A failed send retries after 1 second, then 2, 4, 8, and so on up to 5 minutes between tries. After `maxAttempts` tries, 8 by default and 6 here, the row is parked as `dead`. `retry` can park it sooner, never extend it.
+- A failed send retries after 1 second, then 2, 4, 8, and so on up to 5 minutes, each with a random part of up to half on top. After `maxAttempts` tries, 8 by default and 6 here, the row is parked as `dead`. `retry` can park it sooner, never extend it.
 - With several processes, each one claims rows before it runs them, so one delivery runs in one place at a time. On Postgres the claim uses `FOR UPDATE SKIP LOCKED`.
 - Delivery is at least once, not exactly once. If a process sends the email and dies before it marks the row delivered, another process takes the row over after 60 seconds and runs the listener again.
 
@@ -371,7 +371,7 @@ Events are also not ordered once retries happen, so don't write a listener that 
 
 ## Test it
 
-`dispatch: { timer: false }` leaves delivery to `drain()`, and the retry's 1 second backoff is a `TestClock.adjust` away. `placeOrder.run` has no request for the middleware to read, so the test provides Ada as the `Actor`. The migrations run on the in-memory database from `.env.test`, so each test starts empty:
+`dispatch: { timer: false }` leaves delivery to `drain()`, and the retry's backoff of 1 to 1.5 seconds is a `TestClock.adjust` away. `placeOrder.run` has no request for the middleware to read, so the test provides Ada as the `Actor`. The migrations run on the in-memory database from `.env.test`, so each test starts empty:
 
 ```ts title="src/services/orders/listeners/send-order-confirmation.test.ts"
 import { expect, test } from "bun:test";
@@ -503,8 +503,8 @@ test("a failed send is retried after its backoff with the same key", async () =>
     yield* deliver;
     expect(mailer.sent).toEqual([]);
 
-    // The first retry waits one second, on the test clock.
-    yield* TestClock.adjust("1 second");
+    // The first retry waits 1 to 1.5 seconds, on the test clock.
+    yield* TestClock.adjust("1500 millis");
     yield* deliver;
     expect(mailer.sent).toHaveLength(1);
     expect(mailer.tries).toHaveLength(2);

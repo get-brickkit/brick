@@ -1,5 +1,6 @@
 import type { Duration, Effect } from "effect";
 import type { ErrorClasses } from "../errors";
+import type { RateLimit } from "../rate-limit";
 
 /** An event, as it was recorded. It is the same for every listener of it. */
 export interface EventEnvelope<TPayload = unknown> {
@@ -103,6 +104,16 @@ export interface EventListener<TPayload = any> {
    */
   readonly concurrency?: number;
   /**
+   * Starts at most `max` deliveries of this listener per `windowMs`, for a
+   * service that limits how often it is called. A fixed window, counted in the
+   * `storage` of the listener's service, else the app's: over every process with
+   * `redis()`, in each process with `memory()`. A retry counts like a first try.
+   * A delivery that waits for the next window stays `pending`, and uses no attempt.
+   *
+   * Not for `workflow: true` listeners.
+   */
+  readonly rateLimit?: Pick<RateLimit, "max" | "windowMs">;
+  /**
    * How long a delivery of this listener may run, as a Duration (`"5 minutes"`).
    * Defaults to the dispatcher's `claimTimeoutMs`. One still running then is
    * interrupted, with a warning in the log, and the delivery is tried again while
@@ -129,7 +140,7 @@ export interface DispatchOptions {
   maxAttempts?: number;
   /** How long a claimed delivery may run before it is interrupted and can be claimed again, in milliseconds. Default 60000. A listener's own `claimTimeout` replaces it. */
   claimTimeoutMs?: number;
-  /** Longest wait before a retry, in milliseconds. Default 300000. */
+  /** Longest delay before a retry, in milliseconds. A random part of up to half of it comes on top. Default 300000. */
   maxBackoffMs?: number;
   /** How long delivered rows are kept, in milliseconds. Default 86400000 (one day). 0 keeps none. */
   retainDeliveredMs?: number;

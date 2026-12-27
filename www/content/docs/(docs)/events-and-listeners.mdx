@@ -188,7 +188,7 @@ analytics.listener({
 
 ## Failed deliveries retry, then park as dead
 
-When `run` fails or dies, Brick schedules the delivery again. The wait starts at one second and doubles on each attempt, up to `maxBackoffMs` (five minutes). After `maxAttempts` attempts (eight by default), the row becomes `dead` and Brick stops trying.
+When `run` fails or dies, Brick schedules the delivery again. The delay starts at one second and doubles on each attempt, up to `maxBackoffMs` (five minutes). Each delivery waits that delay and a random part of up to half of it on top, so deliveries that failed together do not come back together. After `maxAttempts` attempts (eight by default), the row becomes `dead` and Brick stops trying.
 
 A listener can decide what to do for each error. Declare `errors`, as an action does, and return `"retry"` or `"dead"` from `retry`:
 
@@ -218,7 +218,7 @@ An error that the listener does not declare arrives as `{ _tag: "UnknownFailure"
 
 ## Tune the dispatcher in `dispatch`
 
-The dispatcher polls the outbox, claims due rows, and runs their listeners. It also runs right after a commit that recorded an event, so a listener usually starts within milliseconds. When more rows are due than fit in a batch, it claims the next ones as soon as deliveries finish, so a backlog runs as fast as the listeners do. To protect an email provider or another API from that, give its listener a [`concurrency`](#cap-a-listeners-concurrency-and-claim-time). Rows are claimed in the order they are due. Set its options in `Brick.App({ events: { dispatch } })`:
+The dispatcher polls the outbox, claims due rows, and runs their listeners. It also runs right after a commit that recorded an event, so a listener usually starts within milliseconds. When more rows are due than fit in a batch, it claims the next ones as soon as deliveries finish, so a backlog runs as fast as the listeners do. To protect an email provider or another API from that, give its listener a [`rateLimit`](#limit-how-many-deliveries-start) or a [`concurrency`](#cap-a-listeners-concurrency-and-claim-time). Rows are claimed in the order they are due. Set its options in `Brick.App({ events: { dispatch } })`:
 
 | Option              | Default    | Meaning                                                                    |
 | ------------------- | ---------- | -------------------------------------------------------------------------- |
@@ -227,12 +227,12 @@ The dispatcher polls the outbox, claims due rows, and runs their listeners. It a
 | `batchSize`         | `50`       | Most deliveries that run at once in one process, for each outbox.          |
 | `maxAttempts`       | `8`        | Attempts before a row is dead, unless the listener sets its own.           |
 | `claimTimeoutMs`    | `60000`    | How long a claimed row may run before it is stopped and claimed again.     |
-| `maxBackoffMs`      | `300000`   | The longest wait before a retry.                                           |
+| `maxBackoffMs`      | `300000`   | The longest delay before a retry. Up to half of it comes on top.           |
 | `retainDeliveredMs` | `86400000` | How long delivered rows stay. `0` deletes them at once.                    |
 
 `dispatch: false` makes the process record events without delivering them. The [process role](/docs/process-roles) decides the same thing per process: an `api` process only records, and a `worker` process delivers.
 
-Several processes can share one outbox. Each one claims rows before it runs them, so a delivery runs in one process at a time. A process that dies mid-delivery leaves a claimed row, and another process takes it over after `claimTimeoutMs`. Each claim counts as an attempt, so an event that crashes its process every time is parked as dead once its attempts run out.
+Several processes can share one outbox. Each one claims rows before it runs them, so a delivery runs in one process at a time. A process that dies mid-delivery leaves a claimed row, and another process takes it over after `claimTimeoutMs`. Each claim counts as an attempt (with a [`rateLimit`](#limit-how-many-deliveries-start), each start), so an event that crashes its process every time is parked as dead once its attempts run out.
 
 A delivery that runs past `claimTimeoutMs` is interrupted. Brick frees its slot, logs a warning with the listener name, the event id and the time since the claim, and tries the delivery again while it has attempts left. A listener that never returns therefore cannot stop the other deliveries. If a listener needs more than a minute, set its [`claimTimeout`](#cap-a-listeners-concurrency-and-claim-time).
 
@@ -263,6 +263,47 @@ The cap counts per process, not across the app: two worker processes with `concu
 Brick reads both options from the listener definition of the process that claims, so they add no column to the outbox. Every process that delivers from the outbox must therefore run the same definitions. During a rolling deploy that adds or raises a `claimTimeout`, a process still on the old definition applies the old timeout (60 seconds by default) and takes over a longer delivery early, so it can run twice until the old processes are gone.
 
 Neither option applies to a listener with `workflow: true`: its delivery ends once the run has started, so there is nothing to cap or to time. Brick throws when a workflow listener sets either one.
+
+## Limit how many deliveries start
+
+A service that takes only so many calls in a time needs a `rateLimit` on its listener. `concurrency` does not help there: when the service answers fast, two calls at once are still hundreds in a second.
+
+```ts
+import * as Brick from "@brickkit/core";
+import { Effect } from "effect";
+const crm = Brick.Service("crm");
+// ---cut---
+crm.listener({
+  name: "send-to-crm",
+  on: "user.create",
+  rateLimit: { max: 5, windowMs: 2_000 },
+  run: ({ deliveryId }) => Effect.log("send", deliveryId),
+});
+
+export default Brick.App({
+  services: [crm],
+  storage: Brick.Storage({ driver: Brick.redis() }),
+});
+```
+
+At most `max` deliveries of the listener start in a window of `windowMs`. A retry counts like a first try. The others stay `pending`: they use no attempt, hold no claim that could run out, and do not hold up other listeners. While the timer runs, the next ones start when the window ends. `app.events.drain()` does not wait for that. It delivers what the window has room for and leaves the rest. Beside a running timer, it also leaves this listener's deliveries that became due after the call, such as those of an event that another listener emits, and the timer delivers them. In a test, set `dispatch: { timer: false }`: then `drain()` delivers those too. With several outboxes, a listener can emit into one that `drain()` has already finished, so call `drain()` until it returns 0.
+
+**Across servers or per process.** The limit counts in the key-value `storage` of the listener's service, or else the app's, as [every rate limit](/docs/rate-limits#the-counter-lives-in-a-storage) does:
+
+- With `redis()`, all processes that share it share one limit. On Cloudflare, the storage that Brick creates does the same.
+- With `memory()`, each process has a limit of its own, so two workers together start up to twice `max`.
+- Without a storage, a process that delivers does not start, and the error names the listener.
+- While Redis is unreachable, each process counts in its own memory, and goes back to Redis after it has answered for ten seconds.
+
+The window is fixed: it begins with the first delivery, and the next one begins after it ends. Up to twice `max` can therefore start close together, at the end of one window and the start of the next. If the service counts strictly, set `max` below its limit. Something else that calls the service does not count.
+
+A slow storage delays the deliveries of this listener and not the others, unless deliveries that wait for it fill the batch: when the `max` of the limited listeners adds up to `batchSize` or more. When the storage does not answer within two seconds, the deliveries go back in line and Brick asks again a second later. An answer that comes too late still counts, so fewer deliveries than `max` can start in that window, and never more. A storage driver of your own needs a time limit for its calls, because Brick does not cancel the ones that never answer.
+
+A delivery uses an attempt only when its listener starts. A crash or a database error while it waits for the limit uses none, and the time of the count does not come off its `claimTimeout`.
+
+On Cloudflare, use a window of a second or more. The message that brings the next window back takes at least a second, so 50 deliveries per 500 ms run at about 50 a second there.
+
+`rateLimit` works with `concurrency` and `claimTimeout`, but not on a listener with `workflow: true`: the workflow calls the service in its own steps, after its delivery has ended.
 
 ## Listeners can be durable workflows
 
