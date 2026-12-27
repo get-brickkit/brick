@@ -11,7 +11,7 @@ export async function unstable_startWorker({ dev }) {
   const server = createServer((request, response) => response.end(request.url));
   server.listen(dev.server.port, dev.server.hostname);
   await once(server, "listening");
-  const url = new URL("http://localhost:" + server.address().port);
+  const url = new URL("http://" + dev.server.hostname + ":" + server.address().port);
   return { raw: new EventEmitter(), url, fetch: (input) => fetch(new URL(new URL(input).pathname, url)) };
 }`;
 

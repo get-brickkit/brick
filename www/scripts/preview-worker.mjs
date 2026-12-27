@@ -4,9 +4,9 @@
 // folder that wrangler watches, and a pause of 100 ms between two pages reloads
 // the server and drops the requests that are open.
 // Run it with Node: wrangler does not serve under Bun.
+import { lookup } from "node:dns/promises";
 import { once } from "node:events";
 import { connect, createServer } from "node:net";
-import { pipeline } from "node:stream";
 import { parseArgs } from "node:util";
 
 const { values } = parseArgs({
@@ -25,14 +25,32 @@ setInterval(() => process.ppid === parent || process.exit(1), 1000);
 // script takes the port before it loads wrangler, which gets a port of its own,
 // and the connections wait until the site answers.
 const site = Promise.withResolvers();
-const server = createServer(async (client) => {
+function forward(client) {
   client.on("error", () => {});
-  const { hostname, port } = await site.promise;
-  if (client.destroyed) return;
-  pipeline(client, connect(Number(port), hostname), client, () => {});
-});
-server.listen(Number(values.port), values.host);
-await once(server, "listening");
+  void site.promise.then(({ hostname, port }) => {
+    if (client.destroyed) return;
+    const upstream = connect(Number(port), hostname);
+    upstream.on("error", () => client.destroy());
+    client.on("close", () => upstream.destroy());
+    client.pipe(upstream).pipe(client);
+  });
+}
+// `localhost` is ::1 and 127.0.0.1. Node tries the second address when the
+// first takes more than 250 ms, so the server has to be on both.
+let listening = 0;
+const found = await lookup(values.host, { all: true });
+// The hosts file can name an address twice.
+for (const address of new Set(found.map((entry) => entry.address))) {
+  const server = createServer(forward).listen(Number(values.port), address);
+  try {
+    await once(server, "listening");
+    listening++;
+  } catch (error) {
+    // It can also name ::1 on a machine without IPv6.
+    if (!["EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(error.code)) throw error;
+  }
+}
+if (listening === 0) throw new Error(`Cannot listen on ${values.host}.`);
 
 const limit = 120;
 const startLimit = setTimeout(() => {
@@ -42,7 +60,8 @@ const startLimit = setTimeout(() => {
 
 const { unstable_startWorker } = await import("wrangler");
 const worker = await unstable_startWorker({
-  dev: { watch: false, server: { hostname: values.host, port: 0 } },
+  // One address, so that a connection to it has no second one to try.
+  dev: { watch: false, server: { hostname: "127.0.0.1", port: 0 } },
 });
 // As `wrangler dev` does: rejects, and so exits with 1, on an error that stops
 // the server, such as a worker that throws while it loads.

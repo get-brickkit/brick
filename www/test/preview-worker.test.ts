@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { connect, createServer } from "node:net";
+import { networkInterfaces } from "node:os";
+import { lookup } from "node:dns/promises";
 import { once } from "node:events";
 
 const www = Bun.fileURLToPath(new URL("..", import.meta.url));
@@ -65,8 +67,17 @@ async function startPreview() {
 test("the port is taken before wrangler loads, and requests wait for the site", async () => {
   const { port, output } = await startPreview();
   expect(output()).not.toContain("wrangler loaded");
-  const response = await fetch(`http://localhost:${port}/docs`);
-  expect(await response.text()).toBe("/docs");
+  // A client that waits 250 ms for the first address goes on to the second.
+  const own = Object.values(networkInterfaces()).flatMap((list) =>
+    (list ?? []).map((entry) => entry.address),
+  );
+  for (const { address, family } of await lookup("localhost", { all: true })) {
+    // The hosts file can name ::1 on a machine without IPv6.
+    if (!own.includes(address)) continue;
+    const host = family === 6 ? `[${address}]` : address;
+    const response = await fetch(`http://${host}:${port}/docs`);
+    expect(await response.text()).toBe("/docs");
+  }
 }, 20_000);
 
 test("the server ends when the build ends while wrangler loads", async () => {
