@@ -58,15 +58,40 @@ describe.concurrent("the wait for npm", () => {
     expect(text).toContain("Re-run failed jobs");
   });
 
-  it("keeps waiting when it cannot reach npm", async () => {
-    const { code, text } = await wait(
-      SPECS,
-      {},
-      { NPM_REGISTRY: "http://127.0.0.1:1", NPM_LIMIT_SECONDS: "1" },
-    );
-    expect(code).toBe(1);
-    expect(text).toContain("Waiting for the tarball of @brickkit/core@");
-    expect(text).toContain("Re-run failed jobs");
+  it("keeps waiting when it cannot reach npm, and ends when it can", async () => {
+    let requests = 0;
+    const npm = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data(socket) {
+          if (++requests === 1) socket.terminate();
+          else
+            socket.end(
+              "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+        },
+      },
+    });
+    try {
+      const { code, text } = await runScript(
+        "wait-for-npm.ts",
+        ["@brickkit/core@1.2.3"],
+        {
+          program: "node",
+          env: {
+            NPM_REGISTRY: `http://127.0.0.1:${npm.port}`,
+            NPM_POLL_SECONDS: "0.01",
+          },
+        },
+      );
+      expect(text).toContain(
+        "Waiting for the tarball of @brickkit/core@1.2.3 (fetch failed",
+      );
+      expect({ code, requests }).toEqual({ code: 0, requests: 2 });
+    } finally {
+      npm.stop(true);
+    }
   });
 
   it("refuses no package, and one without a version", async () => {
