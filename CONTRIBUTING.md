@@ -58,6 +58,8 @@ The suites open about 25 connections at once, so a Postgres with the default `ma
 
 `REDIS_URL` does the same for the Redis socket broker tests. CI sets both and fails a suite that would skip.
 
+`packages/cli/test/dashboard-browser.test.ts` opens the dev dashboard in Chrome or Chromium, and skips on a machine that has neither. `BUN_CHROME_PATH` names a browser that it does not find by itself.
+
 Format with `bun run format` from the package directory or the root. The check of the root reads only the files that Git tracks; the pre-commit hook checks a new file. Shared config lives in `.oxlintrc.json` and `.oxfmtrc.json`. Generated files and build output are excluded.
 
 ## Test the wire
