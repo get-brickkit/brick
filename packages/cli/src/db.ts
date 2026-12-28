@@ -406,6 +406,7 @@ function madeUpColumns(folder: string): string[] {
   type Columns = Record<string, { generated?: object }>;
   type Tables = Record<string, { columns: Columns }>;
   const before: (Snapshot & { tables?: Tables })[] = [];
+  const ran: { sql: string; tables?: Tables }[] = [];
   const found: string[] = [];
   for (const name of migrationFolders(folder)) {
     const file = join(folder, name, "migration.sql");
@@ -447,12 +448,17 @@ function madeUpColumns(folder: string): string[] {
           !had.has(column.toLowerCase()) &&
           // `migrate` does not copy a generated column.
           !now?.[column]?.generated &&
-          !made.test(earlier)
+          !made.test(earlier) &&
+          // Or in an earlier file, by hand: then the snapshot of that file lacks it.
+          !ran.some(
+            (it) => !it.tables?.[old!]?.columns[column] && made.test(it.sql),
+          )
         );
       });
       if (names.length)
         found.push(`${file} copies ${names.join(", ")} to ${old}`);
     }
+    ran.push({ sql, tables: own?.tables });
   }
   return found;
 }
@@ -988,7 +994,7 @@ async function planMigration(
         [
           `${label}: check these copies. The snapshot before each one does not have the columns it names:`,
           ...copies.map((it) => `  ${it}`),
-          "Each row that is in the table when the copy runs gets the name of the column as a text, and a renamed column loses its old values. SQL that you wrote by hand can already repair that. Before a database that you keep runs the copy, correct it. Where it ran, look for wrong values: https://www.brickkit.dev/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column",
+          "Each row that is in the table when the copy runs gets the name of the column as a text, and a renamed column loses its old values. SQL that you wrote by hand can already repair that. Before a database that you keep runs the copy, look whether its table has the column. If it does not, correct the copy. Where it ran, look for wrong values: https://www.brickkit.dev/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column",
         ].join("\n"),
       );
   }

@@ -780,6 +780,15 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       rows: [],
       named: '"heading"',
     },
+    "a column that a person adds in an earlier migration": {
+      steps: ["rename_0", "by_hand", "rename_1"],
+      own: {
+        by_hand:
+          "ALTER TABLE `notes` ADD `heading` text;--> statement-breakpoint\nUPDATE notes SET heading = title;",
+      },
+      ran: ["rename_0"],
+      rows: [{ ...row, heading: "my title" }],
+    },
     "a column that a person adds before the copy": {
       steps: ["rename_0", "rename_1"],
       change: {
@@ -982,6 +991,18 @@ describe("generate on a copy of Brick 0.16 that makes up a value", () => {
       return JSON.stringify(snapshot);
     });
     expect(await run("generate", { out }, ["body"])).not.toContain("copies");
+  });
+
+  it("names a column that a migration dropped, and the rebuild adds again", async () => {
+    const { out } = await merged(["main", "title", "drop", "rebuild_add"]);
+    // `title` adds the column with its snapshot, so that is no SQL by hand.
+    for (const file of ["0001_title.sql", "meta/0001_snapshot.json"])
+      await changeFile(join(out, "main", file), (text) =>
+        text.replaceAll("title", "note"),
+      );
+    expect(await run("generate", { out }, ["body"], true)).toContain(
+      'copies "note", "state" to notes',
+    );
   });
 
   it("says nothing of a rebuild that adds no column", async () => {

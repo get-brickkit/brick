@@ -175,7 +175,7 @@ main (sqlite): check these copies. The snapshot before each one does not have th
   drizzle/main/20260101000001_migration/migration.sql copies "heading" to notes
 ```
 
-It prints this once, connects to no database, and changes no SQL. So run it, and read what it prints, before you deploy the upgrade. It also names a copy that ran long ago, and one that your own SQL repairs later. It does not name a copy whose `SELECT` somebody changed, or one with no snapshot before it. For a folder that was moved before, look at each SQL file that makes a table named `__new_...`.
+It prints this once, connects to no database, and changes no SQL. So run it, and read what it prints, before you deploy the upgrade. Correct a copy only when the table of your database does not have the column yet: `NULL` in the `SELECT` would lose values that are there. `generate` also names a copy that ran long ago, and one that your own SQL repairs later. It does not name a copy whose `SELECT` somebody changed, or one with no snapshot before it. For a folder that was moved before, look at each SQL file that makes a table named `__new_...`.
 
 **Before the migration runs**, correct the `SELECT` in the file. Do it before any database that you keep has run it:
 
