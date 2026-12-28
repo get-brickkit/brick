@@ -34,7 +34,7 @@
     "@codemirror/view": "^6.44.3",
     "@fontsource-variable/geist": "^5.3.1",
     "@fontsource-variable/geist-mono": "^5.3.1",
-    "@fumadocs/base-ui": "16.19.3",
+    "@fumadocs/base-ui": "17.0.3",
     "@lezer/highlight": "^1.2.5",
     "@tanstack/react-router": "1.171.0",
     "@tanstack/react-start": "1.170.1",
