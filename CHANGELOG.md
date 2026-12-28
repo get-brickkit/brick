@@ -2,6 +2,32 @@
 
 What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli` and `@brickkit/alchemy`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
+## Unreleased
+
+**`brick db generate` now names the old SQLite migrations that can write wrong values. This is about your data, so no jokes here either.**
+
+### 🔎 `generate` names each copy from Brick 0.16 that fills a new column with its own name
+
+A SQLite migration that Brick 0.16 wrote can rebuild a table and also add or rename a column. Then each row that is already there gets the name of the column as a text, and a renamed column loses its old values. Until now you read about it only in the log of `brick db migrate`, when the values were already written.
+
+Now `brick db generate` tells you when it moves the folder of 0.16 into the new layout. It names each file, table and column:
+
+```text
+main (sqlite): check these copies. The snapshot before each one does not have the columns it names:
+  drizzle/main/20260101000001_migration/migration.sql copies "heading" to notes
+```
+
+It prints this once and changes no SQL. `migrate` still runs such a copy as it is, with the same warning, because Brick cannot know whether your own SQL repairs the rows. [The docs](https://www.brickkit.dev/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column) show how to correct the `SELECT`, and how to look for wrong values where it already ran. ([#443](https://github.com/get-brickkit/brick/pull/443) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported it in [#434](https://github.com/get-brickkit/brick/issues/434))
+
+### Before you upgrade
+
+- **If you have a SQLite folder with `meta/_journal.json`,** run `brick db generate` with the new version before you deploy it, and read what it prints. Correct each copy that a database you keep has not run yet. Where it already ran, check the rows.
+- **If the folder was moved before,** `generate` does not name the copies. Look at each `migration.sql` that makes a table named `__new_...`, as [the docs](https://www.brickkit.dev/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column) show.
+
+### Thank you
+
+Code and the report: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
 ## 0.20.1 (2026-12-27)
 
 **One fix, and it is about your data, so no jokes in this one.**

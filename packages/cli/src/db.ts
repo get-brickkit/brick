@@ -392,6 +392,77 @@ function upgradeFolder(folder: string, label: string): boolean {
   return true;
 }
 
+/** The copy of a rebuild that drizzle-kit 0.31 wrote. A person can have added a comment before its semicolon. */
+const REBUILD_COPY =
+  /^\s*INSERT INTO `__new_([^`]+)`\s*\(([^;]*?)\)\s*SELECT\s+([^;]*?)\s+FROM\s+`([^`]+)`(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/)*;/gm;
+
+/**
+ * The copies of a moved folder that read a column which the snapshot before
+ * them does not have. SQLite reads such a name in double quotes as a text. This
+ * only names them: SQL by hand can already repair the rows, and nothing in the
+ * folder tells that for sure.
+ */
+function madeUpColumns(folder: string): string[] {
+  type Columns = Record<string, { generated?: object }>;
+  type Tables = Record<string, { columns: Columns }>;
+  const before: (Snapshot & { tables?: Tables })[] = [];
+  const ran: { sql: string; tables?: Tables }[] = [];
+  const found: string[] = [];
+  for (const name of migrationFolders(folder)) {
+    const file = join(folder, name, "migration.sql");
+    const snapshot = join(folder, name, "snapshot.json");
+    let own: (typeof before)[number] | undefined;
+    try {
+      own = JSON.parse(readFileSync(snapshot, "utf8"));
+    } catch {
+      // Not there, or not JSON. This runs once, so it still names what it can.
+    }
+    const previous =
+      // A copied snapshot, as 0.16 needed for a migration by hand.
+      before.findLast((it) => it.id === own?.id) ??
+      before.findLast((it) => it.id === own?.prevId) ??
+      before.at(-1);
+    if (own) before.push(own);
+    const sql = readFileSync(file, "utf8");
+    for (const copy of sql.matchAll(REBUILD_COPY)) {
+      const [, table, into, from, old] = copy as unknown as string[];
+      // A list that a person changed says what they want.
+      if (table !== old || into!.trim() !== from!.trim()) continue;
+      const altered = `ALTER TABLE ["\`]?${RegExp.escape(old!)}["\`]?\\s+`;
+      const earlier = sql.slice(0, copy.index);
+      const renamed = new RegExp(
+        `ALTER TABLE \`(?!__new_)([^\`]+)\` RENAME TO \`${RegExp.escape(old!)}\``,
+      ).exec(earlier)?.[1];
+      const known = previous?.tables?.[renamed ?? old!]?.columns;
+      if (!known) continue;
+      const had = new Set(Object.keys(known).map((it) => it.toLowerCase()));
+      const now = own?.tables?.[old!]?.columns;
+      const names = (into!.match(/"[^"]+"/g) ?? []).filter((it) => {
+        const column = it.slice(1, -1);
+        // A person can have added or renamed the column before the copy.
+        const made = new RegExp(
+          `${altered}(ADD|RENAME\\s+(COLUMN\\s+)?\\S+\\s+TO)\\s+(COLUMN\\s+)?["\`]?${RegExp.escape(column)}(?![\\w$])`,
+          "i",
+        );
+        return (
+          !had.has(column.toLowerCase()) &&
+          // `migrate` does not copy a generated column.
+          !now?.[column]?.generated &&
+          !made.test(earlier) &&
+          // Or in an earlier file, by hand: then the snapshot of that file lacks it.
+          !ran.some(
+            (it) => !it.tables?.[old!]?.columns[column] && made.test(it.sql),
+          )
+        );
+      });
+      if (names.length)
+        found.push(`${file} copies ${names.join(", ")} to ${old}`);
+    }
+    ran.push({ sql, tables: own?.tables });
+  }
+  return found;
+}
+
 type Snapshot = {
   id: string;
   version: string;
@@ -915,8 +986,18 @@ async function planMigration(
   label: string,
 ): Promise<(() => string) | undefined> {
   const postgres = entry.engine === "postgres";
-  if (upgradeFolder(folder, label))
+  if (upgradeFolder(folder, label)) {
     console.log(`${label}: moved ${folder} to drizzle-kit 1.0's layout`);
+    const copies = postgres ? [] : madeUpColumns(folder);
+    if (copies.length)
+      console.log(
+        [
+          `${label}: check these copies. The snapshot before each one does not have the columns it names:`,
+          ...copies.map((it) => `  ${it}`),
+          "Each row that is in the table when the copy runs gets the name of the column as a text, and a renamed column loses its old values. SQL that you wrote by hand can already repair that. Before a database that you keep runs the copy, look whether its table has the column. If it does not, correct the copy. Where it ran, look for wrong values: https://www.brickkit.dev/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column",
+        ].join("\n"),
+      );
+  }
   const kit = postgres
     ? await import("drizzle-kit/api-postgres")
     : await import("drizzle-kit/payload/sqlite");

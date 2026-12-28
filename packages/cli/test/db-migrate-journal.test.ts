@@ -44,9 +44,10 @@ async function run(
   { out, at }: { out: string; at?: string },
   columns: string[],
   merge = false,
+  /** What it prints, also when it fails. */
+  lines: string[] = [],
 ) {
   Brick.resetGlobalRegistry();
-  const lines: string[] = [];
   const log = spyOn(console, "log").mockImplementation(
     (...args) => void lines.push(args.join(" ")),
   );
@@ -530,6 +531,8 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
     prepare?: string;
     /** The rows that a person wants. */
     rows: Record<string, unknown>[];
+    /** The columns that `generate` names when it moves the folder: it cannot tell a repair. */
+    named?: string;
   }
   const row = { id: "my id", body: "my body" };
   const FOLDERS: Record<string, Folder> = {
@@ -542,6 +545,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["rename_0"],
       rows: [{ ...row, heading: "my title" }],
+      named: '"heading"',
     },
     "the same repair in double quotes": {
       steps: ["rename_0", "rename_1"],
@@ -552,18 +556,21 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["rename_0"],
       rows: [{ ...row, heading: "my title" }],
+      named: '"heading"',
     },
     "a backfill in the same file": {
       steps: ["unique_0", "unique_1"],
       change: { unique_1: after("UPDATE __new_notes SET slug = lower(body);") },
       ran: ["unique_0"],
       rows: [{ ...row, slug: "my body" }],
+      named: '"slug"',
     },
     "a backfill in the next migration": {
       steps: ["main", "rebuild_add_required", "fill"],
       own: { fill: "UPDATE notes SET note = lower(body);" },
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "my body" }],
+      named: '"note"',
     },
     "a repair that looks for the wrong value": {
       steps: ["main", "rebuild_add", "fill"],
@@ -572,6 +579,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: null, state: "new" }],
+      named: '"note", "state"',
     },
     "a backfill after the table got another name": {
       steps: ["main", "rebuild_add_required", "fill"],
@@ -580,6 +588,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "my body" }],
+      named: '"note"',
     },
     "a backfill with a WITH and a list of columns": {
       steps: ["main", "rebuild_add_required", "fill"],
@@ -588,6 +597,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["main"],
       rows: [{ ...row, old: "o", note: "my body" }],
+      named: '"note"',
     },
     "a backfill that replaces each row": {
       steps: ["main", "rebuild_add_required", "fill"],
@@ -596,6 +606,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "my body" }],
+      named: '"note"',
     },
     "a repair with an UPDATE ... FROM": {
       steps: ["rename_0", "rename_1"],
@@ -606,6 +617,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["rename_0"],
       rows: [{ ...row, heading: "my title" }],
+      named: '"heading"',
     },
     "a copy with a comment that has a comma": {
       steps: ["rename_0", "rename_1"],
@@ -624,6 +636,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "my body" }],
+      named: '"note"',
     },
     "a backfill in two parts": {
       steps: ["main", "rebuild_add_required", "fill"],
@@ -632,6 +645,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "a" }],
+      named: '"note"',
     },
     "a backfill that a second statement works on": {
       steps: ["main", "rebuild_add_required", "fill"],
@@ -640,6 +654,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "MY BODY" }],
+      named: '"note"',
     },
     "a backfill from a table with the same column": {
       steps: ["main", "rebuild_add_required", "fill"],
@@ -648,6 +663,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "real" }],
+      named: '"note"',
     },
     "a backfill with a FROM and the same column": {
       steps: ["main", "rebuild_add_required", "fill"],
@@ -656,6 +672,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "real" }],
+      named: '"note"',
     },
     "a backfill with a condition on the new column": {
       steps: ["main", "rebuild_add_required", "fill"],
@@ -664,21 +681,25 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "my body" }],
+      named: '"note"',
     },
     "a new column that the next migration makes NOT NULL": {
       steps: ["strict_0", "strict_1", "strict_2"],
       ran: ["strict_0"],
       rows: [{ ...row, note: "note" }],
+      named: '"note"',
     },
     "the same in a new database with a row": {
       steps: ["strict_0", "strict_1", "strict_2"],
       change: { strict_0: seeded("INSERT INTO notes VALUES ('s', 'b');") },
       rows: [{ id: "s", body: "b", note: "note" }],
+      named: '"note"',
     },
     "two renames": {
       steps: ["two_renames_0", "two_renames_1"],
       ran: ["two_renames_0"],
       rows: [{ ...row, c: "c", d: "d" }],
+      named: '"c", "d"',
     },
     "two renames of which one is settled, with no values in the other column": {
       steps: ["two_renames_0", "two_renames_1"],
@@ -694,6 +715,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       own: { fill: "UPDATE notes SET note = 'note';" },
       ran: ["main"],
       rows: [{ ...row, old: "my old", note: "note" }],
+      named: '"note"',
     },
     "a trigger that fills the new column": {
       steps: ["unique_0", "unique_1"],
@@ -706,29 +728,95 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       },
       ran: ["unique_0"],
       rows: [{ ...row, slug: "my body" }],
+      named: '"slug"',
     },
     "a new NOT NULL column that a later migration drops": {
       steps: ["main", "rebuild_add_required", "gone"],
       own: { gone: "ALTER TABLE `notes` DROP COLUMN `note`;" },
       ran: ["main"],
       rows: [{ ...row, old: "my old" }],
+      named: '"note"',
+    },
+    "a hand-written rebuild that fills the new column": {
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: {
+        fill: 'CREATE TABLE `__new_notes` (`id` text PRIMARY KEY NOT NULL, `body` text, `old` text, `note` text NOT NULL);--> statement-breakpoint\nINSERT INTO `__new_notes`("id", "body", "old", "note") SELECT "id", "body", "old", lower("body") FROM `notes`;--> statement-breakpoint\nDROP TABLE `notes`;--> statement-breakpoint\nALTER TABLE `__new_notes` RENAME TO `notes`;',
+      },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "my body" }],
+      named: '"note"',
+    },
+    "a backfill of main.notes": {
+      steps: ["main", "rebuild_add_required", "fill"],
+      own: { fill: "UPDATE main.notes SET note = lower(body);" },
+      ran: ["main"],
+      rows: [{ ...row, old: "my old", note: "my body" }],
+      named: '"note"',
+    },
+    "a real value that is the name of its column": {
+      steps: ["rename_0", "rename_1"],
+      change: { rename_1: copy('SELECT "id", "body", `title` FROM `notes`;') },
+      ran: ["rename_0"],
+      prepare: "UPDATE notes SET title = 'heading'",
+      rows: [{ ...row, heading: "heading" }],
+    },
+    "SQL that only changes the wrong text": {
+      steps: ["rename_0", "rename_1", "by_hand"],
+      own: {
+        by_hand:
+          "DELETE FROM notes WHERE id = 'zz';--> statement-breakpoint\nUPDATE notes SET heading = upper(heading);",
+      },
+      ran: ["rename_0"],
+      rows: [{ ...row, heading: "HEADING" }],
+      named: '"heading"',
+    },
+    "a table that a later migration drops": {
+      steps: ["rename_0", "rename_1", "by_hand"],
+      own: {
+        by_hand:
+          "DROP TABLE notes;--> statement-breakpoint\nCREATE TABLE notes (id text);",
+      },
+      ran: ["rename_0"],
+      rows: [],
+      named: '"heading"',
+    },
+    "a column that a person adds in an earlier migration": {
+      steps: ["rename_0", "by_hand", "rename_1"],
+      own: {
+        by_hand:
+          "ALTER TABLE `notes` ADD `heading` text;--> statement-breakpoint\nUPDATE notes SET heading = title;",
+      },
+      ran: ["rename_0"],
+      rows: [{ ...row, heading: "my title" }],
+    },
+    "a column that a person adds before the copy": {
+      steps: ["rename_0", "rename_1"],
+      change: {
+        rename_1: (sql) =>
+          `ALTER TABLE \`notes\` RENAME COLUMN "title" TO "heading";\n--> statement-breakpoint\n${sql}`,
+      },
+      ran: ["rename_0"],
+      rows: [{ ...row, heading: "my title" }],
     },
     "a table that a later migration empties": {
       steps: ["rename_0", "rename_1", "clear"],
       own: { clear: "DELETE FROM notes;" },
       ran: ["rename_0"],
       rows: [],
+      named: '"heading"',
     },
     "a CHECK on a row of a new database": {
       steps: ["checked_0", "checked_1"],
       change: { checked_0: seeded("INSERT INTO notes VALUES ('s', 'b');") },
       rows: [{ id: "s", body: "b", price: "price" }],
+      named: '"price"',
     },
     "a row of a new database in a file with another table": {
       steps: ["unique_0", "unique_1"],
       change: { unique_0: seeded("INSERT INTO notes VALUES ('s', 'b');") },
       prepare: "CREATE TABLE elsewhere (n integer)",
       rows: [{ id: "s", body: "b", slug: "slug" }],
+      named: '"slug"',
     },
     "a copy with a JOIN": {
       steps: ["reference_0", "reference_1"],
@@ -779,6 +867,7 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
     "a new database that replaces every column": {
       steps: ["replace_0", "replace_1"],
       rows: [],
+      named: '"id"',
     },
     "one line of history that drops a column on purpose": {
       steps: ["main", "rebuild_drop"],
@@ -808,7 +897,8 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       expect(data(database.at)).toEqual(data(plain.at));
 
       // And in the layout of drizzle-kit 1.0, without the migration for this test's empty app.
-      await run("generate", { out }, []);
+      const log = await run("generate", { out }, []);
+      expect(/ copies (.*) to notes$/m.exec(log)?.[1]).toBe(folder.named);
       expect(await Bun.file(join(meta, "_journal.json")).exists()).toBe(false);
       for (const extra of (await readdir(join(out, "main")))
         .sort()
@@ -817,6 +907,108 @@ describe("a folder without a merge gives what its plain SQL gives", () => {
       await run("migrate", moved, []);
       expect(data(moved.at)).toEqual(data(plain.at));
     });
+});
+
+describe("generate on a copy of Brick 0.16 that makes up a value", () => {
+  it("names every file and column once, before a database runs it", async () => {
+    const steps = ["two_renames_0", "two_renames_1"];
+    const { out, kept } = await merged(steps);
+    // For staging, the second column has no values. The file is the same for production.
+    const staging = await kept("two_renames_0");
+    change(staging.at, "UPDATE notes SET b = NULL");
+    const before = contents(staging.at);
+    const written = await readFile(
+      join(out, "main", "0001_two_renames_1.sql"),
+      "utf8",
+    );
+    const log = await run("generate", staging, ["body", "c", "d"]);
+    const file = join(
+      out,
+      "main",
+      "20260101000001_two_renames_1",
+      "migration.sql",
+    );
+    expect(log).toContain(`${file} copies "c", "d" to notes`);
+    expect(await readFile(file, "utf8")).toBe(written);
+    expect(contents(staging.at)).toEqual(before);
+    expect(await run("generate", staging, ["body", "c", "d"])).not.toContain(
+      "copies",
+    );
+  });
+
+  it("compares a rebuild with the snapshot it follows, not with the other branch", async () => {
+    const { out } = await merged(["main", "title", "rebuild_add"]);
+    const log = await run("generate", { out }, ["body"], true);
+    expect(log).toContain('copies "note", "state" to notes');
+  });
+
+  it("uses the last snapshot there is when one is missing", async () => {
+    const { out, meta } = await merged(
+      ["main", "rebuild_add", "fill"],
+      undefined,
+      {
+        fill: "SELECT 1;",
+      },
+    );
+    await rm(join(meta, "0001_snapshot.json"));
+    expect(await run("generate", { out }, ["body"])).toContain(
+      'copies "note", "state" to notes',
+    );
+  });
+
+  it("names it after the table got another name, and beside a comment in the copy", async () => {
+    const { out } = await merged(["rename_0", "rename_1"]);
+    await changeFile(join(out, "main", "0000_rename_0.sql"), (sql) =>
+      sql.replaceAll("`notes`", "`jots`"),
+    );
+    await changeFile(join(out, "main", "meta", "0000_snapshot.json"), (json) =>
+      json.replaceAll('"notes"', '"jots"'),
+    );
+    await changeFile(
+      join(out, "main", "0001_rename_1.sql"),
+      (sql) =>
+        `ALTER TABLE \`jots\` RENAME TO \`notes\`;--> statement-breakpoint\n${sql.replace("FROM `notes`;", "FROM `notes` /* without title */;")}`,
+    );
+    expect(await run("generate", { out }, ["body"])).toContain(
+      'copies "heading" to notes',
+    );
+  });
+
+  it("names it also when a snapshot is damaged, as it does so only once", async () => {
+    const { out, meta } = await merged(["main", "rebuild_add"]);
+    await writeFile(join(meta, "0001_snapshot.json"), "<<<<<<< HEAD");
+    const lines: string[] = [];
+    const failed = run("generate", { out }, ["body"], false, lines);
+    expect(await failed.then(() => "it went on", String)).toContain("JSON");
+    expect(lines.join("\n")).toContain('copies "note", "state" to notes');
+  });
+
+  it("does not name a new generated column, which migrate leaves out", async () => {
+    const { out, meta } = await merged(["generated_0", "generated_1"]);
+    await changeFile(join(meta, "0000_snapshot.json"), (json) => {
+      const snapshot = JSON.parse(json);
+      delete snapshot.tables.notes.columns.up;
+      return JSON.stringify(snapshot);
+    });
+    expect(await run("generate", { out }, ["body"])).not.toContain("copies");
+  });
+
+  it("names a column that a migration dropped, and the rebuild adds again", async () => {
+    const { out } = await merged(["main", "title", "drop", "rebuild_add"]);
+    // `title` adds the column with its snapshot, so that is no SQL by hand.
+    for (const file of ["0001_title.sql", "meta/0001_snapshot.json"])
+      await changeFile(join(out, "main", file), (text) =>
+        text.replaceAll("title", "note"),
+      );
+    expect(await run("generate", { out }, ["body"], true)).toContain(
+      'copies "note", "state" to notes',
+    );
+  });
+
+  it("says nothing of a rebuild that adds no column", async () => {
+    const { out } = await merged(["main", "nullable"]);
+    expect(await run("generate", { out }, ["body"])).not.toContain("copies");
+  });
 });
 
 describe("an index or a column that a person makes again after a rebuild", () => {
