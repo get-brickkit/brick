@@ -37,7 +37,7 @@
   },
   "scripts": {
     "prepare": "lefthook check-install || lefthook install",
-    "check": "bun run lint && bun run format:check && bun run build && bun run typecheck && bun run test",
+    "check": "bun run lint && bun run format:check && bun run build && bun run typecheck && bun run test && { [ -n \"$TEST_DATABASE_URL\" ] || echo 'Postgres suites skipped: set TEST_DATABASE_URL to run them.'; }",
     "build": "bun run --filter './packages/*' build",
     "release": "bun scripts/release.ts",
     "test": "bun test --parallel --timeout 30000 packages scripts && bun scripts/check-examples.ts",
@@ -47,7 +47,7 @@
     "lint": "oxlint .",
     "lint:fix": "oxlint --fix .",
     "format": "oxfmt .",
-    "format:check": "oxfmt --check ."
+    "format:check": "git ls-files -z | xargs -0 oxfmt --check --no-error-on-unmatched-pattern --"
   },
   "overrides": {
     "esbuild": "0.28.2",

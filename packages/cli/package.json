@@ -20,7 +20,7 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "brick": "dist/bin.js"
+    "brick": "bin/brick.js"
   },
   "exports": {
     ".": {
@@ -63,6 +63,7 @@
     "access": "public"
   },
   "files": [
+    "bin",
     "dist",
     "dashboard-dist",
     "templates",

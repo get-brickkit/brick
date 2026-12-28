@@ -1,5 +1,6 @@
-# One pull request a week for each group, into beta, where work lands. A version waits 7 days before it is offered. A
-# security fix does not wait, and GitHub opens it against main.
+# One pull request a week for each group, into beta, where work lands. A new major of a tool gets its own, so that one
+# that breaks the build does not hold back the rest. A version waits 7 days before it is offered. A security fix does not
+# wait, and GitHub opens it against main.
 # A version that more than one package uses is in "catalog" in the root package.json, and is updated there.
 version: 2
 updates:
@@ -10,9 +11,11 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
-    open-pull-requests-limit: 2
+    # Two groups, and room for the majors that wait for someone: at the limit, Dependabot opens no group either.
+    open-pull-requests-limit: 10
     groups:
       # What apps install next to Brick. The ranges in packages/*/package.json are a promise to them, so read each change.
+      # They only work together, so a major comes with the rest of them.
       framework:
         patterns:
           - effect
@@ -22,6 +25,7 @@ updates:
           - "@alchemy.run/*"
       tooling:
         patterns: ["*"]
+        update-types: [minor, patch]
 
   - package-ecosystem: github-actions
     directories: [/, /.github/actions/*]

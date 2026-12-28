@@ -61,7 +61,13 @@ const startLimit = setTimeout(() => {
 const { unstable_startWorker } = await import("wrangler");
 const worker = await unstable_startWorker({
   // One address, so that a connection to it has no second one to try.
-  dev: { watch: false, server: { hostname: "127.0.0.1", port: 0 } },
+  dev: {
+    watch: false,
+    // Two servers that start together can take the same inspector port, and one
+    // of them stops.
+    inspector: false,
+    server: { hostname: "127.0.0.1", port: 0 },
+  },
 });
 // As `wrangler dev` does: rejects, and so exits with 1, on an error that stops
 // the server, such as a worker that throws while it loads.

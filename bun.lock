@@ -88,7 +88,7 @@
       "name": "@brickkit/cli",
       "version": "0.20.1",
       "bin": {
-        "brick": "dist/bin.js",
+        "brick": "bin/brick.js",
       },
       "dependencies": {
         "@effect/platform-node-shared": "4.2.1",

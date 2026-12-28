@@ -58,6 +58,9 @@ dashboard-dist/
 .hallmark/
 www/.doc-snippets/
 
+# Vercel, from a build of `www`
+.vercel/
+
 # Cloudflare
 .wrangler/
 .dev.vars
