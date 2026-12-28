@@ -1289,17 +1289,28 @@ html > body[data-scroll-locked] {
   display: block;
   overflow: visible;
 }
+/* Opens once and springs shut. `useIconMotion` starts it and lets it end. */
 @media (prefers-reduced-motion: no-preference) {
-  .brick-logo path {
-    transition: transform 900ms var(--spring);
+  [data-motion] .brick-logo path {
+    animation:
+      logo-open 330ms cubic-bezier(0.22, 1, 0.36, 1),
+      logo-shut 1350ms 330ms var(--spring);
+  }
+  .brick-logo path:first-child {
+    --open: translate(-80px, -46px);
+  }
+  .brick-logo path:last-child {
+    --open: translate(90px, 52px);
   }
 }
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  a:hover .brick-logo path:first-child {
-    transform: translate(-80px, -46px);
+@keyframes logo-open {
+  to {
+    transform: var(--open);
   }
-  a:hover .brick-logo path:last-child {
-    transform: translate(90px, 52px);
+}
+@keyframes logo-shut {
+  from {
+    transform: var(--open);
   }
 }
 

@@ -90,7 +90,7 @@
 }
 .brand-stage > svg {
   width: min(76%, 860px);
-  max-height: 88%;
+  max-height: 60svh;
   overflow: visible;
 }
 .brand-stage > div {
@@ -130,14 +130,6 @@
 }
 [data-apart] > g > .brand-word {
   transform: translate(230px, 0);
-}
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .brand-stage > svg:not([data-apart]):hover .brand-piece-left {
-    transform: translate(-28px, -16px);
-  }
-  .brand-stage > svg:not([data-apart]):hover .brand-piece-right {
-    transform: translate(32px, 18px);
-  }
 }
 @media (prefers-reduced-motion: no-preference) {
   .brand-piece-left {
@@ -257,7 +249,8 @@
 .brand-tile img {
   width: auto;
   max-width: 62%;
-  height: 42%;
+  /* Not a percentage: Safari takes one from the picture, which then leaves its tile. */
+  height: clamp(84px, 11vw, 143px);
   object-fit: contain;
 }
 .brand-art,
@@ -434,8 +427,8 @@
   .brand-files h3 {
     width: 100%;
   }
-  .brand-files > div {
-    margin-left: -11px;
+  .brand-first + .brand-two {
+    margin-top: 20px;
   }
   .brand-guides text {
     display: none;

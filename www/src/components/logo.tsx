@@ -3,7 +3,7 @@ import { cn } from "cn";
 
 import { knot } from "@/lib/brand";
 
-/** The angular knot. Over a link, its two pieces spring apart, and they snap together when the pointer leaves. */
+/** The angular knot. In a link under the pointer, its two pieces open once and spring shut. */
 export function LogoMark({ className, ...props }: React.ComponentProps<"svg">) {
   return (
     <svg
@@ -14,6 +14,7 @@ export function LogoMark({ className, ...props }: React.ComponentProps<"svg">) {
       aria-hidden="true"
       className={cn("brick-logo", className)}
       {...props}
+      data-icon=""
     >
       <path d={knot.left} />
       <path d={knot.right} />
