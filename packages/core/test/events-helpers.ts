@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { afterEach } from "bun:test";
+import { onTestFinished } from "bun:test";
 import { Effect, ManagedRuntime } from "effect";
 
 export const OUTBOX_DDL = sql`create table if not exists brick_outbox (
@@ -34,24 +34,17 @@ export const SCHEDULES_DDL = sql`create table if not exists brick_schedules (
   runs text not null
 )`;
 
-const runtimes: ManagedRuntime.ManagedRuntime<any, any>[] = [];
-
-/** Disposes `runtime` after the current test. */
+/**
+ * Disposes `runtime` after the current test. Not with an `afterEach` in this
+ * module: that only reaches the first file that loads it, and the runtimes of
+ * the others would keep their connections until the end of the run.
+ */
 export function disposeAfter<T extends ManagedRuntime.ManagedRuntime<any, any>>(
   runtime: T,
 ): T {
-  runtimes.push(runtime);
+  onTestFinished(() => runtime.dispose());
   return runtime;
 }
-
-afterEach(async () => {
-  // Every runtime is disposed even when one fails; the first failure is raised after.
-  const results = await Promise.allSettled(
-    runtimes.splice(0).map((runtime) => runtime.dispose()),
-  );
-  const failed = results.find((result) => result.status === "rejected");
-  if (failed) throw failed.reason;
-});
 
 export async function waitFor(
   check: () => boolean | Promise<boolean>,
