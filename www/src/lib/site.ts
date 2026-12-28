@@ -8,5 +8,6 @@ export const site = {
   description:
     "Open-source backend framework for Effect, on Bun. Write actions and Drizzle tables once, and get HTTP routes, OpenAPI, a typed client, MCP tools and a dev dashboard.",
   repo: repoUrl,
+  sponsor: "https://github.com/sponsors/Chandraprakash-Darji",
   version: corePackage.version,
 };

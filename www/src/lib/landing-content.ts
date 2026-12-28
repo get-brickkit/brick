@@ -24,6 +24,25 @@ export const calls = [
   { kind: "Workflow", what: "wakes up, asks for a review" },
 ];
 
+type Sponsor = {
+  name: string;
+  url: string;
+  /** A path in public/. */
+  logo: string;
+};
+
+/** The monthly tiers on GitHub Sponsors, largest first. */
+export const sponsorTiers: {
+  size: "large" | "medium" | "small";
+  label: string;
+  price: number;
+  sponsors: Sponsor[];
+}[] = [
+  { size: "large", label: "Large logo", price: 500, sponsors: [] },
+  { size: "medium", label: "Logo", price: 100, sponsors: [] },
+  { size: "small", label: "Small logo", price: 25, sponsors: [] },
+];
+
 /** What one action gives you. Each answer is from a run of `actionSnippet`. */
 export const results = [
   { name: "A route", shown: "POST /api/shop/quote" },
