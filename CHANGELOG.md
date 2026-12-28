@@ -17,7 +17,7 @@ main (sqlite): check these copies. The snapshot before each one does not have th
   drizzle/main/20260101000001_migration/migration.sql copies "heading" to notes
 ```
 
-It prints this once and changes no SQL. `migrate` still runs such a copy as it is, with the same warning, because Brick cannot know whether your own SQL repairs the rows. [The docs](https://www.brickkit.dev/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column) show how to correct the `SELECT`, and how to look for wrong values where it already ran. ([#442](https://github.com/get-brickkit/brick/pull/442) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported it in [#434](https://github.com/get-brickkit/brick/issues/434))
+It prints this once and changes no SQL. `migrate` still runs such a copy as it is, with the same warning, because Brick cannot know whether your own SQL repairs the rows. [The docs](https://www.brickkit.dev/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column) show how to correct the `SELECT`, and how to look for wrong values where it already ran. ([#443](https://github.com/get-brickkit/brick/pull/443) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported it in [#434](https://github.com/get-brickkit/brick/issues/434))
 
 ### Before you upgrade
 
