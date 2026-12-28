@@ -1,7 +1,7 @@
 import { marketingPages, socialMeta } from "@/lib/social";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
-import { ArrowUpRightIcon } from "lucide-react";
+import { ArrowUpRightIcon } from "@/components/icons";
 import { BlogMeta } from "@/components/blog-meta";
 import { getBlogPosts } from "@/lib/blog";
 

@@ -7,6 +7,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import appCss from "@/styles/app.css?url";
+import { useIconMotion } from "@/lib/icon-motion";
 import { RootProvider } from "fumadocs-ui/provider/tanstack";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
@@ -71,6 +72,7 @@ export const Route = createRootRoute({
 });
 
 function RootComponent() {
+  useIconMotion();
   const pathname = useLocation({ select: (location) => location.pathname });
   const notFound = useRouterState({
     select: (state) => isNotFoundPage(state.matches),

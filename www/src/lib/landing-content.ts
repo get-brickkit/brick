@@ -1,362 +1,119 @@
 import {
-  crudSnippet,
-  errorClientSnippet,
-  errorSnippet,
-  outboxSnippet,
-  quoteClientSnippet,
-  quoteSnippet,
-  socketClientSnippet,
-  socketSnippet,
-  testSnippet,
-  workflowSnippet,
-  type LandingSnippet,
-} from "./landing-source";
+  CalendarClockIcon,
+  FastForwardIcon,
+  HourglassIcon,
+  KeyRoundIcon,
+  RadioIcon,
+  SendIcon,
+  Table2Icon,
+  TriangleAlertIcon,
+} from "@/components/icons";
 
-// Every result below was captured from a run of the snippet beside it, on
-// `brick dev` or `bun test`, with the port written as 4000 and long paths
-// shortened. JSON is pretty-printed, as `curl | jq` shows it.
+import { site } from "./site";
 
-/** A terminal block. `$ ` starts a command, `# ` a note, anything else is output. */
-export type Terminal = { kind: "terminal"; text: string };
-export type Shots = {
-  kind: "shots";
-  shots: {
-    id: string;
-    label: string;
-    alt: string;
-    width: number;
-    height: number;
-  }[];
-};
-export type Result = Terminal | Shots;
+/** What the log beside the wall shows, in this order. Examples, not a recording. */
+export const calls = [
+  { kind: "Route", what: "POST /api/shop/quote" },
+  { kind: "Table", what: "GET /api/shop/order/7" },
+  { kind: "Event", what: "order shipped" },
+  { kind: "Listener", what: "receipt sent" },
+  { kind: "Workflow", what: "sleeps for 3 days" },
+  { kind: "Socket", what: "order 7 is on its way" },
+  { kind: "Schedule", what: "nightly cleanup" },
+  { kind: "Retry", what: "mail server is back" },
+  { kind: "Workflow", what: "wakes up, asks for a review" },
+];
 
-/** A pane of code: a checked snippet, or a shell command the page does not typecheck. */
-export type Pane =
-  | { kind: "ts"; snippet: LandingSnippet }
-  | { kind: "sh"; file: string; code: string };
+/** What one action gives you. Each answer is from a run of `actionSnippet`. */
+export const results = [
+  { name: "A route", shown: "POST /api/shop/quote" },
+  { name: "Checked input", shown: '400  /quantity: "Expected integer"' },
+  { name: "A typed client", shown: "await api.shop.quote({ quantity: 2 })" },
+  { name: "API docs", shown: "/docs and /openapi.json" },
+  { name: "A dashboard", shown: "each call, with its logs and queries" },
+];
 
-export interface Demo {
-  id: string;
-  label: string;
-  title: string;
-  text: string;
-  /** The docs page that explains the section. */
-  docs: { label: string; slug: string };
-  panes: Pane[];
-  results: Result[];
-}
-
-const post = (path: string, body: string) =>
-  `$ curl -X POST localhost:4000${path} \\\n    -H 'content-type: application/json' \\\n    -d '${body}'`;
-
-export const demos: Demo[] = [
+/** The parts that come with Brick, in the order of the wall. */
+export const parts = [
   {
-    id: "actions",
-    label: "Actions",
-    title: "Write an action. Get an endpoint.",
-    text: "An action has a name, an input schema and an output schema. Brick checks the input, runs your code and checks the output. The route, the OpenAPI entry and the client method come from the same definition.",
-    docs: { label: "Services and actions", slug: "services-and-actions" },
-    panes: [
-      { kind: "ts", snippet: quoteSnippet },
-      { kind: "ts", snippet: quoteClientSnippet },
-    ],
-    results: [
-      {
-        kind: "terminal",
-        text: `${post("/api/shop/quote", '{"sku":"mug","quantity":2}')}
-{ "total": 2400 }
-
-${post("/api/shop/quote", '{"sku":"mug","quantity":0}')}
-{
-  "name": "ValidationError",
-  "code": "VALIDATION_FAILED",
-  "message": "Validation failed for action 'quote' input",
-  "status": 400,
-  "errors": [
-    { "path": "/quantity", "message": "Expected a value between 1 and 10" }
-  ],
-  "requestId": "req_01d46e66-bdf0-4844-b871-3a5ea4d97ffc"
-}`,
-      },
-    ],
+    name: "Tables",
+    icon: Table2Icon,
+    text: "Point Brick at a Drizzle table. Get list, create, update and delete.",
+    docs: "resources-and-crud",
   },
   {
-    id: "crud",
-    label: "Tables",
-    title: "Point crud() at a table. Get an API.",
-    text: 'crud() turns a Drizzle table into list, get, create, update and delete routes. Each field opts in. A column with no entry is invisible, and a field you did not mark for update cannot change. Access is required and denies by default. "public" is the demo setting: a real app passes a guard and a row scope.',
-    docs: { label: "Resources and CRUD", slug: "resources-and-crud" },
-    panes: [{ kind: "ts", snippet: crudSnippet }],
-    results: [
-      {
-        kind: "terminal",
-        text: `${post("/api/shop/order/query", '{"where":{"field":"item","op":"contains","value":"mug"},"orderBy":[{"field":"total","direction":"desc"}],"limit":2}')}
-{
-  "items": [
-    { "id": "ord_3", "item": "mug", "total": 2400, "status": "paid" },
-    { "id": "ord_1", "item": "mug", "total": 1200, "status": "paid" }
-  ],
-  "limit": 2,
-  "offset": 0
-}
-
-$ curl -X PATCH localhost:4000/api/shop/order/ord_1 \\
-    -H 'content-type: application/json' \\
-    -d '{"data":{"total":1}}'
-{
-  "name": "ValidationError",
-  "code": "VALIDATION_FAILED",
-  "message": "Validation failed for action 'order.update' input",
-  "status": 400,
-  "errors": [{ "path": "/data/total", "message": "Unexpected property" }],
-  "requestId": "req_8e808ec0-7d74-40c9-8e5b-90221e2e7451"
-}`,
-      },
-    ],
+    name: "Events",
+    icon: SendIcon,
+    text: "Saved together with your data, and sent again when a listener fails.",
+    docs: "events-and-listeners",
   },
   {
-    id: "errors",
-    label: "Errors",
-    title: "Errors are part of the type.",
-    text: "An action lists the errors it can fail with, and the type checker holds execute to that list. The wire answers with the class's status and code. The client sees the codes as a union, so a handler for a case that cannot happen does not compile.",
-    docs: { label: "Errors", slug: "errors" },
-    panes: [
-      { kind: "ts", snippet: errorSnippet },
-      { kind: "ts", snippet: errorClientSnippet },
-    ],
-    results: [
-      {
-        kind: "terminal",
-        text: `${post("/api/shop/ship", '{"id":"ord_1"}')}
-{ "status": "shipped" }
-
-${post("/api/shop/ship", '{"id":"ord_1"}')}
-{
-  "name": "ActionExecutionError",
-  "code": "ALREADY_SHIPPED",
-  "message": "Already shipped",
-  "status": 409,
-  "details": { "orderId": "ord_1" },
-  "requestId": "req_a754e745-91f3-415b-a6b3-b55212a99415"
-}
-
-$ bun web/ship.ts
-Already shipped`,
-      },
-    ],
+    name: "Workflows",
+    icon: HourglassIcon,
+    text: "Wait three days in the middle of a function. A restart is no problem.",
+    docs: "workflows",
   },
   {
-    id: "events",
-    label: "Events",
-    title: "The row and the event commit together.",
-    text: "emitEvent writes the event to an outbox table in the same transaction as the update, and the request returns. A listener runs after the commit. When it fails, Brick tries again with a growing delay, so a crash between the write and the email loses nothing.",
-    docs: { label: "Events and listeners", slug: "events-and-listeners" },
-    panes: [{ kind: "ts", snippet: outboxSnippet }],
-    results: [
-      {
-        kind: "terminal",
-        text: `${post("/api/shop/ship", '{"id":"ord_1","email":"ada@example.com"}')}
-
-$ sqlite3 shop.db "select status from orders"
-shipped
-
-# The first send times out. The listener is not done.
-$ sqlite3 -header -column shop.db \\
-    "select listener, status, attempts, last_error from brick_outbox"
-  listener    status   attempts   last_error
-------------  -------  --------  ------------
-send-receipt  pending         1  SMTP timeout
-
-# A moment later
-  listener     status    attempts  last_error
-------------  ---------  --------  ----------
-send-receipt  delivered         2`,
-      },
-    ],
+    name: "Schedules",
+    icon: CalendarClockIcon,
+    text: "Run a job every night. Once, on any number of servers.",
+    docs: "schedules",
   },
   {
-    id: "workflows",
-    label: "Workflows",
-    title: "Sleep for three days. Survive a restart.",
-    text: "A listener with workflow: true is a durable workflow. Each Activity runs once, and DurableClock.sleep saves its wake time in your database. A restart during the three days neither repeats the thank-you nor restarts the wait. A schedule fires once per due time, across processes.",
-    docs: { label: "Workflows", slug: "workflows" },
-    panes: [{ kind: "ts", snippet: workflowSnippet }],
-    results: [
-      {
-        kind: "shots",
-        shots: [
-          {
-            id: "workflow",
-            label: "Workflows",
-            alt: "The dashboard's Workflows view: a running follow-up with its finished thanks activity and the wait-3-days clock set to wake three days later.",
-            width: 1152,
-            height: 830,
-          },
-        ],
-      },
-    ],
+    name: "Realtime",
+    icon: RadioIcon,
+    text: "Send live updates to typed rooms over WebSockets.",
+    docs: "websockets",
   },
   {
-    id: "realtime",
-    label: "Realtime",
-    title: "Realtime is a typed room.",
-    text: "A socket declares its events with schemas. Clients join rooms, and any action, listener or schedule can emit to one. With after: tx, the emit goes out only if the transaction commits.",
-    docs: { label: "WebSockets", slug: "websockets" },
-    panes: [
-      { kind: "ts", snippet: socketSnippet },
-      { kind: "ts", snippet: socketClientSnippet },
-    ],
-    results: [
-      {
-        kind: "terminal",
-        text: `# Terminal 1
-$ bun web/live.ts
-
-# Terminal 2
-${post("/api/shop/ship", '{"id":"ord_1"}')}
-
-# Terminal 1
-ord_1 shipped`,
-      },
-    ],
+    name: "Errors",
+    icon: TriangleAlertIcon,
+    text: "The client knows each way that a call can fail.",
+    docs: "errors",
   },
   {
-    id: "dashboard",
-    label: "Dashboard",
-    title: "See every request while you build.",
-    text: "brick dev starts a dashboard beside your app. Each request is there with its SQL statements, its log lines and its failures, and so are schedules and workflow runs. The same data is served over MCP, so your agent reads what you see.",
-    docs: { label: "Dashboard", slug: "dashboard" },
-    panes: [
-      {
-        kind: "sh",
-        file: "terminal",
-        code: `brick dev src/app.ts
-# app on http://localhost:4000
-# dashboard on http://127.0.0.1:9400
-
-claude mcp add --transport http brick http://127.0.0.1:9400/mcp`,
-      },
-    ],
-    results: [
-      {
-        kind: "shots",
-        shots: [
-          {
-            id: "requests",
-            label: "Requests",
-            alt: "The dashboard's Requests view: fourteen requests, five client errors, and a table of each call with its status and duration.",
-            width: 1152,
-            height: 800,
-          },
-          {
-            id: "trace",
-            label: "Trace",
-            alt: "The trace of one POST /api/shop/ship: the action, a SQL select and a SQL update, each with its duration.",
-            width: 567,
-            height: 700,
-          },
-        ],
-      },
-    ],
+    name: "Access",
+    icon: KeyRoundIcon,
+    text: "Say who may call an action, and how often.",
+    docs: "guards",
   },
   {
-    id: "testing",
-    label: "Testing",
-    title: "Test with a fake clock.",
-    text: "TestApp.layer runs your app and your test on one TestClock. Move the clock and the retry, the schedule or the sleep fires. This test waits 1.5 seconds of app time and finishes in about 150 ms.",
-    docs: {
-      label: "Test with a fake clock",
-      slug: "guides/test-with-a-fake-clock",
-    },
-    panes: [{ kind: "ts", snippet: testSnippet }],
-    results: [
-      {
-        kind: "terminal",
-        text: `$ bun test
-
- 1 pass
- 0 fail
- 2 expect() calls
-Ran 1 test across 1 file. [151.00ms]`,
-      },
-    ],
-  },
-  {
-    id: "run",
-    label: "Deploy",
-    title: "Run it anywhere Bun runs.",
-    text: "brick build writes one server file that Bun runs, and brick start runs from source. Set BRICK_ROLE to split the process that serves HTTP from the worker that delivers events and runs schedules. They meet in the database. Use SQLite for one process and Postgres for several.",
-    docs: { label: "Deploy", slug: "deploy" },
-    panes: [
-      {
-        kind: "sh",
-        file: "terminal",
-        code: `brick build src/app.ts
-bun dist/brick/server.js
-
-BRICK_ROLE=api brick start src/app.ts --port 4000
-BRICK_ROLE=worker brick start src/app.ts`,
-      },
-    ],
-    results: [
-      {
-        kind: "terminal",
-        text: `$ brick build src/app.ts
-Compiled 1 services / 1 routes
-IR: .../dist/brick/brick-ir.json
-Run: bun .../dist/brick/server.js
-
-# Process 1: serves HTTP, records events
-$ BRICK_ROLE=api brick start src/app.ts --port 4000
-🧱 Brick-TS Production Server
-   Registered Services: 1
-   • shop (1 actions)
-     -> POST   /api/shop/ship
-
-⚡ API Gateway running on: http://localhost:4000
-🩺 Health check:        http://localhost:4000/_health
-
-# Process 2: no HTTP, delivers events
-$ BRICK_ROLE=worker brick start src/app.ts
-🧱 Brick-TS Production Server
-   Registered Services: 1
-   • shop (1 actions)
-     -> POST   /api/shop/ship
-
-🛠️ Worker: no HTTP, only the app's background work
-
-# A call to the api process, three seconds later
-$ sqlite3 -header -column shop.db \\
-    "select listener, status, attempts from brick_outbox"
-  listener     status    attempts
-------------  ---------  --------
-send-receipt  delivered         2`,
-      },
-    ],
+    name: "Tests",
+    icon: FastForwardIcon,
+    text: "Move the clock yourself. No test has to wait.",
+    docs: "guides/test-with-a-fake-clock",
   },
 ];
 
-/** What the hero shows beside the code. */
-export const heroMakes = [
+export const questions = [
   {
-    what: "POST /api/shop/reserve",
-    result: `{"reserved":2}, or 409 OUT_OF_STOCK`,
+    ask: "Do I need to know Effect?",
+    answer:
+      "Only a little to start. A function reads like async code, with yield* where you would write await. The tutorial teaches the rest while you build.",
   },
-  { what: "/openapi.json", result: "and an API reference at /docs" },
-  { what: "api.shop.reserve()", result: "typed from the same schemas" },
-  { what: "localhost:9400", result: "requests, traces, logs and MCP" },
-];
-
-/** The tools Brick is built on or runs with. */
-export const platform = [
-  "Bun",
-  "Effect",
-  "Drizzle",
-  "Postgres",
-  "SQLite",
-  "TanStack Query",
-  "Better Auth",
-  "MCP",
+  {
+    ask: "Which databases work?",
+    answer:
+      "SQLite and Postgres, through Drizzle. Start with one SQLite file, and use Postgres when you run more than one process.",
+  },
+  {
+    ask: "Can I keep my front end?",
+    answer:
+      "Yes. The typed client runs in any browser app and has helpers for TanStack Query. Brick can also serve your built front end.",
+  },
+  {
+    ask: "Where can I run it?",
+    answer:
+      "Anywhere Bun runs, such as your own server or a Docker container. Brick also runs on Cloudflare Workers.",
+  },
+  {
+    ask: "Is it ready for production?",
+    answer: `Brick is at version ${site.version}, so some things still change between versions. The changelog says what to do before each upgrade. Our own uptime monitor, Wakebird, runs on it.`,
+  },
+  {
+    ask: "What does it cost?",
+    answer: "Nothing. Brick is open source, under the MIT license.",
+  },
 ];
 
 export const agentPrompt = `Help me build a Brick app. Start by reading https://www.brickkit.dev/llms.txt, then https://www.brickkit.dev/docs/quickstart.md, and follow the quickstart's steps.
@@ -368,33 +125,3 @@ Schemas come from effect/Schema. Callbacks are generator functions or return Eff
 3. Connect the dashboard's MCP server: \`claude mcp add --transport http brick http://127.0.0.1:9400/mcp\`. When a call fails, read the error and the trace there before you read code.
 
 Then STOP and ASK ME what I want to build. After each change run \`bun run lint\`, \`bun run typecheck\` and \`bun test\`, and fix what they report before you move on.`;
-
-export const agentResult = `# The agent calls the dashboard's list_requests tool
-{
-  "source": "memory",
-  "total": 3,
-  "requests": [
-    {
-      "time": "2026-12-07T20:11:46.414Z",
-      "endpoint": "POST /api/shop/reserve",
-      "status": 409,
-      "outcome": "client",
-      "durationMs": 1.4,
-      "service": "shop",
-      "action": "reserve",
-      "message": "Sold out",
-      "traceId": "3cb3ddab9ba33ba343cf20c357eaec70"
-    },
-    {
-      "time": "2026-12-07T20:11:46.402Z",
-      "endpoint": "POST /api/shop/reserve",
-      "status": 200,
-      "outcome": "ok",
-      "durationMs": 0.7,
-      "service": "shop",
-      "action": "reserve",
-      "traceId": "1f546ac0e10bfca02037e1b9afbe9b83"
-    },
-    ...
-  ]
-}`;

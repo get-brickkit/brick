@@ -59,7 +59,7 @@ function Changelog() {
                         width={32}
                         height={32}
                         loading="lazy"
-                        className="rounded-full border-2 border-background"
+                        className="border-2 border-background"
                       />
                     </a>
                   </li>

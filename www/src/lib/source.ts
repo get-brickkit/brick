@@ -1,6 +1,7 @@
 import { loader } from "fumadocs-core/source";
 import { docs } from "./collections";
-import { lucideIconsPlugin } from "fumadocs-core/source/lucide-icons";
+import { createElement } from "react";
+import { tabIcons } from "@/components/icons";
 import { docsRoute } from "./shared";
 import { site } from "./site";
 import type { Node } from "fumadocs-core/page-tree";
@@ -29,7 +30,11 @@ export const source = loader({
     files: files.filter((file) => file.type !== "page" || !file.data.draft),
   },
   baseUrl: docsRoute,
-  plugins: [lucideIconsPlugin(), sidebarTitles],
+  icon(name) {
+    const Icon = name && tabIcons[name];
+    return Icon ? createElement(Icon) : undefined;
+  },
+  plugins: [sidebarTitles],
 });
 
 export function markdownPathToSlugs(segs: string[]) {

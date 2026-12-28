@@ -2,6 +2,22 @@
 
 What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli` and `@brickkit/alchemy`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
+## Unreleased
+
+**The dashboard found the switch for the last light.**
+
+### 🌑 A dark mode that is really dark
+
+The dark mode of the dashboard was a warm grey. Now it is almost black, like [brickkit.dev](https://www.brickkit.dev) and its neighbours. The light mode stays as it is. ([#PR](https://github.com/get-brickkit/brick/pull/PR) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### Before you upgrade
+
+Nothing to prepare.
+
+### Thank you
+
+Code and the idea: [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji).
+
 ## 0.21.0 (2026-12-28)
 
 **The slowest listener in the queue no longer decides when everybody else gets their coffee.**

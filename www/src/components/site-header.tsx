@@ -1,6 +1,5 @@
-import { ArrowRightIcon } from "lucide-react";
 import { Link } from "@tanstack/react-router";
-import { GitHubIcon } from "@/components/icons";
+import { ArrowRightIcon, GitHubIcon } from "@/components/icons";
 import { Wordmark } from "@/components/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { buttonVariants } from "@/components/ui/button";

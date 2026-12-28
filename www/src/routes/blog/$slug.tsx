@@ -1,7 +1,7 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import { ViewOptionsPopover } from "fumadocs-ui/layouts/notebook/page";
-import { ArrowLeftIcon } from "lucide-react";
+import { ArrowLeftIcon } from "@/components/icons";
 import { Suspense } from "react";
 import { BlogMeta } from "@/components/blog-meta";
 import { CopyPromptButton } from "@/components/copy-prompt-button";

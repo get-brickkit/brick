@@ -1,4 +1,4 @@
-import { EyeIcon, EyeOffIcon } from "lucide-react";
+import { EyeIcon, EyeOffIcon } from "@/components/icons";
 import * as React from "react";
 import { SourceCode } from "@/components/source-code";
 import type { Lesson } from "@/lib/tutorial";

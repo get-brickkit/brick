@@ -11,13 +11,13 @@ import {
   useState,
 } from "react";
 import {
-  Loader2,
+  LoaderIcon,
   MessageCircleIcon,
-  RefreshCw,
+  RotateCcwIcon,
   SearchIcon,
-  Send,
-  X,
-} from "lucide-react";
+  SendIcon,
+  XIcon,
+} from "@/components/icons";
 import { cn } from "cn";
 import { trackEvent } from "@/lib/analytics";
 import { buttonVariants } from "../ui/button";
@@ -67,12 +67,12 @@ function AISearchPanelHeader() {
           buttonVariants({
             size: "icon-sm",
             variant: "ghost",
-            className: "text-fd-muted-foreground rounded-full",
+            className: "text-fd-muted-foreground ",
           }),
         )}
         onClick={() => setOpen(false)}
       >
-        <X />
+        <XIcon />
       </button>
     </div>
   );
@@ -93,12 +93,12 @@ function AISearchInputActions() {
             buttonVariants({
               variant: "secondary",
               size: "sm",
-              className: "rounded-full gap-1.5",
+              className: "gap-1.5",
             }),
           )}
           onClick={() => regenerate()}
         >
-          <RefreshCw className="size-4" />
+          <RotateCcwIcon className="size-4" />
           Retry
         </button>
       )}
@@ -108,7 +108,7 @@ function AISearchInputActions() {
           buttonVariants({
             variant: "secondary",
             size: "sm",
-            className: "rounded-full",
+            className: "",
           }),
         )}
         onClick={() => setMessages([])}
@@ -185,12 +185,12 @@ function AISearchInput() {
           className={cn(
             buttonVariants({
               variant: "secondary",
-              className: "transition-all rounded-full mt-2 gap-2",
+              className: "transition-all  mt-2 gap-2",
             }),
           )}
           onClick={stop}
         >
-          <Loader2 className="size-4 animate-spin text-fd-muted-foreground" />
+          <LoaderIcon className="size-4 animate-spin text-fd-muted-foreground" />
           Abort Answer
         </button>
       ) : (
@@ -201,12 +201,12 @@ function AISearchInput() {
           className={cn(
             buttonVariants({
               variant: "default",
-              className: "transition-all rounded-full mt-2",
+              className: "transition-all  mt-2",
             }),
           )}
           disabled={input.length === 0 || tooLong}
         >
-          <Send className="size-4" />
+          <SendIcon className="size-4" />
         </button>
       )}
       {/* The region stays, and only its first text is read: the count changes with every key. */}
@@ -423,7 +423,7 @@ function AISearchPanelList() {
     >
       {messages.length === 0 ? (
         <div className="text-sm text-fd-muted-foreground/80 size-full flex flex-col items-center justify-center text-center gap-2">
-          <MessageCircleIcon fill="currentColor" stroke="none" />
+          <MessageCircleIcon />
           <p>Start a new chat below.</p>
         </div>
       ) : (

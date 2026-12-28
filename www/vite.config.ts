@@ -6,6 +6,7 @@ import mdx from "fumadocs-mdx/vite";
 import { nitro } from "nitro/vite";
 import { statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { docsIcons } from "./scripts/docs-icons.ts";
 import { docsPagePaths } from "./scripts/docs-pages.ts";
 import { tutorialPagePaths } from "./scripts/tutorial-pages.ts";
 import { redirects } from "./src/lib/redirects.ts";
@@ -51,6 +52,7 @@ export default defineConfig({
         });
       },
     },
+    docsIcons(),
     mdx(),
     tailwindcss(),
     tanstackStart({

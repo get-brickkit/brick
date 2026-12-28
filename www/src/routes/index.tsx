@@ -1,25 +1,31 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { ArrowRightIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
-import { BrickSingle } from "@/components/brick-art";
-import {
-  CodeWindow,
-  CopyPrompt,
-  DemoSection,
-  SectionHeading,
-  Terminal,
-} from "@/components/home-demo";
-import { InstallCommand } from "@/components/install-command";
+import { BrickWall } from "@/components/brick-wall";
+import { CopyPrompt } from "@/components/copy-prompt";
+import { PageIndex } from "@/components/page-index";
 import { DitherCanvas, type Field } from "@/components/pixel-field";
+import { RequestDemo } from "@/components/request-demo";
+import { SourceCode } from "@/components/source-code";
+import { StartCommand } from "@/components/start-command";
+import { agentPrompt, parts, questions, results } from "@/lib/landing-content";
 import {
-  agentPrompt,
-  agentResult,
-  demos,
-  heroMakes,
-  platform,
-} from "@/lib/landing-content";
-import { heroSnippet } from "@/lib/landing-source";
+  actionSnippet,
+  tableSnippet,
+  workflowSnippet,
+  type LandingSnippet,
+} from "@/lib/landing-source";
 import { site } from "@/lib/site";
+
+const sections = [
+  { id: "function", label: "One function" },
+  { id: "tables", label: "Tables" },
+  { id: "long-jobs", label: "Long jobs" },
+  { id: "batteries", label: "Batteries" },
+  { id: "dashboard", label: "Dashboard" },
+  { id: "agents", label: "Agents" },
+  { id: "questions", label: "Questions" },
+];
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -69,145 +75,201 @@ export const Route = createFileRoute("/")({
   component: Home,
 });
 
-// A warm horizon behind the code window that fades out under the headline.
+// Light from the top right corner, gone before the headline.
 const heroField: Field = (x, y) =>
-  Math.exp(-(((y - 0.5) / 0.26) ** 2)) * (0.25 + 0.75 * x ** 1.4);
+  Math.exp(-(((x - 0.92) / 0.55) ** 2) - (y / 0.4) ** 2) * 0.85;
+
+function Start({ from }: { from: string }) {
+  return (
+    <div className="home-start">
+      <p>
+        <Link
+          to="/docs/$"
+          params={{ _splat: "quickstart" }}
+          className="home-button home-button-primary"
+          data-umami-event={`${from}-quickstart`}
+        >
+          Get started
+        </Link>
+        <Link to="/changelog">v{site.version}, MIT licensed</Link>
+      </p>
+      <StartCommand from={from} />
+    </div>
+  );
+}
+
+function Code({ snippet, label }: { snippet: LandingSnippet; label: string }) {
+  return (
+    <div
+      className="home-code-box"
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+    >
+      <SourceCode code={snippet.code} lang="ts" />
+    </div>
+  );
+}
+
+/** What it does, in words, beside the few lines that do it. */
+function Pair({
+  id,
+  title,
+  docs,
+  code,
+  children,
+}: {
+  id: string;
+  title: string;
+  docs: { slug: string; label: string };
+  code: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section id={id} className="home-pair">
+      <div>
+        <h2>{title}</h2>
+        {children}
+        <Link to="/docs/$" params={{ _splat: docs.slug }} className="home-more">
+          {docs.label}
+        </Link>
+      </div>
+      {code}
+    </section>
+  );
+}
 
 function Home() {
   return (
     <main id="top" className="brick-landing">
-      <section className="brick-hero">
-        <DitherCanvas field={heroField} className="hero-dither" />
-        <div className="hero-copy">
-          <a
-            href={`${site.repo}/releases`}
-            target="_blank"
-            rel="noreferrer"
-            data-umami-event="github-click"
-            data-umami-event-location="hero-release"
-            className="hero-release"
-          >
-            Brick v{site.version}, open source
-          </a>
-          <h1>The backend framework for Effect.</h1>
-          <p className="hero-description">
-            Write actions, tables and events in TypeScript. Brick serves the
-            HTTP API, the OpenAPI document, a typed client, MCP tools and a dev
-            dashboard from the same code, on Bun.
+      <div className="home-top">
+        <section className="home-hero">
+          <DitherCanvas field={heroField} className="hero-dither" />
+          <h1>Write a function. Get a backend.</h1>
+          <p>
+            Brick is an open source TypeScript framework, built on{" "}
+            <a href="https://effect.website">Effect</a> and{" "}
+            <a href="https://bun.sh">Bun</a>.
           </p>
-          <div className="hero-actions">
+          <Start from="hero" />
+        </section>
+        <BrickWall />
+      </div>
+
+      <div className="home-body">
+        <PageIndex sections={sections} />
+        <div>
+          <section id="function">
+            <h2 className="home-statement">
+              You write one function.{" "}
+              <span>
+                Brick makes the route, checks the input, writes the API docs and
+                gives your front end a typed client.
+              </span>
+            </h2>
+            <div className="home-one">
+              <Code snippet={actionSnippet} label="One action" />
+              <ul>
+                {results.map((result) => (
+                  <li key={result.name}>
+                    <span>{result.name}</span>
+                    <code>{result.shown}</code>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </section>
+
+          <Pair
+            id="tables"
+            title="A table is already an API."
+            docs={{ slug: "resources-and-crud", label: "Tables in the docs" }}
+            code={<Code snippet={tableSnippet} label="An API from a table" />}
+          >
+            <p>
+              Point Brick at a Drizzle table and get eight routes, such as list,
+              create, update and delete. You choose each field that people may
+              read or change. The rest stays hidden.
+            </p>
+          </Pair>
+
+          <Pair
+            id="long-jobs"
+            title="Wait three days. Survive a restart."
+            docs={{ slug: "workflows", label: "Workflows in the docs" }}
+            code={<Code snippet={workflowSnippet} label="A workflow" />}
+          >
+            <p>
+              Write a long job as one function. Brick keeps its place in your
+              database, so a restart does not lose it.
+            </p>
+          </Pair>
+
+          <section id="batteries">
+            <h2 className="home-statement">
+              Batteries included.{" "}
+              <span>The parts every backend needs, made to fit together.</span>
+            </h2>
+            <ul className="wall">
+              {parts.map((part) => (
+                <li key={part.name}>
+                  <Link to="/docs/$" params={{ _splat: part.docs }}>
+                    <part.icon aria-hidden="true" />
+                    <h3>{part.name}</h3>
+                    <p>{part.text}</p>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <section id="dashboard">
+            <h2 className="home-statement">
+              See every request while you build.{" "}
+              <span>
+                The dashboard starts with your app. Send a request and open it,
+                to see its queries, its logs and what went wrong.
+              </span>
+            </h2>
+            <RequestDemo />
             <Link
               to="/docs/$"
-              params={{ _splat: "tutorial" }}
-              className="home-button home-button-primary"
-              data-umami-event="hero-tutorial"
+              params={{ _splat: "dashboard" }}
+              className="home-more"
             >
-              Start the tutorial
+              The full dashboard in the docs
             </Link>
-            <a
-              href="#agent-prompt"
-              className="home-button home-button-secondary"
-              data-umami-event="hero-agent-prompt"
-            >
-              Build it with your agent
-            </a>
-          </div>
-        </div>
-        <div className="hero-window">
-          <CodeWindow file={heroSnippet.file} code={heroSnippet.code} />
-          <ul
-            className="hero-makes"
-            aria-label="What Brick makes from this file"
-          >
-            {heroMakes.map((item) => (
-              <li key={item.what}>
-                <code>{item.what}</code>
-                <span>{item.result}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </section>
+          </section>
 
-      <ul className="platform-strip" aria-label="Built on and works with">
-        {platform.map((name) => (
-          <li key={name}>{name}</li>
-        ))}
-      </ul>
-
-      {demos.map((demo) => (
-        <DemoSection key={demo.id} demo={demo} />
-      ))}
-
-      <section id="agent-prompt" className="home-section">
-        <SectionHeading label="Agents" title="Hand it to your agent.">
-          <p>
-            Brick ships a skill that matches your installed version, its docs as
-            Markdown, and an MCP server in the dashboard. Paste the prompt into
-            your coding agent and it reads those, builds the first action and
-            connects to the dashboard.
-          </p>
-          <Link
-            to="/docs/$"
-            params={{ _splat: "for-ai-agents" }}
-            className="demo-docs-link"
-          >
-            For AI agents
-          </Link>
-        </SectionHeading>
-        <div className="demo">
-          <div className="demo-col">
+          <section id="agents">
+            <h2 className="home-statement">
+              Or let your agent lay the bricks.{" "}
+              <span>
+                Paste one prompt. Your agent makes the project, reads the docs
+                and watches the dashboard. Then it asks what you want to build.
+              </span>
+            </h2>
             <CopyPrompt prompt={agentPrompt} />
-          </div>
-          <div className="demo-col">
-            <Terminal text={agentResult} />
-          </div>
-        </div>
-      </section>
+          </section>
 
-      <section className="home-final">
-        <BrickSingle className="final-brick" />
-        <h2>Get started.</h2>
-        <ol className="final-steps">
-          <li>
-            <span>Install</span>
-            <InstallCommand className="home-install" />
-          </li>
-          <li>
-            <span>Paste the prompt into your agent</span>
-            <a href="#agent-prompt" className="capability-link">
-              Copy the prompt
-              <ArrowRightIcon className="size-3.5" aria-hidden="true" />
-            </a>
-          </li>
-          <li>
-            <span>Run</span>
-            <InstallCommand
-              className="home-install"
-              command="bunx brick dev src/app.ts"
-            />
-          </li>
-        </ol>
-        <div className="hero-actions">
-          <Link
-            to="/docs/$"
-            params={{ _splat: "tutorial" }}
-            className="home-button home-button-primary"
-          >
-            Read the tutorial
-          </Link>
-          <a
-            href={site.repo}
-            target="_blank"
-            rel="noreferrer"
-            data-umami-event="github-click"
-            data-umami-event-location="final"
-            className="home-button home-button-secondary"
-          >
-            Explore the source
-          </a>
+          <section id="questions">
+            <h2>Questions</h2>
+            <div className="home-questions">
+              {questions.map(({ ask, answer }) => (
+                <details key={ask}>
+                  <summary>{ask}</summary>
+                  <p>{answer}</p>
+                </details>
+              ))}
+            </div>
+          </section>
+
+          <section className="home-end">
+            <h2>Lay the first brick.</h2>
+            <Start from="end" />
+          </section>
         </div>
-      </section>
+      </div>
     </main>
   );
 }

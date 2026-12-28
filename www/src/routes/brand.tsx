@@ -1,6 +1,6 @@
 import { marketingPages, socialMeta } from "@/lib/social";
 import { createFileRoute } from "@tanstack/react-router";
-import { ArrowDownIcon, ArrowUpRightIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpRightIcon } from "@/components/icons";
 import { LogoMark } from "@/components/logo";
 import { BrandGuidelines, BrandSymbol } from "@/components/brand-guidelines";
 
