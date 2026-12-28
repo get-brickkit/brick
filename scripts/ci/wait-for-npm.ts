@@ -2,7 +2,7 @@
  * Waits until npm serves the tarball of every package it is given, as "<name>@<version> <name>@<version>". npm lists a
  * version some minutes before that, so `npm view` finds packages that nobody can install yet.
  *
- * It only reads. The publish job runs it with Node, so it uses nothing of Bun.
+ * It only reads. Its job has Node and no Bun, so it uses nothing of Bun.
  */
 import { setTimeout as sleep } from "node:timers/promises";
 

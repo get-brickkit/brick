@@ -193,6 +193,8 @@ jobs:
           path: ${{ runner.temp }}/package/*.tgz
           if-no-files-found: error
 
+  # All packages at once. The CLI needs the new core, but npm takes minutes to serve a package: waiting here for core only
+  # keeps the CLI behind for longer. wait-for-npm waits once for all of them, before the release is announced.
   publish:
     needs: [prepare, validate]
     if: github.event_name != 'pull_request' && inputs.dry_run != true
@@ -251,18 +253,6 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Wait for the @brickkit packages it depends on
-        if: steps.published.outputs.skip != 'true'
-        working-directory: packages/${{ matrix.pkg }}
-        env:
-          PACKAGE_VERSION: ${{ steps.meta.outputs.version }}
-        # The matrix publishes in parallel, and the CLI peers on core: never publish
-        # a package before npm serves the @brickkit versions it depends or peers on.
-        run: |
-          specs="$(node -p "const pkg = require('./package.json'); Object.keys({ ...pkg.dependencies, ...pkg.peerDependencies }).filter((name) => name.startsWith('@brickkit/')).map((name) => name + '@' + process.env.PACKAGE_VERSION).join(' ')")"
-          if [[ -n "$specs" ]]; then
-            node "$GITHUB_WORKSPACE/scripts/ci/wait-for-npm.ts" "$specs"
           fi
       - name: Publish the validated tarball
         if: steps.published.outputs.skip != 'true'

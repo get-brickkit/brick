@@ -201,47 +201,10 @@ test("release jobs pin actions to commits, share CI's pins and Bun, and use an e
   }
 });
 
-test("a package publishes only after npm serves the @brickkit versions it depends on", async () => {
-  const wait = publish!.steps.findIndex((step) =>
-    step.name?.startsWith("Wait for the @brickkit packages"),
-  );
-  expect(wait).toBeGreaterThan(-1);
-  expect(wait).toBeLessThan(
-    publish!.steps.findIndex((step) => /npm publish/.test(step.run ?? "")),
-  );
-  const asked: string[] = [];
-  const npm = Bun.serve({
-    port: 0,
-    fetch(request) {
-      asked.push(new URL(request.url).pathname);
-      return new Response(null, { status: asked.length === 1 ? 404 : 200 });
-    },
-  });
-  const run = async (pkg: string) => {
-    asked.length = 0;
-    const child = Bun.spawn(["bash", "-e", "-c", publish!.steps[wait]!.run!], {
-      cwd: join(ROOT, "packages", pkg),
-      env: {
-        ...process.env,
-        GITHUB_WORKSPACE: ROOT,
-        NPM_POLL_SECONDS: "0.01",
-        NPM_REGISTRY: npm.url.origin,
-        PACKAGE_VERSION: "1.2.3",
-      },
-      stdout: "ignore",
-      stderr: "inherit",
-    });
-    expect(await child.exited).toBe(0);
-    return [...asked];
-  };
-  try {
-    const core = "/@brickkit/core/-/core-1.2.3.tgz";
-    // The CLI lists core as a peer, not a dependency. The first answer is a 404.
-    expect(await run("cli")).toEqual([core, core]);
-    expect(await run("core")).toEqual([]);
-  } finally {
-    await npm.stop(true);
-  }
+test("the packages publish side by side, and none waits for another", () => {
+  expect(publish!.needs).toEqual(["prepare", "validate"]);
+  for (const step of publish!.steps)
+    expect(step.run ?? "").not.toContain("wait-for-npm");
 });
 
 test("nothing announces a release before npm serves every package, and a second try only waits", () => {

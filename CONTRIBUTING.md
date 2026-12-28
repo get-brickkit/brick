@@ -105,6 +105,6 @@ For maintainers. A stable release needs its section in `CHANGELOG.md`. Rename `#
 
 When `@brickkit/core` is published and `@brickkit/cli` or `@brickkit/alchemy` fails, open the failed run and choose **Re-run failed jobs**. It publishes the tarballs that this run already checked, and then makes the commit and the tag.
 
-npm needs some minutes before it serves a new package: about 7 for 0.19.0. The run waits up to 20 minutes for the tarballs, in the `wait-for-npm` job and before it publishes a package that depends on `@brickkit/core`. When that time runs out, there is no commit, tag or GitHub release yet. Open the failed run later and choose **Re-run failed jobs**. It waits again and goes on from there. It publishes nothing twice and keeps the version.
+npm needs some minutes before it serves a new package: about 7 for 0.19.0. The run publishes all packages at once. Then the `wait-for-npm` job waits up to 20 minutes for the tarballs. When that time runs out, there is no commit, tag or GitHub release yet. Open the failed run later and choose **Re-run failed jobs**. It waits again and goes on from there. It publishes nothing twice and keeps the version.
 
 Do not start a new release from a newer commit instead. There is no release commit yet, so the new run picks the same version. It skips the package that npm already has and publishes the others from other code.
