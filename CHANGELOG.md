@@ -2,7 +2,7 @@
 
 What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli` and `@brickkit/alchemy`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
-## Unreleased
+## 0.21.0 (2026-12-28)
 
 **The slowest listener in the queue no longer decides when everybody else gets their coffee.**
 
