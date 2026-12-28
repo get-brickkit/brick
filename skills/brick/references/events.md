@@ -90,6 +90,7 @@ export default Brick.App({
 - A delivery that runs past its claim timeout is interrupted and tried again until its attempts run out. The default is 60 seconds (`dispatch.claimTimeoutMs`).
 - `claimTimeout: "10 minutes"` on the listener replaces it. Set it above the longest run. A slow job does not need a workflow for that.
 - `concurrency: n` is the most deliveries of that listener that run at once in one process, over all its outboxes. It does not count across processes. A listener at its cap leaves the others unclaimed.
+- A long backlog of a listener at its `concurrency` or `rateLimit` does not slow down the others when the outbox has the index `brick_outbox_waiting`. An app with older migrations adds it with `brick db generate` and `brick db migrate`. Without it, delivery is correct but each claim reads the backlog.
 - Both come from the listener definition of the process that claims. In a rolling deploy, an older process still applies its own timeout.
 - Neither is allowed on a listener with `workflow: true`: see `workflows.md`.
 

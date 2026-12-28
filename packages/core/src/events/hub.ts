@@ -30,6 +30,7 @@ import {
   type DeadDelivery,
   type OutboxCounts,
   resolveDispatchOptions,
+  unknownIndex,
 } from "./dispatcher";
 import { Execution, executionContext } from "./execution";
 import { newEventId } from "./id";
@@ -497,6 +498,7 @@ export function createEvents(
           listener: deliverable,
           names: () => byName.keys(),
           purge: { last: 0 },
+          waitingIndex: unknownIndex(),
           options: dispatch || {},
           context,
         };

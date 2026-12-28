@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { eq } from "drizzle-orm";
 import { pgTable, serial, text } from "drizzle-orm/pg-core";
 import { Context, Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
 import * as Brick from "../src";
@@ -6,7 +7,15 @@ import { makeListener } from "../src/events/listener";
 import { makeDispatcher } from "../src/events/dispatcher";
 import { createEvents } from "../src/events/hub";
 import { disposeAfter, sync, waitFor } from "./events-helpers";
-import { claimSuite, type ListenerConfig } from "./events-suite";
+import {
+  backlog,
+  backlogSuite,
+  claimSuite,
+  type ListenerConfig,
+  putRows,
+  setWaitingIndex,
+  whileFull,
+} from "./events-suite";
 import {
   cleanupAfterAll,
   requireDatabase,
@@ -77,6 +86,7 @@ afterEach(async () => {
 
 suite("events on Postgres", () => {
   claimSuite(setup, startHub);
+  backlogSuite(setup);
 
   it("commits the events with the write, and undoes both together", async () => {
     const { db, run, items, rows } = await setup([
@@ -245,6 +255,105 @@ suite("events on Postgres", () => {
     });
     await Effect.runPromise(Scope.close(scope, Exit.void));
   });
+
+  for (const present of [true, false]) {
+    const how = present ? "with the waiting index" : "without it";
+
+    it(`delivers the free rows behind those another worker holds, past a backlog, ${how}`, async () => {
+      const ctx = await setup([]);
+      await setWaitingIndex(ctx, present);
+      await putRows(ctx, backlog(60));
+      const free = Array.from({ length: 12 }, (_, index) => ({
+        id: String(index),
+        listener: "a",
+        dueIn: -10_000 + index,
+      }));
+      await putRows(ctx, free);
+      const seen: string[] = [];
+      const a = {
+        run: (d: Brick.EventDelivery) => sync(() => seen.push(d.id)),
+      };
+      const other = Brick.Database("other", { postgres: url!, tables: {} });
+      const otherRuntime = disposeAfter(ManagedRuntime.make(other.layer));
+      const otherDb: any = await otherRuntime.runPromise(other.Database);
+      // Another worker is in the middle of its claim of the first five.
+      const held = Promise.withResolvers<void>();
+      const locked = Promise.withResolvers<void>();
+      const claim = otherRuntime.runPromise(
+        otherDb.transaction((tx: any) =>
+          Effect.gen(function* () {
+            yield* tx
+              .select()
+              .from(ctx.outbox)
+              .where(eq(ctx.outbox.listener, "a"))
+              .orderBy(ctx.outbox.availableAt)
+              .limit(5)
+              .for("update");
+            locked.resolve();
+            yield* Effect.promise(() => held.promise);
+          }),
+        ),
+      );
+      await locked.promise;
+      await whileFull(ctx, { a }, 4, async (dispatcher) => {
+        await ctx.run(dispatcher.drain);
+        expect(seen.toSorted()).toEqual(
+          ["5", "6", "7", "8", "9", "10", "11"].toSorted(),
+        );
+        held.resolve();
+        await claim;
+        await ctx.run(dispatcher.drain);
+      });
+      expect(seen).toHaveLength(12);
+      expect(new Set(seen).size).toBe(12);
+    });
+
+    it(`delivers each row once when several workers claim past a backlog, ${how}`, async () => {
+      const ctx = await setup([]);
+      await setWaitingIndex(ctx, present);
+      await putRows(ctx, backlog(200));
+      await putRows(
+        ctx,
+        Array.from({ length: 200 }, (_, index) => ({
+          id: String(index),
+          listener: `free-${index % 5}`,
+          dueIn: -10_000 + index,
+        })),
+      );
+      const seen: string[] = [];
+      const listeners = Object.fromEntries(
+        Array.from({ length: 5 }, (_, index) => [
+          `free-${index}`,
+          { run: (d: Brick.EventDelivery) => sync(() => seen.push(d.id)) },
+        ]),
+      );
+      await Promise.all(
+        Array.from({ length: 4 }, async (_, index) => {
+          const worker = Brick.Database(`worker-${index}`, {
+            postgres: url!,
+            tables: {},
+            max: 2,
+          });
+          const runtime = disposeAfter(ManagedRuntime.make(worker.layer));
+          const db = await runtime.runPromise(worker.Database);
+          await whileFull(
+            { db, outbox: ctx.outbox },
+            listeners,
+            7,
+            (dispatcher) => runtime.runPromise(dispatcher.drain),
+          );
+        }),
+      );
+      expect(seen).toHaveLength(200);
+      expect(new Set(seen).size).toBe(200);
+      expect(await ctx.hub.counts()).toEqual({
+        pending: 200,
+        claimed: 0,
+        delivered: 200,
+        dead: 0,
+      });
+    });
+  }
 
   it("takes a slow delivery over by the dispatcher's claim timeout, unless its listener asks for longer", async () => {
     const calls = { short: 0, long: 0 };

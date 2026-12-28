@@ -3,6 +3,7 @@ import {
   asc,
   desc,
   eq,
+  getTableName,
   inArray,
   is,
   lt,
@@ -10,6 +11,7 @@ import {
   min,
   notInArray,
   or,
+  type SQL,
   sql,
 } from "drizzle-orm";
 import { PgTable } from "drizzle-orm/pg-core";
@@ -31,6 +33,8 @@ import {
   type OutboxRow,
   type OutboxStatus,
   type OutboxTable,
+  WAITING,
+  waitingIndexName,
 } from "./outbox";
 import { runInTransaction } from "./transaction";
 import { executionContext } from "./execution";
@@ -169,7 +173,21 @@ export interface Purge {
   last: number;
 }
 
+/** Whether an outbox had its waiting index at the last look. Shared by the dispatchers of one outbox in a process. */
+export interface WaitingIndex {
+  found: boolean;
+  checkedAt: number;
+}
+export const unknownIndex = (): WaitingIndex => ({
+  found: false,
+  checkedAt: -Infinity,
+});
+
 const PURGE_INTERVAL_MS = 60_000;
+/** How often to look whether the outbox has its waiting index: a migration can add it while the app runs. */
+const INDEX_CHECK_MS = 60_000;
+/** How many batches of due rows a claim looks through for the listeners that are not at their limit, before it asks the waiting index. */
+const NEAR_BATCHES = 5;
 /** How long the count of a rate limit may take. Longer than `redis()` waits, which then counts in memory. */
 const COUNT_TIMEOUT_MS = 2_000;
 /** How long a claim lasts at least while it is counted, and how long no other claim of the listener is made. */
@@ -283,6 +301,7 @@ export function makeDispatcher(config: {
   /** Shared by the process's dispatchers, so a listener's `concurrency` counts every outbox. Default: this dispatcher's own. */
   slots?: Slots;
   purge?: Purge;
+  waitingIndex?: WaitingIndex;
   options: DispatchOptions;
   context: Context.Context<never>;
   scope: Scope.Scope;
@@ -302,6 +321,7 @@ export function makeDispatcher(config: {
   const turn = Semaphore.makeUnsafe(1);
   let worker: Fiber.Fiber<number | "full"> | undefined;
   const purge = config.purge ?? { last: 0 };
+  const waitingIndex = config.waitingIndex ?? unknownIndex();
 
   // What the listeners ask for, read from their definitions: nothing is stored on a row.
   // A listener with a rate limit alone has a cap that is never reached.
@@ -441,7 +461,82 @@ export function makeDispatcher(config: {
     });
 
   const claim = (limit: number, asked: Date | undefined) =>
-    Effect.flatMap(nowDate, (now) => claimAt(limit, now, asked));
+    Effect.flatMap(nowDate, (now) =>
+      Effect.andThen(
+        // Before the transaction, which a failed query would end on Postgres.
+        caps.size ? findWaitingIndex(now) : Effect.void,
+        claimAt(limit, now, asked),
+      ).pipe(
+        // The index may be gone: look again before the next claim.
+        Effect.tapCause(() =>
+          Effect.sync(() => {
+            waitingIndex.checkedAt = -Infinity;
+          }),
+        ),
+      ),
+    );
+
+  /** Whether the database has the waiting index: an app can run this version before its migration. */
+  const findWaitingIndex = (now: Date) =>
+    Effect.suspend(() => {
+      if (now.getTime() - waitingIndex.checkedAt < INDEX_CHECK_MS)
+        return Effect.void;
+      const name = waitingIndexName(getTableName(config.table));
+      return query<unknown[]>(
+        postgres
+          ? db
+              .select({ found: sql`1` })
+              .from(sql`pg_index`)
+              // Not valid: it is still being built, or its build failed.
+              .where(
+                sql`indexrelid = to_regclass(quote_ident(${name})) and indisvalid`,
+              )
+          : db
+              .select({ found: sql`1` })
+              .from(sql`sqlite_master`)
+              .where(sql`type = 'index' and name = ${name}`),
+      ).pipe(
+        // Only speed depends on it.
+        Effect.catchCause(() => Effect.succeed([])),
+        Effect.map((rows) => {
+          waitingIndex.found = rows.length > 0;
+          waitingIndex.checkedAt = now.getTime();
+        }),
+      );
+    });
+
+  /**
+   * The first `count` due rows of the listeners not in `excluded`, from the
+   * waiting index: the first few of each listener, and the first of those. It
+   * steps from one listener with waiting rows to the next, so it also finds
+   * those of a listener that is no longer registered, and reads no row of an excluded one.
+   */
+  const firstWaiting = (
+    tx: any,
+    now: Date,
+    excluded: readonly string[],
+    count: number,
+  ) => {
+    const { listener, availableAt, seq } = table;
+    // SQLite does not weigh the indexes by size, and would take the one on status, which reads the backlog.
+    const waitingRows = postgres
+      ? sql`${table}`
+      : sql`${table} indexed by ${sql.identifier(waitingIndexName(getTableName(config.table)))}`;
+    const first = sql`select ${seq}, ${availableAt} from ${waitingRows} where ${WAITING} and ${listener} = waiting.name and ${lte(availableAt, now)} order by ${availableAt} limit ${count}`;
+    // SQLite has no lateral join. Its cross join keeps this order of the tables.
+    const each = postgres
+      ? sql`cross join lateral (${first}) as due`
+      : sql`cross join ${table} as due on due.seq in (select seq from (${first}))`;
+    return query<{ seq: number }[]>(
+      tx.select({ seq: sql`seq`.mapWith(seq) }).from(
+        sql`(with recursive waiting(name) as (
+          select min(${listener}) from ${waitingRows} where ${WAITING}
+          union all
+          select (select min(${listener}) from ${waitingRows} where ${WAITING} and ${listener} > waiting.name) from waiting where waiting.name is not null
+        ) select due.seq from waiting ${each} where ${notInArray(sql`waiting.name`, [...excluded])} order by due.available_at limit ${count}) as first_waiting`,
+      ),
+    );
+  };
 
   const claimAt = (limit: number, now: Date, asked: Date | undefined) => {
     const staleBy = (ms: number) =>
@@ -461,7 +556,9 @@ export function makeDispatcher(config: {
     // Two selects, not one with an `or`: each reads its rows from the index on
     // status and availableAt, where an `or` walks past every delivered row.
     const abandoned = {
-      where: and(eq(table.status, "claimed"), stale),
+      // A literal: with a parameter, Postgres can plan for a claimed row being as common
+      // as a waiting one, and then reads the whole table in the order of seq.
+      where: and(sql`${table.status} = 'claimed'`, stale),
       order: [asc(table.seq)],
     };
     const due = {
@@ -514,6 +611,47 @@ export function makeDispatcher(config: {
           if (postgres) select = select.for("update", { skipLocked: true });
           return query<OutboxRow[]>(select);
         };
+        const selectDue = (excluded: readonly string[], count: number) =>
+          Effect.gen(function* () {
+            if (!excluded.length || !waitingIndex.found)
+              return yield* select(due, excluded, count);
+            // Postgres checks a row again once it has the lock: another worker may
+            // have taken it. SQLite has one writer, and with this condition
+            // it would find the rows by their status, past the whole backlog.
+            const among = (rows: SQL) => ({
+              ...due,
+              where: postgres ? and(due.where, rows) : rows,
+            });
+            // The index on status and availableAt does not hold the listener, so
+            // the plain select reads the whole backlog of an excluded one. Mostly
+            // there is none: look for the batch among the first due rows only.
+            const first = tx
+              .select({ seq: table.seq })
+              .from(table)
+              .where(due.where)
+              .orderBy(...due.order)
+              .limit(count * NEAR_BATCHES);
+            const near = yield* select(
+              among(inArray(table.seq, first)),
+              excluded,
+              count,
+            );
+            if (near.length === count) return near;
+            const seqs = (yield* firstWaiting(tx, now, excluded, count)).map(
+              ({ seq }) => seq,
+            );
+            const found = new Set(near.map(({ seq }) => seq));
+            if (seqs.every((seq) => found.has(seq))) return near;
+            const rows = yield* select(
+              among(inArray(table.seq, seqs)),
+              [],
+              count,
+            );
+            // Another worker has some of them. Behind a full batch there may be others that are free.
+            return rows.length === seqs.length || seqs.length < count
+              ? rows
+              : yield* select(due, excluded, count);
+          });
         // A capped listener takes up to its room, in order; its other rows wait.
         const left = new Map(room);
         const taken = new Map<number, OutboxRow>();
@@ -536,13 +674,17 @@ export function makeDispatcher(config: {
         for (const rows of [abandoned, due]) {
           const count = limit - taken.size;
           if (!count) break;
-          const first = yield* select(rows, [...full, ...trimmed], count);
+          const from = (excluded: readonly string[], count: number) =>
+            rows === due
+              ? selectDue(excluded, count)
+              : select(rows, excluded, count);
+          const first = yield* from([...full, ...trimmed], count);
           cut = first.length === count;
           take(first);
           // A capped listener's backlog can fill the batch with rows it has no
           // room for: one more select, without it, fills the rest.
           if (trimmed.size && cut && taken.size < limit) {
-            const rest = yield* select(rows, [...full, ...trimmed], limit);
+            const rest = yield* from([...full, ...trimmed], limit);
             cut = rest.length === limit;
             take(rest);
           }

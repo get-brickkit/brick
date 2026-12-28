@@ -4,7 +4,20 @@ What changed in Brick, for the people who build on it. One version covers `@bric
 
 ## Unreleased
 
-**`brick db generate` now names the old SQLite migrations that can write wrong values. This is about your data, so no jokes here either.**
+**The slowest listener in the queue no longer decides when everybody else gets their coffee.**
+
+### 🐢 A long queue for one listener is no longer everyone's queue
+
+0.20.0 taught a listener to wait for its `rateLimit`. The others were served meanwhile, but to find their events, each claim first read the whole backlog of the one that waits. It was like looking for your friend by greeting everybody in line, again for each batch. A listener at its `concurrency` had the same effect.
+
+Now the outbox has one more index, and a claim steps over that backlog. With 100,000 waiting rows of a listener at its limit, on a laptop:
+
+|          | One claim, before | Now     | Events of 20 other listeners, before | Now             |
+| -------- | ----------------- | ------- | ------------------------------------ | --------------- |
+| Postgres | 9.2 ms            | 0.65 ms | 3,900 a second                       | 17,000 a second |
+| SQLite   | 10 ms             | 0.13 ms | 3,900 a second                       | 23,000 a second |
+
+The order of the events, their retries and the limits stay as they were. The index has a price when thousands of events are recorded at once. On SQLite, 5,000 waiting deliveries for 20 listeners now leave at 20,000 a second, where it was 25,600. On Postgres, that burst is as fast as before, unless another listener is at its limit: then it is 20,000, where it was 24,000. Events that come one at a time are as fast as before on both. ([#444](https://github.com/get-brickkit/brick/pull/444) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji), who also reported it in [#435](https://github.com/get-brickkit/brick/issues/435))
 
 ### 🔎 `generate` names each copy from Brick 0.16 that fills a new column with its own name
 
@@ -21,6 +34,8 @@ It prints this once and changes no SQL. `migrate` still runs such a copy as it i
 
 ### Before you upgrade
 
+- **Run `brick db generate` and `brick db migrate`** to add the index `brick_outbox_waiting`. The migration holds one `CREATE INDEX` for each outbox table and changes no column or row. Without it, your events are delivered as before, at the old speed, so you can also do it later. A running app finds the new index within a minute.
+- **On Postgres, creating the index blocks writes to the outbox** until it is done, and so the actions that emit events. That took 21 ms with 100,000 rows and about half a second with a million. Delivered rows count too, and they stay for a day by default. If your outbox is large, create the index by hand first with `CREATE INDEX CONCURRENTLY`, and change the migration to `CREATE INDEX IF NOT EXISTS`. If the build by hand fails, drop the index and build it again before you migrate: Postgres keeps the broken one, the migration then skips it, and the claims stay slow.
 - **If you have a SQLite folder with `meta/_journal.json`,** run `brick db generate` with the new version before you deploy it, and read what it prints. Correct each copy that a database you keep has not run yet. Where it already ran, check the rows.
 - **If the folder was moved before,** `generate` does not name the copies. Look at each `migration.sql` that makes a table named `__new_...`, as [the docs](https://www.brickkit.dev/docs/cli/db#a-sqlite-migration-from-016-that-rebuilds-a-table-and-adds-a-column) show.
 

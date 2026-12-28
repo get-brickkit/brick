@@ -466,16 +466,27 @@ const copy = async (engine: string) => {
   return out;
 };
 
+/** What an older migrations folder gets: the outbox's index on waiting rows, and no other change to a framework table. */
+const waitingIndex = {
+  sqlite:
+    "CREATE INDEX `brick_outbox_waiting` ON `brick_outbox` (`listener`,`available_at`) WHERE status = 'pending';",
+  postgres: `CREATE INDEX "brick_outbox_waiting" ON "brick_outbox" ("listener","available_at") WHERE status = 'pending';`,
+};
+const BREAKPOINT = "\n--> statement-breakpoint\n";
+
 describe("brick db on a migrations folder Brick 0.16 wrote", () => {
-  it("migrates it, pushes nothing, and generates only the change on SQLite", async () => {
+  it("migrates it, adds the new index, then pushes nothing, and generates only the change on SQLite", async () => {
     const out = await copy("sqlite");
     const env = { BRICK_DB_FILE: join(out, "..", "app.db") };
+    expect((await runDb("migrate", env, { out })).code).toBe(0);
+    expect((await runDb("generate", env, { out })).code).toBe(0);
+    expect(await migrationSql(join(out, "notes"), 1)).toBe(waitingIndex.sqlite);
     expect((await runDb("migrate", env, { out })).code).toBe(0);
     // 0.16 made `.unique()` a unique index; nothing may rebuild the table for it.
     expect((await runDb("push", env)).out).toContain("no schema changes");
     const v2 = { ...env, BRICK_DB_V2: "1" };
     expect((await runDb("generate", v2, { out })).code).toBe(0);
-    expect(await migrationSql(join(out, "notes"), 1)).toBe(
+    expect(await migrationSql(join(out, "notes"), 2)).toBe(
       "ALTER TABLE `notes` ADD `title` text;",
     );
     expect((await runDb("migrate", v2, { out })).code).toBe(0);
@@ -501,7 +512,7 @@ describe("brick db on a migrations folder Brick 0.16 wrote", () => {
       expect.stringMatching(/^\d{14}_migration$/),
     ]);
     expect(await migrationSql(notes, 1)).toBe(
-      "ALTER TABLE `notes` ADD `title` text;",
+      `ALTER TABLE \`notes\` ADD \`title\` text;${BREAKPOINT}${waitingIndex.sqlite}`,
     );
     await start(v2, notes);
     db.run("INSERT INTO notes (id, body, title) VALUES ('1', 'b', 't')");
@@ -712,7 +723,7 @@ describe("brick db on a migrations folder Brick 0.16 wrote", () => {
     };
     expect((await runDb("generate", env, { out })).code).toBe(0);
     expect(await migrationSql(join(out, "notes"), 1)).toBe(
-      'ALTER TABLE "notes" ADD COLUMN "title" text;',
+      `ALTER TABLE "notes" ADD COLUMN "title" text;${BREAKPOINT}${waitingIndex.postgres}`,
     );
   });
 });
@@ -738,6 +749,8 @@ describe("brick db generate after a diff snapshot of drizzle-kit's CLI", () => {
     const out = join(await tempRoot(), "drizzle");
     const notes = join(out, "notes");
     await cp(diffs, notes, { recursive: true });
+    expect((await runDb("generate", v3, { out })).code).toBe(0);
+    expect(await migrationSql(notes, 3)).toBe(waitingIndex.postgres);
     expect((await runDb("generate", v3, { out })).out).toContain(
       "no schema changes",
     );
@@ -746,7 +759,7 @@ describe("brick db generate after a diff snapshot of drizzle-kit's CLI", () => {
     expect(await runDb("generate", noTitle, { out })).toMatchObject({
       code: 0,
     });
-    expect(await migrationSql(notes, 3)).toBe(
+    expect(await migrationSql(notes, 4)).toBe(
       'ALTER TABLE "notes" DROP COLUMN "title";',
     );
     expect((await runDb("generate", noTitle, { out })).out).toContain(
@@ -806,7 +819,7 @@ describe("brick db generate after a diff snapshot of drizzle-kit's CLI", () => {
     await runDb("generate", v3, { out, merge: true });
     // drizzle-kit applied the second diff to the base: the merge adds the title of the first.
     expect(await migrationSql(notes, 3)).toBe(
-      'ALTER TABLE "notes" ADD COLUMN "title" text;',
+      `ALTER TABLE "notes" ADD COLUMN "title" text;${BREAKPOINT}${waitingIndex.postgres}`,
     );
     expect((await runDb("generate", v3, { out })).out).toContain(
       "no schema changes",
@@ -836,7 +849,7 @@ describe("brick db generate after a diff snapshot of drizzle-kit's CLI", () => {
     // The app has the title of one branch, and not the label of the other.
     expect((await runDb("generate", v2, { out })).code).toBe(0);
     expect(await migrationSql(notes, 3)).toBe(
-      'ALTER TABLE "tags" DROP COLUMN "label";',
+      `ALTER TABLE "tags" DROP COLUMN "label";${BREAKPOINT}${waitingIndex.postgres}`,
     );
   });
 
