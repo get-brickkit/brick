@@ -394,7 +394,7 @@ function upgradeFolder(folder: string, label: string): boolean {
 
 /** The copy of a rebuild that drizzle-kit 0.31 wrote. A person can have added a comment before its semicolon. */
 const REBUILD_COPY =
-  /^\s*INSERT INTO `__new_([^`]+)`\s*\(([^;]*?)\)\s*SELECT\s+([^;]*?)\s+FROM\s+`([^`]+)`(?:\s|\/\*[^]*?\*\/)*;/gm;
+  /^\s*INSERT INTO `__new_([^`]+)`\s*\(([^;]*?)\)\s*SELECT\s+([^;]*?)\s+FROM\s+`([^`]+)`(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/)*;/gm;
 
 /**
  * The copies of a moved folder that read a column which the snapshot before
