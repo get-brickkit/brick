@@ -1,7 +1,4 @@
-import type {
-  BaseLayoutProps,
-  LinkItemType,
-} from "@fumadocs/base-ui/layouts/shared";
+import type { BaseLayoutProps, LinkItemType } from "fumadocs-ui/layouts/shared";
 
 import { appName, repoUrl } from "./shared";
 

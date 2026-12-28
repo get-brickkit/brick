@@ -1,4 +1,4 @@
-import { useTheme } from "@fumadocs/base-ui/provider/base";
+import { useTheme } from "fumadocs-ui/provider/base";
 import { MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";

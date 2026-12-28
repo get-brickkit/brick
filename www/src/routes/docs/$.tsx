@@ -1,8 +1,7 @@
 import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
-import browserCollections from "collections/browser";
 import { useFumadocsLoader } from "fumadocs-core/source/client";
-import { DocsLayout } from "@fumadocs/base-ui/layouts/notebook";
+import { DocsLayout } from "fumadocs-ui/layouts/notebook";
 import {
   DocsBody,
   DocsDescription,
@@ -10,13 +9,14 @@ import {
   DocsTitle,
   MarkdownCopyButton,
   ViewOptionsPopover,
-} from "@fumadocs/base-ui/layouts/notebook/page";
-import { Suspense, useState } from "react";
+} from "fumadocs-ui/layouts/notebook/page";
+import { Suspense, use, useState } from "react";
 
 import { AISearch, AISearchPanel } from "@/components/ai/search";
 import { EditOnGitHub } from "@/components/edit-on-github";
 import { Wordmark } from "@/components/logo";
 import { getMDXComponents } from "@/components/mdx";
+import { docsClient } from "@/lib/collections";
 import { baseOptions } from "@/lib/layout.shared";
 import { gitConfig, repoUrl } from "@/lib/shared";
 import { canonicalRedirect } from "@/lib/redirects";
@@ -32,7 +32,7 @@ export const Route = createFileRoute("/docs/$")({
   loader: async ({ params }) => {
     const slugs = params._splat?.split("/") ?? [];
     const data = await serverLoader({ data: slugs });
-    await clientLoader.preload(data.path);
+    await docsClient.getPage(data.path)?.preload();
     return data;
   },
   head: ({ loaderData }) => ({
@@ -101,58 +101,60 @@ function TocFooter({
   );
 }
 
-const clientLoader = browserCollections.docs.createClientLoader({
-  component(
-    { toc, frontmatter, default: MDX },
-    {
-      markdownUrl,
-      path,
-      lastModified,
-    }: {
-      markdownUrl: string;
-      path: string;
-      lastModified?: string;
-    },
-  ) {
-    const tocFooter = <TocFooter path={path} lastModified={lastModified} />;
-    return (
-      <DocsPage
-        toc={toc}
-        tableOfContent={{
-          footer: tocFooter,
-        }}
-        tableOfContentPopover={{ footer: tocFooter }}
-      >
-        <DocsTitle>{frontmatter.title}</DocsTitle>
-        <DocsDescription>{frontmatter.description}</DocsDescription>
-        <div className="-mt-4 flex flex-row items-center gap-2 border-b pb-6">
-          <MarkdownCopyButton
-            markdownUrl={markdownUrl}
-            data-umami-event="docs-copy-markdown"
-          />
-          <ViewOptionsPopover
-            markdownUrl={markdownUrl}
-            githubUrl={`${repoUrl}/blob/${gitConfig.branch}/www/content/docs/${path}`}
-          />
-          <a
-            href="/llms.txt"
-            className="text-xs text-fd-muted-foreground hover:text-fd-foreground"
-          >
-            llms.txt
-          </a>
-        </div>
-        <DocsBody>
-          <MDX components={getMDXComponents()} />
-        </DocsBody>
-      </DocsPage>
-    );
-  },
-});
+function Content({
+  path,
+  title,
+  description,
+  markdownUrl,
+  lastModified,
+}: {
+  path: string;
+  title: string;
+  description: string;
+  markdownUrl: string;
+  lastModified?: string;
+}) {
+  const page = docsClient.getPage(path);
+  if (!page) throw notFound();
+  const { toc } = use(page.load());
+  const MDX = page.body;
+  const tocFooter = <TocFooter path={path} lastModified={lastModified} />;
+  return (
+    <DocsPage
+      toc={toc}
+      tableOfContent={{
+        footer: tocFooter,
+      }}
+      tableOfContentPopover={{ footer: tocFooter }}
+    >
+      <DocsTitle>{title}</DocsTitle>
+      <DocsDescription>{description}</DocsDescription>
+      <div className="-mt-4 flex flex-row items-center gap-2 border-b pb-6">
+        <MarkdownCopyButton
+          markdownUrl={markdownUrl}
+          data-umami-event="docs-copy-markdown"
+        />
+        <ViewOptionsPopover
+          markdownUrl={markdownUrl}
+          githubUrl={`${repoUrl}/blob/${gitConfig.branch}/www/content/docs/${path}`}
+        />
+        <a
+          href="/llms.txt"
+          className="text-xs text-fd-muted-foreground hover:text-fd-foreground"
+        >
+          llms.txt
+        </a>
+      </div>
+      <DocsBody>
+        <MDX components={getMDXComponents()} />
+      </DocsBody>
+    </DocsPage>
+  );
+}
 
 function Page() {
-  const { path, pageTree, markdownUrl, lastModified } = useFumadocsLoader(
-    Route.useLoaderData(),
-  );
+  const { path, pageTree, title, description, markdownUrl, lastModified } =
+    useFumadocsLoader(Route.useLoaderData());
   const [chatOpen, setChatOpen] = useState(false);
 
   return (
@@ -176,7 +178,13 @@ function Page() {
         }}
       >
         <Suspense>
-          {clientLoader.useContent(path, { markdownUrl, path, lastModified })}
+          <Content
+            path={path}
+            title={title}
+            description={description}
+            markdownUrl={markdownUrl}
+            lastModified={lastModified}
+          />
         </Suspense>
       </DocsLayout>
     </AISearch>

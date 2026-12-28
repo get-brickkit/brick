@@ -12,10 +12,31 @@ import {
   useDeferredValue,
 } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
-import { DynamicCodeBlock } from "@fumadocs/base-ui/components/dynamic-codeblock";
-import defaultMdxComponents from "@fumadocs/base-ui/mdx";
+import { createDynamicCodeBlock } from "fumadocs-ui/components/dynamic-codeblock.core";
+import { createShikiHighlighter } from "fumadocs-core/highlight/shiki";
+import defaultMdxComponents from "fumadocs-ui/mdx";
 import { visit } from "unist-util-visit";
 import type { ElementContent, Root, RootContent } from "hast";
+
+// The default highlighter of Fumadocs loads WebAssembly files, and the build of
+// the Worker fails on them. Shiki loads with the first code block of an answer.
+const DynamicCodeBlock = createDynamicCodeBlock({
+  highlighter: createShikiHighlighter(
+    async () => {
+      const { createHighlighter, createJavaScriptRegexEngine } =
+        await import("shiki");
+      return createHighlighter({
+        themes: [],
+        langs: [],
+        engine: createJavaScriptRegexEngine(),
+      });
+    },
+    {
+      themes: { light: "github-light", dark: "github-dark" },
+      defaultColor: false,
+    },
+  ),
+});
 
 function rehypeWrapWords() {
   return (tree: Root) => {

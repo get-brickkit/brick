@@ -7,7 +7,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import appCss from "@/styles/app.css?url";
-import { RootProvider } from "@fumadocs/base-ui/provider/tanstack";
+import { RootProvider } from "fumadocs-ui/provider/tanstack";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
 import { BetaNotice, isBetaSite } from "@/components/beta-notice";

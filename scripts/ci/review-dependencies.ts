@@ -37,6 +37,7 @@ const TOOLING_LICENCES = new Set(["CC-BY-4.0", "EPL-2.0", "LGPL-3.0-or-later"]);
 /** Packages whose package.json does not name their licence as SPDX does: what it says, and what the licence is. */
 const LICENCE_EXCEPTIONS: Record<string, { says: string; is: string }> = {
   "@effect/wa-sqlite": { says: "none", is: "MIT" },
+  "@pierre/highlights": { says: "apache-2.0", is: "Apache-2.0" },
   geist: { says: "SIL OPEN FONT LICENSE", is: "OFL-1.1" },
   khroma: { says: "none", is: "MIT" },
 };

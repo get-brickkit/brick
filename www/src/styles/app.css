@@ -2,9 +2,9 @@
 @import "tw-animate-css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
-@import "@fumadocs/base-ui/css/lib/default-colors.css";
-@import "@fumadocs/base-ui/css/generated/spacious.css";
-@import "@fumadocs/base-ui/css/preset.css";
+@import "fumadocs-ui/css/lib/default-colors.css";
+@import "fumadocs-ui/css/generated/spacious.css";
+@import "fumadocs-ui/css/preset.css";
 
 @custom-variant dark (&:is(.dark *));
 

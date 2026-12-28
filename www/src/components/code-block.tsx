@@ -1,4 +1,4 @@
-import { CodeBlock, Pre } from "@fumadocs/base-ui/components/codeblock";
+import { CodeBlock, Pre } from "fumadocs-ui/components/codeblock";
 import type { ComponentProps } from "react";
 
 // Fumadocs caps each code block at 600px and scrolls inside it. On a phone that
