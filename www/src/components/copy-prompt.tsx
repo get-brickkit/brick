@@ -28,7 +28,7 @@ export function CopyPrompt({ prompt }: { prompt: string }) {
         {status === "copied"
           ? "Copied"
           : status === "failed"
-            ? "Copy failed. Press Ctrl+C"
+            ? "Copy failed. Copy it below"
             : "Copy the prompt"}
       </button>
       <details>

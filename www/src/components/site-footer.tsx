@@ -113,7 +113,7 @@ export function SiteFooter() {
         <DitherCanvas field={footerField} className="footer-dither" />
         <GlyphCanvas className="footer-glyphs" />
         <div className="footer-wordmark-clip">
-          <p>brick.ts</p>
+          <p>brick</p>
         </div>
       </div>
     </footer>

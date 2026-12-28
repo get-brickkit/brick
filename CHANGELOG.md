@@ -8,7 +8,7 @@ What changed in Brick, for the people who build on it. One version covers `@bric
 
 ### 🌑 A dark mode that is really dark
 
-The dark mode of the dashboard was a warm grey. Now it is almost black, like [brickkit.dev](https://www.brickkit.dev) and its neighbours. The light mode stays as it is. ([#PR](https://github.com/get-brickkit/brick/pull/PR) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+The dark mode of the dashboard was a warm grey. Now it is almost black, like [brickkit.dev](https://www.brickkit.dev) and its neighbours. The light mode stays as it is. ([#453](https://github.com/get-brickkit/brick/pull/453) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### Before you upgrade
 

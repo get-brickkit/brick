@@ -18,6 +18,7 @@
     "format:check": "oxfmt --check .",
     "docs:check": "bun scripts/generate-api-reference.ts --check && bun scripts/generate-cli-reference.ts && bun scripts/check-docs-markdown.ts && bun scripts/check-docs-links.ts && bun scripts/check-doc-snippets.ts && bun test test",
     "docs:http-check": "bun scripts/check-docs-http.ts",
+    "brand:generate": "bun scripts/generate-brand.ts",
     "og:generate": "bun scripts/generate-og.tsx"
   },
   "dependencies": {

@@ -1,5 +1,6 @@
 import * as React from "react";
 
+import { PauseIcon, PlayIcon } from "@/components/icons";
 import { calls } from "@/lib/landing-content";
 
 // The word BRICK, laid in running bond. Each cell of a letter is half a brick.
@@ -112,9 +113,15 @@ export function BrickWall() {
   // The server draws the first lines, so the log is never empty.
   const [step, setStep] = React.useState(SHOWN - 1);
 
+  const [paused, setPaused] = React.useState(false);
+
   React.useEffect(() => {
     const element = wall.current;
-    if (!element || matchMedia("(prefers-reduced-motion: reduce)").matches)
+    if (
+      !element ||
+      paused ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
       return;
     let timer: ReturnType<typeof setInterval> | undefined;
     const seen = new IntersectionObserver(([entry]) => {
@@ -129,7 +136,7 @@ export function BrickWall() {
       clearInterval(timer);
       seen.disconnect();
     };
-  }, []);
+  }, [paused]);
 
   // A step far from the last one, so that the light jumps over the wall.
   const lit = (step * 53) % bricks.length;
@@ -152,7 +159,20 @@ export function BrickWall() {
         ))}
       </svg>
       <figcaption>
-        <p>An app at work</p>
+        <p>
+          An app at work
+          <button
+            type="button"
+            aria-label={paused ? "Play the log" : "Pause the log"}
+            onClick={() => setPaused(!paused)}
+          >
+            {paused ? (
+              <PlayIcon className="size-4" />
+            ) : (
+              <PauseIcon className="size-4" />
+            )}
+          </button>
+        </p>
         <ul aria-label="Examples of what a Brick app does">
           {Array.from({ length: SHOWN }, (_, i) => step - SHOWN + 1 + i).map(
             (n) => (

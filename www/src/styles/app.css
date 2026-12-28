@@ -228,7 +228,20 @@ html > body[data-scroll-locked] {
   gap: 28px;
 }
 .brick-site > header .header-actions {
-  margin-left: 16px;
+  margin-left: 0;
+}
+/* As tall as the button beside it. */
+.header-group {
+  display: flex;
+  border: 1px solid var(--border);
+}
+.header-group > * {
+  width: 34px;
+  height: 30px;
+}
+.header-group > * + * {
+  border: 0;
+  border-left: 1px solid var(--border);
 }
 .brick-site .home-button {
   display: inline-flex;
@@ -425,7 +438,7 @@ html > body[data-scroll-locked] {
   background: var(--wall);
   color: var(--wall-light);
 }
-.brick-wall svg {
+.brick-wall > svg {
   width: 100%;
   height: auto;
   padding: clamp(28px, 4.6vw, 64px) clamp(16px, 3vw, 40px);
@@ -463,8 +476,28 @@ html > body[data-scroll-locked] {
   background: var(--wall-deep);
 }
 .brick-wall figcaption > p {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   margin-bottom: auto;
   font-size: 14px;
+}
+.brick-wall figcaption button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  margin: -7px -8px -7px 0;
+  place-items: center;
+  cursor: pointer;
+  outline-color: var(--wall-light);
+}
+.brick-wall figcaption button:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .brick-wall figcaption button {
+    display: none;
+  }
 }
 .brick-wall li {
   display: grid;
@@ -541,7 +574,7 @@ html > body[data-scroll-locked] {
   background: var(--card);
   box-shadow: 6px 6px 0 var(--code);
 }
-.home-code-box .home-code pre {
+.home-code-box pre {
   font-size: 13.5px;
   line-height: 1.8;
 }
@@ -905,7 +938,7 @@ html > body[data-scroll-locked] {
   .home-code-box {
     padding: 16px;
   }
-  .home-code-box .home-code pre {
+  .home-code-box pre {
     font-size: 12px;
   }
   .wall {
@@ -1174,9 +1207,9 @@ html > body[data-scroll-locked] {
   position: relative;
   display: flex;
   justify-content: center;
-  height: 0.78em;
+  height: 0.66em;
   overflow: hidden;
-  font-size: 30cqi;
+  font-size: 45cqi;
 }
 .footer-wordmark-clip p {
   font-weight: 500;
@@ -1209,331 +1242,80 @@ html > body[data-scroll-locked] {
   }
 }
 
-/* Generated Brick mark preserves transparency across both site themes. */
+/* The logo. Its pieces move along the slant of their own edges. */
+:root {
+  /* A spring with a damping ratio of 0.42, over 900 ms. */
+  --spring: linear(
+    0,
+    0.048,
+    0.172,
+    0.342,
+    0.531,
+    0.719,
+    0.887,
+    1.026,
+    1.129,
+    1.195,
+    1.228,
+    1.232,
+    1.214,
+    1.181,
+    1.139,
+    1.094,
+    1.051,
+    1.014,
+    0.985,
+    0.964,
+    0.951,
+    0.946,
+    0.947,
+    0.952,
+    0.961,
+    0.971,
+    0.982,
+    0.991,
+    0.999,
+    1.006,
+    1.01,
+    1.012,
+    1.013,
+    1.012,
+    1.01,
+    1.008,
+    1
+  );
+}
 .brick-logo {
   display: block;
-  object-fit: contain;
+  overflow: visible;
 }
-.dark .brick-logo {
-  filter: brightness(0) invert(1);
-}
-
-/* Brand assets follow the same restrained composition as the landing page. */
-.brand-intro {
-  padding: 72px 16px 64px;
-  text-align: center;
-}
-.brand-hero-mark {
-  width: 100px;
-  height: 100px;
-  margin: 24px auto;
-}
-.brand-intro h1 {
-  font-size: clamp(36px, 5.5vw, 72px);
-  font-weight: 500;
-  line-height: 1.04;
-  letter-spacing: -0.055em;
-  text-transform: uppercase;
-}
-.brand-lead {
-  max-width: 540px;
-  margin: 24px auto 0;
-  color: var(--muted-foreground);
-  font-size: 14px;
-  line-height: 1.8;
-}
-.brand-section {
-  padding: 64px 0;
-  border-top: 1px solid var(--border);
-}
-.brand-section-heading {
-  display: flex;
-  align-items: end;
-  justify-content: space-between;
-  gap: 32px;
-  margin-bottom: 32px;
-}
-.brand-section h2,
-.brand-download h2 {
-  margin-top: 12px;
-  font-size: clamp(28px, 3.4vw, 44px);
-  font-weight: 500;
-  letter-spacing: -0.04em;
-  line-height: 1.1;
-}
-.brand-section-heading > p {
-  max-width: 350px;
-  color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 1.8;
-}
-.brand-symbols {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-}
-.brand-symbol-panel {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48px 24px 28px;
-  background: var(--code);
-  gap: 28px;
-}
-.brand-symbol-panel svg {
-  width: 200px;
-  height: 200px;
-  max-width: 100%;
-}
-.brand-symbol-inverse {
-  background: var(--foreground);
-  color: var(--background);
-}
-.brand-symbol-inverse .label {
-  color: inherit;
-  opacity: 0.65;
-}
-.brand-asset-links {
-  display: flex;
-  gap: 24px;
-  margin-top: 20px;
-}
-.brand-asset-links a {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font: 11px var(--font-mono);
-  text-transform: uppercase;
-}
-.brand-asset-links a:hover {
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
-.brand-rules {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 32px;
-  padding-top: 32px;
-}
-.brand-page h3 {
-  margin-top: 12px;
-  font-size: 20px;
-  font-weight: 500;
-  letter-spacing: -0.025em;
-}
-.brand-rules article > p:last-child,
-.brand-applications p {
-  margin-top: 12px;
-  font-size: 13px;
-  line-height: 1.8;
-  color: var(--muted-foreground);
-}
-.brand-note {
-  margin-top: 24px;
-  font-size: 11px;
-  color: var(--muted-foreground);
-}
-.brand-palette {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-}
-.brand-palette > div {
-  display: flex;
-  align-items: end;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  min-height: 160px;
-  padding: 24px;
-  border: 1px solid var(--border);
-  font: 12px var(--font-mono);
-}
-.brand-applications {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-}
-.brand-applications img {
-  width: 100%;
-  height: auto;
-  display: block;
-}
-.brand-applications h3 {
-  margin-top: 20px;
-}
-.brand-download {
-  padding: 64px 24px;
-  text-align: center;
-  background: var(--code);
-}
-.brand-download > p:not(.label) {
-  margin-top: 20px;
-  color: var(--muted-foreground);
-  font-size: 13px;
-}
-.brand-download .home-button {
-  margin-top: 28px;
-}
-@media (max-width: 767px) {
-  .brand-intro {
-    padding: 40px 0;
+@media (prefers-reduced-motion: no-preference) {
+  .brick-logo path {
+    transition: transform 900ms var(--spring);
   }
-  .brand-section {
-    padding: 40px 0;
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  a:hover .brick-logo path:first-child {
+    transform: translate(-80px, -46px);
   }
-  .brand-section-heading {
-    flex-direction: column;
-    align-items: start;
-    gap: 20px;
-  }
-  .brand-rules,
-  .brand-applications {
-    grid-template-columns: 1fr;
-    gap: 28px;
-  }
-  .brand-symbols {
-    gap: 12px;
-  }
-  .brand-symbol-panel {
-    padding: 24px 16px;
-    gap: 16px;
-  }
-  .brand-symbol-panel svg {
-    width: 140px;
-    height: 140px;
-  }
-  .brand-symbol-panel .label {
-    font-size: 9px;
-  }
-  .brand-palette {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-  .brand-palette > div {
-    min-height: 100px;
-  }
-  .brand-download {
-    padding: 40px 20px;
+  a:hover .brick-logo path:last-child {
+    transform: translate(90px, 52px);
   }
 }
 
-/* Guidelines are native panels; only the marks and diagrams are SVG. */
-.brand-guideline-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
-}
-.brand-guide-panel {
-  padding: 32px;
-  background: var(--code);
-  color: var(--foreground);
-}
-.brand-guide-panel h3 {
-  margin-bottom: 24px;
-}
-.brand-guide-diagram {
-  display: block;
-  width: 100%;
-  height: 320px;
-}
-.brand-guide-grid {
-  stroke: var(--gopher-ink);
-  stroke-width: 2;
-  opacity: 0.16;
-}
-.brand-guide-lines {
-  stroke: var(--gopher-ink);
-  stroke-width: 3;
-  opacity: 0.7;
-}
-.brand-guide-dimensions {
-  fill: var(--gopher-ink);
-  font: 54px var(--font-mono);
-}
-.brand-guide-description {
-  margin-top: 24px;
-  color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 1.8;
-}
-.brand-guide-variants {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  min-height: 320px;
-}
-.brand-guide-variants > div {
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: var(--background);
-}
-.brand-guide-variants svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  max-width: 140px;
-}
-.brand-guide-variants > .brand-guide-reverse {
-  background: var(--foreground);
-  color: var(--background);
-}
-.brand-guide-sizes {
-  display: flex;
-  align-items: end;
-  gap: 36px;
-  min-height: 160px;
-  padding: 40px 0;
-}
-.brand-guide-sizes figure {
-  display: flex;
-  align-items: center;
-  flex-direction: column;
-  gap: 16px;
-  margin: 0;
-}
-.brand-guide-sizes svg {
-  display: block;
-  height: auto;
-}
-.brand-guide-sizes figcaption {
-  font: 11px var(--font-mono);
-  color: var(--muted-foreground);
-}
-.brand-guide-size-callout {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  padding: 24px;
-  margin-top: 28px;
-  background: var(--background);
-}
-.brand-guide-size-callout svg {
-  width: 64px;
-  height: auto;
-  flex-shrink: 0;
-}
-.brand-guide-size-callout span {
-  font-size: 13px;
-  color: var(--muted-foreground);
-}
-@media (max-width: 767px) {
-  .brand-guideline-grid {
-    grid-template-columns: 1fr;
-    gap: 16px;
+/* On a small screen the page's own padding is enough, so the sheet goes from edge to edge. */
+@media (max-width: 900px) {
+  .brick-landing {
+    margin-inline: -24px;
+    border-inline: 0;
   }
-  .brand-guide-panel {
-    padding: 24px;
+}
+@media (max-width: 639px) {
+  .brick-landing {
+    margin-inline: -16px;
   }
-  .brand-guide-diagram,
-  .brand-guide-variants {
-    height: 280px;
-    min-height: 0;
-  }
-  .brand-guide-variants > div {
-    padding: 16px;
+  .brick-wall figcaption {
+    padding-inline: 16px;
   }
 }
 

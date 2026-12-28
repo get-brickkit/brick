@@ -1,17 +1,23 @@
 import type * as React from "react";
 import { cn } from "cn";
 
-export function LogoMark({ className, ...props }: React.ComponentProps<"img">) {
+import { knot } from "@/lib/brand";
+
+/** The angular knot. Over a link, its two pieces spring apart, and they snap together when the pointer leaves. */
+export function LogoMark({ className, ...props }: React.ComponentProps<"svg">) {
   return (
-    <img
-      src="/brand/logo.svg"
-      alt=""
-      aria-hidden="true"
+    <svg
+      viewBox="0 0 1254 1254"
       width={36}
       height={36}
+      fill="currentColor"
+      aria-hidden="true"
       className={cn("brick-logo", className)}
       {...props}
-    />
+    >
+      <path d={knot.left} />
+      <path d={knot.right} />
+    </svg>
   );
 }
 
@@ -28,9 +34,7 @@ export function Wordmark({
       {...props}
     >
       <LogoMark className="size-9 shrink-0" />
-      <span>
-        brick<span className="text-gopher-ink">.</span>ts
-      </span>
+      <span>brick</span>
     </span>
   );
 }
