@@ -31,7 +31,7 @@ import { DashboardIdentity } from "../src/dashboard-identity";
 import { createEvents } from "../src/events/hub";
 import { AppStorage } from "../src/storage";
 import { disposeAfter, OUTBOX_DDL, sync, waitFor } from "./events-helpers";
-import { claimSuite, type ListenerConfig } from "./events-suite";
+import { backlogSuite, claimSuite, type ListenerConfig } from "./events-suite";
 import { postJson, track } from "./helpers";
 
 const items = sqliteTable("items", {
@@ -448,6 +448,7 @@ describe("recording events", () => {
 
 describe("delivering events", () => {
   claimSuite(setup, startHub);
+  backlogSuite(setup);
 
   it("runs the listener with the delivery, then marks the row delivered", async () => {
     const seen: Brick.EventDelivery[] = [];

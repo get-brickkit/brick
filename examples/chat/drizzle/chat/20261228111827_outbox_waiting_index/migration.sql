@@ -1,0 +1,1 @@
+CREATE INDEX `brick_outbox_waiting` ON `brick_outbox` (`listener`,`available_at`) WHERE status = 'pending';

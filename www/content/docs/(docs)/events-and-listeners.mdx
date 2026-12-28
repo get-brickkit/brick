@@ -75,6 +75,8 @@ When an event is recorded, Brick inserts one row per listener that wants it, in 
 
 Each row has a `status`: `pending`, `claimed`, `delivered`, or `dead`. Delivered rows are deleted after one day by default.
 
+The table has an index named `brick_outbox_waiting`. With it, a [listener at its limit](#limit-how-many-deliveries-start) that has a long backlog does not slow down the claims of the others. If your migrations are older than this index, run `brick db generate` and `brick db migrate` once to add it. Until then, Brick delivers the same events in the same order, but each claim reads past that backlog.
+
 ## Declare events to type their payloads
 
 The `events` option of `Brick.Service` declares the events the service emits, each with an `effect/Schema` for its payload. The service then offers each one as `service.events.<name>`, named `<service>.<name>` on the wire.

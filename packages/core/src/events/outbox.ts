@@ -17,6 +17,14 @@ import {
 import { deliveryId } from "./id";
 import type { EventDelivery, EventEnvelope } from "./types";
 
+/**
+ * The index on the waiting rows of each listener. A claim reads it when it leaves
+ * out a listener, and does without it in a database that has not added it yet.
+ */
+export const waitingIndexName = (table: string) => `${table}_waiting`;
+/** The rows it holds. A literal: with a parameter, the database cannot tell that the index has them. */
+export const WAITING = sql`status = 'pending'`;
+
 const OUTBOX = Symbol.for("brickkit.core.outbox");
 
 export const OUTBOX_STATUSES = [
@@ -53,6 +61,9 @@ function sqliteOutbox(name: string) {
     (table) => [
       sqliteIndex(`${name}_due`).on(table.status, table.availableAt),
       sqliteIndex(`${name}_event`).on(table.eventId),
+      sqliteIndex(waitingIndexName(name))
+        .on(table.listener, table.availableAt)
+        .where(WAITING),
     ],
   );
 }
@@ -81,6 +92,9 @@ function postgresOutbox(name: string) {
     (table) => [
       pgIndex(`${name}_due`).on(table.status, table.availableAt),
       pgIndex(`${name}_event`).on(table.eventId),
+      pgIndex(waitingIndexName(name))
+        .on(table.listener, table.availableAt)
+        .where(WAITING),
     ],
   );
 }
