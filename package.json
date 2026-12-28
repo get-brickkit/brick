@@ -23,7 +23,6 @@
     "alchemy": "2.0.0-beta.88",
     "drizzle-orm": "1.0.0-rc.6",
     "effect": "4.2.1",
-    "fumadocs-core": "16.19.3",
     "lucide": "^1.94.0",
     "oxfmt": "^0.83.0",
     "oxlint": "^1.98.0",

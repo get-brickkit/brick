@@ -1,5 +1,5 @@
 import { loader } from "fumadocs-core/source";
-import { docs } from "collections/server";
+import { docs } from "./collections";
 import { lucideIconsPlugin } from "fumadocs-core/source/lucide-icons";
 import { docsRoute } from "./shared";
 import { site } from "./site";

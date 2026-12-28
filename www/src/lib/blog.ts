@@ -1,6 +1,6 @@
 import { blogPrompt } from "./blog-prompt";
 import { loader } from "fumadocs-core/source";
-import { blog } from "collections/server";
+import { blog } from "./collections";
 
 export const blogSource = loader({
   source: blog.toFumadocsSource(),
