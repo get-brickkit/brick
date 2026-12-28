@@ -44,9 +44,10 @@ async function run(
   { out, at }: { out: string; at?: string },
   columns: string[],
   merge = false,
+  /** What it prints, also when it fails. */
+  lines: string[] = [],
 ) {
   Brick.resetGlobalRegistry();
-  const lines: string[] = [];
   const log = spyOn(console, "log").mockImplementation(
     (...args) => void lines.push(args.join(" ")),
   );
@@ -962,6 +963,25 @@ describe("generate on a copy of Brick 0.16 that makes up a value", () => {
     expect(await run("generate", { out }, ["body"])).toContain(
       'copies "heading" to notes',
     );
+  });
+
+  it("names it also when a snapshot is damaged, as it does so only once", async () => {
+    const { out, meta } = await merged(["main", "rebuild_add"]);
+    await writeFile(join(meta, "0001_snapshot.json"), "<<<<<<< HEAD");
+    const lines: string[] = [];
+    const failed = run("generate", { out }, ["body"], false, lines);
+    expect(await failed.then(() => "it went on", String)).toContain("JSON");
+    expect(lines.join("\n")).toContain('copies "note", "state" to notes');
+  });
+
+  it("does not name a new generated column, which migrate leaves out", async () => {
+    const { out, meta } = await merged(["generated_0", "generated_1"]);
+    await changeFile(join(meta, "0000_snapshot.json"), (json) => {
+      const snapshot = JSON.parse(json);
+      delete snapshot.tables.notes.columns.up;
+      return JSON.stringify(snapshot);
+    });
+    expect(await run("generate", { out }, ["body"])).not.toContain("copies");
   });
 
   it("says nothing of a rebuild that adds no column", async () => {

@@ -403,15 +403,19 @@ const REBUILD_COPY =
  * folder tells that for sure.
  */
 function madeUpColumns(folder: string): string[] {
-  type Tables = Record<string, { columns: object }>;
+  type Columns = Record<string, { generated?: object }>;
+  type Tables = Record<string, { columns: Columns }>;
   const before: (Snapshot & { tables?: Tables })[] = [];
   const found: string[] = [];
   for (const name of migrationFolders(folder)) {
     const file = join(folder, name, "migration.sql");
     const snapshot = join(folder, name, "snapshot.json");
-    const own: (typeof before)[number] | undefined = existsSync(snapshot)
-      ? JSON.parse(readFileSync(snapshot, "utf8"))
-      : undefined;
+    let own: (typeof before)[number] | undefined;
+    try {
+      own = JSON.parse(readFileSync(snapshot, "utf8"));
+    } catch {
+      // Not there, or not JSON. This runs once, so it still names what it can.
+    }
     const previous =
       // A copied snapshot, as 0.16 needed for a migration by hand.
       before.findLast((it) => it.id === own?.id) ??
@@ -431,6 +435,7 @@ function madeUpColumns(folder: string): string[] {
       const known = previous?.tables?.[renamed ?? old!]?.columns;
       if (!known) continue;
       const had = new Set(Object.keys(known).map((it) => it.toLowerCase()));
+      const now = own?.tables?.[old!]?.columns;
       const names = (into!.match(/"[^"]+"/g) ?? []).filter((it) => {
         const column = it.slice(1, -1);
         // A person can have added or renamed the column before the copy.
@@ -438,7 +443,12 @@ function madeUpColumns(folder: string): string[] {
           `${altered}(ADD|RENAME\\s+(COLUMN\\s+)?\\S+\\s+TO)\\s+(COLUMN\\s+)?["\`]?${RegExp.escape(column)}(?![\\w$])`,
           "i",
         );
-        return !had.has(column.toLowerCase()) && !made.test(earlier);
+        return (
+          !had.has(column.toLowerCase()) &&
+          // `migrate` does not copy a generated column.
+          !now?.[column]?.generated &&
+          !made.test(earlier)
+        );
       });
       if (names.length)
         found.push(`${file} copies ${names.join(", ")} to ${old}`);
