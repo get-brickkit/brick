@@ -83,8 +83,9 @@ function RootComponent() {
   const notFound = useRouterState({
     select: (state) => isNotFoundPage(state.matches),
   });
-  const isDocs = pathname.startsWith("/docs");
-  const isTutorial = pathname.startsWith("/tutorial");
+  // A missing page has no sidebar of its own, so it gets the site's header.
+  const isDocs = !notFound && pathname.startsWith("/docs");
+  const isTutorial = !notFound && pathname.startsWith("/tutorial");
   return (
     <html lang="en" suppressHydrationWarning>
       <head>

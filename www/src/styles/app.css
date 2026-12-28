@@ -235,13 +235,50 @@ html > body[data-scroll-locked] {
   display: flex;
   border: 1px solid var(--border);
 }
-.header-group > * {
+.header-group > :is(a, button) {
   width: 34px;
   height: 30px;
 }
-.header-group > * + * {
+.header-group > * + button {
   border: 0;
   border-left: 1px solid var(--border);
+}
+.theme-menu {
+  /* Under its button. The fixed place is for browsers without anchors. */
+  inset: 54px 40px auto auto;
+  width: 144px;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: 14px;
+}
+@supports not selector(:popover-open) {
+  .theme-menu {
+    display: none;
+  }
+}
+@supports (position-area: block-end) {
+  .theme-menu {
+    inset: auto;
+    margin-top: 5px;
+    position-area: block-end span-inline-start;
+  }
+}
+.theme-menu label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+.theme-menu label:is(:hover, :has(:checked)) {
+  background: var(--accent);
+}
+.theme-menu label:has(:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .brick-site .home-button {
   display: inline-flex;
