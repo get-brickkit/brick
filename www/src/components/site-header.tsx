@@ -1,6 +1,5 @@
-import { ArrowRightIcon } from "lucide-react";
 import { Link } from "@tanstack/react-router";
-import { GitHubIcon } from "@/components/icons";
+import { ArrowRightIcon, GitHubIcon } from "@/components/icons";
 import { Wordmark } from "@/components/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { buttonVariants } from "@/components/ui/button";
@@ -13,7 +12,7 @@ export function SiteHeader() {
   return (
     <header
       id="site-top"
-      className="frame sticky top-0 z-40 flex flex-wrap items-center gap-x-8 gap-y-3"
+      className="frame sticky top-0 z-40 flex flex-wrap items-center gap-x-5 gap-y-3"
     >
       <Link to="/">
         <Wordmark />
@@ -43,18 +42,20 @@ export function SiteHeader() {
         >
           Get started <ArrowRightIcon className="size-3" />
         </Link>
-        <a
-          href={site.repo}
-          aria-label="GitHub"
-          target="_blank"
-          rel="noreferrer"
-          data-umami-event="github-click"
-          data-umami-event-location="header"
-          className={buttonVariants({ variant: "ghost", size: "icon" })}
-        >
-          <GitHubIcon className="size-4" />
-        </a>
-        <ThemeToggle />
+        <div className="header-group">
+          <a
+            href={site.repo}
+            aria-label="GitHub"
+            target="_blank"
+            rel="noreferrer"
+            data-umami-event="github-click"
+            data-umami-event-location="header"
+            className={buttonVariants({ variant: "ghost", size: "icon" })}
+          >
+            <GitHubIcon className="size-4" />
+          </a>
+          <ThemeToggle />
+        </div>
       </div>
     </header>
   );

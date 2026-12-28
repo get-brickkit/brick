@@ -1,4 +1,4 @@
-import { CheckIcon, PlayIcon, XIcon } from "lucide-react";
+import { CheckIcon, PlayIcon, XIcon } from "@/components/icons";
 import * as React from "react";
 import type { CheckResult } from "@/tutorial/protocol";
 

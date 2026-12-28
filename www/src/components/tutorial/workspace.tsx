@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRightIcon, PlayIcon, RotateCcwIcon } from "lucide-react";
+import { ArrowRightIcon, PlayIcon, RotateCcwIcon } from "@/components/icons";
 import * as React from "react";
 import type { Lesson } from "@/lib/tutorial";
 import { readStored } from "@/tutorial/storage";

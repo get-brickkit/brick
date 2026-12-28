@@ -1,4 +1,4 @@
-import { SquarePenIcon } from "lucide-react";
+import { SquarePenIcon } from "@/components/icons";
 import { trackEvent } from "@/lib/analytics";
 import { gitConfig, repoUrl } from "@/lib/shared";
 

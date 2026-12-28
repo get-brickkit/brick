@@ -1,4 +1,4 @@
-import { SendIcon } from "lucide-react";
+import { SendIcon } from "@/components/icons";
 import * as React from "react";
 import { SourceCode } from "@/components/source-code";
 import {

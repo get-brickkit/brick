@@ -1,0 +1,119 @@
+/* One motion for each kind of part. Every motion plays once and ends in the
+   drawing at rest. `--s` starts a part later, `--x` and `--y` say where it goes. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-icon] g {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+  [data-motion] [data-icon] .d {
+    animation: icon-draw 0.5s cubic-bezier(0.4, 0, 0.2, 1) var(--s, 0s)
+      backwards;
+  }
+  [data-motion] [data-icon] .go {
+    animation: icon-go 0.55s ease-in-out var(--s, 0s);
+  }
+  [data-motion] [data-icon] .pop {
+    animation: icon-pop 0.55s ease-out var(--s, 0s);
+  }
+  [data-motion] [data-icon] .hop {
+    animation: icon-hop 0.65s ease-in-out;
+    transform-origin: 50% 100%;
+  }
+  [data-motion] [data-icon] .rock {
+    animation: icon-rock 0.8s ease-in-out;
+  }
+  [data-motion] [data-icon] .key {
+    animation: icon-key 0.8s ease-in-out;
+  }
+  [data-motion] [data-icon] .spin {
+    animation: icon-spin 0.9s ease-in-out;
+  }
+  [data-motion] [data-icon] .turn {
+    animation: icon-turn 0.9s ease-in-out;
+  }
+  [data-motion] [data-icon] .blink {
+    animation: icon-blink 0.5s ease-in-out;
+  }
+  [data-motion] [data-icon] .tall {
+    animation: icon-tall 0.5s ease-in-out;
+  }
+  [data-motion] [data-icon] .wide {
+    animation: icon-wide 0.7s ease-in-out;
+  }
+}
+@keyframes icon-draw {
+  from {
+    stroke-dasharray: 1 2;
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dasharray: 1 2;
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes icon-go {
+  40% {
+    transform: translate(var(--x), var(--y));
+  }
+  75% {
+    transform: translate(calc(var(--x) * -0.2), calc(var(--y) * -0.2));
+  }
+}
+@keyframes icon-pop {
+  0% {
+    transform: scale(0.7);
+  }
+  60% {
+    transform: scale(1.12);
+  }
+}
+@keyframes icon-hop {
+  30% {
+    transform: translateY(-2px) scale(0.96, 1.05);
+  }
+  55% {
+    transform: scale(1.05, 0.94);
+  }
+}
+@keyframes icon-rock {
+  20% {
+    transform: rotate(14deg);
+  }
+  45% {
+    transform: rotate(-11deg);
+  }
+  70% {
+    transform: rotate(6deg);
+  }
+}
+@keyframes icon-key {
+  35%,
+  55% {
+    transform: rotate(-38deg);
+  }
+}
+@keyframes icon-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes icon-turn {
+  to {
+    transform: rotate(180deg);
+  }
+}
+@keyframes icon-blink {
+  45% {
+    transform: scaleY(0.12);
+  }
+}
+@keyframes icon-tall {
+  45% {
+    transform: scaleY(1.25);
+  }
+}
+@keyframes icon-wide {
+  45% {
+    transform: scaleX(0.55);
+  }
+}

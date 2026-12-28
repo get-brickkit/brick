@@ -1,4 +1,4 @@
-import { CheckIcon, CopyIcon, XIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, XIcon } from "@/components/icons";
 import * as React from "react";
 
 import { trackEvent } from "@/lib/analytics";

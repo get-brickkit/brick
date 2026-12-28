@@ -50,9 +50,9 @@ export const brickPalette = {
     accent: "#9b432c",
   },
   dark: {
-    background: "#1b1b19",
+    background: "#121213",
     ink: "#f3f3ee",
-    muted: "#a5a59c",
+    muted: "#a19f9a",
     accent: "#da916e",
   },
 };

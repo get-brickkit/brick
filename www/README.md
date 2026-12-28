@@ -69,7 +69,7 @@ imports must be in `www/package.json`.
 
 The landing page code samples live in `src/lib/landing-source.ts`, and the same
 command checks them. Their copy and results are in `src/lib/landing-content.ts`.
-The dashboard screenshots in `public/home` come from a real `brick dev` run.
+The requests of the small dashboard on the home page, in `src/lib/landing-requests.ts`, come from a real `brick dev` run.
 
 ## Page titles and sidebar labels
 
@@ -229,7 +229,9 @@ Custom events (`src/lib/analytics.ts` `trackEvent` + `data-umami-event`):
 
 - `copy-install-command` (install command copy button)
 - `copy-agent-prompt` (copy button of the agent prompt on the landing page)
-- `hero-tutorial`, `hero-agent-prompt` (the two landing page hero buttons)
+- `hero-quickstart`, `end-quickstart` (Get started, at the top and at the end of the landing page)
+- `dashboard-demo` (buttons that send a request in the demo on the landing page)
+- `copy-brand-file`, `download-brand-file`, `download-brand-kit` (`/brand`)
 - `ask-ai-open`, `ask-ai-message` (AI chat)
 - `docs-copy-markdown`, `docs-edit-github` (docs page actions)
 - `example-open` (examples catalog cards)

@@ -1,5 +1,4 @@
 import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
-import { createServerFn } from "@tanstack/react-start";
 import { useFumadocsLoader } from "fumadocs-core/source/client";
 import { DocsLayout } from "fumadocs-ui/layouts/notebook";
 import {
@@ -20,7 +19,7 @@ import { docsClient } from "@/lib/collections";
 import { baseOptions } from "@/lib/layout.shared";
 import { gitConfig, repoUrl } from "@/lib/shared";
 import { canonicalRedirect } from "@/lib/redirects";
-import { slugsToMarkdownPath, source } from "@/lib/source";
+import { loadDocsIndex } from "@/lib/docs-index";
 import { socialMeta } from "@/lib/social";
 
 export const Route = createFileRoute("/docs/$")({
@@ -31,9 +30,12 @@ export const Route = createFileRoute("/docs/$")({
   component: Page,
   loader: async ({ params }) => {
     const slugs = params._splat?.split("/") ?? [];
-    const data = await serverLoader({ data: slugs });
-    await docsClient.getPage(data.path)?.preload();
-    return data;
+    const { pageTree, pages } = await loadDocsIndex();
+    const key = slugs.filter(Boolean).join("/");
+    const page = Object.hasOwn(pages, key) ? pages[key] : undefined;
+    if (!page) throw notFound();
+    await docsClient.getPage(page.path)?.preload();
+    return { ...page, pageTree };
   },
   head: ({ loaderData }) => ({
     meta: loaderData
@@ -45,25 +47,6 @@ export const Route = createFileRoute("/docs/$")({
       : [],
   }),
 });
-
-const serverLoader = createServerFn({
-  method: "GET",
-})
-  .validator((slugs: string[]) => slugs)
-  .handler(async ({ data: slugs }) => {
-    const page = source.getPage(slugs);
-    if (!page) throw notFound();
-
-    return {
-      title: page.data.title,
-      description: page.data.description ?? "",
-      url: page.url,
-      markdownUrl: slugsToMarkdownPath(page.slugs),
-      pageTree: await source.serializePageTree(source.getPageTree()),
-      path: page.path,
-      lastModified: page.data.lastModified?.toISOString(),
-    };
-  });
 
 const lastUpdatedFormat = new Intl.DateTimeFormat("en", {
   month: "short",

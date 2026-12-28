@@ -3,10 +3,12 @@ import {
   HeadContent,
   Outlet,
   Scripts,
-  useLocation,
+  useMatches,
   useRouterState,
 } from "@tanstack/react-router";
 import appCss from "@/styles/app.css?url";
+import { useIconMotion } from "@/lib/icon-motion";
+import { useIdlePreload } from "@/lib/idle-preload";
 import { RootProvider } from "fumadocs-ui/provider/tanstack";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
@@ -71,7 +73,13 @@ export const Route = createRootRoute({
 });
 
 function RootComponent() {
-  const pathname = useLocation({ select: (location) => location.pathname });
+  useIconMotion();
+  useIdlePreload();
+  // The page on the screen, not the address: the address changes at the click,
+  // and the frame must not change before the page inside it does.
+  const pathname = useMatches({
+    select: (matches) => matches.at(-1)?.pathname ?? "/",
+  });
   const notFound = useRouterState({
     select: (state) => isNotFoundPage(state.matches),
   });

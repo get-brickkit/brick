@@ -4,7 +4,7 @@ import {
   ArrowRightIcon,
   CheckIcon,
   ListIcon,
-} from "lucide-react";
+} from "@/components/icons";
 import { LogoMark } from "@/components/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import {

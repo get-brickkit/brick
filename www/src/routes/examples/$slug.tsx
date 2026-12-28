@@ -1,6 +1,6 @@
 import { socialMeta } from "@/lib/social";
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
-import { ArrowLeftIcon, ArrowUpRightIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowUpRightIcon } from "@/components/icons";
 import { ExampleCard } from "@/components/examples/example-card";
 import { ServiceGraph } from "@/components/examples/service-graph";
 import { InstallCommand } from "@/components/install-command";

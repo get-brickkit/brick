@@ -12,6 +12,8 @@ export function getBlogPosts() {
     .getPages()
     .map((page) => ({
       slug: page.slugs.join("/"),
+      path: page.path,
+      url: page.url,
       title: page.data.title,
       description: page.data.description,
       date: page.data.date,
