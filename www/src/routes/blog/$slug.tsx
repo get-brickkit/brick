@@ -1,5 +1,4 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
-import { createServerFn } from "@tanstack/react-start";
 import { ViewOptionsPopover } from "fumadocs-ui/layouts/notebook/page";
 import { ArrowLeftIcon } from "@/components/icons";
 import { Suspense } from "react";
@@ -7,33 +6,17 @@ import { BlogMeta } from "@/components/blog-meta";
 import { CopyPromptButton } from "@/components/copy-prompt-button";
 import { EditOnGitHub } from "@/components/edit-on-github";
 import { getMDXComponents } from "@/components/mdx";
-import { blogSource } from "@/lib/blog";
+import { loadPosts } from "@/lib/blog-posts";
 import { blogClient } from "@/lib/collections";
 import { gitConfig, repoUrl } from "@/lib/shared";
 import { site } from "@/lib/site";
 import { socialMeta } from "@/lib/social";
 
-const loadPost = createServerFn({ method: "GET" })
-  .validator((slug: string) => slug)
-  .handler(({ data: slug }) => {
-    const page = blogSource.getPage([slug]);
-    if (!page) throw notFound();
-    return {
-      slug,
-      path: page.path,
-      title: page.data.title,
-      description: page.data.description,
-      url: page.url,
-      date: page.data.date,
-      author: page.data.author,
-      category: page.data.category,
-      version: page.data.version,
-    };
-  });
-
 export const Route = createFileRoute("/blog/$slug")({
   loader: async ({ params }) => {
-    const post = await loadPost({ data: params.slug });
+    const posts = await loadPosts();
+    const post = posts.find(({ slug }) => slug === params.slug);
+    if (!post) throw notFound();
     await blogClient.getPage(post.path)?.preload();
     return post;
   },

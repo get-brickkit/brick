@@ -1,27 +1,48 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  Link,
+  redirect,
+  useNavigate,
+} from "@tanstack/react-router";
 import * as React from "react";
 import { getLessons } from "@/lib/tutorial";
 import { lastVisited } from "@/tutorial/storage";
 
+/** The lesson the learner left off at, or the first one. Only the browser knows. */
+function nextLesson() {
+  const lessons = getLessons();
+  const last = lastVisited();
+  return lessons.find((lesson) => lesson.slug === last) ?? lessons[0]!;
+}
+
 export const Route = createFileRoute("/tutorial/")({
+  // A click on a link goes straight to the lesson, which the hover has loaded.
+  beforeLoad: () => {
+    if (typeof window === "undefined") return;
+    throw redirect({
+      to: "/tutorial/$slug",
+      params: { slug: nextLesson().slug },
+    });
+  },
   head: () => ({
     meta: [{ title: "Brick tutorial" }, { name: "robots", content: "noindex" }],
   }),
   component: TutorialIndex,
 });
 
-// The server cannot know which lesson the learner left off at, so the browser
-// moves on to it. Without JavaScript the link to the first lesson stays.
+// Who opens the address itself gets this page from the server, which cannot
+// know the lesson, so the browser moves on to it. Without JavaScript the link
+// to the first lesson stays.
 function TutorialIndex() {
-  const lessons = getLessons();
-  const first = lessons[0]!;
+  const first = getLessons()[0]!;
   const navigate = useNavigate();
   React.useEffect(() => {
-    const slug = lessons.some((lesson) => lesson.slug === lastVisited())
-      ? lastVisited()!
-      : first.slug;
-    void navigate({ to: "/tutorial/$slug", params: { slug }, replace: true });
-  }, [navigate, lessons, first.slug]);
+    void navigate({
+      to: "/tutorial/$slug",
+      params: { slug: nextLesson().slug },
+      replace: true,
+    });
+  }, [navigate]);
   return (
     <main className="frame py-14">
       <h1 className="text-3xl font-medium tracking-tight">Brick tutorial</h1>
