@@ -13,6 +13,7 @@ const FILES: Record<string, RegExp[]> = {
   "@brickkit/core": [DIST, /^dist\/skills\/brick\/[\w./-]+\.md$/],
   "@brickkit/cli": [
     DIST,
+    /^bin\/brick\.js$/,
     /^dist\/lint\/[\w.-]+\.(js|d\.ts)(\.map)?$/,
     /^dashboard-dist\/[\w.-]+\.(js|css|json|woff2)$/,
     /^vite-client\.d\.ts$/,
@@ -35,8 +36,9 @@ const NEEDS: Record<string, string[]> = {
   ],
   "@brickkit/cli": [
     "dist/index.js",
-    "dist/bin.js",
+    "bin/brick.js",
     // The CLI loads these by their path.
+    "dist/bin.js",
     "dist/serve.js",
     "dist/app-guard.js",
     "dist/dev-worker.js",
