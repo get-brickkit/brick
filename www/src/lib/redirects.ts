@@ -36,6 +36,7 @@ export const removedPosts = [
 
 export const redirects: Record<string, string> = {
   ...Object.fromEntries(removedPosts.map((slug) => [`/blog/${slug}`, "/blog"])),
+  "/manifesto": "/",
   "/docs/api-reference": "/docs/reference/api",
   "/docs/api-reference/crud": "/docs/reference/api",
   "/docs/api-reference/core-pg": "/docs/reference/api",

@@ -14,7 +14,6 @@ import { Route as BrandRouteImport } from './routes/brand'
 import { Route as ChangelogRouteImport } from './routes/changelog'
 import { Route as LlmsFullDottxtRouteImport } from './routes/llms-full[.]txt'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
-import { Route as ManifestoRouteImport } from './routes/manifesto'
 import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as ApiChatRouteImport } from './routes/api.chat'
 import { Route as ApiSearchRouteImport } from './routes/api/search'
@@ -51,11 +50,6 @@ const LlmsFullDottxtRoute = LlmsFullDottxtRouteImport.update({
 const LlmsDottxtRoute = LlmsDottxtRouteImport.update({
   id: '/llms.txt',
   path: '/llms.txt',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ManifestoRoute = ManifestoRouteImport.update({
-  id: '/manifesto',
-  path: '/manifesto',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
@@ -126,7 +120,6 @@ export interface FileRoutesByFullPath {
   '/changelog': typeof ChangelogRoute
   '/llms-full.txt': typeof LlmsFullDottxtRoute
   '/llms.txt': typeof LlmsDottxtRoute
-  '/manifesto': typeof ManifestoRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/api/chat': typeof ApiChatRoute
   '/api/search': typeof ApiSearchRoute
@@ -146,7 +139,6 @@ export interface FileRoutesByTo {
   '/changelog': typeof ChangelogRoute
   '/llms-full.txt': typeof LlmsFullDottxtRoute
   '/llms.txt': typeof LlmsDottxtRoute
-  '/manifesto': typeof ManifestoRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/api/chat': typeof ApiChatRoute
   '/api/search': typeof ApiSearchRoute
@@ -167,7 +159,6 @@ export interface FileRoutesById {
   '/changelog': typeof ChangelogRoute
   '/llms-full.txt': typeof LlmsFullDottxtRoute
   '/llms.txt': typeof LlmsDottxtRoute
-  '/manifesto': typeof ManifestoRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/api/chat': typeof ApiChatRoute
   '/api/search': typeof ApiSearchRoute
@@ -189,7 +180,6 @@ export interface FileRouteTypes {
     | '/changelog'
     | '/llms-full.txt'
     | '/llms.txt'
-    | '/manifesto'
     | '/sitemap.xml'
     | '/api/chat'
     | '/api/search'
@@ -209,7 +199,6 @@ export interface FileRouteTypes {
     | '/changelog'
     | '/llms-full.txt'
     | '/llms.txt'
-    | '/manifesto'
     | '/sitemap.xml'
     | '/api/chat'
     | '/api/search'
@@ -229,7 +218,6 @@ export interface FileRouteTypes {
     | '/changelog'
     | '/llms-full.txt'
     | '/llms.txt'
-    | '/manifesto'
     | '/sitemap.xml'
     | '/api/chat'
     | '/api/search'
@@ -250,7 +238,6 @@ export interface RootRouteChildren {
   ChangelogRoute: typeof ChangelogRoute
   LlmsFullDottxtRoute: typeof LlmsFullDottxtRoute
   LlmsDottxtRoute: typeof LlmsDottxtRoute
-  ManifestoRoute: typeof ManifestoRoute
   SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   ApiChatRoute: typeof ApiChatRoute
   ApiSearchRoute: typeof ApiSearchRoute
@@ -300,13 +287,6 @@ declare module '@tanstack/react-router' {
       path: '/llms.txt'
       fullPath: '/llms.txt'
       preLoaderRoute: typeof LlmsDottxtRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/manifesto': {
-      id: '/manifesto'
-      path: '/manifesto'
-      fullPath: '/manifesto'
-      preLoaderRoute: typeof ManifestoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/sitemap.xml': {
@@ -402,7 +382,6 @@ const rootRouteChildren: RootRouteChildren = {
   ChangelogRoute: ChangelogRoute,
   LlmsFullDottxtRoute: LlmsFullDottxtRoute,
   LlmsDottxtRoute: LlmsDottxtRoute,
-  ManifestoRoute: ManifestoRoute,
   SitemapDotxmlRoute: SitemapDotxmlRoute,
   ApiChatRoute: ApiChatRoute,
   ApiSearchRoute: ApiSearchRoute,

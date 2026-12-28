@@ -1,5 +1,5 @@
 import { ArrowRightIcon } from "lucide-react";
-import { Link, useLocation } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { GitHubIcon } from "@/components/icons";
 import { Wordmark } from "@/components/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -10,7 +10,6 @@ const navLink =
   "text-muted-foreground transition-colors hover:text-foreground data-[status=active]:text-foreground data-[status=active]:font-medium";
 
 export function SiteHeader() {
-  const pathname = useLocation({ select: (l) => l.pathname });
   return (
     <header
       id="site-top"
@@ -20,12 +19,6 @@ export function SiteHeader() {
         <Wordmark />
       </Link>
       <nav className="order-3 flex w-full flex-wrap items-center gap-x-6 gap-y-3 text-sm sm:order-none sm:w-auto">
-        <a
-          href={pathname === "/" ? "#actions" : "/#actions"}
-          className={navLink}
-        >
-          Platform
-        </a>
         <Link to="/docs/$" params={{ _splat: "" }} className={navLink}>
           Docs
         </Link>
@@ -38,8 +31,8 @@ export function SiteHeader() {
         <Link to="/blog" className={navLink}>
           Blog
         </Link>
-        <Link to="/manifesto" className={navLink}>
-          Manifesto
+        <Link to="/changelog" className={navLink}>
+          Changelog
         </Link>
       </nav>
       <div className="header-actions ml-auto flex items-center gap-2">

@@ -76,13 +76,12 @@ export function SiteFooter() {
           >
             Issues
           </a>
-          <Link to="/manifesto">Manifesto</Link>
           <Link to="/brand">Brand assets</Link>
         </nav>
       </div>
       <div className="home-footer-bottom">
         <p>
-          Brick v{site.version}
+          <Link to="/changelog">Brick v{site.version}</Link>
           <span aria-hidden="true">·</span>
           <a
             href={`${site.repo}/blob/main/LICENSE`}
