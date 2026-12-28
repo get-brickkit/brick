@@ -77,6 +77,15 @@ export function SiteFooter() {
             Issues
           </a>
           <Link to="/brand">Brand assets</Link>
+          <a
+            href={site.sponsor}
+            target="_blank"
+            rel="noreferrer"
+            data-umami-event="sponsor-click"
+            data-umami-event-location="footer"
+          >
+            Sponsor
+          </a>
         </nav>
       </div>
       <div className="home-footer-bottom">

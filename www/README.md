@@ -239,6 +239,7 @@ Custom events (`src/lib/analytics.ts` `trackEvent` + `data-umami-event`):
 - `github-click` (outbound GitHub links)
 - `blog-copy-prompt` (copy button of the prompt on a blog post)
 - `portfolio-click` (portfolio link in the footer)
+- `sponsor-click` (sponsor links; `location` is `landing`, `landing-slot` or `footer`)
 
 Umami is cookieless. The footer notes this.
 

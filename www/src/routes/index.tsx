@@ -1,5 +1,5 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import { BrickWall } from "@/components/brick-wall";
 import { CopyPrompt } from "@/components/copy-prompt";
@@ -8,7 +8,13 @@ import { DitherCanvas, type Field } from "@/components/pixel-field";
 import { RequestDemo } from "@/components/request-demo";
 import { SourceCode } from "@/components/source-code";
 import { StartCommand } from "@/components/start-command";
-import { agentPrompt, parts, questions, results } from "@/lib/landing-content";
+import {
+  agentPrompt,
+  parts,
+  questions,
+  results,
+  sponsorTiers,
+} from "@/lib/landing-content";
 import {
   actionSnippet,
   tableSnippet,
@@ -25,6 +31,7 @@ const sections = [
   { id: "dashboard", label: "Dashboard" },
   { id: "agents", label: "Agents" },
   { id: "questions", label: "Questions" },
+  { id: "sponsors", label: "Sponsors" },
 ];
 
 export const Route = createFileRoute("/")({
@@ -262,6 +269,56 @@ function Home() {
                 </details>
               ))}
             </div>
+          </section>
+
+          <section id="sponsors">
+            <h2 className="home-statement">
+              This wall has room for your logo.{" "}
+              <span>
+                Brick is free and MIT licensed. Sponsors pay for the time that
+                goes into fixes, docs and new features.
+              </span>
+            </h2>
+            <ul className="sponsor-wall">
+              {sponsorTiers.map(({ size, label, price, sponsors }) => (
+                <Fragment key={size}>
+                  {sponsors.map((sponsor) => (
+                    <li key={sponsor.url} data-size={size}>
+                      <a
+                        href={sponsor.url}
+                        target="_blank"
+                        rel="noreferrer sponsored"
+                      >
+                        <img src={sponsor.logo} alt={sponsor.name} />
+                      </a>
+                    </li>
+                  ))}
+                  <li data-size={size}>
+                    <a
+                      href={site.sponsor}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="sponsor-open"
+                      data-umami-event="sponsor-click"
+                      data-umami-event-location="landing-slot"
+                    >
+                      <span>{label}</span>
+                      <span>${price} a month</span>
+                    </a>
+                  </li>
+                </Fragment>
+              ))}
+            </ul>
+            <a
+              href={site.sponsor}
+              target="_blank"
+              rel="noreferrer"
+              className="home-button home-button-primary sponsor-button"
+              data-umami-event="sponsor-click"
+              data-umami-event-location="landing"
+            >
+              Sponsor on GitHub
+            </a>
           </section>
 
           <section className="home-end">
