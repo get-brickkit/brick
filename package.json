@@ -47,7 +47,7 @@
     "lint": "oxlint .",
     "lint:fix": "oxlint --fix .",
     "format": "oxfmt .",
-    "format:check": "oxfmt --check ."
+    "format:check": "git ls-files -z | xargs -0 oxfmt --check --no-error-on-unmatched-pattern --"
   },
   "overrides": {
     "esbuild": "0.28.2",
