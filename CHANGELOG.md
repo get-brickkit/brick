@@ -47,7 +47,7 @@ export default Brick.App({ services, layer: Reports });
 
 `where` says which place it was, such as the listener `send-receipt` on its second try. You get each failure once, and no 404s. No request, header or body goes along, and `Sensitive` values are taken out. When your tool is down, Brick logs that, and your app goes on. It works for Sentry, PostHog or a table of your own. [Errors](https://www.brickkit.dev/docs/errors#send-failures-to-your-own-tools) has the details.
 
-A logger in your `layer` now gets every failure that Brick logs while your app runs, also those of requests, sockets and background loops, which went around it to the console. And three crashes that nobody heard of are told of now: a defect in your own workflow, a cleanup that crashes beside an error that was answered, and an answer that breaks after its call, such as a 409 with a `BigInt` in its details. (by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+A logger in your `layer` now gets every failure that Brick logs while your app runs, also those of requests, sockets and background loops, which went around it to the console. And three crashes that nobody heard of are told of now: a defect in your own workflow, a cleanup that crashes beside an error that was answered, and an answer that breaks after its call, such as a 409 with a `BigInt` in its details. ([#463](https://github.com/get-brickkit/brick/pull/463) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### Before you upgrade
 
