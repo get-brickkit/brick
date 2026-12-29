@@ -23,6 +23,18 @@ Now Effect writes one function for each schema, and Brick checks with that. `bri
 
 What is accepted, what is refused and every error message stay the same. Routes with a small answer are about as fast as before: there was not much to check. The executable is 0.2 MB larger. If you compile with `bun compile` and not with `brick build`, long lists get faster too, but the smallest routes lose about 3%. (by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🎒 Less luggage for small requests
+
+A signed-in request that reads one row did more packing than traveling: Brick opened the call step by step, and each step checked whether the last one had. Now the call is ready before your handler starts. On an Apple M4, `/me` with a session in Postgres takes 32.1 µs of CPU instead of 35.0.
+
+Want to leave more at home? Effect makes a tracing span for each middleware and handler, also when nobody records it. Turn those off, and the same request takes 29.9 µs, or 29.1 µs in an executable:
+
+```ts
+Brick.App({ services, unrecordedSpans: false });
+```
+
+With `telemetry`, or a `Tracer` of your own, you get every span as before. Without them, `Effect.currentSpan` fails in a handler, and a logged error no longer names the handlers it passed through. That is why you choose it, and not we. (by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
 Nothing to prepare.
