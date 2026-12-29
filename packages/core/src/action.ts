@@ -38,7 +38,7 @@ import {
   type Guarded,
 } from "./guard";
 import { CurrentIdentity } from "./actor";
-import { omittingUndefined } from "./omit-undefined";
+import { mayHoldUndefined, omittingUndefined } from "./omit-undefined";
 import {
   checksEncoded,
   encodeLeft,
@@ -370,16 +370,21 @@ export function stagesOf(
           ? "The handler returned an Effect as its result. Write `return yield* ...`"
           : issuesForLog(error, ran),
       );
-  const checkOutput = (as: "value" | "json", result: unknown) =>
-    Effect.mapErrorEager(
+  const omitting = omittingUndefined<unknown, Schema.SchemaError, never>;
+  const mayHold = valueOutput && mayHoldUndefined(valueOutput.ast);
+  const checkOutput = (as: "value" | "json", result: unknown) => {
+    const run = (value: unknown) => check![as](value, all);
+    return Effect.mapErrorEager(
       withoutThrownText(
         `the output schema of action '${name}'`,
-        omittingUndefined<unknown, Schema.SchemaError, never>((value) =>
-          check![as](value, all),
-        )(result),
+        mayHold
+          ? omitting(run)(result)
+          : // It refuses an `undefined`, so only then is there a key to leave out.
+            Effect.catchEager(run(result), () => omitting(run)(result)),
       ),
       failsOutput(result, check!.ast(as === "json")),
     );
+  };
   const sensitive = sensitiveStage(
     { ...config, output },
     `Service '${host.name}' action '${name}'`,

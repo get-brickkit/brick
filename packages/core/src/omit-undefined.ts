@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, SchemaAST } from "effect";
 
 export const isPlain = (value: unknown): value is Record<string, unknown> => {
   if (typeof value !== "object" || value === null) return false;
@@ -54,3 +54,41 @@ export const omittingUndefined =
   <A, E, R>(run: (value: unknown) => Effect.Effect<A, E, R>) =>
   (value: unknown): Effect.Effect<A, E, R> =>
     Effect.catchEager(run(omitUndefined(value)), () => run(value));
+
+/** The types that refuse `undefined`, and hold nothing that could take it. */
+const REFUSES = new Set<SchemaAST.AST["_tag"]>([
+  "String",
+  "Number",
+  "Boolean",
+  "BigInt",
+  "Symbol",
+  "Null",
+  "Literal",
+  "Enum",
+  "TemplateLiteral",
+]);
+
+/**
+ * Whether a value of the type `ast` may hold `undefined`. Such a schema needs
+ * `omittingUndefined`; any other refuses the key by itself, so a value that it
+ * takes has none. An optional key counts, as handlers write `undefined` for one
+ * they leave out. In doubt, as for a class, a date or a schema that holds itself, `true`.
+ */
+export const mayHoldUndefined = (ast: SchemaAST.AST): boolean => {
+  switch (ast._tag) {
+    case "Objects":
+      return (
+        // It takes any object, and keeps every key.
+        (!ast.propertySignatures.length && !ast.indexSignatures.length) ||
+        [...ast.propertySignatures, ...ast.indexSignatures].some(
+          ({ type }) => SchemaAST.isOptional(type) || mayHoldUndefined(type),
+        )
+      );
+    case "Arrays":
+      return [...ast.elements, ...ast.rest].some(mayHoldUndefined);
+    case "Union":
+      return ast.types.some(mayHoldUndefined);
+    default:
+      return !REFUSES.has(ast._tag);
+  }
+};
