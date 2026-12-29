@@ -135,66 +135,6 @@ export const resolveAll = (
   request: Request,
   fromRequest: boolean,
 ): Effect.Effect<Context.Context<never>, unknown, any> =>
-  fromRequest
-    ? resolveFresh(service, list, request)
-    : resolveReusing(service, list, request);
-
-/** Of the identities the middleware found: a later one without an identity does not erase an earlier one. */
-const nextIdentity = (
-  service: string,
-  middleware: AnyMiddleware,
-  value: unknown,
-  before: Identity | null | undefined,
-): Identity | null | undefined => {
-  if (!middleware.identity) return before;
-  const found = identityOf(service, middleware.identity(value));
-  return found !== null || before === undefined ? found : before;
-};
-
-/** `resolveAll` for a request, which holds nothing to reuse. */
-const resolveFresh = (
-  service: string,
-  list: readonly AnyMiddleware[],
-  request: Request,
-): Effect.Effect<Context.Context<never>, unknown, any> =>
-  Effect.withFiber((fiber) => {
-    const provenance = new Map(Context.get(fiber.context, Provenance));
-    const from = (
-      at: number,
-      provided: Context.Context<never>,
-      identity: Identity | null | undefined,
-    ): Effect.Effect<Context.Context<never>, unknown, any> => {
-      const next = list[at];
-      if (!next) {
-        const all = Context.add(provided, Provenance, provenance);
-        return Effect.succeed(
-          identity === undefined
-            ? all
-            : Context.add(all, CurrentIdentity, identity),
-        );
-      }
-      const resolving = next.resolve(request);
-      return Effect.flatMap(
-        at ? Effect.provideContext(resolving, provided) : resolving,
-        (value) => {
-          provenance.set(next.provides.key, { by: next, value });
-          return from(
-            at + 1,
-            Context.add(provided, next.provides, value),
-            nextIdentity(service, next, value, identity),
-          );
-        },
-      );
-    };
-    return from(0, Context.empty(), undefined);
-  });
-
-/** `resolveAll` for an in-process call. */
-const resolveReusing = (
-  service: string,
-  list: readonly AnyMiddleware[],
-  request: Request,
-): Effect.Effect<Context.Context<never>, unknown, any> =>
   Effect.gen(function* () {
     const provenance = new Map(yield* Provenance);
     let provided: Context.Context<never> = Context.empty();
@@ -208,11 +148,14 @@ const resolveReusing = (
       );
     // Every service from the first changed one on, in the order provided.
     const stale = new Set<string>();
-    for (const [key, entry] of provenance)
-      if (stale.size || (yield* isReplaced(entry))) stale.add(key);
+    if (!fromRequest)
+      for (const [key, entry] of provenance)
+        if (stale.size || (yield* isReplaced(entry))) stale.add(key);
     let changed = false;
     for (const next of list) {
-      const present = yield* Effect.serviceOption(next.provides);
+      const present = fromRequest
+        ? Option.none()
+        : yield* Effect.serviceOption(next.provides);
       const mine = provenance.get(next.provides.key);
       const byHand =
         Option.isSome(present) &&
@@ -228,7 +171,11 @@ const resolveReusing = (
       if (byHand || (!keep && Option.isSome(present))) changed = true;
       provided = Context.add(provided, next.provides, value);
       provenance.set(next.provides.key, { by: next, value });
-      identity = nextIdentity(service, next, value, identity);
+      if (next.identity) {
+        const found = identityOf(service, next.identity(value));
+        // A later middleware without an identity does not erase an earlier one.
+        if (found !== null || identity === undefined) identity = found;
+      }
     }
     provided = Context.add(provided, Provenance, provenance);
     return identity === undefined
