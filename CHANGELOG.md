@@ -49,6 +49,34 @@ export default Brick.App({ services, layer: Reports });
 
 A logger in your `layer` now gets every failure that Brick logs while your app runs, also those of requests, sockets and background loops, which went around it to the console. And three crashes that nobody heard of are told of now: a defect in your own workflow, a cleanup that crashes beside an error that was answered, and an answer that breaks after its call, such as a 409 with a `BigInt` in its details. ([#463](https://github.com/get-brickkit/brick/pull/463) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🧳 The executable packs lighter
+
+Your compiled server took Bun features along that it could not reach, like a suitcase full of ski boots for a week at the beach. Bun keeps whatever it cannot rule out, and a few lines in Brick and Effect left it unsure. The build now writes them so that Bun can tell. Your app answers as before.
+
+What you get depends on your app. If you change nothing, the file is only about 0.2 MB smaller. If you also leave out telemetry, a small app loses about 5 MB (61.6 to 56.2 MB on Linux, 54.7 to 48.8 MB on macOS):
+
+```ts
+build: {
+  compile: true,
+  trim: { remove: ["brick:telemetry"] },
+},
+```
+
+An app on Postgres gains nothing from this without `build.bundle`, and about 3 MB with it. And if you use `build.bundle`, which used to make a small app 6 MB larger on Linux, the file is now smaller. ([TODO_PR] by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🧾 The build tells you what else can go
+
+`brick build --compile` now lists the features of Bun that no file of your app or its dependencies names. It only tells you. To leave them out, copy the names:
+
+```ts
+build: {
+  compile: true,
+  trim: { remove: ["ffi", "image", "shell"] },
+},
+```
+
+The list holds the features that save at least 0.1 MB each. For a small app, the whole list saves about 3 MB on Linux and 4 MB on macOS. The check reads text, so it cannot see everything: a removed feature that is used after all throws `ERR_FEATURE_REMOVED`. Test the executable after you add a name. ([TODO_PR] by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
 **If your `layer` has a logger of its own,** failures now go to it and no longer to the console as well. Does an alert read stderr for them? Then point it at your logger, or add yours beside Brick's with `Logger.layer([mine], { mergeWithExisting: true })`.

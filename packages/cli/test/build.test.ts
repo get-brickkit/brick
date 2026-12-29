@@ -552,7 +552,7 @@ export default Brick.App({ services: [main] });
   }
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.
 
-it("build.bundle holds each package once", async () => {
+it("build.bundle makes the executable smaller, as it holds each package once", async () => {
   const dir = await tempProject("compile-size");
   await Bun.write(
     join(dir, "app.ts"),
@@ -571,8 +571,6 @@ export default Brick.App({ services: [main] });
     expect((await runCli(["build"], { cwd: dir })).code).toBe(0);
     return statSync(join(dir, `${bundle}/server`)).size;
   };
-  // Core and Effect a second time are 6 MB or more. On Linux a bundle has always been 6 to 8 MB larger, as Bun then
-  // leaves out less of its own API; elsewhere it is smaller.
-  const usual = process.platform === "linux" ? 10_000_000 : 0;
-  expect((await size(true)) - (await size(false))).toBeLessThan(usual);
+  // On Linux this needs the key of the running fiber written out in the bundle (src/effect-literals.ts).
+  expect(await size(true)).toBeLessThan(await size(false));
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.
