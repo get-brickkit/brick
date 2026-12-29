@@ -107,8 +107,44 @@ it("counts what only a dependency names", async () => {
   ).toEqual(["sql"]);
 });
 
+it("reads what `bun build --format=cjs` and other bundlers write", async () => {
+  const dependency = (code: string) =>
+    named({
+      "app.ts": 'import * as dep from "dep";\nexport default dep;',
+      "node_modules/dep/index.js": code,
+    });
+  // The whole file is one function, which nothing in it calls.
+  expect(
+    await dependency(`// @bun @bun-cjs
+(function(exports, require, module, __filename, __dirname) {exports.red = () => Bun.color("red", "css");})
+`),
+  ).toEqual(["color"]);
+  // A `require` that a bundler named, as esbuild and rolldown do.
+  expect(
+    await dependency(`import { createRequire } from "node:module";
+var __require = createRequire(import.meta.url);
+var { diff } = __require("bun");
+export { diff };`),
+  ).toContain("diff");
+});
+
+it("reads a long text in a moment, and no data", async () => {
+  const start = performance.now();
+  expect(await app(`export default "${"0a".repeat(100_000)}";`)).toEqual([]);
+  // It took over 30 seconds.
+  expect(performance.now() - start).toBeLessThan(5_000);
+  expect(
+    await named({
+      "app.ts": 'import about from "./about.json";\nexport default about;',
+      "about.json": '{ "description": "Tools for Node, Bun and Deno" }',
+    }),
+  ).toEqual([]);
+});
+
 // What is used of it may then stand anywhere, under any name.
 it.each([
+  'export default require("bun").default;',
+  'export default (await import("bun")).default.sql;',
   "export default (name: string) => (Bun as any)[name];",
   "export default (name: string) => (Bun as any)?.[name];",
   "export const bun = Bun;",

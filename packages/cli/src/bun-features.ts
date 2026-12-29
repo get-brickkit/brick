@@ -45,9 +45,12 @@ const NAMES =
   /(?<!,\s*)\{([^{}]*)\}\s*(?:=\s*__brickBun__(?![\w$]|\s*[.[]|\s*\?\.)|from\s*["'`]bun["'`])/g;
 /** One name of such a list. Not `...rest`, `[computed]` or `default`. */
 const NAME = /^\s*(?!default\b)([\w$]+)\s*(?:(?::|=|as\s)[^,]*)?$/;
-/** `Bun` or the module "bun" as a value: what is used of it may then stand anywhere. */
+/**
+ * `Bun` or the module "bun" as a value: what is used of it may then stand
+ * anywhere. Also a call with "bun", as a bundler gives `require` a name.
+ */
 const VALUE =
-  /(?<!typeof (?:\(0, )?)__brickBun__(?!\??\.[\w$])|(?:\bfrom|\bimport\()\s*["'`]bun["'`]/;
+  /(?<!typeof (?:\(0, )?)__brickBun__(?!\??\.(?!default\b)[\w$])|\bfrom\s*["'`]bun["'`]|(?:(?<![.\w$])[\w$]+|\))\(["'`]bun["'`]\)/;
 
 const literal = (text: string) => text.replace(/[$.]/g, "\\$&");
 
@@ -70,26 +73,27 @@ const MATCHERS = Object.entries(FEATURES).map(([feature, naming]) => {
 const SCRIPT = /^(?:js|jsx|ts|tsx)$/;
 
 /**
- * `source` without comments, types and the code that the build drops, and with
- * `BUN` for each use of the global. A file that the transpiler refuses, or that
- * is no script, is read as it is, where each `Bun` may be the global.
+ * `source` without comments and types, and with `BUN` for each use of the
+ * global. A file that the transpiler refuses is read as it is, where each `Bun`
+ * may be the global.
  */
 function read(source: string, loader: string) {
-  if (SCRIPT.test(loader))
-    try {
-      return new Bun.Transpiler({
-        loader: loader as Bun.JavaScriptLoader,
-        // As the build does: the executable reads NODE_ENV when it runs.
-        target: "bun",
-        define: {
-          "process.env.NODE_ENV": "process.env.NODE_ENV",
-          Bun: BUN,
-          "globalThis.Bun": BUN,
-        },
-      }).transformSync(source);
-    } catch {
-      // It refuses some files that the bundler takes.
-    }
+  try {
+    return new Bun.Transpiler({
+      loader: loader as Bun.JavaScriptLoader,
+      // As the build does: the executable reads NODE_ENV when it runs.
+      target: "bun",
+      define: {
+        "process.env.NODE_ENV": "process.env.NODE_ENV",
+        Bun: BUN,
+        "globalThis.Bun": BUN,
+      },
+      // A CommonJS file that Bun bundled is one function that nothing in it calls.
+      deadCodeElimination: false,
+    }).transformSync(source);
+  } catch {
+    // It refuses some files that the bundler takes.
+  }
   return source.replace(/(?<![\w$])Bun(?![\w$])/g, BUN);
 }
 
@@ -97,7 +101,7 @@ function read(source: string, loader: string) {
 function namedIn(source: string, loader: string): string[] {
   const code = read(source, loader)
     // `self.Bun`, `window.Bun` and the like are the global too.
-    .replace(/[\w$]+\??\.Bun(?![\w$])/g, BUN)
+    .replace(/(?<![\w$])[\w$]+\??\.Bun(?![\w$])/g, BUN)
     .replace(REQUIRED, BUN)
     // Each name of a list, written as a member.
     .replace(NAMES, (list: string, inside: string) => {
@@ -124,10 +128,10 @@ export function bunFeatures({ allow = [], remove = [] }: CompileTrim) {
     name: "brick:bun-features",
     setup(build) {
       build.onLoad({ filter: /.*/ }, async ({ path, loader }) => {
-        // An asset and an addon are no code to read, and either may be large.
-        // Bun calls a file that it copies, such as `data.bin`, "js" here.
+        // Data and assets name nothing, and may be large. Bun calls a file
+        // that it copies, such as `data.bin`, "js" here.
         if (
-          /^(?:file|node|napi|wasm)$/.test(loader) ||
+          !SCRIPT.test(loader) ||
           (loader === "js" && !/\.[cm]?js$/.test(path))
         )
           return undefined;
