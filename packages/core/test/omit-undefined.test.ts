@@ -126,6 +126,24 @@ describe("an action's output", () => {
     ]);
   });
 
+  it("leaves out undefined from a record, and from a schema that holds itself", async () => {
+    expect(
+      await answer(Schema.Record(Schema.String, Schema.Number), {
+        a: 1,
+        b: undefined,
+      }),
+    ).toEqual([200, { a: 1 }]);
+    const later = Schema.Array(
+      Schema.suspend(() =>
+        Schema.Struct({ v: Schema.optional(Schema.Number) }),
+      ),
+    );
+    expect(await answer(later, [{ v: undefined }, { v: 1 }])).toEqual([
+      200,
+      [{}, { v: 1 }],
+    ]);
+  });
+
   it("drops a key it does not declare, and refuses undefined for one it needs", async () => {
     expect(
       await answer(nested(Schema.String), {

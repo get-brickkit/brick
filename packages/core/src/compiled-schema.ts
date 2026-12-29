@@ -68,7 +68,8 @@ const want = (ast: SchemaAST.AST): void => {
   // The path of the Effect that this package runs with, as the build writes the module elsewhere.
   wanted.code.set(
     hash,
-    code.replace(`"${RUNTIME}"`, JSON.stringify(fileOf(RUNTIME))),
+    // A function, as `$` means something in a text to put in place.
+    code.replace(`"${RUNTIME}"`, () => JSON.stringify(fileOf(RUNTIME))),
   );
 };
 

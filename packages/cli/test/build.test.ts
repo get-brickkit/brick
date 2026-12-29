@@ -487,20 +487,37 @@ if (process.env.USE) {
   );
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.
 
-it("compiles an app whose entry stands where @brickkit/core cannot be found", async () => {
-  const dir = tempDir("brick-compile-mono");
+it("compiles an app whose entry stands where @brickkit/core cannot be found, and checks with the decoders of the build", async () => {
+  // A `$` in the path of a package means nothing to the build.
+  const dir = join(tempDir("brick-compile-mono"), "a$$b$&c");
   const api = join(dir, "packages/api");
-  await linkPackages(api);
-  await symlink(
-    realpathSync(join(root, "packages/core/node_modules/effect")),
-    join(api, "node_modules/effect"),
-  );
+  const modules = join(api, "node_modules");
+  const core = join(root, "packages/core");
+  await mkdir(join(modules, "@brickkit"), { recursive: true });
+  await symlink(join(root, "packages/cli"), join(modules, "@brickkit/cli"));
+  for (const part of ["dist", "package.json"])
+    await cp(join(core, part), join(modules, "@brickkit/core", part), {
+      recursive: true,
+    });
+  // Effect as a copy, for its path, beside links to what it and core need.
+  const effect = realpathSync(join(core, "node_modules/effect"));
+  await cp(effect, join(modules, "effect"), { recursive: true });
+  for (const from of [dirname(effect), join(core, "node_modules")])
+    for (const name of await readdir(from)) {
+      if (name.startsWith(".") || existsSync(join(modules, name))) continue;
+      await symlink(realpathSync(join(from, name)), join(modules, name));
+    }
   await Bun.write(
     join(api, "index.ts"),
     `import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 const main = Brick.Service("main");
-main.action({ name: "get", method: "GET", output: Schema.Struct({ ok: Schema.Boolean }), execute: () => Effect.succeed({ ok: true, more: 1 }) });
+// Only a decoder answers this: one that walks the schema also tries the check that throws.
+const to = Schema.Union([
+  Schema.Struct({ port: Schema.Boolean, url: Schema.String.check(Schema.makeFilter((url) => new URL(url).protocol === "https:")) }),
+  Schema.Struct({ port: Schema.String, url: Schema.String }),
+]);
+main.action({ name: "get", method: "GET", output: Schema.Struct({ to }), execute: () => Effect.succeed({ to: { port: "80", url: "not a url", more: 1 } }) });
 export default Brick.App({ services: [main] });
 `,
   );
@@ -526,9 +543,9 @@ export default Brick.App({ services: [main] });
         `http://localhost:${port}/api/main/get`,
       ).catch(() => undefined);
       answer = await response?.json();
-      return response?.ok;
+      return response;
     });
-    expect(answer).toEqual({ ok: true });
+    expect(answer).toEqual({ to: { port: "80", url: "not a url" } });
   } finally {
     server.kill();
     await server.exited;

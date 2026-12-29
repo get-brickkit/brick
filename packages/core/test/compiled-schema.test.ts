@@ -92,3 +92,38 @@ it("a schema that changed since the build is the one of the running app", async 
   // Only the output is still the one that was built.
   expect(installed).toHaveLength(1);
 });
+
+it("checks with the function written for a schema, and not by walking it", async () => {
+  // Walking tries each field of the first member, and so the check that throws. The function stops at `port`.
+  const to = Schema.Union([
+    Schema.Struct({
+      port: Schema.Boolean,
+      url: Schema.String.check(
+        Schema.makeFilter((url) => new URL(url).protocol === "https:"),
+      ),
+    }),
+    Schema.Struct({ port: Schema.String, url: Schema.String }),
+  ]);
+  const value = { port: "80", url: "not a url" };
+  const service = Brick.Service("written");
+  service.action({
+    name: "get",
+    path: "/",
+    public: true,
+    input: Schema.Struct({ to }),
+    output: Schema.Struct({ to }),
+    execute: ({ input }) => Effect.succeed(input),
+  });
+  const app = Brick.App({ services: [service], requestLogging: false });
+  const response = await app.fetch(
+    new Request("http://localhost/api/written", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ to: value }),
+    }),
+  );
+  expect([response.status, await response.json()]).toEqual([
+    200,
+    { to: value },
+  ]);
+});
