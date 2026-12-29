@@ -1,4 +1,4 @@
-import { type Config, Context, Effect } from "effect";
+import { type Config, Context, Effect, Option } from "effect";
 import type { RunCheck, UsesCheck, WorkflowRunCheck } from "./app-requirements";
 import { type Handled, type Yielded } from "./handler";
 import {
@@ -715,6 +715,14 @@ export function Service<
               ),
             ),
           );
+  const contextNow = (call: CallContext, services: Context.Context<any>) => {
+    if (hasConfig) return undefined;
+    if (!database) return contextOf(call, {}) as BaseContext;
+    const db = Context.getOption(services, database.Database);
+    return Option.isSome(db)
+      ? (contextOf(call, { db: db.value }) as BaseContext)
+      : undefined;
+  };
   // A socket's callbacks run long after the upgrade: they run with what the middleware provided then.
   const resolveRequest = (call: CallContext & { request: Request }) =>
     Effect.gen(function* () {
@@ -888,6 +896,7 @@ export function Service<
     },
     resolveContext,
     resolveRequest,
+    contextNow,
   };
   setInternals(service, {
     addEvents(refs) {

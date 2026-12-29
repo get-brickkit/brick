@@ -15,7 +15,8 @@ import {
   Predicate,
   Result,
   Scope,
-  type Tracer,
+  References,
+  Tracer,
 } from "effect";
 import {
   FindMyWay,
@@ -33,7 +34,7 @@ import {
   type ServedAction,
   type Wire,
 } from "./action";
-import { handler, type Yielded } from "./handler";
+import { handler, skipUnrecordedSpans, type Yielded } from "./handler";
 import { resolveAll, type AnyMiddleware } from "./middleware";
 import type {
   AppCheck,
@@ -372,6 +373,14 @@ export interface AppOptions<
    * dashboard reads them, off otherwise. `false` turns it off there too.
    */
   telemetry?: boolean | TelemetryOptions;
+  /**
+   * `false`: a request to an action makes no spans while nothing records them,
+   * which costs it less CPU. With `telemetry`, or a `Tracer` in the app's
+   * `layer`, they are made as always. Without them, `Effect.currentSpan` fails in
+   * a handler, and a logged error does not name the handlers it passed through.
+   * Default `true`.
+   */
+  unrecordedSpans?: boolean;
   /**
    * Monitoring dashboard for `brick start`, on a port of its own and behind
    * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
@@ -1602,6 +1611,8 @@ export function createApp(
     { traceId, requestId }: ReturnType<typeof requestIds>,
     web: Request,
     matched: Matched,
+    /** Runs the action in a call that `enter` made. */
+    entered?: NonNullable<ReturnType<ServedAction["enter"]>>["run"],
   ) => {
     const route = routes[index]!;
     const { action } = bindings[index]!;
@@ -1611,6 +1622,7 @@ export function createApp(
       : Effect.flatMapEager(
           readInput(route, action, web, matched),
           ({ input, wire }) =>
+            entered?.({ input, wire }) ??
             // Another copy of Brick may have made it, and an older one has no `serve`.
             ((action as Partial<ServedAction>).serve ?? action.execute)({
               input,
@@ -2043,6 +2055,33 @@ export function createApp(
     matching = made;
     return matching;
   };
+  /** The call of a request for an action, made at once, or `undefined` when only its fiber can. */
+  const enter = (
+    index: number,
+    request: Request,
+    { traceId, requestId }: ReturnType<typeof requestIds>,
+    services: Context.Context<any>,
+  ) => {
+    const action = bindings[index]!.action as Partial<ServedAction>;
+    if (action.deliver) return undefined;
+    try {
+      return action.enter?.({ request, traceId, requestId }, services);
+    } catch {
+      // The fiber makes it again, and answers what it throws.
+      return undefined;
+    }
+  };
+  if (options.unrecordedSpans === false) skipUnrecordedSpans();
+  /** The app's services, with spans off when the app says so and nothing in it records them. */
+  const withoutSpans = (services: Context.Context<any>) =>
+    options.unrecordedSpans === false &&
+    !telemetry &&
+    !services.mapUnsafe.has(Tracer.Tracer.key)
+      ? Context.add(services, References.TracerEnabled, false)
+      : services;
+  let requestServices:
+    | Record<"built" | "services", Context.Context<any>>
+    | undefined;
   /**
    * Answers a request for an action in one fiber that has the app's services,
    * with plain code around it: the router, its request scope and its runtime
@@ -2050,8 +2089,11 @@ export function createApp(
    * and until the app's layer is built: `router` answers those.
    */
   const direct = (web: Request): Response | Promise<Response> | undefined => {
-    const services = runtime.cachedContext;
-    if (!services) return undefined;
+    const built = runtime.cachedContext as Context.Context<any> | undefined;
+    if (!built) return undefined;
+    if (built !== requestServices?.built)
+      requestServices = { built, services: withoutSpans(built) };
+    const { services } = requestServices;
     const request = HttpServerRequest.fromWeb(web);
     const found = matcher().find(request.method, request.url);
     if (!found || found.handler < 0) return undefined;
@@ -2074,23 +2116,35 @@ export function createApp(
       Context.add(Scope.Scope, scope),
       Context.add(RequestState, state),
     );
-    const respond = (ids: ReturnType<typeof requestIds>) =>
-      callAction(found.handler, ids, web, {
-        params: definedParams(found.params),
-        search: found.searchParams,
-        text: () => bodyText(web, request),
-      });
+    const respond = (
+      ids: ReturnType<typeof requestIds>,
+      _: Request = web,
+      entered?: Parameters<typeof callAction>[4],
+    ) =>
+      callAction(
+        found.handler,
+        ids,
+        web,
+        {
+          params: definedParams(found.params),
+          search: found.searchParams,
+          text: () => bodyText(web, request),
+        },
+        entered,
+      );
     const toAnswer = answerOf(found.handler);
     const traced = typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry;
     const ids = traced ? undefined : requestIds(web.headers);
     const plainly = ids && answers(web, ids, toAnswer);
-    const run = Effect.runForkWith(context);
+    // Here and not in the fiber, which would enter the call step by step.
+    const entered = ids && enter(found.handler, web, ids, context);
+    const run = Effect.runForkWith(entered?.services ?? context);
     /** Whether the client left, so there is nobody to answer. */
     let left = false;
     // Without a span to end, the answer is made after the fiber and not in it.
     const fiber: Fiber.Fiber<unknown, unknown> = run(
       ids
-        ? orDie(() => respond(ids))
+        ? orDie(() => respond(ids, web, entered?.run))
         : traceRequest(web, route.method, route.path, (span) =>
             exchange(web, respond, toAnswer, span),
           ),

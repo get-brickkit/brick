@@ -62,22 +62,30 @@ const isGenerator = (result: any): boolean =>
   typeof result?.next === "function" &&
   typeof result[Symbol.asyncIterator] !== "function";
 
+let skipping = false;
+/** From now on a generator runs without `Effect.fn`, and so without a span, wherever `TracerEnabled` is off: an app has `unrecordedSpans: false`. */
+export const skipUnrecordedSpans = (): void => {
+  skipping = true;
+};
+
 /**
  * Makes a callback that may be a generator function return an Effect. A
  * generator runs under `Effect.fn(name)`: one span per call. A callback that
  * returns an Effect is called as it is. A callback that receives a call's `ctx`
  * (as its argument, or as its argument's `ctx`) runs as part of that call, so
- * `emitEvent` and `Effect.log` know it.
+ * `emitEvent` and `Effect.log` know it. With `entered`, whoever calls it runs it
+ * in that call already.
  */
 export function handler<F extends (...args: any[]) => unknown>(
   name: string,
   fn: F,
+  entered = false,
 ): (...args: Parameters<F>) => Run<ReturnType<F>> {
   let traced: ((iterator: unknown) => unknown) | undefined;
   return (...args) => {
     const result = fn(...args);
     const ctx = args[0]?.ctx ?? args[0];
-    if (Effect.isEffect(result)) return inCall(ctx, result) as never;
+    if (Effect.isEffect(result)) return inCall(ctx, result, entered) as never;
     if (!isGenerator(result)) {
       const refused = Effect.die(notHandled(name, result));
       // One that rejects unseen ends the process, so its reason is logged; the call does not wait for it.
@@ -94,6 +102,17 @@ export function handler<F extends (...args: any[]) => unknown>(
     traced ??= Effect.fn(name, { captureStackTrace: false })(
       ((iterator: unknown) => iterator) as never,
     ) as never;
-    return inCall(ctx, traced(result) as Effect.Effect<unknown>) as never;
+    const run = traced;
+    return inCall(
+      ctx,
+      (skipping
+        ? Effect.withFiber((fiber) =>
+            fiber.cache.tracerEnabled
+              ? (run(result) as Effect.Effect<unknown>)
+              : Effect.gen(() => result as Generator<Yielded, unknown, never>),
+          )
+        : run(result)) as Effect.Effect<unknown>,
+      entered,
+    ) as never;
   };
 }

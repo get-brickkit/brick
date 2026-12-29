@@ -1,4 +1,4 @@
-import { Effect, Schema, SchemaAST } from "effect";
+import { type Context, Effect, Schema, SchemaAST } from "effect";
 import {
   handler,
   type AnyHandled,
@@ -21,6 +21,7 @@ import { actionMeta } from "./action-meta";
 import { compiledDecoder, wireDecoder, wireEncoder } from "./compiled-schema";
 import {
   defaultLogger,
+  enterCall,
   inCall,
   type BaseContext,
   type CallContext,
@@ -241,6 +242,22 @@ export type AnyAction = Action<any, any, any, any, any>;
 /** An action as the server calls it: `serve` is `execute` with its failures as they came, which the server turns into the error JSON itself. */
 export interface ServedAction extends AnyAction {
   readonly serve: AnyAction["execute"];
+  /**
+   * The call of a request, made before its fiber: what the fiber starts with, and
+   * what it runs once the input is read. `undefined` when only an Effect can make
+   * the call's `ctx`: `serve` it then.
+   */
+  readonly enter: (
+    call: CallContext,
+    services: Context.Context<any>,
+  ) =>
+    | {
+        readonly services: Context.Context<any>;
+        readonly run: (
+          params: Pick<ExecuteParams<any>, "input" | "wire">,
+        ) => Effect.Effect<unknown, unknown, any>;
+      }
+    | undefined;
 }
 
 /** The error for input (400) or output (500) that fails its schema. */
@@ -314,6 +331,8 @@ export function stagesOf(
   host: ActionHost,
   /** The action these stages run, so `setActionAudit` can change how it is recorded. */
   action?: () => object,
+  /** Whether the stages run in the call of their `ctx` already, so no callback has to enter it. */
+  entered = false,
 ): readonly Stage[] {
   const { name, checkInput, dashboard } = config;
   const input = config.input && decodable(config.input);
@@ -321,8 +340,9 @@ export function stagesOf(
   const strict = config.strict ?? true;
   // A generator handler runs as `Effect.fn`: one span per call, named after the action.
   const spanName = host.name ? `${host.name}.${name}` : name;
-  const execute = handler(spanName, config.execute);
-  const guard = config.guard && handler(`${spanName}.guard`, config.guard);
+  const execute = handler(spanName, config.execute, entered);
+  const guard =
+    config.guard && handler(`${spanName}.guard`, config.guard, entered);
   // A public action skips the middleware, so it never sees what it provides.
   const middlewares = config.public ? [] : host.middleware;
   const output = config.runtimeOutput ?? config.output;
@@ -555,6 +575,11 @@ export interface ActionHost {
   readonly resolveContext: (
     call?: CallContext,
   ) => Effect.Effect<unknown, unknown, any>;
+  /** `resolveContext` at once, from the app's services. `undefined` when it cannot. */
+  readonly contextNow: (
+    call: CallContext,
+    services: Context.Context<any>,
+  ) => (BaseContext & { readonly db?: unknown }) | undefined;
 }
 
 /** Makes the action that `service.action` returns. */
@@ -582,7 +607,7 @@ export function createAction(
     throw new Error(
       `Service '${host.name}' action '${config.name}': status must be a 2xx integer, got ${config.status}`,
     );
-  const runCall = composeStages(stagesOf(config, host, () => action));
+  const runCall = composeStages(stagesOf(config, host, () => action, true));
   const serve = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
     Effect.flatMap(host.resolveContext(callContext), (ctx) =>
       traceAction(
@@ -604,6 +629,15 @@ export function createAction(
     run: (input?: unknown, ctx?: CallContext) => execute({ input, ctx }),
     execute,
     serve,
+    enter: ((call, services) => {
+      const ctx = host.contextNow(call, services);
+      return (
+        ctx && {
+          services: enterCall(services, ctx),
+          run: ({ input, wire }) => runCall({ input, ctx, wire }),
+        }
+      );
+    }) satisfies ServedAction["enter"],
     get guarded() {
       return (
         config.guard !== undefined ||
