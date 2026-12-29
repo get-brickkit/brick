@@ -10,6 +10,19 @@ What changed in Brick, for the people who build on it. One version covers `@bric
 
 The dark mode of the dashboard was a warm grey. Now it is almost black, like [brickkit.dev](https://www.brickkit.dev) and its neighbours. The light mode stays as it is. ([#453](https://github.com/get-brickkit/brick/pull/453) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🏎️ Long lists leave the building sooner
+
+Brick checks everything an action answers, so a wrong value or a private column never gets out. It did that by walking your schema again for each value, like a guard who reads the whole rule book to every visitor. For a list of 50 posts, the guard took longer than you want to know.
+
+Now Effect writes one function for each schema, and Brick checks with that. `brick build --compile` puts those functions into the executable. A route that reads 50 posts and their authors from Postgres, on an Apple M4 with 64 connections:
+
+|                         | Requests a second, before | Now    |
+| ----------------------- | ------------------------- | ------ |
+| `bun app.ts`            | 8,448                     | 10,365 |
+| `brick build --compile` | 8,334                     | 10,136 |
+
+What is accepted, what is refused and every error message stay the same. Routes with a small answer are about as fast as before: there was not much to check. The executable is 0.2 MB larger. If you compile with `bun compile` and not with `brick build`, long lists get faster too, but the smallest routes lose about 3%. (by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
 Nothing to prepare.
