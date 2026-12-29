@@ -21,7 +21,7 @@ Now Effect writes one function for each schema, and Brick checks with that. `bri
 | `bun app.ts`            | 8,156                     | 10,051 |
 | `brick build --compile` | 8,135                     | 9,566  |
 
-Routes with a small answer are as fast as before: there was not much to check. The same values are accepted and refused, with the same messages. One case differs. When a check of yours throws inside a `Schema.Union`, and another member takes the value, the answer is now that member and not a 500. (by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+Routes with a small answer are as fast as before: there was not much to check. The same values are accepted and refused, with the same messages. One case differs. When a check of yours throws inside a `Schema.Union`, and another member takes the value, the answer is now that member and not a 500. ([#462](https://github.com/get-brickkit/brick/pull/462) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🎒 Leave the spans at home
 
@@ -31,7 +31,7 @@ Effect makes a tracing span for each middleware and handler of a request, also w
 Brick.App({ services, unrecordedSpans: false });
 ```
 
-A route that reads one post then takes 31.4 µs of CPU instead of 34.1, and 30.8 instead of 32.9 in an executable. With `telemetry`, or a `Tracer` in the `layer` or the host of your app, you get every span as before. Without them, `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides hears nothing, and a logged error no longer names the handlers it passed through. That is why you choose it, and not we. (by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+A route that reads one post then takes 31.4 µs of CPU instead of 34.1, and 30.8 instead of 32.9 in an executable. With `telemetry`, or a `Tracer` in the `layer` or the host of your app, you get every span as before. Without them, `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides hears nothing, and a logged error no longer names the handlers it passed through. That is why you choose it, and not we. ([#462](https://github.com/get-brickkit/brick/pull/462) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### Before you upgrade
 
