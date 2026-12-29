@@ -72,6 +72,8 @@ export const GLOBAL_SYMBOL = {
   eventsStarted: "brickkit.events.started",
   /** The key the dashboard signs `/app/*` identities with. */
   dashboardKey: "brickkit.dashboard.key",
+  /** Set by `brick build --compile` while it loads the app, which fills it with the code of its decoders. */
+  decodersWanted: "brickkit.core.decoders.wanted",
   /** The in-memory store of finished spans. */
   spans: "brickkit.core.telemetry.spans",
   /**

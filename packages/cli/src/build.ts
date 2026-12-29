@@ -1,4 +1,4 @@
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -7,6 +7,7 @@ import type { BunPlugin } from "bun";
 import { loadBrickApp } from "./app-entry";
 import { missingDriversThrow } from "./optional-drivers";
 import { ownModule } from "./own-module";
+import { GLOBAL_SYMBOL } from "./protocol";
 import {
   ConfigError,
   DEFAULT_OUTDIR,
@@ -340,7 +341,55 @@ async function checkTypes(entry: string) {
   );
 }
 
-/** What a build records of the app: its routes, as `definition` lists them. There is nothing to precompile. */
+/** What `@brickkit/core` fills while the app loads (its compiled-schema.ts). An older core leaves it empty. */
+interface WantedDecoders {
+  /** The code of each decoder, a module, by its hash. */
+  readonly code: Map<string, string>;
+  /** The URL of a file of the `@brickkit/core` that the app runs with. */
+  core?: string;
+}
+
+/** The app, and the code that checks the input and output of its actions: the executable cannot make code from text. */
+async function loadWithDecoders(entry: string) {
+  const shared = globalThis as Record<symbol, unknown>;
+  const wanted = Symbol.for(GLOBAL_SYMBOL.decodersWanted);
+  const decoders: WantedDecoders = { code: new Map() };
+  shared[wanted] = decoders;
+  try {
+    return { app: await loadBrickApp(entry), decoders };
+  } finally {
+    delete shared[wanted];
+  }
+}
+
+/** What the code of a decoder imports. The build writes it where `effect` may not be found. */
+const DECODER_RUNTIME = "effect/schema/SchemaCompiler/runtime";
+
+/** Writes each decoder as a module, and `decoders.js`, which hands them to the app by their hash. */
+async function writeDecoders({ code, core }: WantedDecoders, staging: string) {
+  const resolved = (name: string) =>
+    JSON.stringify(Bun.resolveSync(name, dirname(fileURLToPath(core!))));
+  const runtime = resolved(DECODER_RUNTIME);
+  const hashes = [...code.keys()];
+  await Promise.all(
+    [...code].map(([hash, text]) =>
+      Bun.write(
+        join(staging, "decoders", `${hash}.js`),
+        // A function, as `$` means something in a text to put in place.
+        text.replace(`"${DECODER_RUNTIME}"`, () => runtime),
+      ),
+    ),
+  );
+  await Bun.write(
+    join(staging, "decoders.js"),
+    `import { useDecoders } from ${resolved("@brickkit/core/host")};
+${hashes.map((hash, at) => `import { install as i${at} } from "./decoders/${hash}.js";`).join("\n")}
+useDecoders(new Map([${hashes.map((hash, at) => `["${hash}", i${at}]`).join(", ")}]));
+`,
+  );
+}
+
+/** What a build records of the app: its routes, as `definition` lists them. */
 interface BuildIR {
   readonly version: 1;
   readonly target: "bun-effect";
@@ -383,7 +432,9 @@ export async function buildApplication(options: BuildApplicationOptions) {
     : undefined;
   if (extension && !(await Bun.file(extension).exists()))
     throw new Error(`Brick build: dashboard extension not found: ${extension}`);
-  const app = await loadBrickApp(entry);
+  const { app, decoders } = options.compile
+    ? await loadWithDecoders(entry)
+    : { app: await loadBrickApp(entry), decoders: undefined };
   const exported =
     (await import(pathToFileURL(entry).href)).default === app
       ? "default"
@@ -410,7 +461,7 @@ export async function buildApplication(options: BuildApplicationOptions) {
       ? join(outdir, "dashboard")
       : undefined;
     const theme = JSON.stringify(options.dashboard?.theme);
-    const source = `import { fileURLToPath } from "node:url";
+    const source = `${decoders?.code.size ? 'import "./decoders.js";\n' : ""}import { fileURLToPath } from "node:url";
 import { ${exported} as app } from ${JSON.stringify(entry)};
 import { resolvePort } from ${JSON.stringify(ownModule("config"))};
 import { serveApp, shutdownOnSignal } from ${JSON.stringify(ownModule("serve"))};
@@ -430,6 +481,7 @@ if (import.meta.main) {
     // JavaScript, as the compiler type checks a TypeScript entry and refuses its `.ts` import.
     const main = join(staging, "entry.js");
     await Bun.write(main, source);
+    if (decoders?.code.size) await writeDecoders(decoders, staging);
     if (options.compile) {
       const inside = app.definition.dashboard !== undefined;
       if (inside && options.bundle)

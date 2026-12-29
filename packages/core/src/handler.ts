@@ -1,4 +1,4 @@
-import { Cause, Effect } from "effect";
+import { Cause, Context, Effect } from "effect";
 import { inCall } from "./context";
 
 /** What a generator handler may `yield*`. */
@@ -62,6 +62,12 @@ const isGenerator = (result: any): boolean =>
   typeof result?.next === "function" &&
   typeof result[Symbol.asyncIterator] !== "function";
 
+/** Whether a generator runs without `Effect.fn`, and so without its span: `unrecordedSpans: false`, where nothing records them. */
+export const SkipSpans = Context.Reference<boolean>(
+  "@brickkit/core/SkipSpans",
+  { defaultValue: () => false },
+);
+
 /**
  * Makes a callback that may be a generator function return an Effect. A
  * generator runs under `Effect.fn(name)`: one span per call. A callback that
@@ -94,6 +100,14 @@ export function handler<F extends (...args: any[]) => unknown>(
     traced ??= Effect.fn(name, { captureStackTrace: false })(
       ((iterator: unknown) => iterator) as never,
     ) as never;
-    return inCall(ctx, traced(result) as Effect.Effect<unknown>) as never;
+    const spanned = traced;
+    return inCall(
+      ctx,
+      Effect.withFiber((fiber) =>
+        Context.get(fiber.context, SkipSpans)
+          ? Effect.gen(() => result as Generator<Yielded, unknown, never>)
+          : (spanned(result) as Effect.Effect<unknown>),
+      ),
+    ) as never;
   };
 }

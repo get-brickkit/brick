@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { Effect, Schema, Scope } from "effect";
+import { Effect, Fiber, References, Schema, Scope } from "effect";
 import {
   HttpEffect,
   HttpRouter,
@@ -502,5 +502,195 @@ describe("a client that leaves before its body is read", () => {
     }
     await Bun.sleep(5);
     expect(ran).toEqual([]);
+  });
+});
+
+describe("how a call ends", () => {
+  const good = { ok: true };
+  const make = () => {
+    const after = Brick.Service("after");
+    const action = (
+      name: string,
+      execute: () => Effect.Effect<any, any, any>,
+    ) =>
+      after.action({
+        name,
+        method: "GET",
+        output: Schema.Struct({ ok: Schema.Boolean }),
+        // Now, and after a wait, which take different ways out.
+        input: Schema.Struct({ wait: Schema.optionalKey(Schema.String) }),
+        execute: ({ input }) =>
+          (input.wait
+            ? Effect.andThen(Effect.sleep(2), execute())
+            : execute()) as Effect.Effect<any, never>,
+      });
+    const details = (value: unknown) =>
+      Effect.fail(new Brick.BadRequest({ message: "x", details: value }));
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    action("bigint", () => details({ n: 5n }));
+    action("circular", () => details(circular));
+    const before = (handler: any) =>
+      Effect.as(HttpEffect.appendPreResponseHandler(handler), good);
+    action("handler-throws", () =>
+      before(() => {
+        throw new Error("handler");
+      }),
+    );
+    action("handler-dies", () => before(() => Effect.die(new Error("dies"))));
+    return Brick.App({ services: [after], requestLogging: false });
+  };
+  for (const name of ["bigint", "circular", "handler-throws", "handler-dies"])
+    for (const query of ["", "?wait=1"])
+      it(`answers ${name}${query} with a 500`, async () => {
+        const app = track(make());
+        await app.start();
+        const answer = await Promise.race([
+          app.fetch(get(`/api/after/${name}${query}`)()),
+          Bun.sleep(2000),
+        ]);
+        expect(answer?.status).toBe(500);
+      });
+
+  const leaving = async (execute: () => Effect.Effect<unknown, never, any>) => {
+    const heard: unknown[] = [];
+    const left = Brick.Service("left");
+    left.action({
+      name: "go",
+      method: "GET",
+      execute: execute as () => Effect.Effect<any>,
+    });
+    const app = track(
+      Brick.App({
+        services: [left],
+        requestLogging: false,
+        onError: ({ error }) => Effect.sync(() => void heard.push(error)),
+      }),
+    );
+    await app.start();
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const leave = new AbortController();
+      const answer = app.fetch(
+        new Request("http://localhost/api/left/go", { signal: leave.signal }),
+      );
+      await Bun.sleep(5);
+      leave.abort();
+      const { status } = await answer;
+      return { status, heard, logged: errors.mock.calls.length };
+    } finally {
+      errors.mockRestore();
+    }
+  };
+
+  it("logs and reports nothing for a client that left", async () => {
+    const quiet = { heard: [], logged: 0 };
+    expect(
+      await leaving(() =>
+        Effect.uninterruptible(
+          Effect.andThen(
+            Effect.sleep(20),
+            Effect.fail(new Brick.BadRequest({ message: "late" }) as never),
+          ),
+        ),
+      ),
+    ).toEqual({ status: 499, ...quiet });
+    expect(
+      await leaving(() =>
+        Effect.sleep("30 seconds").pipe(
+          Effect.onInterrupt(() => Effect.die(new Error("cleanup"))),
+        ),
+      ),
+    ).toEqual({ status: 500, ...quiet });
+  });
+
+  it("lets a pre-response handler wait for a fiber of the call, outside the call's own log context", async () => {
+    const seen: unknown[] = [];
+    const sessions = Brick.Service("sessions");
+    sessions.action({
+      name: "open",
+      method: "GET",
+      execute: function* () {
+        const session = yield* Effect.forkChild(
+          Effect.as(Effect.sleep(5), "sid=1"),
+        );
+        yield* HttpEffect.appendPreResponseHandler((_, response) =>
+          Effect.gen(function* () {
+            const annotations = yield* References.CurrentLogAnnotations;
+            seen.push(annotations.requestId);
+            return HttpServerResponse.setHeader(
+              response,
+              "x-session",
+              yield* Fiber.join(session),
+            );
+          }),
+        );
+        return "ok";
+      },
+    });
+    const app = track(
+      Brick.App({ services: [sessions], requestLogging: false }),
+    );
+    await app.start();
+    const answer = await app.fetch(get("/api/sessions/open")());
+    expect([answer.status, answer.headers.get("x-session")]).toEqual([
+      200,
+      "sid=1",
+    ]);
+    expect(seen).toEqual([undefined]);
+  });
+
+  it("runs an action through its `execute`, which an app may have wrapped", async () => {
+    const wrapped = Brick.Service("wrapped");
+    const action = wrapped.action({
+      name: "read",
+      method: "GET",
+      execute: () => Effect.succeed("secret"),
+    });
+    Object.assign(action, {
+      execute: () => Effect.fail(new Brick.Forbidden({ message: "wrapped" })),
+    });
+    const app = track(
+      Brick.App({ services: [wrapped], requestLogging: false }),
+    );
+    await app.start();
+    expect((await app.fetch(get("/api/wrapped/read")())).status).toBe(403);
+  });
+
+  it("gives onError the error that was answered", async () => {
+    const heard: unknown[] = [];
+    const empty = Brick.Service("empty");
+    empty.action({
+      name: "fail",
+      method: "GET",
+      execute: () => Effect.die(undefined),
+    });
+    const app = track(
+      Brick.App({
+        services: [empty],
+        requestLogging: false,
+        onError: ({ error }) => Effect.sync(() => void heard.push(error)),
+      }),
+    );
+    await app.start();
+    await app.fetch(get("/api/empty/fail")());
+    expect(heard).toEqual([expect.any(Error)]);
+  });
+
+  it("interrupts a pre-response handler when the client leaves", async () => {
+    let interrupted = false;
+    const { status } = await leaving(() =>
+      HttpEffect.appendPreResponseHandler((_, response) =>
+        Effect.sleep("30 seconds").pipe(
+          Effect.as(response),
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              interrupted = true;
+            }),
+          ),
+        ),
+      ),
+    );
+    expect({ status, interrupted }).toEqual({ status: 499, interrupted: true });
   });
 });

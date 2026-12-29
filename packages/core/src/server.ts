@@ -15,7 +15,8 @@ import {
   Predicate,
   Result,
   Scope,
-  type Tracer,
+  References,
+  Tracer,
 } from "effect";
 import {
   FindMyWay,
@@ -28,7 +29,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { invalid, type AnyAction, type Wire } from "./action";
-import { handler, type Yielded } from "./handler";
+import { handler, SkipSpans, type Yielded } from "./handler";
 import { resolveAll, type AnyMiddleware } from "./middleware";
 import type {
   AppCheck,
@@ -367,6 +368,15 @@ export interface AppOptions<
    * dashboard reads them, off otherwise. `false` turns it off there too.
    */
   telemetry?: boolean | TelemetryOptions;
+  /**
+   * `false`: a request to an action makes no spans while nothing records them,
+   * which costs it less CPU. With `telemetry`, or a `Tracer` in the app's
+   * `layer` or its host, they are made as always. Without them,
+   * `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides
+   * hears nothing, and a logged error does not name the handlers it passed
+   * through. Default `true`.
+   */
+  unrecordedSpans?: boolean;
   /**
    * Monitoring dashboard for `brick start`, on a port of its own and behind
    * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
@@ -1448,6 +1458,16 @@ export function createApp(
     Effect.flatMap(callServices, (services) =>
       Effect.provideContext(effect as Effect.Effect<A, E>, services),
     );
+  /** The services an action runs with: without spans when the app says so and nothing records them. */
+  const actionServices = <R>(services: Context.Context<R>) =>
+    options.unrecordedSpans === false &&
+    !telemetry &&
+    !services.mapUnsafe.has(Tracer.Tracer.key)
+      ? services.pipe(
+          Context.add(References.TracerEnabled, false),
+          Context.add(SkipSpans, true),
+        )
+      : services;
   const appEvents = events?.bind(runtime);
 
   const log = loggerOf(requestLogging);
@@ -1605,11 +1625,14 @@ export function createApp(
           Effect.gen(function* () {
             const request = yield* HttpServerRequest.HttpServerRequest;
             return yield* inApp(
-              callAction(index, ids, web, {
-                params: yield* pathParams,
-                search: yield* HttpServerRequest.ParsedSearchParams,
-                text: () => request.text,
-              }),
+              Effect.updateContext(
+                callAction(index, ids, web, {
+                  params: yield* pathParams,
+                  search: yield* HttpServerRequest.ParsedSearchParams,
+                  text: () => request.text,
+                }),
+                actionServices,
+              ),
             );
           }),
         answerOf(index),
@@ -2037,7 +2060,7 @@ export function createApp(
       redactedUrlParamNames: [],
       redactedHeaderNames: [],
     };
-    const context = services.pipe(
+    const context = actionServices(services).pipe(
       Context.add(HttpServerRequest.HttpServerRequest, request),
       Context.add(HttpServerRequest.ParsedSearchParams, found.searchParams),
       Context.add(HttpRouter.RouteContext, {

@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { cp, mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { missingDriversThrow } from "../src/optional-drivers";
@@ -415,7 +415,7 @@ export const itself = () => import("./lazy");`,
   await Bun.write(
     join(dir, "app.ts"),
     `import * as Brick from "@brickkit/core";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import "./sub/lazy";
 const tables = (engine: "sqlite") => ({
   outbox: Brick.outboxTable(engine),
@@ -430,15 +430,24 @@ const spans: unknown[] = [];
 (globalThis as Record<symbol, unknown>)[Symbol.for(Brick.GLOBAL_SYMBOL.spanListeners)] = new Set([(records: unknown[]) => spans.push(...records)]);
 const main = Brick.Service("main");
 const hello = main.action({ name: "hello", execute: () => Effect.succeed("hello") });
+// The build sees another limit than the run, and may not keep it.
+main.action({
+  name: "limited", method: "GET", public: true,
+  input: Schema.Struct({ n: Schema.NumberFromString.check(Schema.isLessThanOrEqualTo(Number(process.env.LIMIT ?? 5))) }),
+  output: Schema.Struct({ n: Schema.Int }),
+  execute: ({ input }) => Effect.succeed({ n: input.n }),
+});
 const app = Brick.App({ services: [main], telemetry: true });
 export default app;
 if (process.env.USE) {
+  const limited: number[] = [];
+  for (const n of [3, 8, 11, 2.5]) limited.push((await app.fetch(new Request("http://localhost/api/main/limited?n=" + n))).status);
   await app.fetch(new Request("http://localhost/api/main/hello", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
   // An apostrophe in a template starts no text.
   const name = \`it's \${"lazy"}\`.slice(5);
   const lazy = await import("./sub/" + name).then((m) => m.lazy, () => "not found");
   const opened = await Effect.runPromise(Effect.scoped(Effect.provide(sqlite.Database, sqlite.layer))).then(() => "opened", (e) => String(e).includes("@effect/sql-sqlite-bun") ? "no driver" : String(e));
-  console.log(JSON.stringify({ tables: Object.keys({ ...development, ...production }), spans: spans.length > 0, lazy, opened }));
+  console.log(JSON.stringify({ tables: Object.keys({ ...development, ...production }), spans: spans.length > 0, limited, lazy, opened }));
   console.log(\`that's \${"it"}\`);
   process.exit(0);
 }
@@ -453,13 +462,14 @@ if (process.env.USE) {
     expect(built.code).toBe(0);
     const ran = Bun.spawnSync(command, {
       cwd: dir,
-      env: { ...process.env, USE: "1" },
+      env: { ...process.env, USE: "1", LIMIT: "10" },
     });
     return { warned: built.stderr, out: ran.stdout.toString() + ran.stderr };
   };
   const expected = JSON.stringify({
     tables: ["outbox", "audit", "schedules", "patches"],
     spans: true,
+    limited: [200, 200, 400, 500],
     lazy: "lazy",
     opened: "no driver",
   });
@@ -475,4 +485,94 @@ if (process.env.USE) {
   expect(bundled.warned).toContain(
     "app.ts has an import() of a name that is computed",
   );
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.
+
+it("compiles an app whose entry stands where @brickkit/core cannot be found, and checks with the decoders of the build", async () => {
+  // A `$` in the path of a package means nothing to the build.
+  const dir = join(tempDir("brick-compile-mono"), "a$$b$&c");
+  const api = join(dir, "packages/api");
+  const modules = join(api, "node_modules");
+  const core = join(root, "packages/core");
+  await mkdir(join(modules, "@brickkit"), { recursive: true });
+  await symlink(join(root, "packages/cli"), join(modules, "@brickkit/cli"));
+  for (const part of ["dist", "package.json"])
+    await cp(join(core, part), join(modules, "@brickkit/core", part), {
+      recursive: true,
+    });
+  // Effect as a copy, for its path, beside links to what it and core need.
+  const effect = realpathSync(join(core, "node_modules/effect"));
+  await cp(effect, join(modules, "effect"), { recursive: true });
+  for (const from of [dirname(effect), join(core, "node_modules")])
+    for (const name of await readdir(from)) {
+      if (name.startsWith(".") || existsSync(join(modules, name))) continue;
+      await symlink(realpathSync(join(from, name)), join(modules, name));
+    }
+  await Bun.write(
+    join(api, "index.ts"),
+    `import * as Brick from "@brickkit/core";
+import { Effect, Schema } from "effect";
+const main = Brick.Service("main");
+// Only a decoder answers this: one that walks the schema also tries the check that throws.
+const to = Schema.Union([
+  Schema.Struct({ port: Schema.Boolean, url: Schema.String.check(Schema.makeFilter((url) => new URL(url).protocol === "https:")) }),
+  Schema.Struct({ port: Schema.String, url: Schema.String }),
+]);
+main.action({ name: "get", method: "GET", output: Schema.Struct({ to }), execute: () => Effect.succeed({ to: { port: "80", url: "not a url", more: 1 } }) });
+export default Brick.App({ services: [main] });
+`,
+  );
+  const deploy = join(dir, "packages/deploy");
+  await Bun.write(
+    join(deploy, "server.ts"),
+    `export { default } from "../api/index";`,
+  );
+  const built = await runCli(["build", "server.ts", "--compile"], {
+    cwd: deploy,
+  });
+  expect(built.stderr).toBe("");
+  expect(built.code).toBe(0);
+  const port = freePort();
+  const server = Bun.spawn([join(deploy, "dist/brick/server")], {
+    env: { ...process.env, PORT: String(port) },
+    stdout: "ignore",
+  });
+  try {
+    let answer: unknown;
+    await waitFor(async () => {
+      const response = await fetch(
+        `http://localhost:${port}/api/main/get`,
+      ).catch(() => undefined);
+      answer = await response?.json();
+      return response;
+    });
+    expect(answer).toEqual({ to: { port: "80", url: "not a url" } });
+  } finally {
+    server.kill();
+    await server.exited;
+  }
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.
+
+it("build.bundle holds each package once", async () => {
+  const dir = await tempProject("compile-size");
+  await Bun.write(
+    join(dir, "app.ts"),
+    `import * as Brick from "@brickkit/core";
+import { Effect, Schema } from "effect";
+const main = Brick.Service("main");
+main.action({ name: "get", method: "GET", output: Schema.Struct({ ok: Schema.Boolean }), execute: () => Effect.succeed({ ok: true }) });
+export default Brick.App({ services: [main] });
+`,
+  );
+  const size = async (bundle: boolean) => {
+    await Bun.write(
+      join(dir, "brick.config.ts"),
+      `export default { entry: "app.ts", build: { compile: true, bundle: ${bundle}, outdir: "${bundle}" } };`,
+    );
+    expect((await runCli(["build"], { cwd: dir })).code).toBe(0);
+    return statSync(join(dir, `${bundle}/server`)).size;
+  };
+  // Core and Effect a second time are 6 MB or more. On Linux a bundle has always been 6 to 8 MB larger, as Bun then
+  // leaves out less of its own API; elsewhere it is smaller.
+  const usual = process.platform === "linux" ? 10_000_000 : 0;
+  expect((await size(true)) - (await size(false))).toBeLessThan(usual);
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.

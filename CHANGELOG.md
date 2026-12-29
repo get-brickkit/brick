@@ -10,6 +10,29 @@ What changed in Brick, for the people who build on it. One version covers `@bric
 
 The dark mode of the dashboard was a warm grey. Now it is almost black, like [brickkit.dev](https://www.brickkit.dev) and its neighbours. The light mode stays as it is. ([#453](https://github.com/get-brickkit/brick/pull/453) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🏎️ Long lists leave the building sooner
+
+Brick checks everything an action answers, so a wrong value or a private column never gets out. It did that by walking your schema again for each value, like a guard who reads the whole rule book to every visitor. For a list of 50 posts, the guard took longer than you want to know.
+
+Now Effect writes one function for each schema, and Brick checks with that. `brick build --compile` puts those functions into the executable, which gets 0.2 MB larger. A route that reads 50 posts and their authors from Postgres, on an Apple M4 that also runs the database and the load tool:
+
+|                         | Requests a second, before | Now    |
+| ----------------------- | ------------------------- | ------ |
+| `bun app.ts`            | 8,156                     | 10,051 |
+| `brick build --compile` | 8,135                     | 9,566  |
+
+Routes with a small answer are as fast as before: there was not much to check. The same values are accepted and refused, with the same messages. One case differs. When a check of yours throws inside a `Schema.Union`, and another member takes the value, the answer is now that member and not a 500. ([#462](https://github.com/get-brickkit/brick/pull/462) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🎒 Leave the spans at home
+
+Effect makes a tracing span for each middleware and handler of a request, also when nobody records it. You can now turn those off:
+
+```ts
+Brick.App({ services, unrecordedSpans: false });
+```
+
+A route that reads one post then takes 31.4 µs of CPU instead of 34.1, and 30.8 instead of 32.9 in an executable. With `telemetry`, or a `Tracer` in the `layer` or the host of your app, you get every span as before. Without them, `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides hears nothing, and a logged error no longer names the handlers it passed through. That is why you choose it, and not we. ([#462](https://github.com/get-brickkit/brick/pull/462) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
 Nothing to prepare.

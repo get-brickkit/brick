@@ -14,6 +14,7 @@ import type { SocketMount } from "./socket-server";
 export { Execution } from "./events/execution";
 export { RecordingHooks } from "./events/recording-hooks";
 export { workflowDefinition } from "./events/workflow";
+export { useDecoders, type InstallDecoder } from "./compiled-schema";
 export { checkConfigs, configNames } from "./config";
 export { abortable, parts } from "./byte-stream";
 export { inlineType } from "./file-storage";

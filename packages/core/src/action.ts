@@ -18,6 +18,7 @@ import {
   type ValidationIssue,
 } from "./errors";
 import { actionMeta } from "./action-meta";
+import { compiledDecoder, wireDecoder, wireEncoder } from "./compiled-schema";
 import {
   defaultLogger,
   inCall,
@@ -37,7 +38,7 @@ import {
   type Guarded,
 } from "./guard";
 import { CurrentIdentity } from "./actor";
-import { omittingUndefined } from "./omit-undefined";
+import { mayHoldUndefined, omittingUndefined } from "./omit-undefined";
 import {
   checksEncoded,
   encodeLeft,
@@ -327,9 +328,9 @@ export function stagesOf(
     action && (() => actionMeta(action()).audit),
   );
   const decode = input && {
-    value: Schema.decodeUnknownEffect(Schema.toType(input)),
-    json: Schema.decodeUnknownEffect(Schema.toCodecJson(input)),
-    query: Schema.decodeUnknownEffect(
+    value: compiledDecoder(Schema.toType(input)),
+    json: wireDecoder(Schema.toCodecJson(input)),
+    query: wireDecoder(
       Schema.toCodecArrayFromSingle(Schema.toCodecStringTree(input)),
     ),
     form: formDecoder(input),
@@ -340,8 +341,8 @@ export function stagesOf(
   const jsonOutput = output && Schema.toCodecJson(output);
   const check = valueOutput &&
     jsonOutput && {
-      value: Schema.decodeUnknownEffect(valueOutput),
-      json: Schema.encodeUnknownEffect(jsonOutput),
+      value: compiledDecoder(valueOutput),
+      json: wireEncoder(jsonOutput),
       ast: (wire: boolean) =>
         wire ? SchemaAST.flip(jsonOutput.ast) : valueOutput.ast,
     };
@@ -354,16 +355,21 @@ export function stagesOf(
           ? "The handler returned an Effect as its result. Write `return yield* ...`"
           : issuesForLog(error, ran),
       );
-  const checkOutput = (as: "value" | "json", result: unknown) =>
-    Effect.mapErrorEager(
+  const omitting = omittingUndefined<unknown, Schema.SchemaError, never>;
+  const mayHold = valueOutput && mayHoldUndefined(valueOutput.ast);
+  const checkOutput = (as: "value" | "json", result: unknown) => {
+    const run = (value: unknown) => check![as](value, all);
+    return Effect.mapErrorEager(
       withoutThrownText(
         `the output schema of action '${name}'`,
-        omittingUndefined<unknown, Schema.SchemaError, never>((value) =>
-          check![as](value, all),
-        )(result),
+        mayHold
+          ? omitting(run)(result)
+          : // It refuses an `undefined`, so only then is there a key to leave out.
+            Effect.catchEager(run(result), () => omitting(run)(result)),
       ),
       failsOutput(result, check!.ast(as === "json")),
     );
+  };
   const sensitive = sensitiveStage(
     { ...config, output },
     `Service '${host.name}' action '${name}'`,
