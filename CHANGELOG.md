@@ -14,26 +14,24 @@ The dark mode of the dashboard was a warm grey. Now it is almost black, like [br
 
 Brick checks everything an action answers, so a wrong value or a private column never gets out. It did that by walking your schema again for each value, like a guard who reads the whole rule book to every visitor. For a list of 50 posts, the guard took longer than you want to know.
 
-Now Effect writes one function for each schema, and Brick checks with that. `brick build --compile` puts those functions into the executable. A route that reads 50 posts and their authors from Postgres, on an Apple M4 with 64 connections:
+Now Effect writes one function for each schema, and Brick checks with that. `brick build --compile` puts those functions into the executable, which gets 0.2 MB larger. A route that reads 50 posts and their authors from Postgres, on an Apple M4 that also runs the database and the load tool:
 
 |                         | Requests a second, before | Now    |
 | ----------------------- | ------------------------- | ------ |
-| `bun app.ts`            | 8,448                     | 10,365 |
-| `brick build --compile` | 8,334                     | 10,136 |
+| `bun app.ts`            | 8,156                     | 10,051 |
+| `brick build --compile` | 8,135                     | 9,566  |
 
-What is accepted, what is refused and every error message stay the same. Routes with a small answer are about as fast as before: there was not much to check. The executable is 0.2 MB larger. If you compile with `bun compile` and not with `brick build`, long lists get faster too, but the smallest routes lose about 3%. (by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+Routes with a small answer are as fast as before: there was not much to check. The same values are accepted and refused, with the same messages. One case differs. When a check of yours throws inside a `Schema.Union`, and another member takes the value, the answer is now that member and not a 500. (by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
-### 🎒 Less luggage for small requests
+### 🎒 Leave the spans at home
 
-A signed-in request that reads one row did more packing than traveling: Brick opened the call step by step, and each step checked whether the last one had. Now the call is ready before your handler starts. On an Apple M4, `/me` with a session in Postgres takes 32.1 µs of CPU instead of 35.0.
-
-Want to leave more at home? Effect makes a tracing span for each middleware and handler, also when nobody records it. Turn those off, and the same request takes 29.9 µs, or 29.1 µs in an executable:
+Effect makes a tracing span for each middleware and handler of a request, also when nobody records it. You can now turn those off:
 
 ```ts
 Brick.App({ services, unrecordedSpans: false });
 ```
 
-With `telemetry`, or a `Tracer` of your own, you get every span as before. Without them, `Effect.currentSpan` fails in a handler, and a logged error no longer names the handlers it passed through. That is why you choose it, and not we. (by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+A route that reads one post then takes 31.4 µs of CPU instead of 34.1, and 30.8 instead of 32.9 in an executable. With `telemetry`, or a `Tracer` in the `layer` or the host of your app, you get every span as before. Without them, `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides hears nothing, and a logged error no longer names the handlers it passed through. That is why you choose it, and not we. (by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### Before you upgrade
 
