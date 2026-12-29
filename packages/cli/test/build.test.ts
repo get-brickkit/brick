@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { cp, mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { missingDriversThrow } from "../src/optional-drivers";
@@ -550,4 +550,26 @@ export default Brick.App({ services: [main] });
     server.kill();
     await server.exited;
   }
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.
+
+it("build.bundle makes the executable smaller, as it holds each package once", async () => {
+  const dir = await tempProject("compile-size");
+  await Bun.write(
+    join(dir, "app.ts"),
+    `import * as Brick from "@brickkit/core";
+import { Effect, Schema } from "effect";
+const main = Brick.Service("main");
+main.action({ name: "get", method: "GET", output: Schema.Struct({ ok: Schema.Boolean }), execute: () => Effect.succeed({ ok: true }) });
+export default Brick.App({ services: [main] });
+`,
+  );
+  const size = async (bundle: boolean) => {
+    await Bun.write(
+      join(dir, "brick.config.ts"),
+      `export default { entry: "app.ts", build: { compile: true, bundle: ${bundle}, outdir: "${bundle}" } };`,
+    );
+    expect((await runCli(["build"], { cwd: dir })).code).toBe(0);
+    return statSync(join(dir, `${bundle}/server`)).size;
+  };
+  expect(await size(true)).toBeLessThan(await size(false));
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.

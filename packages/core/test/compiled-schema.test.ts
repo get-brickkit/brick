@@ -50,7 +50,13 @@ const build = async (max: number) => {
   const installed: string[] = [];
   const built = new Map<string, (asts: any) => void>();
   for (const [hash, code] of wanted.code) {
-    await Bun.write(join(dir, `${hash}.js`), code);
+    await Bun.write(
+      join(dir, `${hash}.js`),
+      code.replace(
+        /"(effect\/[^"]+)"/,
+        (_, name) => `"${Bun.resolveSync(name, import.meta.dir)}"`,
+      ),
+    );
     const { install } = await import(join(dir, `${hash}.js`));
     built.set(hash, (asts) => {
       installed.push(hash);

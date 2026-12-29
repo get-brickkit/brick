@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { Schema, SchemaAST } from "effect";
 import * as SchemaAOTCompiler from "effect/schema/SchemaAOTCompiler";
 import * as SchemaJITCompiler from "effect/schema/SchemaJITCompiler";
@@ -12,18 +11,14 @@ export type InstallDecoder = (asts: readonly SchemaAST.AST[]) => void;
 export interface WantedDecoders {
   /** The code of each decoder, a module, by its hash. */
   readonly code: Map<string, string>;
-  /** The file of this package that has `useDecoders`: the entry of the app may find another copy, or none. */
-  host?: string;
+  /** The URL of this file, which the build resolves imports from: the entry of the app may find another copy of this package, or none. */
+  core?: string;
 }
 
 // The name is written out, as in `telemetry.ts`.
 const WANTED = Symbol.for(
   "brickkit.core.decoders.wanted" satisfies typeof GLOBAL_SYMBOL.decodersWanted,
 );
-const RUNTIME = "effect/schema/SchemaCompiler/runtime";
-const fileOf = (specifier: string) =>
-  fileURLToPath(import.meta.resolve(specifier));
-
 let built: ReadonlyMap<string, InstallDecoder> | undefined;
 
 /**
@@ -64,13 +59,9 @@ const want = (ast: SchemaAST.AST): void => {
     | undefined;
   if (!wanted) return;
   const { code, hash } = codeOf(ast);
-  wanted.host ??= fileOf("@brickkit/core/host");
-  // The path of the Effect that this package runs with, as the build writes the module elsewhere.
-  wanted.code.set(
-    hash,
-    // A function, as `$` means something in a text to put in place.
-    code.replace(`"${RUNTIME}"`, () => JSON.stringify(fileOf(RUNTIME))),
-  );
+  // The build resolves: for an `import.meta.resolve` here, `build.bundle` holds this package twice.
+  wanted.core ??= import.meta.url;
+  wanted.code.set(hash, code);
 };
 
 const prepared = <Args extends unknown[], A>(

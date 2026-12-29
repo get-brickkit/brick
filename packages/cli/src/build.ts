@@ -1,4 +1,4 @@
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -345,8 +345,8 @@ async function checkTypes(entry: string) {
 interface WantedDecoders {
   /** The code of each decoder, a module, by its hash. */
   readonly code: Map<string, string>;
-  /** The file that has `useDecoders`. */
-  host?: string;
+  /** The URL of a file of the `@brickkit/core` that the app runs with. */
+  core?: string;
 }
 
 /** The app, and the code that checks the input and output of its actions: the executable cannot make code from text. */
@@ -362,17 +362,27 @@ async function loadWithDecoders(entry: string) {
   }
 }
 
+/** What the code of a decoder imports. The build writes it where `effect` may not be found. */
+const DECODER_RUNTIME = "effect/schema/SchemaCompiler/runtime";
+
 /** Writes each decoder as a module, and `decoders.js`, which hands them to the app by their hash. */
-async function writeDecoders({ code, host }: WantedDecoders, staging: string) {
+async function writeDecoders({ code, core }: WantedDecoders, staging: string) {
+  const resolved = (name: string) =>
+    JSON.stringify(Bun.resolveSync(name, dirname(fileURLToPath(core!))));
+  const runtime = resolved(DECODER_RUNTIME);
   const hashes = [...code.keys()];
   await Promise.all(
     [...code].map(([hash, text]) =>
-      Bun.write(join(staging, "decoders", `${hash}.js`), text),
+      Bun.write(
+        join(staging, "decoders", `${hash}.js`),
+        // A function, as `$` means something in a text to put in place.
+        text.replace(`"${DECODER_RUNTIME}"`, () => runtime),
+      ),
     ),
   );
   await Bun.write(
     join(staging, "decoders.js"),
-    `import { useDecoders } from ${JSON.stringify(host)};
+    `import { useDecoders } from ${resolved("@brickkit/core/host")};
 ${hashes.map((hash, at) => `import { install as i${at} } from "./decoders/${hash}.js";`).join("\n")}
 useDecoders(new Map([${hashes.map((hash, at) => `["${hash}", i${at}]`).join(", ")}]));
 `,
