@@ -1,12 +1,4 @@
-import {
-  Cause,
-  Context,
-  Effect,
-  Layer,
-  Option,
-  Scope,
-  Semaphore,
-} from "effect";
+import { Context, Effect, Layer, Option, Scope, Semaphore } from "effect";
 import type { GLOBAL_SYMBOL } from "../client/telemetry-names";
 import { nowDate } from "../clock";
 import type { ManagedRuntime } from "effect";
@@ -36,6 +28,7 @@ import { Execution, executionContext } from "./execution";
 import { newEventId } from "./id";
 import { RecordingHooks } from "./recording-hooks";
 import { traceListenerDelivery, traceScheduleRun } from "../telemetry";
+import { asRun } from "../told";
 import {
   registerWorkflow,
   requireEngine,
@@ -56,6 +49,7 @@ import {
 } from "./transaction";
 import type { Role } from "../role";
 import type { EventListener, EventsOptions } from "./types";
+import { noteToolEvent, ofEvent, tell } from "../failures";
 
 export function matchesEvent(pattern: string, name: string): boolean {
   if (pattern === "*") return true;
@@ -449,27 +443,32 @@ export function createEvents(
             ...(errors ? { errors } : {}),
             ...(retry ? { retry } : {}),
             ...(maxAttempts !== undefined ? { maxAttempts } : {}),
-            run: listener.workflow
-              ? ({ attempt: _attempt, ...event }) =>
-                  Effect.flatMap(starter(listener), (found) =>
-                    found.start(event),
-                  )
-              : (delivery) => {
-                  const ran = inApp(Effect.suspend(() => run(delivery)));
-                  // The outbox row keeps the message; the log keeps the whole cause, inside the delivery's span.
-                  const logged = Effect.tapCause(ran, (cause) =>
-                    Cause.hasInterruptsOnly(cause)
-                      ? Effect.void
-                      : Effect.logError(
-                          `[Brick] Listener '${name}' failed (attempt ${delivery.attempt})`,
-                          cause,
-                        ),
-                  );
-                  return typeof BRICK_WITHOUT_TELEMETRY === "undefined" &&
-                    telemetry
-                    ? traceListenerDelivery(delivery, logged)
-                    : logged;
-                },
+            run: (delivery) => {
+              const ran = listener.workflow
+                ? Effect.suspend(() => {
+                    const { attempt: _attempt, ...event } = delivery;
+                    return Effect.flatMap(starter(listener), (found) =>
+                      found.start(event),
+                    );
+                  })
+                : asRun(inApp(Effect.suspend(() => run(delivery))));
+              // The outbox row keeps the message; the log keeps the whole cause, inside the delivery's span.
+              const logged = Effect.tapCause(ran, (cause) =>
+                tell(
+                  `[Brick] Listener '${name}' failed (attempt ${delivery.attempt})`,
+                  cause,
+                  { place: "listener", name, attempt: delivery.attempt },
+                ),
+              );
+              return ofEvent(
+                delivery.id,
+                typeof BRICK_WITHOUT_TELEMETRY === "undefined" &&
+                  telemetry &&
+                  !listener.workflow
+                  ? traceListenerDelivery(delivery, logged)
+                  : logged,
+              );
+            },
           };
           deliverables.set(name, found);
         }
@@ -567,15 +566,18 @@ export function createEvents(
                     found.start(started),
                   );
                 })
-              : inApp(Effect.suspend(() => schedule.run(run)));
+              : asRun(inApp(Effect.suspend(() => schedule.run(run))));
             // The run's table row keeps the message; the log keeps the whole cause, inside the run's span.
             const logged = Effect.tapCause(ran, (cause) =>
-              Cause.hasInterruptsOnly(cause)
-                ? Effect.void
-                : Effect.logError(
-                    `[Brick] Schedule '${schedule.name}' failed (attempt ${run.attempt})`,
-                    cause,
-                  ),
+              tell(
+                `[Brick] Schedule '${schedule.name}' failed (attempt ${run.attempt})`,
+                cause,
+                {
+                  place: "schedule",
+                  name: schedule.name,
+                  attempt: run.attempt,
+                },
+              ),
             );
             return typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry
               ? traceScheduleRun(run, logged)
@@ -644,12 +646,13 @@ export function createEvents(
       ): Effect.Effect<boolean> => {
         const listeners = matching(name);
         if (!listeners.length) return Effect.as(noteDropped(name), false);
-        return Effect.flatMap(nowDate, (occurredAt) =>
-          Effect.as(
+        return Effect.flatMap(nowDate, (occurredAt) => {
+          const id = newEventId();
+          const inserted = Effect.as(
             tx.insert(recorder.table as any).values(
               outboxRows(
                 {
-                  id: newEventId(),
+                  id,
                   name,
                   payload,
                   occurredAt,
@@ -660,8 +663,10 @@ export function createEvents(
               ),
             ) as Effect.Effect<unknown, unknown>,
             true,
-          ),
-        ).pipe(Effect.orDie);
+          );
+          // Before the row is there, which a delivery may claim at once.
+          return Effect.andThen(noteToolEvent(id), inserted);
+        }).pipe(Effect.orDie);
       };
 
       const hub: EventsHub = {

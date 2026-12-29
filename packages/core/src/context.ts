@@ -1,6 +1,7 @@
 import { Context, Effect, References } from "effect";
 import { DashboardIdentity, dashboardIdentity } from "./dashboard-identity";
 import { logLine } from "./telemetry";
+import { CurrentCall, type CurrentCallValue } from "./told";
 
 /** What Brick's own code logs through, where it has no Effect to log in. Apps log with `Effect.log`. */
 export interface Logger {
@@ -79,18 +80,7 @@ export function baseContext(fields: CallContext = {}): BaseContext {
   };
 }
 
-/** What a running call carries for code that has no `ctx`: `emitEvent` takes the database and trace id from it, and log lines the two ids. */
-export interface CurrentCallValue {
-  readonly db?: unknown;
-  readonly traceId: string;
-  readonly requestId: string;
-}
-
-/** The call whose callback is running. `undefined` in a listener or a schedule. */
-export const CurrentCall = Context.Reference<CurrentCallValue | undefined>(
-  "@brickkit/core/CurrentCall",
-  { defaultValue: () => undefined },
-);
+export { CurrentCall, type CurrentCallValue };
 
 const provisions = new WeakMap<object, Context.Context<never>>();
 
@@ -132,7 +122,16 @@ export const inCall = <A, E, R>(
           )
             return context;
           return context.pipe(
-            Context.add(CurrentCall, { db, traceId, requestId }),
+            Context.add(CurrentCall, {
+              db,
+              traceId,
+              requestId,
+              // A callback with a `ctx` of its own is still in the call.
+              of:
+                call?.traceId === traceId && call.requestId === requestId
+                  ? call.of
+                  : (ctx as object),
+            }),
             Context.add(DashboardIdentity, dashboard),
             Context.add(References.CurrentLogAnnotations, {
               ...annotations,

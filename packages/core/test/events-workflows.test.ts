@@ -237,7 +237,7 @@ describe("workflow listeners", () => {
     await hub.drain();
     await waitFor(() =>
       quiet.mock.calls.some((call: unknown[]) =>
-        String(call[0]).includes("Workflow listener 'fulfil' failed"),
+        String(call[1]).includes("Workflow listener 'fulfil' failed"),
       ),
     );
     expect((await rows())[0]).toMatchObject({

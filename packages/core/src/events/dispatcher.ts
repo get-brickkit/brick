@@ -43,6 +43,7 @@ import { pollUnref, unref } from "./unref";
 import type { DispatchOptions, EventDelivery, EventListener } from "./types";
 import { shownError } from "../validation-issues";
 import type { Counter } from "../storage";
+import { logLineOf, ofEvent, tell } from "../failures";
 
 /** What the ticks of one drain did. */
 interface Round {
@@ -238,33 +239,41 @@ function decideRetry(
   name: string,
   listener: Deliverable,
   error: unknown,
-): "retry" | "dead" {
-  if (!listener.retry) return "retry";
+  eventId: string,
+): Effect.Effect<"retry" | "dead"> {
+  if (!listener.retry) return Effect.succeed("retry");
   try {
     // By class alone: a listener's error answers no request, so it needs no `httpApiStatus`.
-    return listener.retry(
-      listener.errors?.some((cls) => error instanceof cls)
-        ? error
-        : {
-            _tag: "UnknownFailure",
-            message: error instanceof Error ? error.message : String(error),
-            cause: error,
-          },
+    return Effect.succeed(
+      listener.retry(
+        listener.errors?.some((cls) => error instanceof cls)
+          ? error
+          : {
+              _tag: "UnknownFailure",
+              message: error instanceof Error ? error.message : String(error),
+              cause: error,
+            },
+      ),
     );
   } catch (thrown) {
-    if (!brokenRetry.has(listener)) {
-      brokenRetry.add(listener);
-      console.error(
-        `[Brick events] Listener '${name}': its retry() threw, so the failure is retried. Later throws are not logged.`,
-        thrown,
-      );
-    }
-    return "retry";
+    if (brokenRetry.has(listener)) return Effect.succeed("retry");
+    brokenRetry.add(listener);
+    return Effect.as(
+      ofEvent(
+        eventId,
+        tell(
+          `[Brick events] Listener '${name}': its retry() threw, so the failure is retried. Later throws are not logged`,
+          Cause.die(thrown),
+          { place: "listener", name },
+        ),
+      ),
+      "retry",
+    );
   }
 }
 
 const logError = (error: unknown) =>
-  Effect.sync(() => console.error("[Brick events]", shownError(error)));
+  logLineOf("error", "[Brick events]", shownError(error));
 
 /** A write whose failure is logged, not raised. */
 const logged = (write: Effect.Effect<unknown, unknown>) =>
@@ -835,7 +844,8 @@ export function makeDispatcher(config: {
         orElse: () =>
           Effect.flatMap(nowDate, (now) =>
             Effect.andThen(
-              Effect.logWarning(
+              logLineOf(
+                "warn",
                 `[Brick events] Listener '${row.listener}' ran past its claim timeout of ${ms} ms on event ${row.eventId} (${now.getTime() - row.claimedAt!.getTime()} ms since claimed). It was interrupted to free its slot. The delivery is tried again while it has attempts left.`,
               ),
               Effect.interrupt,
@@ -867,11 +877,9 @@ export function makeDispatcher(config: {
           if (Cause.hasInterruptsOnly(cause))
             return Effect.failCause(cause as Cause.Cause<never>);
           const error = Cause.squash(cause);
-          return fail(
-            row,
-            error,
-            maxAttempts,
-            decideRetry(row.listener, listener, error),
+          return Effect.flatMap(
+            decideRetry(row.listener, listener, error, deliveryOf(row).id),
+            (decision) => fail(row, error, maxAttempts, decision),
           );
         },
         onSuccess: () => markDelivered(row),

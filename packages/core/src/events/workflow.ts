@@ -1,8 +1,9 @@
-import { Cause, Context, Effect, Layer, Schema, type Scope } from "effect";
+import { asRun } from "../told";
+import { Context, Effect, Layer, Schema, type Scope } from "effect";
 import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { Schedule, ScheduleRun } from "../schedules/schedule";
 import type { EventDelivery, EventListener } from "./types";
-import { prettyCause } from "../validation-issues";
+import { ofEvent, tell } from "../failures";
 
 /** What a run of a workflow listener starts with: the delivery, without `attempt`. */
 const EventFields = {
@@ -64,6 +65,10 @@ export const requireEngine = (
       )
     : Effect.void;
 
+/** Whether a workflow of this name is the `run` of a listener or a schedule. */
+export const isRegistered = (name: string): boolean =>
+  /^Brick(Listener|Schedule)\//.test(name);
+
 /** The workflow of a `workflow: true` listener or schedule, without its run: a host that declares each one before the app runs registers it by this. */
 export const workflowDefinition = (part: EventListener | Schedule) => {
   const { kind, fields, key } = kindOf(part);
@@ -91,20 +96,21 @@ export const registerWorkflow = (
   Effect.gen(function* () {
     yield* requireEngine(part, context());
     const workflow = workflowDefinition(part) as any;
-    const handler = (input: any) =>
-      Effect.suspend(() => part.run(input)).pipe(
+    const handler = (input: any) => {
+      const ran = asRun(Effect.suspend(() => part.run(input))).pipe(
+        Effect.tapCause((cause) =>
+          tell(
+            `[Brick] Workflow ${"on" in part ? "listener" : "schedule"} '${part.name}' failed`,
+            cause,
+            { place: "workflow", name: part.name },
+          ),
+        ),
         // The workflow's own services stay: only the app's are added.
         Effect.provideContext(context()),
-        Effect.tapCause((cause) =>
-          Effect.sync(() => {
-            if (!Cause.hasInterruptsOnly(cause))
-              console.error(
-                `[Brick] Workflow ${"on" in part ? "listener" : "schedule"} '${part.name}' failed:`,
-                prettyCause(cause),
-              );
-          }),
-        ),
       );
+      // A run of a schedule has no event.
+      return "on" in part ? ofEvent(input.id, ran) : ran;
+    };
     yield* Layer.build(workflow.toLayer(handler)).pipe(
       Effect.provideContext(context()),
     );

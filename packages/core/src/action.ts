@@ -19,12 +19,7 @@ import {
 } from "./errors";
 import { actionMeta } from "./action-meta";
 import { compiledDecoder, wireDecoder, wireEncoder } from "./compiled-schema";
-import {
-  defaultLogger,
-  inCall,
-  type BaseContext,
-  type CallContext,
-} from "./context";
+import { inCall, type BaseContext, type CallContext } from "./context";
 import type { DatabaseHandle } from "./db";
 import type { KeyValueStorage } from "./storage";
 import { auditStage, type AuditOptions } from "./audit";
@@ -50,6 +45,7 @@ import { traceAction } from "./telemetry";
 import { issuesForLog, issuesOf, withoutThrownText } from "./validation-issues";
 
 import { HTTP_METHODS, type HttpMethod } from "./client/http";
+import { failureLog } from "./failures";
 export { HTTP_METHODS, type HttpMethod };
 
 /** A schema that needs no services to decode or encode. */
@@ -309,6 +305,8 @@ export function stagesOf(
   host: ActionHost,
   /** The action these stages run, so `setActionAudit` can change how it is recorded. */
   action?: () => object,
+  /** What the stages belong to, for the report of a failure. */
+  place: "action" | "webhook" = "action",
 ): readonly Stage[] {
   const { name, checkInput, dashboard } = config;
   const input = config.input && decodable(config.input);
@@ -381,6 +379,7 @@ export function stagesOf(
         ),
       ),
     `${spanName}.reveal`,
+    { place, service: host.name, name },
   );
   /** The `sensitive` stage encodes what it leaves of the output. */
   const encodesLater = hasSensitive(output);
@@ -579,19 +578,32 @@ export function createAction(
     );
   const runCall = composeStages(stagesOf(config, host, () => action));
   const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
-    Effect.flatMap(host.resolveContext(callContext), (ctx) =>
-      traceAction(
-        host.name,
-        config.name,
-        wire !== undefined,
-        inCall(ctx, runCall({ input, ctx, wire })),
-      ),
-    ).pipe(
-      normalizeFailures({
-        logger: defaultLogger,
-        requestId: callContext?.requestId,
-      }),
-    );
+    Effect.suspend(() => {
+      let call: object | undefined;
+      return Effect.flatMap(host.resolveContext(callContext), (ctx) => {
+        call = ctx as object;
+        return traceAction(
+          host.name,
+          config.name,
+          wire !== undefined,
+          inCall(ctx, runCall({ input, ctx, wire })),
+        );
+      }).pipe(
+        // Made for a call that fails, and not for each one.
+        normalizeFailures(() => ({
+          logger: failureLog({
+            place: "action",
+            service: host.name,
+            name: config.name,
+            requestId: callContext?.requestId,
+            traceId: callContext?.traceId,
+          }),
+          requestId: callContext?.requestId,
+          call,
+          marked: wire !== undefined,
+        })),
+      );
+    });
   const action = {
     name: config.name,
     serviceName: host.name,

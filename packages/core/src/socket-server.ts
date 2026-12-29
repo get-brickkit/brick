@@ -1,6 +1,6 @@
+import { asRun } from "./told";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { Cause, Effect, Exit, Result } from "effect";
-import { defaultLogger } from "./context";
+import { Cause, Effect, ErrorReporter, Exit, Result } from "effect";
 import { publicOrigin } from "./cors";
 import { failureOfCause, isDeclaredOrStandard, toWireError } from "./errors";
 import type { AnyService } from "./service";
@@ -35,7 +35,7 @@ import type {
   SocketSession,
   SocketWire,
 } from "./socket-types";
-import { prettyCause, shownError } from "./validation-issues";
+import { interruptAsFailure, type TellFailure } from "./failures";
 
 /** `Brick.App({ sockets })`. */
 export interface SocketsOptions {
@@ -176,6 +176,7 @@ export function mountSockets(options: {
   prefix: string;
   routes: readonly { method: string; path: string }[];
   run: SocketRunner;
+  tell: TellFailure;
   /** The broker of the app: that of `sockets`, or its own local one. */
   broker: SocketBroker;
   sockets?: SocketsOptions | undefined;
@@ -235,7 +236,15 @@ export function mountSockets(options: {
   const closing = new Set<Promise<void>>();
   const mounted = sockets.map((socket) => ({
     path: socket.path,
-    socket: mountSocket(socket, broker, run, () => server, sign, verify),
+    socket: mountSocket(
+      socket,
+      broker,
+      run,
+      () => server,
+      sign,
+      verify,
+      options.tell,
+    ),
   }));
   const byPath = new Map(mounted.map(({ path, socket }) => [path, socket]));
   const find = (request: Request) =>
@@ -298,6 +307,7 @@ function mountSocket(
   getServer: () => Bun.Server<SocketData> | undefined,
   sign: (topic: string, seq: string) => string,
   verify: (topic: string, signed: string) => string | undefined,
+  tell: TellFailure,
 ): MountedSocket {
   const where = `[Brick socket ${service}.${definition.schema.name}]`;
   const holders = new Map<
@@ -313,7 +323,7 @@ function mountSocket(
     if (ws.readyState === 1) ws.send(encodeFrame(event, data));
   };
   const attempt = async <A>(effect: Effect.Effect<A, unknown, any>) => {
-    const exit = await run(effect);
+    const exit = await run(asRun(effect));
     if (Exit.isSuccess(exit)) return exit.value;
     throw new Failed(exit.cause);
   };
@@ -325,8 +335,15 @@ function mountSocket(
     const found = Cause.findError(error.cause);
     return Result.isSuccess(found) ? found.success : error;
   };
-  const describe = (error: unknown) =>
-    error instanceof Failed ? prettyCause(error.cause) : shownError(error);
+  /** Logs and reports what no client is told of. */
+  const told = (error: unknown, during = "") =>
+    tell(
+      `${where}${during}`,
+      interruptAsFailure(
+        error instanceof Failed ? error.cause : Cause.die(error),
+      ),
+      { place: "socket", service, name: definition.schema.name },
+    );
   /** Joins a room; resolves once the broker delivers its messages here. With replay they are held in `joining` until `receiveFrom`. */
   const enter = async (connection: Connection, topic: string) => {
     if (connection.rooms.has(topic)) return;
@@ -533,7 +550,7 @@ function mountSocket(
   };
   const fail = (ws: Bun.ServerWebSocket<SocketData>, error: unknown) => {
     const denied = failureOf(error) instanceof SocketDenied;
-    if (!denied) defaultLogger.error(where, describe(error));
+    if (!denied) told(error);
     if (ws.readyState !== 1) return;
     ws.close(
       denied ? SOCKET_CLOSE.policy : SOCKET_CLOSE.serverError,
@@ -559,7 +576,7 @@ function mountSocket(
       } catch (error) {
         const failure = failureOf(error);
         const denied = failure instanceof SocketDenied;
-        if (!denied) defaultLogger.error(where, describe(error));
+        if (!denied) told(error);
         else if (
           failure.refusal &&
           // A client that does not know it would take the accepted connection for an open one, and stop for good.
@@ -594,7 +611,11 @@ function mountSocket(
           return !connection.closed && ws.readyState === 1;
         },
         send(frame) {
-          if (!wire.isOpen) throw new Error("Socket is closed");
+          if (!wire.isOpen)
+            // Its client left: logged, and nothing for an error tracker.
+            throw Object.assign(new Error("Socket is closed"), {
+              [ErrorReporter.ignore]: true,
+            });
           if (ws.send(frame) === 0) {
             ws.close(SOCKET_CLOSE.tryAgainLater, "Socket buffer full");
             throw new Error("Socket buffer full");
@@ -679,23 +700,38 @@ function mountSocket(
           // code (from a nested action, say), is logged and closes it, which
           // also rejects the client's pending joins.
           const failure = failureOf(error);
+          const expected = isDeclaredOrStandard(failure, definition.errors);
+          // Nobody is left to answer it to. One of the server's own is told of, with all of its cause.
           if (
-            isDeclaredOrStandard(failure, definition.errors) &&
-            !connection.closed &&
-            !isRoom
+            connection.closed &&
+            !isRoom &&
+            expected &&
+            toWireError(failure).status >= 500
           )
+            return fail(ws, error);
+          // What crashed beside it, such as a cleanup, is in no answer.
+          const crashes =
+            expected && !isRoom && error instanceof Failed
+              ? error.cause.reasons.filter(
+                  (reason) =>
+                    Cause.isDieReason(reason) && reason.defect !== failure,
+                )
+              : [];
+          if (crashes.length) told(new Failed(Cause.fromReasons(crashes)));
+          if (expected && !connection.closed && !isRoom)
             try {
               const reply = encodeFrame(SOCKET_CONTROL.error, {
                 event,
                 ...toWireError(failure),
               });
               if (byteLength(reply) > SOCKET_MAX_BYTES)
-                throw new Error("Socket error too large", { cause: error });
+                throw new Error("Socket error too large", { cause: failure });
               if (ws.readyState === 1) ws.send(reply);
               return;
             } catch (unsent) {
               return fail(ws, unsent);
             }
+          if (connection.closed && !isRoom && expected) return;
           fail(ws, error);
         })
         .finally(() => {
@@ -712,7 +748,7 @@ function mountSocket(
       try {
         await attempt(connection.session.close(connection.wire, code, reason));
       } catch (error) {
-        defaultLogger.error(where, "cleanup", describe(error));
+        told(error, " cleanup");
       }
     },
   };

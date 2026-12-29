@@ -209,6 +209,12 @@ export {
   crudEventSource,
   isCrudEvent,
 } from "./events/catalog";
+export {
+  type FailurePlace,
+  type ReportedFailure,
+  CurrentFailurePlace,
+  reportFailures,
+} from "./failures";
 export { type BackgroundOptions, background } from "./background";
 export { type Role, ProcessRole } from "./role";
 export { emitEvent } from "./events/emit";

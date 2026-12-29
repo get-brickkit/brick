@@ -4,10 +4,11 @@ import type {
   EffectTransactionRollbackError,
   MigratorInitError,
 } from "drizzle-orm/effect-core";
-import { Cause, Data, Effect, Schema } from "effect";
+import { Cause, Data, Effect, ErrorReporter, Schema } from "effect";
+import { asTold, isStored, isTold, noteTold, toldInCall } from "./told";
 import type { SqlError } from "effect/sql/SqlError";
 import type { StorageError, StorageUnavailableError } from "./storage-errors";
-import { prettyCause } from "./validation-issues";
+import { prettyCause, readable, reporterMarks } from "./validation-issues";
 
 declare module "effect/Schema" {
   namespace Annotations {
@@ -214,10 +215,18 @@ export interface ErrorEnvelope extends WireError {
   requestId: string;
 }
 
-/** Where unexpected failures are logged, and the id of the request they are logged for. */
+/** Where unexpected failures are logged and reported, and the id of the request they are logged for. */
 export interface FailureContext {
-  readonly logger: { error: (...args: any[]) => void };
+  readonly logger: {
+    error: (...args: any[]) => void;
+    /** For the reporters of the app. A context of your own needs none. */
+    report?: (cause: Cause.Cause<unknown>) => void;
+  };
   readonly requestId?: string | undefined;
+  /** The `ctx` of the call that failed, to know what the actions it ran told of. */
+  readonly call?: object | undefined;
+  /** Mark the failure itself as told of, for a server that has no call. In the process, the mark would show in `Exit` equality. */
+  readonly marked?: boolean;
 }
 
 /** What `toWireError` and the pipeline treat as a known failure. */
@@ -350,8 +359,11 @@ export function failureOfCause(
 /** The 500s `toFailure` built: named `InternalServerError`, as 0.16 named its own. */
 const built = new WeakSet<object>();
 
-/** The 5xx failures already logged, so they are logged once. */
+/** The 5xx failures that Brick made and logged, so they are logged once. One that the app made may be a constant that it fails with again: `asTold` marks those. */
 const logged = new WeakSet<object>();
+
+/** The failures that stand for one which was reported, with a longer message that is logged again. */
+const reported = new WeakSet<object>();
 
 /** The failures that stand for an outage the app was warned of once: answered, but neither logged nor handed to `onError`. */
 const quiet = new WeakSet<object>();
@@ -371,6 +383,39 @@ export function quietFailure<F extends Failure>(failure: F): F {
   logged.add(failure);
   return failure;
 }
+
+/** What in `cause` nobody was told of yet, without the interrupts. */
+export const untold = (
+  cause: Cause.Cause<unknown>,
+  call?: object,
+): readonly Cause.Reason<unknown>[] =>
+  cause.reasons.filter((reason) => {
+    if (Cause.isInterruptReason(reason) || isTold(reason)) return false;
+    const failure = asFailure(
+      Cause.isFailReason(reason) ? reason.error : reason.defect,
+    );
+    return (
+      !failure ||
+      !(
+        logged.has(failure) ||
+        reported.has(failure) ||
+        toldInCall(failure, call)
+      )
+    );
+  });
+
+/** `failure` as the end of an action that told of it. */
+const failTold = (
+  failure: Failure,
+  marked: boolean,
+): Effect.Effect<never, Failure> => {
+  // One below 500 was only answered: a listener that it ends tells of it.
+  if (statusOf(failure) < 500) return Effect.fail(failure);
+  noteTold(failure);
+  return marked
+    ? Effect.failCause(asTold(Cause.fail(failure)))
+    : Effect.fail(failure);
+};
 
 /** Whether `error` is a failure marked with `quietFailure`. */
 export const isQuiet = (error: unknown): boolean =>
@@ -414,8 +459,12 @@ export function redactedCopy<F extends Failure>(
       ...(own !== undefined && { details }),
     });
   }
+  const { [ErrorReporter.ignore]: ignored } = reporterMarks(failure);
+  if (ignored)
+    Object.defineProperty(copy, ErrorReporter.ignore, { value: true });
   if (built.has(failure)) built.add(copy);
-  if (logged.has(failure)) logged.add(copy);
+  // The call that makes the copy told of the failure first.
+  if (statusOf(failure) >= 500) logged.add(copy);
   const note = logNotes.get(failure);
   if (note !== undefined) logNotes.set(copy, note);
   if (quiet.has(failure)) quiet.add(copy);
@@ -430,20 +479,49 @@ export function redactedCopy<F extends Failure>(
 export function prefixedFailure<F extends Failure>(
   failure: Failure,
   prefixed: F,
+  /** Whether an action told of `failure` already. */
+  wasTold: boolean,
 ): F {
-  if (logged.has(failure) && !built.has(failure)) logged.add(prefixed);
+  if (wasTold) (built.has(failure) ? reported : logged).add(prefixed);
   if (quiet.has(failure)) quiet.add(prefixed);
   return prefixed;
 }
 
-/** Logs a recognised failure with status 500 or more, once. */
+/** Logs and reports a recognised failure with status 500 or more, once. */
 function logServerFailure(
   failure: Failure,
   cause: Cause.Cause<unknown>,
-  { logger, requestId }: FailureContext,
+  context: FailureContext,
 ): void {
+  // Most failures: an expected one, and nothing beside it.
+  if (statusOf(failure) < 500 && cause.reasons.length === 1) return;
+  const { logger, requestId } = context;
+  const all = untold(cause, context.call);
+  // What crashed beside it, such as a cleanup. The answer does not show it.
+  const beside = all.filter((reason) => {
+    const other = asFailure(
+      Cause.isFailReason(reason) ? reason.error : (reason as Cause.Die).defect,
+    );
+    return !other || (other !== failure && statusOf(other) >= 500);
+  });
+  if (beside.length) {
+    const crash = Cause.fromReasons(beside);
+    logger.error("Unexpected action error", { requestId }, prettyCause(crash));
+    logger.report?.(crash);
+  }
   if (statusOf(failure) < 500 || logged.has(failure)) return;
-  logged.add(failure);
+  // One below 500 beside it is expected, and not reported.
+  const fresh = all.filter(
+    (reason) =>
+      failure ===
+      (Cause.isFailReason(reason)
+        ? reason.error
+        : (reason as Cause.Die).defect),
+  );
+  if (!fresh.length && !reported.has(failure)) return;
+  // Only `prefixedFailure` fills `reported`, with errors that Brick made for this failure.
+  if (reported.has(failure)) logged.add(failure);
+  if (fresh.length) logger.report?.(Cause.fromReasons(fresh));
   // A declared error the action failed with is an expected outcome: one line, and the `cause` it carries, if any.
   const declared =
     isTagged(failure) &&
@@ -454,7 +532,7 @@ function logServerFailure(
     return logger.error(
       "Server action error",
       { requestId },
-      prettyCause(cause),
+      prettyCause(beside.length ? Cause.fail(failure) : cause),
     );
   const trail = causeOf(failure);
   const note = logNotes.get(failure);
@@ -462,7 +540,7 @@ function logServerFailure(
     "Server action error",
     { requestId },
     `${codeOf(failure)} (${statusOf(failure)}): ${failure.message}${note === undefined ? "" : `. ${note}`}`,
-    ...(trail === undefined ? [] : [trail]),
+    ...(trail === undefined ? [] : [readable(trail)]),
   );
 }
 
@@ -494,15 +572,28 @@ export function toWireError(error: Failure): WireError {
  */
 export function toFailure(
   cause: Cause.Cause<unknown>,
-  { logger, requestId }: FailureContext,
+  context: FailureContext,
 ): Failure {
   const known = failureOfCause(cause);
   if (known) {
     // Logged here, with the caller's logger, which may redact; `toErrorResponse` has none.
-    logServerFailure(known, cause, { logger, requestId });
+    logServerFailure(known, cause, context);
     return known;
   }
-  logger.error("Unexpected action error", { requestId }, prettyCause(cause));
+  const { logger, requestId } = context;
+  const fresh = untold(cause, context.call);
+  if (fresh.length) {
+    const news = Cause.fromReasons(fresh);
+    logger.error("Unexpected action error", { requestId }, prettyCause(news));
+    logger.report?.(news);
+  } else
+    logger.error(
+      "Unexpected action error",
+      { requestId },
+      isStored(cause)
+        ? prettyCause(cause)
+        : "Its cause is logged where it failed",
+    );
   // For `Brick.App({ onError })`; not enumerable, so the answer never carries the cause.
   const failure = Object.defineProperty(new InternalServerError(), "cause", {
     value: Cause.squash(cause),
@@ -514,13 +605,14 @@ export function toFailure(
 
 /** Turns whatever fails in `self` into a known failure, except interruption. */
 export const normalizeFailures =
-  (context: FailureContext) =>
+  (context: () => FailureContext) =>
   <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, Failure, R> =>
-    Effect.catchCause(self, (cause) =>
-      Cause.hasInterruptsOnly(cause)
-        ? Effect.failCause(cause as Cause.Cause<never>)
-        : Effect.fail(toFailure(cause, context)),
-    );
+    Effect.catchCause(self, (cause) => {
+      if (Cause.hasInterruptsOnly(cause))
+        return Effect.failCause(cause as Cause.Cause<never>);
+      const given = context();
+      return failTold(toFailure(cause, given), given.marked === true);
+    });
 
 /**
  * The JSON body of a failed HTTP call. Declared failures and validation errors

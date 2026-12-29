@@ -39,6 +39,7 @@ import {
   type ScheduleTable,
 } from "./table";
 import { shownError } from "../validation-issues";
+import { logLineOf } from "../failures";
 
 /** A due time this late, on its first try, counts as missed for `catchUp: "skip"`, and one that another version of the app set is this version's to take. */
 const MISSED_AFTER_MS = 60_000;
@@ -117,7 +118,7 @@ export interface Scheduler {
 }
 
 const logError = (error: unknown) =>
-  Effect.sync(() => console.error("[Brick schedules]", shownError(error)));
+  logLineOf("error", "[Brick schedules]", shownError(error));
 
 /**
  * Runs an app's schedules from one schedule table, shared by every process
@@ -315,7 +316,8 @@ export function makeScheduler(config: {
           .returning({ name: table.name }),
       );
       if (!updated.length)
-        console.warn(
+        yield* logLineOf(
+          "warn",
           `[Brick schedules] Schedule '${row.name}': another process took the run over, so this outcome is not recorded.`,
         );
     });
@@ -373,7 +375,8 @@ export function makeScheduler(config: {
           .returning({ name: table.name }),
       );
       if (!updated.length)
-        console.warn(
+        yield* logLineOf(
+          "warn",
           `[Brick schedules] Schedule '${row.name}' lost its claim while running; another process may run it too.`,
         );
     });

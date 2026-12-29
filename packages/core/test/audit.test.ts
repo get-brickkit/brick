@@ -288,6 +288,32 @@ describe("a plain action is recorded", () => {
     expect(made.rows()).toEqual([]);
   });
 
+  it("keeps the result when the audit insert fails and the logger throws", async () => {
+    const made = fixture();
+    made.sqlite.run("drop table brick_audit");
+    const action = made.service.action({
+      name: "act",
+      input: Schema.Struct({}),
+      output: Schema.Struct({ ok: Schema.Boolean }),
+      audit: { resource: "note" },
+      execute: () => Effect.succeed({ ok: true }),
+    });
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const layer = Logger.layer([
+        Logger.make(() => {
+          throw new Error("logger threw");
+        }),
+      ]);
+      expect(
+        await run(made, action.run({}, as("u1")).pipe(Effect.provide(layer))),
+      ).toEqual({ ok: true });
+      expect(errors.mock.calls.join()).toContain("logger threw");
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("keeps the result and logs the complete row when the audit insert fails", async () => {
     const made = fixture();
     made.sqlite.run("drop table brick_audit");

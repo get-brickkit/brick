@@ -33,9 +33,35 @@ Brick.App({ services, unrecordedSpans: false });
 
 A route that reads one post then takes 31.4 µs of CPU instead of 34.1, and 30.8 instead of 32.9 in an executable. With `telemetry`, or a `Tracer` in the `layer` or the host of your app, you get every span as before. Without them, `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides hears nothing, and a logged error no longer names the handlers it passed through. That is why you choose it, and not we. ([#462](https://github.com/get-brickkit/brick/pull/462) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 📟 Your error tracker hears about the crashes at night too
+
+`onError` told your tools about requests. A listener, a schedule, a background loop or a socket that crashed told the terminal, and the terminal was asleep. Now one line covers the whole app:
+
+```ts
+const Reports = Brick.reportFailures(({ error, where }) =>
+  Sentry.captureException(error, { tags: { ...where } }),
+);
+
+export default Brick.App({ services, layer: Reports });
+```
+
+`where` says which place it was, such as the listener `send-receipt` on its second try. You get each failure once, and no 404s. No request, header or body goes along, and `Sensitive` values are taken out. When your tool is down, Brick logs that, and your app goes on. It works for Sentry, PostHog or a table of your own. [Errors](https://www.brickkit.dev/docs/errors#send-failures-to-your-own-tools) has the details.
+
+A logger in your `layer` now gets every failure that Brick logs while your app runs, also those of requests, sockets and background loops, which went around it to the console. And three crashes that nobody heard of are told of now: a defect in your own workflow, a cleanup that crashes beside an error that was answered, and an answer that breaks after its call, such as a 409 with a `BigInt` in its details. ([#463](https://github.com/get-brickkit/brick/pull/463) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
-Nothing to prepare.
+**If your `layer` has a logger of its own,** failures now go to it and no longer to the console as well. Does an alert read stderr for them? Then point it at your logger, or add yours beside Brick's with `Logger.layer([mine], { mergeWithExisting: true })`.
+
+Without one, everything is printed where it was. If something reads your logs by their exact text, look at these lines again:
+
+- The lines that start with `[Brick events]`, `[Brick schedules]` and `[Brick] Workflow` have `[ERROR]` or `[WARN]` in front, as the others do.
+- A crash in a raw socket is logged as `[Brick socket <service>.<name>] <callback>` with the error, and no longer as an object.
+- When a listener, a schedule or a socket fails because an action that it ran has failed, the cause is in the line of the action. The second line only names the listener.
+- New lines start with `[Brick] Workflow '<name>' failed` and `[Brick] A response could not be sent`.
+- `MinimumLogLevel` now counts for the lines about events, schedules and workflows too, with any logger, and for all failures with one of your own.
+- A 5xx error that your code keeps in a constant and fails with again is logged each time, and not only the first time.
+- The line of a failed `onError` or `onResponse` hook has no `{}` in it.
 
 ### Thank you
 

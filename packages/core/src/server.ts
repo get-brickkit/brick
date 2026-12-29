@@ -1,3 +1,4 @@
+import { asRun, markedInRequest } from "./told";
 import { existsSync } from "node:fs";
 import {
   Cause,
@@ -45,7 +46,7 @@ import {
   type ArchitectureSchema,
 } from "./architecture";
 import { describeClientContract, type ClientContractSource } from "./contract";
-import { baseContext, defaultLogger, inCall, requestIds } from "./context";
+import { baseContext, inCall, requestIds } from "./context";
 import { corsHook, type CorsOptions } from "./cors";
 import {
   keepTraceIds,
@@ -198,6 +199,15 @@ import { ProcessRole, resolveRole, type Role } from "./role";
 import { WorkflowState } from "./workflows";
 import { AppBroker, localBroker, socketPath } from "./socket";
 import { prettyCause } from "./validation-issues";
+import {
+  failureLog,
+  interruptAsFailure,
+  tellWith,
+  toolsOfLayer,
+  AppEnd,
+  type FailurePlace,
+  type TellFailure,
+} from "./failures";
 
 export interface AppOptions<
   TActions extends readonly AnyAction[] = readonly AnyAction[],
@@ -311,15 +321,16 @@ export interface AppOptions<
    */
   onResponse?: OnResponse;
   /**
-   * Runs when a request ends in a 5xx Brick built from a defect or a failure,
-   * to report it. The response keeps its hidden message; succeed with a
+   * Runs when a request ends in a 5xx Brick built from a defect or a failure.
+   * To report failures, use `reportFailures`, which also sees those of
+   * listeners, schedules, workflows, background loops and sockets. The response keeps its hidden message; succeed with a
    * `Response` to send that one instead (it keeps `x-trace-id` and
    * `x-request-id` unless it sets them). A failure in it is logged and the
    * response goes out as it was. A 5xx a handler returned itself has no error
    * and does not run it.
    *
    * @example
-   * onError: ({ error }) => Effect.sync(() => report(error))
+   * onError: () => Effect.succeed(new Response("Try again later", { status: 503 }))
    */
   onError?: OnError;
   /** Log `METHOD /path → status (Nms)` per request (default true). */
@@ -1107,7 +1118,6 @@ export function createApp(
   const endpointDefs: EndpointDefinition[] = [];
   /** The endpoints a route serves: a refused one is not described in OpenAPI. */
   const served = new Set<EndpointDefinition>();
-  const logger = defaultLogger;
   const pluginEndpoint = (endpoint: PluginEndpoint): EndpointDefinition => ({
     ...endpoint,
     handler: ({ params, query, body, headers, request, set, ...call }) =>
@@ -1247,6 +1257,7 @@ export function createApp(
     ),
   ]);
   const backgroundScope = Scope.makeUnsafe();
+  const end = { over: false };
   const broker = options.sockets?.broker ?? localBroker();
   // A logger the app's own layer provides replaces this one.
   const loggerLayer = Logger.layer([brickLogger]);
@@ -1272,6 +1283,7 @@ export function createApp(
   ];
   const infrastructure: Layer.Layer<never, any, never>[] = [
     Layer.succeed(ProcessRole)(role),
+    Layer.succeed(AppEnd)(end),
     Layer.succeed(BackgroundScope)(backgroundScope),
     Layer.succeed(AppBroker)(broker),
     ...[...databases].filter(
@@ -1293,6 +1305,7 @@ export function createApp(
   // A host's logs go where the host sends them.
   const logs = host ? Layer.empty : loggerLayer;
   const infrastructureLayer = Layer.mergeAll(logs, ...infrastructure);
+  const tools = toolsOfLayer(host?.context as Context.Context<never>);
   let checking = false;
   const readers: ConfigReaders = new WeakMap();
   const appConfig = AppConfig.layer(readers);
@@ -1305,7 +1318,7 @@ export function createApp(
         logs,
         ownLayer(
           options.layer,
-          infrastructureLayer,
+          Layer.mergeAll(infrastructureLayer, tools.layer),
           configs,
           Layer.effect(BeforeSchemaChange)(
             schemaChangeCheck(() => (checking ? configs() : []), readers),
@@ -1431,17 +1444,16 @@ export function createApp(
     : base;
   // What the app itself provides, which the services of a host never replace.
   let own: Context.Context<never> = Context.empty();
+  const finished = Layer.tap(appLayer, (built) =>
+    Effect.sync(() => {
+      if (host) own = built;
+      tools.built(host ? Context.merge(host.context, built) : built);
+    }),
+  );
   const runtime = ManagedRuntime.make(
     host
-      ? appLayer.pipe(
-          Layer.tap((built) =>
-            Effect.sync(() => {
-              own = built;
-            }),
-          ),
-          Layer.provideMerge(Layer.succeedContext(host.context)),
-        )
-      : appLayer,
+      ? Layer.provideMerge(finished, Layer.succeedContext(host.context))
+      : finished,
     host?.memoMap && { memoMap: host.memoMap },
   );
   /** What a callback runs with: the app's services, and in a host those of the current fiber over the ones the host was built with. */
@@ -1470,6 +1482,32 @@ export function createApp(
       : services;
   const appEvents = events?.bind(runtime);
 
+  /** The app's services once it has them, for what happens outside its fibers. */
+  const servicesNow = () =>
+    runtime.cachedContext as Context.Context<never> | undefined;
+  const tellNow: TellFailure = (message, cause, where) =>
+    tellWith(servicesNow(), message, cause, where);
+  /** The error for which a request's answer was lost, once it is told of. */
+  const lost = new WeakMap<Request, unknown>();
+  const unsent = (
+    web: Request,
+    cause: Cause.Cause<unknown>,
+    where: FailurePlace,
+  ) => {
+    const error = Cause.squash(cause);
+    // `exchange` tells of it first, and what it throws comes by here again.
+    if (lost.has(web) && lost.get(web) === error) return;
+    lost.set(web, error);
+    tellNow("[Brick] A response could not be sent", cause, where);
+  };
+  const placeOf = (index: number): FailurePlace => {
+    const { action } = bindings[index]!;
+    return {
+      place: action.deliver ? "webhook" : "action",
+      service: action.serviceName,
+      name: action.name,
+    };
+  };
   const log = loggerOf(requestLogging);
   // The error behind each 5xx answer, for `onError`.
   const failures = new WeakMap<Request, unknown>();
@@ -1494,6 +1532,7 @@ export function createApp(
       web: Request,
     ) => Effect.Effect<A, unknown, R>,
     toAnswer: (result: A) => Answer,
+    where: () => FailurePlace,
     span?: Tracer.Span,
   ): Effect.Effect<Answer, never, R> => {
     const ids = requestIds(web.headers, span?.traceId);
@@ -1516,18 +1555,22 @@ export function createApp(
     };
     const failed = (cause: Cause.Cause<unknown>): Answer => {
       const envelope = toErrorResponse(cause, {
-        logger,
+        logger: failureLog({ ...where(), ...ids }, servicesNow),
         requestId: ids.requestId,
       });
       noteFailure(web, cause, envelope);
       const { status, details } = envelope;
       const retry = (details as { retryAfterSeconds?: unknown })
         ?.retryAfterSeconds;
-      const answer = plain(
-        JSON.stringify(envelope),
-        "application/json",
-        status,
-      );
+      let json: string;
+      try {
+        json = JSON.stringify(envelope);
+      } catch (error) {
+        // Details that JSON cannot hold, such as a BigInt.
+        unsent(web, Cause.die(error), { ...where(), ...ids });
+        throw error;
+      }
+      const answer = plain(json, "application/json", status);
       if ((status === 429 || status === 503) && Number.isFinite(retry))
         answer.headers["retry-after"] = String(
           Math.max(1, Math.ceil(retry as number)),
@@ -1549,7 +1592,7 @@ export function createApp(
           return failed(Cause.die(error));
         }
       },
-      onFailure: failed,
+      onFailure: (cause) => failed(markedInRequest(cause)),
     });
   };
   const logRequest = (web: Request, status: number, started: number) =>
@@ -1573,6 +1616,7 @@ export function createApp(
       | HttpRouter.RouteContext
     >,
     toAnswer: (result: A) => Answer,
+    where: () => FailurePlace = () => ({ place: "endpoint" }),
     trace?: { method: string; path: string },
   ) =>
     Effect.gen(function* () {
@@ -1587,12 +1631,21 @@ export function createApp(
         typeof BRICK_WITHOUT_TELEMETRY === "undefined" && trace && telemetry
           ? yield* inApp(
               traceRequest(web, trace.method, trace.path, (span) =>
-                exchange(web, respond, toAnswer, span),
+                exchange(web, respond, toAnswer, where, span),
               ),
             )
-          : yield* exchange(web, respond, toAnswer);
-      logRequest(web, response.status, started);
-      return toHttp(response);
+          : yield* exchange(web, respond, toAnswer, where);
+      try {
+        logRequest(web, response.status, started);
+        return toHttp(response);
+      } catch (error) {
+        unsent(web, Cause.die(error), {
+          ...where(),
+          requestId: response.headers["x-request-id"],
+          traceId: response.headers["x-trace-id"],
+        });
+        throw error;
+      }
     });
 
   /** Runs an action for a request. What it needs of the app is for the caller to provide. */
@@ -1636,6 +1689,7 @@ export function createApp(
             );
           }),
         answerOf(index),
+        () => placeOf(index),
         { method: route.method, path: route.path },
       ),
     ),
@@ -1660,7 +1714,7 @@ export function createApp(
       Promise.resolve(result).catch(() => {});
     if (!brokenLimitHooks.has(def)) {
       brokenLimitHooks.add(def);
-      logger.error(
+      failureLog({ place: "endpoint" }, servicesNow).error(
         `Endpoint '${def.method} ${def.path}': onRateLimited must return a Response at once, not a promise or anything else, and must not throw; answering the 429 error instead. This is logged once.`,
         { requestId: context.requestId },
         problem ??
@@ -1762,6 +1816,7 @@ export function createApp(
             return HttpServerResponse.fromWeb(answer(result, set));
           }),
         identity,
+        () => ({ place: "endpoint", name: `${def.method} ${def.path}` }),
         { method: def.method, path: def.path },
       ),
     );
@@ -2070,19 +2125,24 @@ export function createApp(
       Context.add(Scope.Scope, scope),
       Context.add(RequestState, state),
     );
-    const respond = (ids: ReturnType<typeof requestIds>) =>
-      callAction(found.handler, ids, web, {
+    /** The ids of the call, which a traced one gets with its span. */
+    let called: ReturnType<typeof requestIds> | undefined;
+    const respond = (ids: ReturnType<typeof requestIds>) => {
+      called = ids;
+      return callAction(found.handler, ids, web, {
         params: definedParams(found.params),
         search: found.searchParams,
         text: () => bodyText(web, request),
       });
+    };
     const toAnswer = answerOf(found.handler);
+    const where = () => placeOf(found.handler);
     const answered =
       typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry
         ? traceRequest(web, route.method, route.path, (span) =>
-            exchange(web, respond, toAnswer, span),
+            exchange(web, respond, toAnswer, where, span),
           )
-        : exchange(web, respond, toAnswer);
+        : exchange(web, respond, toAnswer, where);
     const fiber = Effect.runForkWith(context)(
       Effect.flatMap(answered, (answer) =>
         state.preResponseHandler
@@ -2092,6 +2152,9 @@ export function createApp(
     );
     const finish = (exit: Exit.Exit<Answer, unknown>) => {
       let ended: Exit.Exit<unknown, unknown> | undefined = exit;
+      // Every failure of the call is an answer by now, so this one is of the answer. Nobody waits for it when the client left.
+      if (Exit.isFailure(exit) && !web.signal.aborted)
+        unsent(web, exit.cause, { ...where(), ...called });
       try {
         const answer = Exit.isSuccess(exit)
           ? exit.value
@@ -2116,6 +2179,7 @@ export function createApp(
       } catch (error) {
         // A request logger that throws, or a status no response can have.
         ended = Exit.die(error);
+        unsent(web, Cause.die(error), { ...where(), ...called });
         return HttpServerResponse.toWeb(unanswered(Cause.die(error)));
       } finally {
         const closing = ended && Scope.closeUnsafe(scope, ended);
@@ -2144,11 +2208,18 @@ export function createApp(
   /** What a plugin's middleware answers with, or `undefined` to let the request through. `carried` collects the headers each one set, for the response either way. */
   const intercept = (request: Request, carried: Record<string, string>) => {
     const failed = (cause: Cause.Cause<unknown>): Response => {
-      const envelope = toErrorResponse(cause, { logger });
+      const envelope = toErrorResponse(cause, {
+        logger: failureLog({ place: "plugin" }, servicesNow),
+      });
       if (!canAnswer(envelope.status))
         return failed(unanswerable(envelope.status));
       noteFailure(request, cause, envelope);
-      return Response.json(envelope, { status: envelope.status });
+      try {
+        return Response.json(envelope, { status: envelope.status });
+      } catch (error) {
+        // Details that JSON cannot hold. The answer to this has none.
+        return failed(Cause.die(error));
+      }
     };
     return Effect.gen(function* () {
       for (const handler of plugins.middleware) {
@@ -2156,7 +2227,7 @@ export function createApp(
           status?: number | string;
           headers: Record<string, string>;
         } = { headers: {} };
-        const answered = yield* handler({ request, set }).pipe(
+        const answered = yield* asRun(handler({ request, set })).pipe(
           Effect.map((result) => {
             if (result === undefined) return undefined;
             const response = answer(result, set);
@@ -2178,11 +2249,14 @@ export function createApp(
     name: string,
     hook: () => Effect.Effect<A, unknown, any>,
   ): Effect.Effect<{ value: A } | undefined> =>
-    inApp(Effect.suspend(hook)).pipe(
+    asRun(inApp(Effect.suspend(hook))).pipe(
       Effect.map((value) => ({ value })),
       Effect.catchCause((cause) =>
         Effect.sync(() => {
-          logger.error(`The ${name} hook failed`, {}, prettyCause(cause));
+          tellNow(`The ${name} hook failed`, interruptAsFailure(cause), {
+            place: "hook",
+            name,
+          });
           return undefined;
         }),
       ),
@@ -2343,6 +2417,7 @@ export function createApp(
           services,
           prefix,
           run,
+          tell: tellNow,
           telemetry,
           drainTimeoutMs: options.drainTimeoutMs ?? 30_000,
         });
@@ -2357,6 +2432,7 @@ export function createApp(
           broker,
           raw,
           run,
+          tell: tellNow,
         });
   const plugged = pluginLifecycle(plugins.lifecycles, (effect) =>
     runtime.runPromise(effect as Effect.Effect<void, unknown>),
@@ -2497,7 +2573,8 @@ export function createApp(
             for (const handler of [web, ...retired.splice(0)])
               await handler.dispose();
             stopped = true;
-            await runtime.dispose();
+            // In a host too, whose scope stops the app.
+            await runtime.dispose().finally(() => (end.over = true));
           }
         }
       })()),

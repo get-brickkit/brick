@@ -39,7 +39,7 @@ export default Brick.App({ services: [billing], telemetry: true });
 
 The ids are the same ones the response sends in its `x-request-id` and `x-trace-id` headers. A user who reports a failed request can send you the header, and you find every line it wrote.
 
-`ctx` has no logger, and `console.log` loses the ids. A logger that your own `layer` provides with `Logger.layer([...])` replaces Brick's. In a call that returns `Sensitive` fields, the secrets in each log line are replaced with `[REDACTED]`, whichever logger is installed.
+`ctx` has no logger, and `console.log` loses the ids. A logger that your own `layer` provides with `Logger.layer([...])` replaces Brick's, for your lines and for the failures that Brick logs in requests, listeners, schedules, workflows, background loops and sockets. They then no longer go to the console. What a `background()` beside it in the same `layer` logs itself stays on the console: give it your logger with `Layer.provide`. To keep Brick's logger beside yours, add `{ mergeWithExisting: true }`. When your logger throws on a failure that Brick logs, Brick prints that line on the console and goes on. When it throws on a line of your own, the code that logged it fails. In a call that returns `Sensitive` fields, the secrets in each log line are replaced with `[REDACTED]`, whichever logger is installed.
 
 ## Each request prints one line
 
@@ -49,7 +49,7 @@ Besides your own lines, the app prints one line per request:
 POST /api/billing/refund → 200 (4ms)
 ```
 
-`requestLogging: false` turns it off. `requestLogging: { logger }` sends the line to a function of yours instead of the console.
+`requestLogging: false` turns it off. `requestLogging: { logger }` sends the line to a function of yours instead of the console. This line does not go through the logger of your `layer`.
 
 ## A trace shows where the time went
 
