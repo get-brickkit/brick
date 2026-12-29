@@ -415,7 +415,7 @@ export const itself = () => import("./lazy");`,
   await Bun.write(
     join(dir, "app.ts"),
     `import * as Brick from "@brickkit/core";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import "./sub/lazy";
 const tables = (engine: "sqlite") => ({
   outbox: Brick.outboxTable(engine),
@@ -430,15 +430,24 @@ const spans: unknown[] = [];
 (globalThis as Record<symbol, unknown>)[Symbol.for(Brick.GLOBAL_SYMBOL.spanListeners)] = new Set([(records: unknown[]) => spans.push(...records)]);
 const main = Brick.Service("main");
 const hello = main.action({ name: "hello", execute: () => Effect.succeed("hello") });
+// The build sees another limit than the run, and may not keep it.
+main.action({
+  name: "limited", method: "GET", public: true,
+  input: Schema.Struct({ n: Schema.NumberFromString.check(Schema.isLessThanOrEqualTo(Number(process.env.LIMIT ?? 5))) }),
+  output: Schema.Struct({ n: Schema.Int }),
+  execute: ({ input }) => Effect.succeed({ n: input.n }),
+});
 const app = Brick.App({ services: [main], telemetry: true });
 export default app;
 if (process.env.USE) {
+  const limited: number[] = [];
+  for (const n of [3, 8, 11, 2.5]) limited.push((await app.fetch(new Request("http://localhost/api/main/limited?n=" + n))).status);
   await app.fetch(new Request("http://localhost/api/main/hello", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
   // An apostrophe in a template starts no text.
   const name = \`it's \${"lazy"}\`.slice(5);
   const lazy = await import("./sub/" + name).then((m) => m.lazy, () => "not found");
   const opened = await Effect.runPromise(Effect.scoped(Effect.provide(sqlite.Database, sqlite.layer))).then(() => "opened", (e) => String(e).includes("@effect/sql-sqlite-bun") ? "no driver" : String(e));
-  console.log(JSON.stringify({ tables: Object.keys({ ...development, ...production }), spans: spans.length > 0, lazy, opened }));
+  console.log(JSON.stringify({ tables: Object.keys({ ...development, ...production }), spans: spans.length > 0, limited, lazy, opened }));
   console.log(\`that's \${"it"}\`);
   process.exit(0);
 }
@@ -453,13 +462,14 @@ if (process.env.USE) {
     expect(built.code).toBe(0);
     const ran = Bun.spawnSync(command, {
       cwd: dir,
-      env: { ...process.env, USE: "1" },
+      env: { ...process.env, USE: "1", LIMIT: "10" },
     });
     return { warned: built.stderr, out: ran.stdout.toString() + ran.stderr };
   };
   const expected = JSON.stringify({
     tables: ["outbox", "audit", "schedules", "patches"],
     spans: true,
+    limited: [200, 200, 400, 500],
     lazy: "lazy",
     opened: "no driver",
   });

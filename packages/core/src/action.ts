@@ -1,5 +1,4 @@
 import { Effect, Schema, SchemaAST } from "effect";
-import * as SchemaJITCompiler from "effect/schema/SchemaJITCompiler";
 import {
   handler,
   type AnyHandled,
@@ -19,6 +18,7 @@ import {
   type ValidationIssue,
 } from "./errors";
 import { actionMeta } from "./action-meta";
+import { compiledDecoder, wireDecoder, wireEncoder } from "./compiled-schema";
 import {
   defaultLogger,
   inCall,
@@ -275,21 +275,6 @@ const decodable = (input: AnySchema): AnySchema => {
     : input;
 };
 
-/**
- * `schema`, checked by a function that Effect writes for it on its first use, and
- * not by walking it for each value. Where code cannot be made from text, as on
- * Cloudflare, Effect walks it as before. Both give the same values and issues.
- */
-const compiled = <S extends Schema.Top>(schema: S): S => {
-  SchemaJITCompiler.enable(schema.ast);
-  return schema;
-};
-/** `compiled`, for a schema that encodes. */
-const encodesCompiled = <S extends Schema.Top>(schema: S): S => {
-  SchemaJITCompiler.enable(SchemaAST.flip(schema.ast));
-  return schema;
-};
-
 /** What a stage sees of a call. `input` is raw until the `input` stage replaces it with the decoded one. */
 export interface Call {
   readonly input: unknown;
@@ -343,10 +328,10 @@ export function stagesOf(
     action && (() => actionMeta(action()).audit),
   );
   const decode = input && {
-    value: Schema.decodeUnknownEffect(compiled(Schema.toType(input))),
-    json: Schema.decodeUnknownEffect(compiled(Schema.toCodecJson(input))),
-    query: Schema.decodeUnknownEffect(
-      compiled(Schema.toCodecArrayFromSingle(Schema.toCodecStringTree(input))),
+    value: compiledDecoder(Schema.toType(input)),
+    json: wireDecoder(Schema.toCodecJson(input)),
+    query: wireDecoder(
+      Schema.toCodecArrayFromSingle(Schema.toCodecStringTree(input)),
     ),
     form: formDecoder(input),
     // No body at all: the schema's own decoding, so a default or a transformation still applies.
@@ -356,8 +341,8 @@ export function stagesOf(
   const jsonOutput = output && Schema.toCodecJson(output);
   const check = valueOutput &&
     jsonOutput && {
-      value: Schema.decodeUnknownEffect(compiled(valueOutput)),
-      json: Schema.encodeUnknownEffect(encodesCompiled(jsonOutput)),
+      value: compiledDecoder(valueOutput),
+      json: wireEncoder(jsonOutput),
       ast: (wire: boolean) =>
         wire ? SchemaAST.flip(jsonOutput.ast) : valueOutput.ast,
     };
