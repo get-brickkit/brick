@@ -27,7 +27,12 @@ import {
   HttpServerRespondable,
   HttpServerResponse,
 } from "effect/http";
-import { invalid, type AnyAction, type Wire } from "./action";
+import {
+  invalid,
+  type AnyAction,
+  type ServedAction,
+  type Wire,
+} from "./action";
 import { handler, type Yielded } from "./handler";
 import { resolveAll, type AnyMiddleware } from "./middleware";
 import type {
@@ -557,6 +562,17 @@ const canAnswer = (status: number) => {
     return true;
   } catch {
     return false;
+  }
+};
+
+/** What `make` makes, or its throw as a defect. */
+const orDie = <A, E, R>(
+  make: () => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => {
+  try {
+    return make();
+  } catch (error) {
+    return Effect.die(error);
   }
 };
 
@@ -1466,17 +1482,13 @@ export function createApp(
     failures.set(request, source === undefined ? error : source);
   };
 
-  /** What `respond` answers, as `toAnswer` makes it, or the error JSON of its failure, with the trace ids echoed. */
-  const exchange = <A, R>(
+  /** What a request is answered with once its result is in: what `toAnswer` makes of it, or the error JSON of its failure. Both echo the trace ids. */
+  const answers = <A>(
     web: Request,
-    respond: (
-      ids: ReturnType<typeof requestIds>,
-      web: Request,
-    ) => Effect.Effect<A, unknown, R>,
+    ids: ReturnType<typeof requestIds>,
     toAnswer: (result: A) => Answer,
     span?: Tracer.Span,
-  ): Effect.Effect<Answer, never, R> => {
-    const ids = requestIds(web.headers, span?.traceId);
+  ) => {
     const answered = (
       answer: Answer,
       failure?: ReturnType<typeof toErrorResponse>,
@@ -1514,23 +1526,32 @@ export function createApp(
         );
       return answered(answer, envelope);
     };
-    let run: Effect.Effect<A, unknown, R>;
-    try {
-      run = respond(ids, web);
-    } catch (error) {
-      run = Effect.die(error);
-    }
-    return Effect.matchCause(run, {
-      onSuccess: (result) => {
-        try {
-          return answered(toAnswer(result));
-        } catch (error) {
-          // A result that cannot be sent, such as a BigInt without an output schema.
-          return failed(Cause.die(error));
-        }
-      },
-      onFailure: failed,
-    });
+    const succeeded = (result: A): Answer => {
+      try {
+        return answered(toAnswer(result));
+      } catch (error) {
+        // A result that cannot be sent, such as a BigInt without an output schema.
+        return failed(Cause.die(error));
+      }
+    };
+    return { succeeded, failed };
+  };
+  /** What `respond` answers, with the trace ids echoed. */
+  const exchange = <A, R>(
+    web: Request,
+    respond: (
+      ids: ReturnType<typeof requestIds>,
+      web: Request,
+    ) => Effect.Effect<A, unknown, R>,
+    toAnswer: (result: A) => Answer,
+    span?: Tracer.Span,
+  ): Effect.Effect<Answer, never, R> => {
+    const ids = requestIds(web.headers, span?.traceId);
+    const { succeeded, failed } = answers(web, ids, toAnswer, span);
+    return Effect.matchCause(
+      orDie(() => respond(ids, web)),
+      { onSuccess: succeeded, onFailure: failed },
+    );
   };
   const logRequest = (web: Request, status: number, started: number) =>
     log?.(
@@ -1589,7 +1610,13 @@ export function createApp(
       ? action.deliver(web, call, matched.params)
       : Effect.flatMapEager(
           readInput(route, action, web, matched),
-          ({ input, wire }) => action.execute({ input, wire, ctx: call }),
+          ({ input, wire }) =>
+            // Another copy of Brick may have made it, and an older one has no `serve`.
+            ((action as Partial<ServedAction>).serve ?? action.execute)({
+              input,
+              wire,
+              ctx: call,
+            }),
         );
   };
   const answerOf = (index: number) => {
@@ -2054,20 +2081,44 @@ export function createApp(
         text: () => bodyText(web, request),
       });
     const toAnswer = answerOf(found.handler);
-    const answered =
-      typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry
-        ? traceRequest(web, route.method, route.path, (span) =>
+    const traced = typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry;
+    const ids = traced ? undefined : requestIds(web.headers);
+    const plainly = ids && answers(web, ids, toAnswer);
+    const run = Effect.runForkWith(context);
+    /** Whether the client left, so there is nobody to answer. */
+    let left = false;
+    // Without a span to end, the answer is made after the fiber and not in it.
+    const fiber: Fiber.Fiber<unknown, unknown> = run(
+      ids
+        ? orDie(() => respond(ids))
+        : traceRequest(web, route.method, route.path, (span) =>
             exchange(web, respond, toAnswer, span),
-          )
-        : exchange(web, respond, toAnswer);
-    const fiber = Effect.runForkWith(context)(
-      Effect.flatMap(answered, (answer) =>
-        state.preResponseHandler
-          ? state.preResponseHandler(request, toHttp(answer))
-          : Effect.succeed(answer),
-      ),
+          ),
     );
-    const finish = (exit: Exit.Exit<Answer, unknown>) => {
+    const finish = (
+      exit: Exit.Exit<unknown, unknown>,
+    ): Response | Promise<Response> => {
+      if (!plainly) return reply(exit as Exit.Exit<Answer, unknown>);
+      if (Exit.isSuccess(exit))
+        return reply(Exit.succeed(plainly.succeeded(exit.value)));
+      return reply(
+        left && Cause.hasInterruptsOnly(exit.cause)
+          ? Exit.failCause(exit.cause)
+          : Exit.succeed(plainly.failed(exit.cause)),
+      );
+    };
+    const reply = (
+      exit: Exit.Exit<Answer, unknown>,
+    ): Response | Promise<Response> => {
+      const change = state.preResponseHandler;
+      if (!change || Exit.isFailure(exit)) return send(exit);
+      state.preResponseHandler = undefined;
+      const changing = run(change(request, toHttp(exit.value)));
+      return new Promise((resolve) =>
+        changing.addObserver((ended) => resolve(send(ended))),
+      );
+    };
+    const send = (exit: Exit.Exit<Answer, unknown>): Response => {
       let ended: Exit.Exit<unknown, unknown> | undefined = exit;
       try {
         const answer = Exit.isSuccess(exit)
@@ -2103,11 +2154,13 @@ export function createApp(
     if (exit) return finish(exit);
     return new Promise((resolve) => {
       const { signal } = web;
-      const leave = () =>
+      const leave = () => {
+        left = true;
         fiber.interruptUnsafe(
           undefined,
           HttpServerError.ClientAbort.annotation,
         );
+      };
       fiber.addObserver((ended) => {
         signal.removeEventListener("abort", leave);
         resolve(finish(ended));

@@ -238,6 +238,11 @@ export interface Action<
 /** Any action, whatever its schemas. */
 export type AnyAction = Action<any, any, any, any, any>;
 
+/** An action as the server calls it: `serve` is `execute` with its failures as they came, which the server turns into the error JSON itself. */
+export interface ServedAction extends AnyAction {
+  readonly serve: AnyAction["execute"];
+}
+
 /** The error for input (400) or output (500) that fails its schema. */
 export function invalid(
   action: string,
@@ -578,7 +583,7 @@ export function createAction(
       `Service '${host.name}' action '${config.name}': status must be a 2xx integer, got ${config.status}`,
     );
   const runCall = composeStages(stagesOf(config, host, () => action));
-  const execute = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
+  const serve = ({ input, ctx: callContext, wire }: ExecuteParams<any>) =>
     Effect.flatMap(host.resolveContext(callContext), (ctx) =>
       traceAction(
         host.name,
@@ -586,18 +591,19 @@ export function createAction(
         wire !== undefined,
         inCall(ctx, runCall({ input, ctx, wire })),
       ),
-    ).pipe(
-      normalizeFailures({
-        logger: defaultLogger,
-        requestId: callContext?.requestId,
-      }),
     );
+  const execute = (params: ExecuteParams<any>) =>
+    normalizeFailures({
+      logger: defaultLogger,
+      requestId: params.ctx?.requestId,
+    })(serve(params));
   const action = {
     name: config.name,
     serviceName: host.name,
     config,
     run: (input?: unknown, ctx?: CallContext) => execute({ input, ctx }),
     execute,
+    serve,
     get guarded() {
       return (
         config.guard !== undefined ||
