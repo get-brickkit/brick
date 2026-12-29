@@ -6,12 +6,21 @@ export const isPlain = (value: unknown): value is Record<string, unknown> => {
   return proto === Object.prototype || proto === null;
 };
 
-/** Whether `omitUndefined` has a key to drop: most values have none, and are then not copied. */
+/**
+ * Whether `omitUndefined` has a key to drop: most values have none, and are then
+ * not copied. It reads every value an action answers, so it makes no list of keys.
+ */
 const holdsUndefined = (value: unknown): boolean => {
-  if (Array.isArray(value)) return value.some(holdsUndefined);
+  if (typeof value !== "object" || value === null) return false;
+  if (Array.isArray(value)) {
+    for (const item of value) if (holdsUndefined(item)) return true;
+    return false;
+  }
   if (!isPlain(value)) return false;
-  for (const key of Object.keys(value))
-    if (value[key] === undefined || holdsUndefined(value[key])) return true;
+  for (const key in value) {
+    const item = value[key];
+    if (item === undefined || holdsUndefined(item)) return true;
+  }
   return false;
 };
 
