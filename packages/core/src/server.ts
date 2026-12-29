@@ -585,6 +585,15 @@ const orDie = <A, E, R>(
   }
 };
 
+/** The end of a call that ran on after its client left, as an uninterruptible one does. */
+const clientLeft = Exit.failCause(
+  Cause.fromReasons(
+    Cause.interrupt().reasons.map((reason) =>
+      reason.annotate(HttpServerError.ClientAbort.annotation),
+    ),
+  ),
+);
+
 /** The defect of a reply that `canAnswer` refuses. */
 const unanswerable = (status: number) =>
   Cause.die(new Error(`Brick: no response can have the status ${status}`));
@@ -1473,6 +1482,21 @@ export function createApp(
     Effect.flatMap(callServices, (services) =>
       Effect.provideContext(effect as Effect.Effect<A, E>, services),
     );
+  /** The app's services, with spans off when the app says so and nothing in it records them. */
+  const withoutSpans = (services: Context.Context<any>) =>
+    options.unrecordedSpans === false &&
+    !telemetry &&
+    !services.mapUnsafe.has(Tracer.Tracer.key)
+      ? Context.add(services, References.TracerEnabled, false)
+      : services;
+  /** `inApp` for an action. */
+  const inAction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.flatMap(callServices, (services) =>
+      Effect.provideContext(
+        effect as Effect.Effect<A, E>,
+        withoutSpans(services as Context.Context<any>),
+      ),
+    );
   const appEvents = events?.bind(runtime);
 
   const log = loggerOf(requestLogging);
@@ -1643,7 +1667,7 @@ export function createApp(
         (ids, web) =>
           Effect.gen(function* () {
             const request = yield* HttpServerRequest.HttpServerRequest;
-            return yield* inApp(
+            return yield* inAction(
               callAction(index, ids, web, {
                 params: yield* pathParams,
                 search: yield* HttpServerRequest.ParsedSearchParams,
@@ -2072,13 +2096,6 @@ export function createApp(
     }
   };
   if (options.unrecordedSpans === false) skipUnrecordedSpans();
-  /** The app's services, with spans off when the app says so and nothing in it records them. */
-  const withoutSpans = (services: Context.Context<any>) =>
-    options.unrecordedSpans === false &&
-    !telemetry &&
-    !services.mapUnsafe.has(Tracer.Tracer.key)
-      ? Context.add(services, References.TracerEnabled, false)
-      : services;
   let requestServices:
     | Record<"built" | "services", Context.Context<any>>
     | undefined;
@@ -2149,28 +2166,60 @@ export function createApp(
             exchange(web, respond, toAnswer, span),
           ),
     );
+    /** What `then` makes of the end of `running`, which a client that leaves interrupts. `then` must not throw: nothing would answer. */
+    const after = <A>(
+      running: Fiber.Fiber<A, unknown>,
+      then: (exit: Exit.Exit<A, unknown>) => Response | Promise<Response>,
+    ): Response | Promise<Response> => {
+      const exit = running.pollUnsafe();
+      if (exit) return then(exit);
+      return new Promise((resolve) => {
+        const { signal } = web;
+        const leave = () => {
+          left = true;
+          running.interruptUnsafe(
+            undefined,
+            HttpServerError.ClientAbort.annotation,
+          );
+        };
+        running.addObserver((ended) => {
+          signal.removeEventListener("abort", leave);
+          resolve(then(ended));
+        });
+        if (signal.aborted) leave();
+        else signal.addEventListener("abort", leave, { once: true });
+      });
+    };
     const finish = (
       exit: Exit.Exit<unknown, unknown>,
     ): Response | Promise<Response> => {
       if (!plainly) return reply(exit as Exit.Exit<Answer, unknown>);
-      if (Exit.isSuccess(exit))
-        return reply(Exit.succeed(plainly.succeeded(exit.value)));
-      return reply(
-        left && Cause.hasInterruptsOnly(exit.cause)
-          ? Exit.failCause(exit.cause)
-          : Exit.succeed(plainly.failed(exit.cause)),
-      );
+      // Nobody reads the answer: its failure is not logged, and no hook hears of it.
+      if (left)
+        return send(
+          Exit.isFailure(exit) && Cause.hasDies(exit.cause)
+            ? Exit.failCause(exit.cause)
+            : clientLeft,
+        );
+      let answer: Exit.Exit<Answer, unknown>;
+      try {
+        answer = Exit.succeed(
+          Exit.isSuccess(exit)
+            ? plainly.succeeded(exit.value)
+            : plainly.failed(exit.cause),
+        );
+      } catch (error) {
+        // An error whose fields JSON cannot hold, such as a BigInt.
+        answer = Exit.die(error);
+      }
+      return reply(answer);
     };
     const reply = (
       exit: Exit.Exit<Answer, unknown>,
     ): Response | Promise<Response> => {
       const change = state.preResponseHandler;
       if (!change || Exit.isFailure(exit)) return send(exit);
-      state.preResponseHandler = undefined;
-      const changing = run(change(request, toHttp(exit.value)));
-      return new Promise((resolve) =>
-        changing.addObserver((ended) => resolve(send(ended))),
-      );
+      return after(run(orDie(() => change(request, toHttp(exit.value)))), send);
     };
     const send = (exit: Exit.Exit<Answer, unknown>): Response => {
       let ended: Exit.Exit<unknown, unknown> | undefined = exit;
@@ -2204,24 +2253,7 @@ export function createApp(
         if (closing) Effect.runFork(closing);
       }
     };
-    const exit = fiber.pollUnsafe();
-    if (exit) return finish(exit);
-    return new Promise((resolve) => {
-      const { signal } = web;
-      const leave = () => {
-        left = true;
-        fiber.interruptUnsafe(
-          undefined,
-          HttpServerError.ClientAbort.annotation,
-        );
-      };
-      fiber.addObserver((ended) => {
-        signal.removeEventListener("abort", leave);
-        resolve(finish(ended));
-      });
-      if (signal.aborted) leave();
-      else signal.addEventListener("abort", leave, { once: true });
-    });
+    return after(fiber, finish);
   };
   const answerRoute = (request: Request) =>
     direct(request) ?? router().handler(request);

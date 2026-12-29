@@ -115,6 +115,17 @@ describe("an action's output", () => {
     ).toEqual([200, { at: day.toISOString(), either: {}, open: { d: 1 } }]);
   });
 
+  it("keeps the keys of a union's record when one of them holds undefined", async () => {
+    const output = Schema.Union([
+      Schema.Record(Schema.String, Schema.Number),
+      Schema.Struct({ a: Schema.Number }),
+    ]);
+    expect(await answer(output, { a: 1, c: 2, b: undefined })).toEqual([
+      200,
+      { a: 1, c: 2 },
+    ]);
+  });
+
   it("drops a key it does not declare, and refuses undefined for one it needs", async () => {
     expect(
       await answer(nested(Schema.String), {

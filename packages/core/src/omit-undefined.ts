@@ -87,7 +87,8 @@ export const mayHoldUndefined = (ast: SchemaAST.AST): boolean => {
     case "Arrays":
       return [...ast.elements, ...ast.rest].some(mayHoldUndefined);
     case "Union":
-      return ast.types.some(mayHoldUndefined);
+      // A member that refuses `undefined` can leave the value to one that drops keys.
+      return !ast.types.every(({ _tag }) => REFUSES.has(_tag));
     default:
       return !REFUSES.has(ast._tag);
   }

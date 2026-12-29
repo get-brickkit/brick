@@ -1,5 +1,6 @@
 import { expect, it } from "bun:test";
 import { Context, Effect, Layer, Option, Schema, Tracer } from "effect";
+import { HttpRouter } from "effect/http";
 import * as Brick from "../src";
 
 class Actor extends Context.Service<Actor, { id: string }>()("spans/Actor") {}
@@ -7,7 +8,10 @@ const spanName = Effect.map(Effect.option(Effect.currentSpan), (span) =>
   Option.isSome(span) ? span.value.name : null,
 );
 
-const ask = async (options: Partial<Brick.AppOptions>) => {
+const ask = async (
+  options: Partial<Brick.AppOptions>,
+  host?: Layer.Layer<never>,
+) => {
   const seen: (string | null)[] = [];
   const service = Brick.Service("spans", {
     middleware: [
@@ -35,12 +39,27 @@ const ask = async (options: Partial<Brick.AppOptions>) => {
     requestLogging: false,
     ...options,
   } as Brick.AppOptions);
-  // The first request builds the app's layer, and goes through Effect's router.
-  await app.start();
-  const response = await app.fetch(new Request("http://localhost/api/spans"));
-  expect([response.status, await response.json()]).toEqual([200, { id: "a" }]);
+  const request = () => new Request("http://localhost/api/spans");
+  if (host) {
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      Brick.layer(app as Brick.App<any, never>).pipe(Layer.provideMerge(host)),
+      { disableLogger: true },
+    );
+    expect((await handler(request())).status).toBe(200);
+    await dispose();
+    return seen;
+  }
+  // Effect's router answers the first request, as the app's layer is not built yet.
+  for (const _ of ["routed", "direct"]) {
+    const response = await app.fetch(request());
+    expect([response.status, await response.json()]).toEqual([
+      200,
+      { id: "a" },
+    ]);
+  }
   await app.stop();
-  return seen;
+  expect(seen.slice(0, 2)).toEqual(seen.slice(2));
+  return seen.slice(2);
 };
 const names = ["spans/Actor.resolve", "spans.get"];
 
@@ -67,4 +86,16 @@ it("unrecordedSpans: false keeps them for telemetry and for the app's own tracer
   );
   expect(await ask({ unrecordedSpans: false, layer })).toEqual(names);
   expect(recorded).toEqual(expect.arrayContaining(names));
+});
+
+it("unrecordedSpans: false holds in a host, which keeps its own tracer", async () => {
+  expect(await ask({ unrecordedSpans: false }, Layer.empty)).toEqual([
+    null,
+    null,
+  ]);
+  expect(await ask({}, Layer.empty)).toEqual(names);
+  const tracer = Layer.succeed(Tracer.Tracer)(
+    Tracer.make({ span: (options) => new Tracer.NativeSpan(options) }),
+  );
+  expect(await ask({ unrecordedSpans: false }, tracer)).toEqual(names);
 });

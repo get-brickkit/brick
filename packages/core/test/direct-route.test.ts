@@ -504,3 +504,120 @@ describe("a client that leaves before its body is read", () => {
     expect(ran).toEqual([]);
   });
 });
+
+describe("an answer that is made after its call", () => {
+  const good = { ok: true };
+  const make = () => {
+    const after = Brick.Service("after");
+    const action = (
+      name: string,
+      execute: () => Effect.Effect<any, any, any>,
+    ) =>
+      after.action({
+        name,
+        method: "GET",
+        output: Schema.Struct({ ok: Schema.Boolean }),
+        // Now, and after a wait, which take different ways out.
+        input: Schema.Struct({ wait: Schema.optionalKey(Schema.String) }),
+        execute: ({ input }) =>
+          (input.wait
+            ? Effect.andThen(Effect.sleep(2), execute())
+            : execute()) as Effect.Effect<any, never>,
+      });
+    const details = (value: unknown) =>
+      Effect.fail(new Brick.BadRequest({ message: "x", details: value }));
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    action("bigint", () => details({ n: 5n }));
+    action("circular", () => details(circular));
+    const before = (handler: any) =>
+      Effect.as(HttpEffect.appendPreResponseHandler(handler), good);
+    action("handler-throws", () =>
+      before(() => {
+        throw new Error("handler");
+      }),
+    );
+    action("handler-dies", () => before(() => Effect.die(new Error("dies"))));
+    return Brick.App({ services: [after], requestLogging: false });
+  };
+  for (const name of ["bigint", "circular", "handler-throws", "handler-dies"])
+    for (const query of ["", "?wait=1"])
+      it(`answers ${name}${query} with a 500`, async () => {
+        const app = track(make());
+        await app.start();
+        const answer = await Promise.race([
+          app.fetch(get(`/api/after/${name}${query}`)()),
+          Bun.sleep(2000),
+        ]);
+        expect(answer?.status).toBe(500);
+      });
+
+  const leaving = async (execute: () => Effect.Effect<unknown, never, any>) => {
+    const heard: unknown[] = [];
+    const left = Brick.Service("left");
+    left.action({
+      name: "go",
+      method: "GET",
+      execute: execute as () => Effect.Effect<any>,
+    });
+    const app = track(
+      Brick.App({
+        services: [left],
+        requestLogging: false,
+        onError: ({ error }) => Effect.sync(() => void heard.push(error)),
+      }),
+    );
+    await app.start();
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const leave = new AbortController();
+      const answer = app.fetch(
+        new Request("http://localhost/api/left/go", { signal: leave.signal }),
+      );
+      await Bun.sleep(5);
+      leave.abort();
+      const { status } = await answer;
+      return { status, heard, logged: errors.mock.calls.length };
+    } finally {
+      errors.mockRestore();
+    }
+  };
+
+  it("logs and reports nothing for a client that left", async () => {
+    const quiet = { heard: [], logged: 0 };
+    expect(
+      await leaving(() =>
+        Effect.uninterruptible(
+          Effect.andThen(
+            Effect.sleep(20),
+            Effect.fail(new Brick.BadRequest({ message: "late" }) as never),
+          ),
+        ),
+      ),
+    ).toEqual({ status: 499, ...quiet });
+    expect(
+      await leaving(() =>
+        Effect.sleep("30 seconds").pipe(
+          Effect.onInterrupt(() => Effect.die(new Error("cleanup"))),
+        ),
+      ),
+    ).toEqual({ status: 500, ...quiet });
+  });
+
+  it("interrupts a pre-response handler when the client leaves", async () => {
+    let interrupted = false;
+    const { status } = await leaving(() =>
+      HttpEffect.appendPreResponseHandler((_, response) =>
+        Effect.sleep("30 seconds").pipe(
+          Effect.as(response),
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              interrupted = true;
+            }),
+          ),
+        ),
+      ),
+    );
+    expect({ status, interrupted }).toEqual({ status: 499, interrupted: true });
+  });
+});
