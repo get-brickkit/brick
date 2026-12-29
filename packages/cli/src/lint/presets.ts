@@ -13,6 +13,7 @@ export const APP_RULES = [
   "declared-events",
   "declared-config",
   "test-colocated",
+  "host",
 ] as const;
 
 /** Always an error: no preset or rule setting turns it down. */
@@ -27,6 +28,7 @@ const RECOMMENDED: Record<string, LintSeverity> = {
   "get-is-read-only": "error",
   "declared-events": "error",
   "declared-config": "warn",
+  host: "error",
   "idempotent-listener": "warn",
   "socket-schemas": "error",
   "no-floating-calls": "error",

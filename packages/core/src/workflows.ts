@@ -18,9 +18,9 @@ import {
 } from "effect";
 import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { SqlError } from "effect/sql/SqlError";
-import type { DatabaseHandle } from "./db";
+import { isSqliteFile, type DatabaseHandle } from "./db";
 import { liveClock, pollUnref } from "./events/unref";
-import { useFeature } from "./features";
+import { engineSqliteFiles, useFeature } from "./features";
 import { ProcessRole } from "./role";
 import { makeStore, runIdOf } from "./workflow-store";
 import { prettyCause } from "./validation-issues";
@@ -190,6 +190,7 @@ export function workflowEngine<TClient = never>(
   options: WorkflowEngineOptions = {},
 ): Layer.Layer<WorkflowEngine.WorkflowEngine, SqlError, TClient> {
   useFeature("workflows");
+  if (isSqliteFile(database)) engineSqliteFiles.add(database.name);
   const leaseMs = options.leaseMs ?? 30_000;
   const retention =
     options.retention === false

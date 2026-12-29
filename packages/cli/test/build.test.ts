@@ -1,6 +1,14 @@
 import { expect, it } from "bun:test";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { cp, mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+} from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { missingDriversThrow } from "../src/optional-drivers";
 import {
@@ -576,3 +584,92 @@ export default Brick.App({ services: [main] });
   const usual = process.platform === "linux" ? 10_000_000 : 0;
   expect((await size(true)) - (await size(false))).toBeLessThan(usual);
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.
+
+it("stops at what the host cannot run, and gives a build for a worker the role api", async () => {
+  const dir = await tempProject("brick-host-build");
+  await linkPackages(dir);
+  // A package without side effects must not lose what the build writes before the app.
+  await Bun.write(join(dir, "package.json"), `{ "sideEffects": false }\n`);
+  await Bun.write(
+    join(dir, "app.ts"),
+    `import * as Brick from "@brickkit/core";
+import { Effect } from "effect";
+const database = Brick.Database("jobs", {
+  engine: "postgres",
+  tables: { schedules: Brick.scheduleTable("postgres") },
+});
+const jobs = Brick.Service("jobs", { database });
+jobs.schedule({ name: "cleanup", every: "1h", run: () => Effect.void });
+export const app = Brick.App({ services: [jobs] });
+`,
+  );
+  const refused = await runCli(["build", "app.ts", "--host", "vercel"], {
+    cwd: dir,
+  });
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toContain(
+    "Brick: the schedule 'jobs.cleanup' would never run on Vercel",
+  );
+  expect(await readdir(dir)).not.toContain("dist");
+
+  await Bun.write(
+    join(dir, "brick.config.ts"),
+    `export default { entry: "app.ts", host: { name: "vercel", background: "elsewhere" } };\n`,
+  );
+  const built = await runCli(["build", "--host", "vercel"], { cwd: dir });
+  expect(built.stderr).toBe("");
+  expect(built.code).toBe(0);
+
+  const role = async (env: Record<string, string>) => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `console.log((await import("./dist/brick/server.js")).app.role)`,
+      ],
+      { cwd: dir, env: { ...process.env, ...env }, stdout: "pipe" },
+    );
+    return (await new Response(child.stdout).text()).trim();
+  };
+  expect(await role({ BRICK_ROLE: "" })).toBe("api");
+  expect(await role({ BRICK_ROLE: "worker" })).toBe("worker");
+
+  // The role that the check went by is in the output, also when the server has no BRICK_ROLE.
+  await Bun.write(
+    join(dir, "brick.config.ts"),
+    `export default { entry: "app.ts", host: "vercel" };\n`,
+  );
+  const inRole = await runCli(["build"], {
+    cwd: dir,
+    env: { BRICK_ROLE: "api" },
+  });
+  expect(inRole.code).toBe(0);
+  expect(await role({ BRICK_ROLE: "" })).toBe("api");
+}, 45000);
+
+it("keeps the role of an app with only a background() loop, and warns", async () => {
+  const dir = await tempProject("brick-host-loop");
+  await linkPackages(dir);
+  await Bun.write(
+    join(dir, "app.ts"),
+    `import * as Brick from "@brickkit/core";
+import { Effect } from "effect";
+export const app = Brick.App({
+  services: [],
+  layer: Brick.background("tick", Effect.void, { every: "1 hour" }),
+});
+`,
+  );
+  await Bun.write(
+    join(dir, "brick.config.ts"),
+    `export default { entry: "app.ts", host: { name: "vercel", background: "elsewhere" } };\n`,
+  );
+  const built = await runCli(["build"], { cwd: dir });
+  expect(built.code).toBe(0);
+  expect(built.stderr).toContain(
+    "may start a background() loop in each function as well",
+  );
+  expect(
+    await readFile(join(dir, "dist/brick/server.js"), "utf8"),
+  ).not.toContain(`BRICK_ROLE ||= "api"`);
+}, 30000);

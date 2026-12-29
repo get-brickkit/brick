@@ -49,7 +49,21 @@ export default Brick.App({ services, layer: Reports });
 
 A logger in your `layer` now gets every failure that Brick logs while your app runs, also those of requests, sockets and background loops, which went around it to the console. And three crashes that nobody heard of are told of now: a defect in your own workflow, a cleanup that crashes beside an error that was answered, and an answer that breaks after its call, such as a 409 with a `BigInt` in its details. ([#463](https://github.com/get-brickkit/brick/pull/463) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🏕️ Your host tells you before, not after
+
+You added a nightly schedule and deployed to Vercel. The API answered, and the schedule never ran, because a function stops between requests. Nothing said so, then or later. Now you name the host:
+
+```ts
+export default defineConfig({ host: "vercel" });
+```
+
+`brick lint` and `brick build --host vercel` then say what would not run there and what to do: schedules, listeners, workflows, sockets, a SQLite file, a rate limit in `memory()`. `brick add` adds a note to a new schedule, workflow, listener or socket. An error stops the build. When a worker with `BRICK_ROLE=worker` runs on the same database, `background: "elsewhere"` says so, and a built app with listeners or schedules takes the role `api`. An app on a server that stays up hears nothing new. [What a host has to give](https://www.brickkit.dev/docs/hosts) has the list.
+
+A `KeyValueDriver` of your own can set `shared: false` when each process has its own values, as `memory()` now does.
+
 ### Before you upgrade
+
+**If your app runs on Vercel** and `brick build` named no host for it, such as one mounted through `app.fetch`, it now warns once at the start when it has listeners or schedules. Run a worker with `BRICK_ROLE=worker` on its database, and set `BRICK_ROLE=api` on Vercel. `brick lint` needs no change until you set `host`.
 
 **If your `layer` has a logger of its own,** failures now go to it and no longer to the console as well. Does an alert read stderr for them? Then point it at your logger, or add yours beside Brick's with `Logger.layer([mine], { mergeWithExisting: true })`.
 

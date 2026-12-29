@@ -122,6 +122,63 @@ export default Brick.App(config());
     ).toBe(true);
   });
 
+  it("says that the host of the config cannot run a schedule", async () => {
+    const root = await app({
+      "brick.config.ts": `export default { host: "vercel" };\n`,
+    });
+    expect((await add(root, "schedule", "cleanup")).stdout).toContain(
+      "note: Brick: the schedule 'orders.cleanup' would never run on Vercel: a function stops between requests, so nothing starts it.",
+    );
+  });
+
+  it("suggests a storage that the host of the config takes", async () => {
+    const root = await app({
+      "brick.config.ts": `export default { host: "vercel" };\n`,
+    });
+    for (const [kind, name] of [
+      ["action", "charge"],
+      ["webhook", "paid"],
+    ] as const) {
+      const { stdout } = await add(root, kind, name);
+      expect(stdout).toContain("driver: Brick.redis()");
+      expect(stdout).not.toContain("Brick.memory()");
+    }
+  });
+
+  it("suggests no storage on Cloudflare, where the deploy gives one", async () => {
+    const root = await app({
+      "brick.config.ts": `export default { host: "cloudflare" };\n`,
+    });
+    const { stdout } = await add(root, "action", "charge");
+    expect(stdout).toContain("is public: add rateLimit: [");
+    expect(stdout).not.toContain("Storage(");
+    expect((await add(root, "workflow", "refund")).stdout).toContain(
+      "may register workflows in its own layer",
+    );
+    expect((await add(root, "webhook", "paid")).stdout).not.toContain(
+      "Storage(",
+    );
+  });
+
+  it("finds the broker in what the entry imports", async () => {
+    const root = await app({
+      "brick.config.ts": `export default { host: "vercel" };\n`,
+      "src/sockets.ts": `import * as Brick from "@brickkit/core";
+export const sockets = { broker: Brick.redisBroker() };
+`,
+      "src/app.ts": `import * as Brick from "@brickkit/core";
+import "../_brick/services.gen";
+import { orders } from "./services/orders/orders.service";
+import { sockets } from "./sockets";
+
+export default Brick.App({ services: [orders], sockets });
+`,
+    });
+    const { stdout } = await add(root, "socket", "live");
+    expect(stdout).toContain("closes when the function");
+    expect(stdout).not.toContain("reaches only the clients of one instance");
+  });
+
   it("says what a kind still needs", async () => {
     const root = await app({
       "src/services/orders/orders.service.ts": `import * as Brick from "@brickkit/core";

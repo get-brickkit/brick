@@ -1,3 +1,4 @@
+import type { GLOBAL_SYMBOL } from "./client/telemetry-names";
 import { asRun, markedInRequest } from "./told";
 import { existsSync } from "node:fs";
 import {
@@ -103,6 +104,7 @@ import {
 import {
   LOCAL_FILES_ROUTE,
   localFileDirs,
+  localDirOf,
   localFilesRoute,
   type FileStorage,
 } from "./file-storage";
@@ -131,7 +133,7 @@ import {
   type AnyConfig,
   type ConfigRecord,
 } from "./config";
-import { settleBroker } from "./socket-redis";
+import { isRedisBroker, settleBroker } from "./socket-redis";
 import {
   Telemetry,
   instrumentFetch,
@@ -142,7 +144,12 @@ import {
   traceparentOf,
   traceRequest,
 } from "./telemetry";
-import { AppStorage, type KeyValueStorage } from "./storage";
+import {
+  AppStorage,
+  isRedis,
+  isUnshared,
+  type KeyValueStorage,
+} from "./storage";
 import {
   endpointRateLimit,
   markAddressSource,
@@ -154,10 +161,14 @@ import {
   type PluginEndpoint,
 } from "./plugin";
 import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
-import { useFeature } from "./features";
+import { engineSqliteFiles, useFeature, wasUsed } from "./features";
 import { refuseIgnored, refuseIgnoredIn, rejectRemoved } from "./guard";
 import { checkRecordAccess } from "./resource";
-import type { AnyDatabaseHandle, HostedDatabase } from "./db";
+import {
+  isSqliteFile,
+  type AnyDatabaseHandle,
+  type HostedDatabase,
+} from "./db";
 import type { EventListener } from "./events/types";
 import type { Schedule } from "./schedules/schedule";
 import type { AnyFiles, Files } from "./files";
@@ -197,7 +208,7 @@ import { workflowRuns, type WorkflowRuns } from "./workflow-runs";
 import { BackgroundScope } from "./background";
 import { ProcessRole, resolveRole, type Role } from "./role";
 import { WorkflowState } from "./workflows";
-import { AppBroker, localBroker, socketPath } from "./socket";
+import { AppBroker, isLocalBroker, localBroker, socketPath } from "./socket";
 import { prettyCause } from "./validation-issues";
 import {
   failureLog,
@@ -889,7 +900,39 @@ export interface AppNeeds {
   readonly sockets: boolean;
   /** Whether a rate limit or a webhook keeps its keys in the app's `storage`, and the app has none. */
   readonly storage: boolean;
+  /** The names of its databases that are SQLite in a file. */
+  readonly sqliteFiles: readonly string[];
+  /** Its other databases with their own connection, by name: SQLite in memory, or Postgres with a URL. */
+  readonly ownConnections: readonly string[];
+  /** Whether it has typed sockets and a `localBroker()`, the default, so an emit stays in its process. */
+  readonly localBroker: boolean;
+  /** Whether the rate limit or webhook of a request keeps its keys in a storage that processes do not share, such as `memory()`. */
+  readonly memoryStorage: boolean;
+  /** The same of a listener's rate limit, which only the process that delivers counts. */
+  readonly memoryListeners: boolean;
+  /** Whether `storage` is missing for listeners alone. */
+  readonly listenerStorage: boolean;
+  /** Whether such a storage holds no rate limit and no replay check, only the app's own values. */
+  readonly memoryValues: boolean;
+  /** Whether one of its storages is `redis()`. */
+  readonly redisStorage: boolean;
+  /** Whether its typed sockets use `redisBroker()`. */
+  readonly redisBroker: boolean;
+  /** Its file storages that write to a local directory. `name` is that of `Brick.Files`. */
+  readonly localFiles: readonly {
+    readonly name?: string;
+    readonly dir: string;
+  }[];
+  /** Whether this process made a `background()` loop. It may be another app's. */
+  readonly background: boolean;
+  /** Whether this process made a workflow engine or a workflow. It may be another app's. */
+  readonly workflows: boolean;
 }
+
+/** The host that `brick build` was told, set by its output. */
+const BUILT_HOST = Symbol.for(
+  "brickkit.core.built-host" satisfies typeof GLOBAL_SYMBOL.builtHost,
+);
 
 /** The `Hosting` of each app. Shared by name with another copy of the package. */
 const HOSTING = Symbol.for("brickkit.core.app.hosting");
@@ -2460,11 +2503,46 @@ export function createApp(
       eventsStarting = undefined;
       throw error;
     }));
+  let hostTold = false;
+  /** Once: what a Vercel Function does not run, for an app that no build checked. It only guesses, so it only warns. */
+  const tellHost = () => {
+    if (hostTold) return;
+    hostTold = true;
+    try {
+      if (
+        !process.env.VERCEL ||
+        (globalThis as Record<symbol, unknown>)[BUILT_HOST] !== undefined ||
+        role !== "all" ||
+        !delivers
+      )
+        return;
+      const idle = services.flatMap((service) => {
+        const told = (kind: string, part: EventListener | Schedule) =>
+          `the ${part.workflow ? "workflow" : kind} '${part.name.startsWith(`${service.name}.`) ? part.name : `${service.name}.${part.name}`}'`;
+        return [
+          ...service
+            .listSchedules()
+            .filter(({ enabled }) => enabled)
+            .map((schedule) => told("schedule", schedule)),
+          ...service
+            .listListeners()
+            .map((listener) => told("listener", listener)),
+        ];
+      });
+      if (idle.length)
+        console.warn(
+          `[Brick] This app runs on Vercel, where these do not run by themselves: ${idle.join(", ")}. Run a worker on this database with BRICK_ROLE=worker, and set BRICK_ROLE=api here.`,
+        );
+    } catch {
+      // A warning never fails a start or a request.
+    }
+  };
   // The layer first, so the app's background work starts at boot, then the plugins, and in a worker, which has no server to start for, event delivery.
   // The config is checked at start, not in Brick.App(): a test imports the app and calls it without the production values.
   let starting: Promise<void> | undefined;
   const start = () =>
     (starting ??= (async () => {
+      tellHost();
       refuseMissing(missing);
       if (
         options.static &&
@@ -2492,6 +2570,7 @@ export function createApp(
   ];
   let warned = !unstarted.length;
   const mounted: Fetch = async (input, init) => {
+    tellHost();
     refuseMissing(missing);
     if (!warned && !starting) {
       warned = true;
@@ -2672,33 +2751,84 @@ export function createApp(
       endpoints: [...(options.endpoints ?? []), ...added],
     }),
   });
+  /** Where each rate limit and webhook replay check counts: `undefined` where there is no storage. */
+  const counters = () => ({
+    requests: [
+      ...services
+        .filter((service) =>
+          // A tool without `http` is not among the actions.
+          [...service.listActions(), ...service.listTools()].some(
+            ({ config, webhook }: Partial<AnyAction>) =>
+              Boolean(config?.rateLimit || webhook?.replay),
+          ),
+        )
+        .map((service) => service.storage ?? options.storage),
+      ...endpointDefs
+        .filter((def) => def.rateLimit)
+        .map((def) => storageOfEndpoint(def) ?? options.storage),
+    ],
+    listeners: services
+      .filter((service) =>
+        service.listListeners().some(({ rateLimit }) => rateLimit),
+      )
+      .map((service) => service.storage ?? options.storage),
+  });
+  const localFiles = (): AppNeeds["localFiles"] =>
+    typeof BRICK_WITHOUT_FILES !== "undefined"
+      ? []
+      : [...placed, ...(options.files ?? [])].flatMap((storage) => {
+          const dir = localDirOf(storage);
+          if (!dir) return [];
+          return "name" in storage
+            ? [{ name: storage.name as string, dir }]
+            : [{ dir }];
+        });
   Object.defineProperty(app, HOSTING, {
-    get: (): Hosting => ({
-      needs: {
-        configs: configs(),
-        databases: hosted,
-        files: [...files.values()].filter(({ driver }) => !driver),
-        listeners,
-        schedules,
-        sockets: definition.sockets.length + raw.paths.length > 0,
-        storage:
-          !options.storage &&
-          (services.some(
-            (service) =>
-              !service.storage &&
-              (service
-                .listActions()
-                .some(({ config, webhook }) =>
-                  Boolean(config.rateLimit || webhook?.replay),
-                ) ||
-                service.listListeners().some(({ rateLimit }) => rateLimit)),
-          ) ||
-            endpointDefs.some(
-              (def) => def.rateLimit && !storageOfEndpoint(def),
-            )),
-      },
-      sockets,
-    }),
+    get: (): Hosting => {
+      const { requests, listeners: delivering } = counters();
+      const counting = [...requests, ...delivering];
+      const unshared = (storage: KeyValueStorage | undefined) =>
+        storage !== undefined && isUnshared(storage);
+      return {
+        needs: {
+          configs: configs(),
+          databases: hosted,
+          files: [...files.values()].filter(({ driver }) => !driver),
+          listeners,
+          schedules,
+          sockets: definition.sockets.length + raw.paths.length > 0,
+          storage: counting.some((storage) => !storage),
+          sqliteFiles: [
+            ...new Set([
+              ...[...handles.values()]
+                .filter(isSqliteFile)
+                .map(({ name }) => name),
+              // An engine sits in the app's layer. It may be another app's.
+              ...(options.layer ? engineSqliteFiles : []),
+            ]),
+          ],
+          ownConnections: [...handles.values()]
+            .filter(
+              (database) => !("Client" in database) && !isSqliteFile(database),
+            )
+            .map(({ name }) => name),
+          localBroker: definition.sockets.length > 0 && isLocalBroker(broker),
+          memoryStorage: requests.some(unshared),
+          memoryListeners: delivering.some(unshared),
+          listenerStorage:
+            requests.every(Boolean) && delivering.some((storage) => !storage),
+          memoryValues: [...storages].some(
+            (storage) => unshared(storage) && !counting.includes(storage),
+          ),
+          redisStorage: [...storages].some(isRedis),
+          redisBroker: definition.sockets.length > 0 && isRedisBroker(broker),
+          localFiles: localFiles(),
+          background: wasUsed("background"),
+          workflows: wasUsed("workflows"),
+        },
+        sockets,
+      };
+    },
   });
   const mounts = hostMounts(prefix, !!cors);
   return {

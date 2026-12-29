@@ -242,6 +242,18 @@ export const billing = Brick.Service("billing", {
 });
 ```
 
+## Host rule
+
+### host
+
+An app rule, in `recommended`. It reports what the [`host`](/docs/cli/config) of the config cannot run, at the line of the definition: see [What a host has to give](/docs/hosts). Work that would never run, data that would be lost and a protection that would stop are errors. A feature that works with a limit is a warning. On `server`, the default, it reports nothing, unless the config says `sleeps: true`.
+
+```text
+src/services/jobs/jobs.service.ts:11:1  error  Brick: the schedule 'jobs.cleanup' would never run on Vercel: a function stops between requests, so nothing starts it. ...  brick/host
+```
+
+No setting turns one finding off. `lint.rules` can lower `brick/host`, and `brick build` checks all the same.
+
 ## Correctness rules
 
 These rules are in `recommended`.
