@@ -773,12 +773,14 @@ export function logLine(
   recorded: unknown[],
   print: () => void,
 ): void {
-  recordLog(level, recorded);
+  // A logger of the app may print through here too: one line is one event.
+  const nested = printing;
+  if (!nested) recordLog(level, recorded);
   printing = true;
   try {
     print();
   } finally {
-    printing = false;
+    printing = nested;
   }
 }
 

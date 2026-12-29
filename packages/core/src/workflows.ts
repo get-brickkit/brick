@@ -24,6 +24,9 @@ import { useFeature } from "./features";
 import { ProcessRole } from "./role";
 import { makeStore, runIdOf } from "./workflow-store";
 import { prettyCause } from "./validation-issues";
+import { isRegistered } from "./events/workflow";
+import { asRun, asStored, asTold } from "./told";
+import { logLineOf, tell } from "./failures";
 
 export {
   Activity,
@@ -55,6 +58,27 @@ export const decodeResult = (text: string) =>
   Schema.decodeUnknownEffect(resultCodec)(JSON.parse(text)).pipe(
     Effect.orDie,
   ) as Effect.Effect<Workflow.Result<unknown, unknown>>;
+
+const toldDefects = <E>(cause: Cause.Cause<E>, mark = asTold<E>) =>
+  // A failure that the workflow declares is for its caller, and was not told of.
+  Cause.fromReasons<E>(
+    cause.reasons.flatMap((reason) =>
+      Cause.isDieReason(reason)
+        ? mark(Cause.fromReasons<E>([reason])).reasons
+        : [reason],
+    ),
+  );
+
+/** `result` for whoever waits for the run. The process that ran it told of a defect, so the one that waits does not tell of it again. */
+const toldResult = <A, E>(
+  result: Workflow.Result<A, E>,
+  mark = asTold<E>,
+): Workflow.Result<A, E> =>
+  result._tag === "Complete" && Exit.isFailure(result.exit)
+    ? new Workflow.Complete({
+        exit: Exit.failCause(toldDefects(result.exit.cause, mark)),
+      })
+    : result;
 
 /**
  * The rows of the engine's state, which the dashboard reads for its Workflows
@@ -330,7 +354,7 @@ export function workflowEngine<TClient = never>(
         const { result } = row ? JSON.parse(row) : ({} as { result?: string });
         return result === undefined
           ? Option.none<Run>()
-          : Option.some(yield* decodeResult(result));
+          : Option.some(toldResult(yield* decodeResult(result), asStored));
       });
 
     /** Whether a run has its result, or no row any more. */
@@ -378,94 +402,121 @@ export function workflowEngine<TClient = never>(
           { scope: reuseOrForkScope(state.instance.scope, executionScope) },
         );
         state.instance = instance;
-        state.fiber = yield* state
-          .execute(state.payload, state.instance.executionId)
-          .pipe(
-            Effect.onExit((exit) => {
-              if (
-                !state.interrupted ||
-                (!state.interruptedUnsafe &&
-                  !instance.suspended &&
-                  !instance.abandoned &&
-                  !(
-                    Context.get(
-                      instance.workflow.annotations,
-                      Workflow.SuspendOnFailure,
-                    ) && Exit.isFailure(exit)
-                  ))
-              )
-                return Effect.void;
-              instance.interrupted = true;
-              instance.suspended = false;
-              return Effect.withFiber((fiber) =>
-                Effect.interruptible(Fiber.interrupt(fiber)),
-              );
-            }),
-            (effect) => deferredState.trackRun(instance, effect),
-            Workflow.intoResult,
-            Effect.provideService(RetryingExecution, undefined),
-            Effect.provideService(WorkflowEngine.WorkflowInstance, instance),
-            Effect.provideService(WorkflowEngine.WorkflowEngine, engine),
-            Effect.onExit((exit) => {
-              if (Exit.isSuccess(exit) && exit.value._tag === "Suspended")
-                return Effect.void;
-              const close = Scope.close(executionScope, Exit.void);
-              if (Exit.isFailure(exit)) return close;
-              const wakeParents = (fiber: Fiber.Fiber<unknown, unknown>) =>
-                Fiber.await(fiber).pipe(
-                  Effect.flatMap(() =>
-                    Effect.forEach(
-                      state.parents,
-                      (parent) =>
-                        Effect.forkIn(resume(parent, "automatic"), scope),
-                      { discard: true },
-                    ),
+        state.fiber = yield* asRun(
+          state.execute(state.payload, state.instance.executionId),
+        ).pipe(
+          Effect.onExit((exit) => {
+            if (
+              !state.interrupted ||
+              (!state.interruptedUnsafe &&
+                !instance.suspended &&
+                !instance.abandoned &&
+                !(
+                  Context.get(
+                    instance.workflow.annotations,
+                    Workflow.SuspendOnFailure,
+                  ) && Exit.isFailure(exit)
+                ))
+            )
+              return Effect.void;
+            instance.interrupted = true;
+            instance.suspended = false;
+            return Effect.withFiber((fiber) =>
+              Effect.interruptible(Fiber.interrupt(fiber)),
+            );
+          }),
+          (effect) => deferredState.trackRun(instance, effect),
+          Workflow.intoResult,
+          Effect.provideService(RetryingExecution, undefined),
+          Effect.provideService(WorkflowEngine.WorkflowInstance, instance),
+          Effect.provideService(WorkflowEngine.WorkflowEngine, engine),
+          Effect.onExit((exit) => {
+            // With `CaptureDefects` off, a defect ends the fiber and is no result.
+            const ended =
+              Exit.isSuccess(exit) && exit.value._tag === "Complete"
+                ? exit.value.exit
+                : exit;
+            const name = instance.workflow._tag;
+            /** A typed failure is a result of the workflow, which it declares. `registerWorkflow` tells of its own. */
+            const crash = (cause: Cause.Cause<unknown> | undefined) =>
+              cause && Cause.hasDies(cause) && !isRegistered(name)
+                ? tell(
+                    `[Brick] Workflow '${name}' failed`,
+                    Cause.fromReasons(cause.reasons.filter(Cause.isDieReason)),
+                    {
+                      place: "workflow",
+                      name,
+                    },
+                  )
+                : Effect.void;
+            // With `SuspendOnFailure`, it waits with its failure.
+            if (Exit.isSuccess(exit) && exit.value._tag === "Suspended")
+              return crash(exit.value.cause);
+            const close = Effect.andThen(
+              crash(Exit.isFailure(ended) ? ended.cause : undefined),
+              Scope.close(executionScope, Exit.void),
+            );
+            if (Exit.isFailure(exit)) return close;
+            const wakeParents = (fiber: Fiber.Fiber<unknown, unknown>) =>
+              Fiber.await(fiber).pipe(
+                Effect.flatMap(() =>
+                  Effect.forEach(
+                    state.parents,
+                    (parent) =>
+                      Effect.forkIn(resume(parent, "automatic"), scope),
+                    { discard: true },
                   ),
-                  Effect.forkIn(scope),
-                );
-              return close.pipe(
-                Effect.andThen(
-                  Effect.suspend(() => {
-                    // Before the write: the renewal must not take a run that is ending for one that was lost.
-                    state.finished = true;
-                    seenDeferreds.delete(instance.executionId);
-                    const write = finish(
-                      instance.workflow._tag,
-                      instance.executionId,
-                      exit.value,
-                    );
-                    // The run has its result: if the row cannot take it now, it is written at a later turn, and the lease is renewed until then.
-                    return write.pipe(
-                      Effect.catchCause((cause) =>
-                        Cause.hasInterruptsOnly(cause)
-                          ? Effect.failCause(cause)
-                          : Effect.sync(() => {
-                              console.error(
-                                `[Brick] Workflow run ${instance.executionId} ended, but its end could not be saved; trying again:`,
-                                prettyCause(cause),
-                              );
-                              unsaved.set(instance.executionId, write);
-                            }),
-                      ),
-                    );
-                  }),
                 ),
-                Effect.andThen(Deferred.succeed(state.done, void 0)),
-                // Its row has the result: a later start, poll or wait reads that, as for a run another process ran. A run whose end is not saved yet stays until `saveUnsaved` writes it.
-                Effect.andThen(
-                  Effect.sync(() => {
-                    if (
-                      !unsaved.has(instance.executionId) &&
-                      executions.get(instance.executionId) === state
-                    )
-                      forget(instance.executionId);
-                  }),
-                ),
-                Effect.ensuring(Effect.withFiber(wakeParents)),
+                Effect.forkIn(scope),
               );
-            }),
-            Effect.forkIn(entry.scope),
-          ) as Effect.Effect<Fiber.Fiber<Run>>;
+            return close.pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  // Before the write: the renewal must not take a run that is ending for one that was lost.
+                  state.finished = true;
+                  seenDeferreds.delete(instance.executionId);
+                  const write = finish(
+                    instance.workflow._tag,
+                    instance.executionId,
+                    exit.value,
+                  );
+                  // The run has its result: if the row cannot take it now, it is written at a later turn, and the lease is renewed until then.
+                  return write.pipe(
+                    Effect.catchCause((cause) =>
+                      Cause.hasInterruptsOnly(cause)
+                        ? Effect.failCause(cause)
+                        : Effect.andThen(
+                            Effect.sync(() =>
+                              unsaved.set(instance.executionId, write),
+                            ),
+                            logLineOf(
+                              "error",
+                              `[Brick] Workflow run ${instance.executionId} ended, but its end could not be saved; trying again:`,
+                              prettyCause(cause),
+                            ),
+                          ),
+                    ),
+                  );
+                }),
+              ),
+              Effect.andThen(Deferred.succeed(state.done, void 0)),
+              // Its row has the result: a later start, poll or wait reads that, as for a run another process ran. A run whose end is not saved yet stays until `saveUnsaved` writes it.
+              Effect.andThen(
+                Effect.sync(() => {
+                  if (
+                    !unsaved.has(instance.executionId) &&
+                    executions.get(instance.executionId) === state
+                  )
+                    forget(instance.executionId);
+                }),
+              ),
+              Effect.ensuring(Effect.withFiber(wakeParents)),
+            );
+          }),
+          Effect.map((result) => toldResult(result)),
+          Effect.catchCause((cause) => Effect.failCause(toldDefects(cause))),
+          Effect.forkIn(entry.scope),
+        ) as Effect.Effect<Fiber.Fiber<Run>>;
       }, runSetup.withPermits(1));
 
     /**
@@ -486,7 +537,9 @@ export function workflowEngine<TClient = never>(
             );
           const { result } = JSON.parse(row) as { result?: string };
           if (result !== undefined)
-            return { result: yield* decodeResult(result) } as const;
+            return {
+              result: toldResult(yield* decodeResult(result), asStored),
+            } as const;
           if (parentId !== undefined) {
             const waiting = awaitedElsewhere.get(executionId);
             if (waiting) waiting.parents.add(parentId);
@@ -627,7 +680,8 @@ export function workflowEngine<TClient = never>(
           continue;
         forget(executionId);
         seenDeferreds.delete(executionId);
-        console.warn(
+        yield* logLineOf(
+          "warn",
           `[Brick] Workflow run ${executionId} was taken by another process: its lease ran out here.`,
         );
         if (state.fiber) yield* Fiber.interrupt(state.fiber);
@@ -720,11 +774,10 @@ export function workflowEngine<TClient = never>(
       Effect.catchCause(effect, (cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.failCause(cause)
-          : Effect.sync(() =>
-              console.error(
-                `[Brick] Workflow engine ${what} failed:`,
-                prettyCause(cause),
-              ),
+          : logLineOf(
+              "error",
+              `[Brick] Workflow engine ${what} failed:`,
+              prettyCause(cause),
             ),
       );
     let lastSweep = 0;
@@ -881,7 +934,11 @@ export function workflowEngine<TClient = never>(
                 : Effect.succeedNone;
             return exit._tag === "Success"
               ? Effect.succeedSome(exit.value)
-              : Effect.die(exit.cause);
+              : Effect.failCause(
+                  Cause.hasDies(exit.cause)
+                    ? asTold(Cause.die(exit.cause))
+                    : Cause.die(exit.cause),
+                );
           }),
         deferredResult: Effect.fnUntraced(function* (deferred) {
           const instance = yield* WorkflowEngine.WorkflowInstance;

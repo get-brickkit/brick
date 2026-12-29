@@ -1273,7 +1273,7 @@ describe("delivering events", () => {
     const errors = spyOn(console, "error").mockImplementation(() => {});
     try {
       expect(await recorder.hub.drain()).toBe(0);
-      expect(String(errors.mock.calls[0]![1])).toContain(
+      expect(String(errors.mock.calls[0]![2])).toContain(
         "needs a key-value storage",
       );
     } finally {
@@ -1316,7 +1316,7 @@ describe("delivering events", () => {
       await ctx.record();
       await asked.promise;
       await ctx.hub.stop();
-      expect(String(errors.mock.calls[0]![1])).toContain(
+      expect(String(errors.mock.calls[0]![2])).toContain(
         "did not answer within 2000 ms",
       );
     } finally {
@@ -2337,9 +2337,9 @@ describe("typed listener errors", () => {
     );
     expect((await hub.counts()).pending).toBe(1);
     const logged = log.mock.calls.find((call) =>
-      String(call[0]).includes("its retry() threw"),
+      String(call).includes("its retry() threw"),
     );
-    expect(logged?.[1]).toMatchObject({ message: "bad policy" });
+    expect(String(logged)).toContain("bad policy");
   });
 });
 

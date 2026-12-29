@@ -144,7 +144,7 @@ A few `Brick.App()` options shape every answer the app sends:
 
 - **`cors`** allows browser calls from other origins. `cors: "https://app.example.com"` allows one origin, a list allows several, and `{ origin, credentials: true }` allows cookies. Origins are compared exactly, and preflight requests are answered.
 - **`onResponse`** runs last on every response, so it is the place for security headers.
-- **`onError`** runs on each `5xx` that came from a failure or a defect, to report it.
+- **`onError`** runs on each `5xx` that came from a failure or a defect. Succeed with a `Response` to send that one instead. To report failures, use [`Brick.reportFailures`](/docs/errors#send-failures-to-your-own-tools), which also sees the ones outside HTTP.
 
 Every response carries an `x-trace-id` and an `x-request-id` header. A client that sends either header keeps its value, so a trace can span a frontend and the API.
 

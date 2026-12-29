@@ -1,5 +1,5 @@
+import { asRun } from "./told";
 import { Cause, Effect, Exit, Option, Schema, Tracer } from "effect";
-import { defaultLogger } from "./context";
 import type { AnySchema } from "./action";
 import { isRefusal } from "./errors";
 import { runGuard, type AnyGuarded } from "./guard";
@@ -14,6 +14,7 @@ import type { SocketRunner } from "./socket-server";
 import { ATTR, SPAN } from "./client/telemetry-names";
 import { startSocketSpan, type SocketSpan } from "./telemetry";
 import { refuseInSocket } from "./sensitive";
+import { interruptAsFailure, type TellFailure } from "./failures";
 
 /** Frames one connection may have waiting for its handlers. */
 const RAW_QUEUE_FRAMES = 1024;
@@ -304,6 +305,7 @@ export function mountRawSockets(options: {
   }[];
   prefix: string;
   run: SocketRunner;
+  tell: TellFailure;
   telemetry: boolean;
   drainTimeoutMs: number;
 }): RawSocketMount {
@@ -396,10 +398,22 @@ export function mountRawSockets(options: {
       effect: Effect.Effect<A, E, R>,
     ): Effect.Effect<A, E, R> =>
       conn.span
-        ? Effect.withParentSpan(effect, conn.span.span, {
+        ? Effect.withParentSpan(asRun(effect), conn.span.span, {
             captureStackTrace: false,
           })
-        : effect;
+        : asRun(effect);
+
+    /** Logs and reports what no client is told of. */
+    const told = (cause: Cause.Cause<unknown>, during: string) =>
+      options.tell(
+        `[Brick socket ${service}.${name}] ${during}`,
+        interruptAsFailure(cause),
+        {
+          place: "socket",
+          service,
+          name,
+        },
+      );
 
     /** A callback failed: the `error` hook decides, and by default the connection closes with 1011. */
     const failed = async (
@@ -424,15 +438,15 @@ export function mountRawSockets(options: {
             ),
           );
           if (Exit.isSuccess(hook)) outcome = hook.value;
-          else if (!Cause.hasInterruptsOnly(hook.cause))
-            defaultLogger.error({
-              error: Cause.squash(hook.cause),
-              service,
-              socket: name,
-            });
-        } else defaultLogger.error({ error, service, socket: name, phase: at });
+          else {
+            // The hook did not get to handle it.
+            told(cause, at);
+            told(hook.cause, "error hook");
+          }
+        } else told(cause, at);
       } catch (hookError) {
-        defaultLogger.error({ error: hookError, service, socket: name });
+        told(cause, at);
+        told(Cause.die(hookError), "error hook");
       }
       if (outcome !== "continue" && at !== "close")
         conn.close(SOCKET_CLOSE.serverError, "Socket handler failed");
@@ -662,9 +676,8 @@ export function mountRawSockets(options: {
       let status: number | undefined;
       if (Exit.isSuccess(exit)) status = exit.value;
       else {
-        const error = Cause.squash(exit.cause);
-        conn.failure = { error };
-        defaultLogger.error({ error, service, socket: name });
+        conn.failure = { error: Cause.squash(exit.cause) };
+        told(exit.cause, "upgrade");
         status = 500;
       }
       if (status === undefined)

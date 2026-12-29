@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import type { Stage } from "./action";
+import { logLineOf } from "./failures";
 import { CurrentIdentity, type Identity } from "./actor";
 import { DashboardIdentity } from "./dashboard-identity";
 import type { AnyDatabaseHandle } from "./db";
@@ -254,7 +255,8 @@ export function auditStage(
             .pipe(
               Effect.catch((error) =>
                 Effect.as(
-                  Effect.logError(
+                  logLineOf(
+                    "error",
                     `audit: could not tell whether the audit rows of '${config.name}' committed, so none is added`,
                     error,
                   ),
@@ -278,7 +280,8 @@ export function auditStage(
           yield* ctx.db.insert(table).values(row);
         }).pipe(
           Effect.catchCause((cause) =>
-            Effect.logError(
+            logLineOf(
+              "error",
               `audit: '${config.name}' ran but its audit row was not written`,
               row,
               cause,

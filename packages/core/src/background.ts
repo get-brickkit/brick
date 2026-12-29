@@ -11,6 +11,8 @@ import {
 import { unref } from "./events/unref";
 import { ProcessRole } from "./role";
 import { ATTR } from "./client/telemetry-names";
+import { logLineOf, tell } from "./failures";
+import { asRun } from "./told";
 
 /** What `background` takes besides the effect. */
 export interface BackgroundOptions {
@@ -44,11 +46,14 @@ export class BackgroundScope extends Context.Service<
  * scope closing, is not caught: Effect does not run handlers for it.
  */
 const run = <E, R>(name: string, effect: Effect.Effect<unknown, E, R>) =>
-  effect.pipe(
+  asRun(effect).pipe(
     Effect.tapCause((cause) =>
       Cause.hasInterruptsOnly(cause)
-        ? Effect.logWarning(`[Brick] Background '${name}' was interrupted`)
-        : Effect.logError(`[Brick] Background '${name}' failed`, cause),
+        ? logLineOf("warn", `[Brick] Background '${name}' was interrupted`)
+        : tell(`[Brick] Background '${name}' failed`, cause, {
+            place: "background",
+            name,
+          }),
     ),
     Effect.withSpan(`background ${name}`, {
       root: true,

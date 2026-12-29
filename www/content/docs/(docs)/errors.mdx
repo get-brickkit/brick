@@ -121,7 +121,50 @@ A defect is an error nobody planned for: a thrown exception, `Effect.die`, an `E
 }
 ```
 
-The message never reaches the client, so a database error cannot leak a table name or a connection string. The dashboard's **Errors** view lists each one with its trace. To send it to an error tracker as well, set the `onError` option of `Brick.App()`.
+The message never reaches the client, so a database error cannot leak a table name or a connection string. The dashboard's **Errors** view lists each one with its trace. To send it to an error tracker as well, see the next section.
+
+## Send failures to your own tools
+
+`Brick.reportFailures` hands every unexpected failure of the app to a function of yours. Put it in the app's `layer`:
+
+```ts
+declare const Sentry: {
+  readonly captureException: (error: Error, context: object) => void;
+};
+const orders = Brick.Service("orders");
+// ---cut---
+import * as Brick from "@brickkit/core";
+
+const Reports = Brick.reportFailures(({ error, where }) =>
+  Sentry.captureException(error, { tags: { ...where } }),
+);
+
+export default Brick.App({ services: [orders], layer: Reports });
+```
+
+It covers the whole app, and not the HTTP requests alone:
+
+| A failure in                                                | Reported when         | `where.place`                                     |
+| ----------------------------------------------------------- | --------------------- | ------------------------------------------------- |
+| An action, a webhook, an endpoint, a plugin's middleware    | It answers a 5xx      | `"action"`, `"webhook"`, `"endpoint"`, `"plugin"` |
+| `action.run()` in your own code                             | It would answer a 5xx | `"action"`                                        |
+| A listener or a schedule                                    | Always, for each try  | `"listener"`, `"schedule"`                        |
+| The `run` of a listener or a schedule with `workflow: true` | Always                | `"workflow"`                                      |
+| A workflow of your own on `workflowEngine`                  | It ends with a defect | `"workflow"`                                      |
+| A `background()` loop, and a socket's callback              | Always                | `"background"`, `"socket"`                        |
+| `onError`, `onResponse` and `afterCommit`                   | Always                | `"hook"`                                          |
+
+A `404`, an input that its schema refuses, and a client that left are not reported. A listener that runs past its `claimTimeout` is stopped and logged, and not reported. A socket handler's declared error goes to the client, so it is not reported either. A raw socket with an `error` callback of its own handles its failures there, apart from one during the upgrade, which is reported. When the storage of a rate limit is down, Brick warns of it once in the log, and the `503` answers are not reported. To leave out one error of your own, give it Effect's mark `[ErrorReporter.ignore]: true`: it is logged and not reported.
+
+`where` also has the `name`, the `service` of an action, a webhook or a socket, the `requestId` and `traceId` of a request, and the `attempt` of a listener or a schedule. A failure in a plugin's middleware has only its `place`, and one in `onError` or `onResponse` only its `place` and `name`. A failure that passes through several actions is reported once, at the place where it happened.
+
+**What leaves the server.** Your function gets the error with its message and stack, and the names and ids in `where`. It gets no request, header or body. A value that a schema refused and the secrets of `Sensitive` fields are taken out of the error first. The rest of an error's message goes along as you wrote it, so do not put a secret in one.
+
+**When the tool itself fails,** Brick logs that, and the answer or the loop goes on. Your function may return a Promise, or an Effect that needs no services. Brick runs it and does not wait for its end. If the tool keeps reports in memory, flush it in a finalizer of your `layer`. A failure of what the tool itself runs, such as an action that stores the report, is printed on the console and not sent to the tool again. For that, return the Promise or the Effect of the work: Brick recognizes other work only for five seconds. The same holds for a listener of an event that the tool emits, as long as the process runs. After a restart, or in another process, its failure is reported like any other, so a tool that emits events should skip its own listener by `where.name`.
+
+For two tools, pass two functions to one call: `Brick.reportFailures(toSentry, toPostHog)`. A second layer of reports replaces the first. A reporter made with Effect's `ErrorReporter` works too, and reads the place with `fiber.getRef(Brick.CurrentFailurePlace)`.
+
+To change the answer of a failed request, use the [`onError`](/docs/routes-and-http) option. It runs for HTTP requests only.
 
 ## Callers can handle each error
 

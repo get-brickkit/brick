@@ -99,7 +99,7 @@ async function setup(engine: "sqlite" | "postgres") {
 
 /** What the dispatcher logged: other suites in the process write to `console.error` too. */
 const brickErrors = (spy: { mock: { calls: unknown[][] } }) =>
-  spy.mock.calls.filter(([tag]) => tag === "[Brick events]");
+  spy.mock.calls.filter(([, tag]) => tag === "[Brick events]");
 
 const engines: ["sqlite" | "postgres", boolean][] = [
   ["sqlite", true],

@@ -1,4 +1,12 @@
-import { Cause, Effect, Exit, Schema, SchemaAST, SchemaIssue } from "effect";
+import {
+  Cause,
+  Effect,
+  ErrorReporter,
+  Exit,
+  Schema,
+  SchemaAST,
+  SchemaIssue,
+} from "effect";
 import type { ValidationIssue } from "./errors";
 
 type Issue = SchemaIssue.Issue;
@@ -425,6 +433,18 @@ export function issuesForLog(error: Schema.SchemaError, schema: Ast): string {
   return `${lines.slice(0, MAX_LOGGED).join("; ")}${more > 0 ? `; and ${more} more` : ""}`;
 }
 
+/** What Effect's reporters read of `error`: whether it is ignored, its severity and its attributes. */
+export const reporterMarks = (error: object): ErrorReporter.Reportable =>
+  Object.fromEntries(
+    [
+      ErrorReporter.ignore,
+      ErrorReporter.severity,
+      ErrorReporter.attributes,
+    ].flatMap((key) =>
+      key in error ? [[key, (error as ErrorReporter.Reportable)[key]]] : [],
+    ),
+  );
+
 /** An error with a text of our own, and the lines of the stack of `original` that say where it was thrown. */
 function retold(original: Error, message: string, cause?: unknown): Error {
   const frames = (original.stack ?? "")
@@ -432,12 +452,15 @@ function retold(original: Error, message: string, cause?: unknown): Error {
     .filter((line) => /^\s+at /.test(line));
   return Object.assign(
     new Error(message, cause === undefined ? undefined : { cause }),
+    reporterMarks(original),
     {
       name: original.name,
       stack: [`${original.name}: ${message}`, ...frames].join("\n"),
     },
   );
 }
+
+const PLAIN_ARGS = Symbol.for("effect/Data/Error/plainArgs");
 
 /** `issuesForLog`, for a schema that is known only by the issue it gave. */
 const foundBy = (issue: Issue): string =>
@@ -464,14 +487,29 @@ export function shownError(
   const shown = SchemaIssue.isIssue(cause)
     ? new Error(foundBy(cause))
     : shownError(cause, [...above, error]);
-  if (shown === cause) return error;
+  const errors =
+    error instanceof AggregateError && Array.isArray(error.errors)
+      ? error.errors
+      : [];
+  const shownErrors = errors.map((each) => shownError(each, [...above, error]));
+  const sameErrors = shownErrors.every((each, at) => each === errors[at]);
+  if (shown === cause && sameErrors) return error;
+  if (!("_tag" in error) && sameErrors)
+    return retold(error, error.message, shown);
+  const {
+    // Where Effect keeps the fields that an error was made with, the cause too.
+    [PLAIN_ARGS]: _made,
+    ...fields
+  } = Object.getOwnPropertyDescriptors(error) as Record<
+    PropertyKey,
+    PropertyDescriptor
+  >;
   // A failure keeps its class, which its status and code come from.
-  return "_tag" in error
-    ? Object.create(Object.getPrototypeOf(error), {
-        ...Object.getOwnPropertyDescriptors(error),
-        cause: { value: shown },
-      })
-    : retold(error, error.message, shown);
+  return Object.create(Object.getPrototypeOf(error), {
+    ...fields,
+    ...(shown !== cause && { cause: { value: shown } }),
+    ...(!sameErrors && { errors: { value: shownErrors } }),
+  });
 }
 
 /** `reason` with another error, and with the spans it went through: they say where it happened. */
@@ -490,13 +528,30 @@ export function withHeld(
       ).annotate(Cause.reasonAnnotations(reason));
 }
 
-/** `cause`, with each error as `shownError` gives it. */
-export const shownCause = <E>(cause: Cause.Cause<E>): Cause.Cause<unknown> =>
-  Cause.fromReasons(
-    cause.reasons.map((reason) => withHeld(reason, (held) => shownError(held))),
-  );
+/** What stands for an error that cannot be copied or read. It says nothing of it, as that may be a secret. */
+export const unreadable = (): Error =>
+  new Error("An error that cannot be read");
 
-/** `Cause.pretty`, for a log: see `shownError`. */
+/**
+ * `shownError` of `held`, or a stand-in when it cannot be printed: a getter
+ * that throws would fail whoever reads it later, with a text that may hold a
+ * secret. `Cause.pretty` reads all that a log and a report read.
+ */
+export const readable = (held: unknown): unknown => {
+  try {
+    const shown = shownError(held);
+    Cause.pretty(Cause.die(shown));
+    return shown;
+  } catch {
+    return unreadable();
+  }
+};
+
+/** `cause`, with each error as `readable` gives it. */
+export const shownCause = <E>(cause: Cause.Cause<E>): Cause.Cause<unknown> =>
+  Cause.fromReasons(cause.reasons.map((reason) => withHeld(reason, readable)));
+
+/** `Cause.pretty`, for a log: see `readable`. It never throws. */
 export const prettyCause = (cause: Cause.Cause<unknown>): string =>
   Cause.pretty(shownCause(cause));
 

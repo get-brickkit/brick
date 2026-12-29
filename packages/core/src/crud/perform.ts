@@ -1,3 +1,5 @@
+import { reporterMarks } from "../validation-issues";
+import { asRun } from "../told";
 import { Cause, Effect, Exit, Option, Result } from "effect";
 import {
   type Column,
@@ -28,6 +30,7 @@ import {
   NotFound,
   codeOf,
   failureOfCause,
+  untold,
   isDeclaredOrStandard,
   prefixedFailure,
   statusOf,
@@ -54,7 +57,7 @@ import type {
 } from "./types";
 import { statements } from "./statement";
 import { condition } from "./where";
-import { prettyCause } from "../validation-issues";
+import { interruptAsFailure, tell } from "../failures";
 
 /** Each bulk operation runs its single-row operation once per item. */
 export const bulkOperations: Record<
@@ -117,8 +120,19 @@ interface Outer {
   record?: EventRecorder | undefined;
 }
 
+/** `copy` with what Effect's reporters read of `failure`. Defined and not assigned: its class may have them as getters. */
+const withMarks = <E extends object>(copy: E, failure: object): E => {
+  for (const [key, value] of Object.entries(reporterMarks(failure)))
+    Object.defineProperty(copy, key, { value, enumerable: true });
+  return copy;
+};
+
 /** `failure` for item `index` of a batch: the same status and code, a longer message, and the item in `details`. */
-function prefixItem(failure: Failure, index: number): Failure {
+function prefixItem(
+  failure: Failure,
+  index: number,
+  wasTold: boolean,
+): Failure {
   const message = `Item ${index}: ${failure.message}`;
   const details = {
     index,
@@ -130,21 +144,30 @@ function prefixItem(failure: Failure, index: number): Failure {
   if (failure instanceof BrickError)
     return prefixedFailure(
       failure,
-      new BrickError({
-        code: failure.code,
-        message,
-        status: statusOf(failure),
-        details,
-        cause,
-      }),
+      withMarks(
+        new BrickError({
+          code: failure.code,
+          message,
+          status: statusOf(failure),
+          details,
+          cause,
+        }),
+        failure,
+      ),
+      wasTold,
     );
   const copy = new (failure.constructor as new (fields: object) => Failure)({
     message,
     details,
   });
   Object.defineProperty(copy, "cause", { value: cause, configurable: true });
-  return prefixedFailure(failure, copy);
+  withMarks(copy, failure);
+  return prefixedFailure(failure, copy, wasTold);
 }
+
+const holdsError = (reason: Cause.Reason<unknown>, error: unknown) =>
+  (Cause.isFailReason(reason) && reason.error === error) ||
+  (Cause.isDieReason(reason) && reason.defect === error);
 
 const attempt = <A>(build: () => A) =>
   Effect.try({ try: build, catch: (error) => error });
@@ -202,14 +225,22 @@ export function operations(model: CrudModel) {
       if (!chain.length) continue;
       merged[name] =
         name === "afterCommit"
-          ? // The write is committed: every hook runs, and the first failure is reported.
+          ? // The write is committed: every hook runs, and each failure is reported.
             (args) =>
               Effect.forEach(chain, (hook) =>
                 Effect.exit(Effect.suspend(() => hook(args))),
               ).pipe(
                 Effect.flatMap((exits) => {
-                  const failed = exits.find(Exit.isFailure);
-                  return failed ? Effect.failCause(failed.cause) : Effect.void;
+                  const reasons = exits
+                    .filter(Exit.isFailure)
+                    .flatMap(
+                      ({ cause }) =>
+                        interruptAsFailure(cause)
+                          .reasons as Cause.Cause<never>["reasons"],
+                    );
+                  return reasons.length
+                    ? Effect.failCause(Cause.fromReasons(reasons))
+                    : Effect.void;
                 }),
               )
           : (args) =>
@@ -562,11 +593,18 @@ export function operations(model: CrudModel) {
         any
       >
     ).pipe(
+      asRun,
       Effect.catchCause((cause) =>
         // The write is committed: report the failure, keep the result.
-        Effect.logError(
+        tell(
           `${resource.name} afterCommit hook failed`,
-          prettyCause(cause),
+          interruptAsFailure(cause),
+          {
+            place: "hook",
+            name: `${resource.name}.afterCommit`,
+            requestId: call.ctx.requestId,
+            traceId: call.ctx.traceId,
+          },
         ),
       ),
     ) as Effect.Effect<void, never, any>;
@@ -791,7 +829,23 @@ export function operations(model: CrudModel) {
               const failure = failureOfCause(cause);
               return failure !== undefined &&
                 (failure instanceof BrickError || isDeclaredOrStandard(failure))
-                ? Effect.fail(prefixItem(failure, index))
+                ? Effect.failCause(
+                    Cause.fromReasons([
+                      Cause.makeFailReason(
+                        prefixItem(
+                          failure,
+                          index,
+                          !untold(cause, ctx).some((reason) =>
+                            holdsError(reason, failure),
+                          ),
+                        ),
+                      ),
+                      // What crashed beside it, such as a cleanup.
+                      ...cause.reasons.filter(
+                        (reason) => !holdsError(reason, failure),
+                      ),
+                    ]),
+                  )
                 : Effect.failCause(cause);
             }),
           ),

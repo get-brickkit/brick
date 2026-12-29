@@ -15,7 +15,7 @@ import {
   type InputOf,
   type Stage,
 } from "./action";
-import { defaultLogger, inCall, type CallContext } from "./context";
+import { inCall, type CallContext } from "./context";
 import { handler, type Handled, type Yielded } from "./handler";
 import { checkBodyLimit, payloadTooLarge, readCapped } from "./body-limit";
 import {
@@ -34,6 +34,7 @@ import type { AuditOptions } from "./audit";
 import { isObjectSchema } from "./routes";
 import type { RateLimits } from "./rate-limit";
 import { prettyCause } from "./validation-issues";
+import { failureLog, logLineOf } from "./failures";
 
 /** What a verifier sees of a delivery. */
 export interface WebhookRequest {
@@ -287,7 +288,7 @@ export function createWebhook(
     strict: false,
   };
   const base = createAction(host, actionConfig);
-  const stages = stagesOf(actionConfig, host);
+  const stages = stagesOf(actionConfig, host, undefined, "webhook");
   const inputAt = stages.findIndex((stage) => stage.name === "input");
   const beforeClaim = stages.slice(0, inputAt + 1);
   const rest = stages.slice(inputAt + 1);
@@ -305,7 +306,8 @@ export function createWebhook(
         if (error instanceof ConfigProblem) return Effect.die(error);
         // A lookup that failed is not a bad signature: 503, so the provider retries.
         const lookup = error instanceof SecretLookupFailed;
-        return Effect.logWarning(
+        return logLineOf(
+          "warn",
           lookup
             ? "A webhook's secret lookup failed, so its delivery was answered 503"
             : "A webhook verifier threw, so its delivery was refused",
@@ -426,7 +428,8 @@ export function createWebhook(
             .put(key, HANDLED, ttlMs)
             .pipe(
               Effect.catchCause((cause) =>
-                Effect.logWarning(
+                logLineOf(
+                  "warn",
                   "Webhook handled, but its id was not recorded; a retry may run it again",
                   prettyCause(cause),
                 ),
@@ -501,10 +504,18 @@ export function createWebhook(
       return result === undefined ? { ok: true } : result;
     }).pipe(
       (effect) => inCall(callContext, effect),
-      normalizeFailures({
-        logger: defaultLogger,
+      normalizeFailures(() => ({
+        logger: failureLog({
+          place: "webhook",
+          service: host.name,
+          name,
+          requestId: callContext.requestId,
+          traceId: callContext.traceId,
+        }),
         requestId: callContext.requestId,
-      }),
+        call: callContext,
+        marked: true,
+      })),
       Effect.ensuring(
         Effect.suspend(() =>
           recordWebhook(name, delivery.eventId, delivery.outcome),
