@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type * as Brick from "@brickkit/core";
@@ -7,6 +7,7 @@ import type { BunPlugin } from "bun";
 import { loadBrickApp } from "./app-entry";
 import { missingDriversThrow } from "./optional-drivers";
 import { ownModule } from "./own-module";
+import { GLOBAL_SYMBOL } from "./protocol";
 import {
   ConfigError,
   DEFAULT_OUTDIR,
@@ -340,15 +341,19 @@ async function checkTypes(entry: string) {
   );
 }
 
-/**
- * The app, and the code that checks the input and output of its actions, by its
- * hash. `@brickkit/core`'s compiled-schema.ts writes it when it finds this map:
- * the executable cannot make code from text. An older core leaves it empty.
- */
+/** What `@brickkit/core` fills while the app loads (its compiled-schema.ts). An older core leaves it empty. */
+interface WantedDecoders {
+  /** The code of each decoder, a module, by its hash. */
+  readonly code: Map<string, string>;
+  /** The file that has `useDecoders`. */
+  host?: string;
+}
+
+/** The app, and the code that checks the input and output of its actions: the executable cannot make code from text. */
 async function loadWithDecoders(entry: string) {
   const shared = globalThis as Record<symbol, unknown>;
-  const wanted = Symbol.for("brickkit.core.decoders.wanted");
-  const decoders = new Map<string, string>();
+  const wanted = Symbol.for(GLOBAL_SYMBOL.decodersWanted);
+  const decoders: WantedDecoders = { code: new Map() };
   shared[wanted] = decoders;
   try {
     return { app: await loadBrickApp(entry), decoders };
@@ -357,39 +362,24 @@ async function loadWithDecoders(entry: string) {
   }
 }
 
-/** What the code of a decoder imports. */
-const DECODER_RUNTIME = "effect/schema/SchemaCompiler/runtime";
-
 /** Writes each decoder as a module, and `decoders.js`, which hands them to the app by their hash. */
-async function writeDecoders(
-  decoders: Map<string, string>,
-  entry: string,
-  staging: string,
-) {
-  const hashes = [...decoders.keys()];
-  // The one `@brickkit/core` runs with: the app, or the folder the build writes to, may find another or none.
-  const core = Bun.resolveSync("@brickkit/core/host", dirname(entry));
-  const runtime = JSON.stringify(
-    Bun.resolveSync(DECODER_RUNTIME, dirname(realpathSync(core))),
-  );
+async function writeDecoders({ code, host }: WantedDecoders, staging: string) {
+  const hashes = [...code.keys()];
   await Promise.all(
-    [...decoders].map(([hash, code]) =>
-      Bun.write(
-        join(staging, "decoders", `${hash}.js`),
-        code.replace(`"${DECODER_RUNTIME}"`, runtime),
-      ),
+    [...code].map(([hash, text]) =>
+      Bun.write(join(staging, "decoders", `${hash}.js`), text),
     ),
   );
   await Bun.write(
     join(staging, "decoders.js"),
-    `${hashes.map((hash, at) => `import { install as i${at} } from "./decoders/${hash}.js";`).join("\n")}
-import { useDecoders } from ${JSON.stringify(core)};
+    `import { useDecoders } from ${JSON.stringify(host)};
+${hashes.map((hash, at) => `import { install as i${at} } from "./decoders/${hash}.js";`).join("\n")}
 useDecoders(new Map([${hashes.map((hash, at) => `["${hash}", i${at}]`).join(", ")}]));
 `,
   );
 }
 
-/** What a build records of the app: its routes, as `definition` lists them. There is nothing to precompile. */
+/** What a build records of the app: its routes, as `definition` lists them. */
 interface BuildIR {
   readonly version: 1;
   readonly target: "bun-effect";
@@ -461,7 +451,7 @@ export async function buildApplication(options: BuildApplicationOptions) {
       ? join(outdir, "dashboard")
       : undefined;
     const theme = JSON.stringify(options.dashboard?.theme);
-    const source = `${decoders?.size ? 'import "./decoders.js";\n' : ""}import { fileURLToPath } from "node:url";
+    const source = `${decoders?.code.size ? 'import "./decoders.js";\n' : ""}import { fileURLToPath } from "node:url";
 import { ${exported} as app } from ${JSON.stringify(entry)};
 import { resolvePort } from ${JSON.stringify(ownModule("config"))};
 import { serveApp, shutdownOnSignal } from ${JSON.stringify(ownModule("serve"))};
@@ -481,7 +471,7 @@ if (import.meta.main) {
     // JavaScript, as the compiler type checks a TypeScript entry and refuses its `.ts` import.
     const main = join(staging, "entry.js");
     await Bun.write(main, source);
-    if (decoders?.size) await writeDecoders(decoders, entry, staging);
+    if (decoders?.code.size) await writeDecoders(decoders, staging);
     if (options.compile) {
       const inside = app.definition.dashboard !== undefined;
       if (inside && options.bundle)

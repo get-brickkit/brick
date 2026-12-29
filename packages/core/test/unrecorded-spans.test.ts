@@ -1,5 +1,13 @@
 import { expect, it } from "bun:test";
-import { Context, Effect, Layer, Option, Schema, Tracer } from "effect";
+import {
+  Context,
+  Effect,
+  Layer,
+  Option,
+  References,
+  Schema,
+  Tracer,
+} from "effect";
 import { HttpRouter } from "effect/http";
 import * as Brick from "../src";
 
@@ -69,8 +77,10 @@ it("a request makes a span for each callback", async () => {
 
 it("unrecordedSpans: false makes none while nothing records them", async () => {
   expect(await ask({ unrecordedSpans: false })).toEqual([null, null]);
-  // Another app of the process keeps its own.
+  // Another app of the process keeps its own, also one that turned the tracer off by itself.
   expect(await ask({})).toEqual(names);
+  const off = Layer.succeed(References.TracerEnabled)(false);
+  expect(await ask({ layer: off })).toEqual(names);
 });
 
 it("unrecordedSpans: false keeps them for telemetry and for the app's own tracer", async () => {

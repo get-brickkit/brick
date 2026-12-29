@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import * as Brick from "../src";
-import { useDecoders } from "../src/compiled-schema";
+import { useDecoders, type WantedDecoders } from "../src/compiled-schema";
 
-const WANTED = Symbol.for("brickkit.core.decoders.wanted");
+const WANTED = Symbol.for(Brick.GLOBAL_SYMBOL.decodersWanted);
 const shared = globalThis as Record<symbol, unknown>;
 const dirs: string[] = [];
 afterEach(async () => {
@@ -41,7 +41,7 @@ const appWith = (max: number, more: Record<string, any> = {}) => {
 
 /** What `brick build --compile` does with an app: its decoders by hash, and how often each was put in place. */
 const build = async (max: number) => {
-  const wanted = new Map<string, string>();
+  const wanted: WantedDecoders = { code: new Map() };
   shared[WANTED] = wanted;
   appWith(max);
   delete shared[WANTED];
@@ -49,14 +49,8 @@ const build = async (max: number) => {
   dirs.push(dir);
   const installed: string[] = [];
   const built = new Map<string, (asts: any) => void>();
-  for (const [hash, code] of wanted) {
-    await Bun.write(
-      join(dir, `${hash}.js`),
-      code.replace(
-        /"(effect\/[^"]+)"/,
-        (_, name) => `"${Bun.resolveSync(name, import.meta.dir)}"`,
-      ),
-    );
+  for (const [hash, code] of wanted.code) {
+    await Bun.write(join(dir, `${hash}.js`), code);
     const { install } = await import(join(dir, `${hash}.js`));
     built.set(hash, (asts) => {
       installed.push(hash);

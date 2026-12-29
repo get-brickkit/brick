@@ -486,3 +486,51 @@ if (process.env.USE) {
     "app.ts has an import() of a name that is computed",
   );
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.
+
+it("compiles an app whose entry stands where @brickkit/core cannot be found", async () => {
+  const dir = tempDir("brick-compile-mono");
+  const api = join(dir, "packages/api");
+  await linkPackages(api);
+  await symlink(
+    realpathSync(join(root, "packages/core/node_modules/effect")),
+    join(api, "node_modules/effect"),
+  );
+  await Bun.write(
+    join(api, "index.ts"),
+    `import * as Brick from "@brickkit/core";
+import { Effect, Schema } from "effect";
+const main = Brick.Service("main");
+main.action({ name: "get", method: "GET", output: Schema.Struct({ ok: Schema.Boolean }), execute: () => Effect.succeed({ ok: true, more: 1 }) });
+export default Brick.App({ services: [main] });
+`,
+  );
+  const deploy = join(dir, "packages/deploy");
+  await Bun.write(
+    join(deploy, "server.ts"),
+    `export { default } from "../api/index";`,
+  );
+  const built = await runCli(["build", "server.ts", "--compile"], {
+    cwd: deploy,
+  });
+  expect(built.stderr).toBe("");
+  expect(built.code).toBe(0);
+  const port = freePort();
+  const server = Bun.spawn([join(deploy, "dist/brick/server")], {
+    env: { ...process.env, PORT: String(port) },
+    stdout: "ignore",
+  });
+  try {
+    let answer: unknown;
+    await waitFor(async () => {
+      const response = await fetch(
+        `http://localhost:${port}/api/main/get`,
+      ).catch(() => undefined);
+      answer = await response?.json();
+      return response?.ok;
+    });
+    expect(answer).toEqual({ ok: true });
+  } finally {
+    server.kill();
+    await server.exited;
+  }
+}, 180_000); // Bun compiles for up to a minute on a slow CI runner.

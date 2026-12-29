@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { Effect, Schema, Scope } from "effect";
+import { Effect, Fiber, References, Schema, Scope } from "effect";
 import {
   HttpEffect,
   HttpRouter,
@@ -505,7 +505,7 @@ describe("a client that leaves before its body is read", () => {
   });
 });
 
-describe("an answer that is made after its call", () => {
+describe("how a call ends", () => {
   const good = { ok: true };
   const make = () => {
     const after = Brick.Service("after");
@@ -602,6 +602,79 @@ describe("an answer that is made after its call", () => {
         ),
       ),
     ).toEqual({ status: 500, ...quiet });
+  });
+
+  it("lets a pre-response handler wait for a fiber of the call, outside the call's own log context", async () => {
+    const seen: unknown[] = [];
+    const sessions = Brick.Service("sessions");
+    sessions.action({
+      name: "open",
+      method: "GET",
+      execute: function* () {
+        const session = yield* Effect.forkChild(
+          Effect.as(Effect.sleep(5), "sid=1"),
+        );
+        yield* HttpEffect.appendPreResponseHandler((_, response) =>
+          Effect.gen(function* () {
+            const annotations = yield* References.CurrentLogAnnotations;
+            seen.push(annotations.requestId);
+            return HttpServerResponse.setHeader(
+              response,
+              "x-session",
+              yield* Fiber.join(session),
+            );
+          }),
+        );
+        return "ok";
+      },
+    });
+    const app = track(
+      Brick.App({ services: [sessions], requestLogging: false }),
+    );
+    await app.start();
+    const answer = await app.fetch(get("/api/sessions/open")());
+    expect([answer.status, answer.headers.get("x-session")]).toEqual([
+      200,
+      "sid=1",
+    ]);
+    expect(seen).toEqual([undefined]);
+  });
+
+  it("runs an action through its `execute`, which an app may have wrapped", async () => {
+    const wrapped = Brick.Service("wrapped");
+    const action = wrapped.action({
+      name: "read",
+      method: "GET",
+      execute: () => Effect.succeed("secret"),
+    });
+    Object.assign(action, {
+      execute: () => Effect.fail(new Brick.Forbidden({ message: "wrapped" })),
+    });
+    const app = track(
+      Brick.App({ services: [wrapped], requestLogging: false }),
+    );
+    await app.start();
+    expect((await app.fetch(get("/api/wrapped/read")())).status).toBe(403);
+  });
+
+  it("gives onError the error that was answered", async () => {
+    const heard: unknown[] = [];
+    const empty = Brick.Service("empty");
+    empty.action({
+      name: "fail",
+      method: "GET",
+      execute: () => Effect.die(undefined),
+    });
+    const app = track(
+      Brick.App({
+        services: [empty],
+        requestLogging: false,
+        onError: ({ error }) => Effect.sync(() => void heard.push(error)),
+      }),
+    );
+    await app.start();
+    await app.fetch(get("/api/empty/fail")());
+    expect(heard).toEqual([expect.any(Error)]);
   });
 
   it("interrupts a pre-response handler when the client leaves", async () => {

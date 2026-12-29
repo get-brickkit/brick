@@ -1,4 +1,4 @@
-import { type Config, Context, Effect, Option } from "effect";
+import { type Config, type Context, Effect } from "effect";
 import type { RunCheck, UsesCheck, WorkflowRunCheck } from "./app-requirements";
 import { type Handled, type Yielded } from "./handler";
 import {
@@ -703,26 +703,9 @@ export function Service<
   ): Effect.Effect<unknown, unknown, any> =>
     call && resolved.has(call)
       ? Effect.succeed(call)
-      : hasConfig
+      : database || hasConfig
         ? Effect.map(databaseAndConfig, (parts) => contextOf(call, parts))
-        : Effect.withFiber((fiber) =>
-            Effect.succeed(
-              contextOf(
-                call,
-                database
-                  ? { db: Context.getUnsafe(fiber.context, database.Database) }
-                  : {},
-              ),
-            ),
-          );
-  const contextNow = (call: CallContext, services: Context.Context<any>) => {
-    if (hasConfig) return undefined;
-    if (!database) return contextOf(call, {}) as BaseContext;
-    const db = Context.getOption(services, database.Database);
-    return Option.isSome(db)
-      ? (contextOf(call, { db: db.value }) as BaseContext)
-      : undefined;
-  };
+        : Effect.sync(() => contextOf(call, {}));
   // A socket's callbacks run long after the upgrade: they run with what the middleware provided then.
   const resolveRequest = (call: CallContext & { request: Request }) =>
     Effect.gen(function* () {
@@ -896,7 +879,6 @@ export function Service<
     },
     resolveContext,
     resolveRequest,
-    contextNow,
   };
   setInternals(service, {
     addEvents(refs) {

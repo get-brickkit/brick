@@ -1,17 +1,28 @@
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { Schema, SchemaAST } from "effect";
 import * as SchemaAOTCompiler from "effect/schema/SchemaAOTCompiler";
 import * as SchemaJITCompiler from "effect/schema/SchemaJITCompiler";
+import type { GLOBAL_SYMBOL } from "./client/telemetry-names";
 
 /** Puts the decoder that a module holds in place, for the schema it was written from. */
 export type InstallDecoder = (asts: readonly SchemaAST.AST[]) => void;
 
-/**
- * While `brick build --compile` loads the app, a `Map` it fills with the code of
- * each decoder by its hash. The build writes them into the executable, which
- * cannot make code from text.
- */
-const WANTED = Symbol.for("brickkit.core.decoders.wanted");
+/** What `brick build --compile` leaves for the app to fill while it loads, so the executable, which cannot make code from text, holds the decoders. */
+export interface WantedDecoders {
+  /** The code of each decoder, a module, by its hash. */
+  readonly code: Map<string, string>;
+  /** The file of this package that has `useDecoders`: the entry of the app may find another copy, or none. */
+  host?: string;
+}
+
+// The name is written out, as in `telemetry.ts`.
+const WANTED = Symbol.for(
+  "brickkit.core.decoders.wanted" satisfies typeof GLOBAL_SYMBOL.decodersWanted,
+);
+const RUNTIME = "effect/schema/SchemaCompiler/runtime";
+const fileOf = (specifier: string) =>
+  fileURLToPath(import.meta.resolve(specifier));
 
 let built: ReadonlyMap<string, InstallDecoder> | undefined;
 
@@ -37,7 +48,8 @@ const codeOf = (ast: SchemaAST.AST) => {
  * for each value: both give the same values and issues. An executable has the
  * function when the build saw the same schema, which the hash tells: one that
  * reads a limit from the environment may differ. Elsewhere Effect writes it now,
- * or walks the schema where code cannot be made from text, as on Cloudflare.
+ * or walks the schema where code cannot be made from text, as on Cloudflare: an
+ * answer of 50 rows then takes twice the time, and no test notices.
  */
 const prepare = (ast: SchemaAST.AST): void => {
   const install = built && built.get(codeOf(ast).hash);
@@ -48,11 +60,16 @@ const prepare = (ast: SchemaAST.AST): void => {
 /** Tells a running build which decoder the app will want. */
 const want = (ast: SchemaAST.AST): void => {
   const wanted = (globalThis as Record<symbol, unknown>)[WANTED] as
-    | Map<string, string>
+    | WantedDecoders
     | undefined;
   if (!wanted) return;
   const { code, hash } = codeOf(ast);
-  wanted.set(hash, code);
+  wanted.host ??= fileOf("@brickkit/core/host");
+  // The path of the Effect that this package runs with, as the build writes the module elsewhere.
+  wanted.code.set(
+    hash,
+    code.replace(`"${RUNTIME}"`, JSON.stringify(fileOf(RUNTIME))),
+  );
 };
 
 const prepared = <Args extends unknown[], A>(

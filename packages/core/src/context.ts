@@ -100,56 +100,47 @@ export const provisionCall = (
   provided: Context.Context<never>,
 ): void => void provisions.set(ctx, provided);
 
-type CallIds = CurrentCallValue & Pick<BaseContext, "dashboard">;
-
-/** `context` as the call `ctx` belongs to has it. */
-export const enterCall = <R>(
-  context: Context.Context<R>,
-  { db, traceId, requestId, dashboard }: CallIds,
-): Context.Context<R> => {
-  const call = Context.get(context, CurrentCall);
-  const annotations = Context.get(context, References.CurrentLogAnnotations);
-  const known = Context.get(context, DashboardIdentity) === dashboard;
-  // Each callback of a call comes through here: all but the first find it entered.
-  if (
-    known &&
-    call?.db === db &&
-    call?.traceId === traceId &&
-    call.requestId === requestId &&
-    annotations.requestId === requestId &&
-    annotations.traceId === traceId
-  )
-    return context;
-  const entered = context.pipe(
-    Context.add(CurrentCall, { db, traceId, requestId }),
-    Context.add(References.CurrentLogAnnotations, {
-      ...annotations,
-      requestId,
-      traceId,
-    }),
-  );
-  return known ? entered : Context.add(entered, DashboardIdentity, dashboard);
-};
-
 /**
  * Runs `effect` as part of the call `ctx` belongs to: `emitEvent` uses its
  * database and trace id, and every `Effect.log` line carries its `requestId`
  * and `traceId`. Anything without both ids is not a call's `ctx` and changes
- * nothing. With `entered`, the fiber runs in that call already.
+ * nothing.
  */
 export const inCall = <A, E, R>(
   ctx: unknown,
   effect: Effect.Effect<A, E, R>,
-  entered = false,
 ): Effect.Effect<A, E, R> => {
   const { db, traceId, requestId, dashboard } = (ctx ??
     {}) as Partial<CurrentCallValue> & Partial<BaseContext>;
   const provided = provisions.get(ctx as object);
   const inside =
-    !entered && typeof traceId === "string" && typeof requestId === "string"
-      ? Effect.updateContext(effect, (context: Context.Context<R>) =>
-          enterCall(context, { db, traceId, requestId, dashboard }),
-        )
+    typeof traceId === "string" && typeof requestId === "string"
+      ? Effect.updateContext(effect, (context: Context.Context<R>) => {
+          const call = Context.get(context, CurrentCall);
+          const annotations = Context.get(
+            context,
+            References.CurrentLogAnnotations,
+          );
+          // Each callback of a call comes through here: all but the first find it entered.
+          if (
+            call?.db === db &&
+            call?.traceId === traceId &&
+            call.requestId === requestId &&
+            annotations.requestId === requestId &&
+            annotations.traceId === traceId &&
+            Context.get(context, DashboardIdentity) === dashboard
+          )
+            return context;
+          return context.pipe(
+            Context.add(CurrentCall, { db, traceId, requestId }),
+            Context.add(DashboardIdentity, dashboard),
+            Context.add(References.CurrentLogAnnotations, {
+              ...annotations,
+              requestId,
+              traceId,
+            }),
+          );
+        })
       : effect;
   return provided ? Effect.provideContext(inside, provided) : inside;
 };

@@ -1,4 +1,4 @@
-import { Cause, Effect } from "effect";
+import { Cause, Context, Effect } from "effect";
 import { inCall } from "./context";
 
 /** What a generator handler may `yield*`. */
@@ -62,30 +62,28 @@ const isGenerator = (result: any): boolean =>
   typeof result?.next === "function" &&
   typeof result[Symbol.asyncIterator] !== "function";
 
-let skipping = false;
-/** From now on a generator runs without `Effect.fn`, and so without a span, wherever `TracerEnabled` is off: an app has `unrecordedSpans: false`. */
-export const skipUnrecordedSpans = (): void => {
-  skipping = true;
-};
+/** Whether a generator runs without `Effect.fn`, and so without its span: `unrecordedSpans: false`, where nothing records them. */
+export const SkipSpans = Context.Reference<boolean>(
+  "@brickkit/core/SkipSpans",
+  { defaultValue: () => false },
+);
 
 /**
  * Makes a callback that may be a generator function return an Effect. A
  * generator runs under `Effect.fn(name)`: one span per call. A callback that
  * returns an Effect is called as it is. A callback that receives a call's `ctx`
  * (as its argument, or as its argument's `ctx`) runs as part of that call, so
- * `emitEvent` and `Effect.log` know it. With `entered`, whoever calls it runs it
- * in that call already.
+ * `emitEvent` and `Effect.log` know it.
  */
 export function handler<F extends (...args: any[]) => unknown>(
   name: string,
   fn: F,
-  entered = false,
 ): (...args: Parameters<F>) => Run<ReturnType<F>> {
   let traced: ((iterator: unknown) => unknown) | undefined;
   return (...args) => {
     const result = fn(...args);
     const ctx = args[0]?.ctx ?? args[0];
-    if (Effect.isEffect(result)) return inCall(ctx, result, entered) as never;
+    if (Effect.isEffect(result)) return inCall(ctx, result) as never;
     if (!isGenerator(result)) {
       const refused = Effect.die(notHandled(name, result));
       // One that rejects unseen ends the process, so its reason is logged; the call does not wait for it.
@@ -102,17 +100,14 @@ export function handler<F extends (...args: any[]) => unknown>(
     traced ??= Effect.fn(name, { captureStackTrace: false })(
       ((iterator: unknown) => iterator) as never,
     ) as never;
-    const run = traced;
+    const spanned = traced;
     return inCall(
       ctx,
-      (skipping
-        ? Effect.withFiber((fiber) =>
-            fiber.cache.tracerEnabled
-              ? (run(result) as Effect.Effect<unknown>)
-              : Effect.gen(() => result as Generator<Yielded, unknown, never>),
-          )
-        : run(result)) as Effect.Effect<unknown>,
-      entered,
+      Effect.withFiber((fiber) =>
+        Context.get(fiber.context, SkipSpans)
+          ? Effect.gen(() => result as Generator<Yielded, unknown, never>)
+          : (spanned(result) as Effect.Effect<unknown>),
+      ),
     ) as never;
   };
 }
