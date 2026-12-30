@@ -8,9 +8,8 @@ import { increment } from "../rate-limit";
 import { requireStorage, storageKey } from "../storage";
 import { compareText } from "../compare-text";
 import { checkEvent, type EventChecker } from "./catalog";
-import { makeScheduler, type Scheduler } from "../schedules/scheduler";
-import type { ScheduleState } from "../schedules/scheduler";
-import { isScheduleTable, type ScheduleTable } from "../schedules/table";
+import type { AppPart, AppPartContext, PartRunner, PartRunners } from "../part";
+import type { ScheduleControl, Scheduler } from "../schedule-control";
 import type { AnyService } from "../service";
 import {
   makeDispatcher,
@@ -27,15 +26,15 @@ import {
 import { Execution, executionContext } from "./execution";
 import { newEventId } from "./id";
 import { RecordingHooks } from "./recording-hooks";
-import { traceListenerDelivery, traceScheduleRun } from "../telemetry";
+import { traceListenerDelivery } from "../telemetry";
 import { asRun } from "../told";
 import {
   registerWorkflow,
   requireEngine,
+  type DurableWork,
   type WorkflowStarter,
 } from "./workflow";
 import { claimTimeoutMs } from "./listener";
-import type { Schedule } from "../schedules/schedule";
 import {
   isOutboxTable,
   outboxRows,
@@ -168,21 +167,7 @@ export interface EventsDefinition {
   }[];
 }
 
-/** What `app.events.schedules` offers: see and trigger the app's schedules. */
-export interface ScheduleControl {
-  /** Every schedule, with when it is next due and its last runs. */
-  list(): Promise<ScheduleState[]>;
-  /**
-   * Run a schedule now, once, in whichever process runs the schedules. It
-   * works with `enabled: false` too.
-   *
-   * @returns `false` when the schedule is running now, so nothing was started.
-   * @throws When no schedule has that name.
-   */
-  trigger(name: string): Promise<boolean>;
-  /** Run what is due now, and wait for it. For tests and workers driven by hand. @returns How many runs started. */
-  drain(): Promise<number>;
-}
+export type { ScheduleControl };
 
 /** `app.events`: the hub, as Promises on the app's runtime. */
 export interface AppEvents {
@@ -243,17 +228,17 @@ const NO_OUTBOX =
 /**
  * Wire an app's `events` option: check it, and make the layer that builds the
  * hub from the services' databases. The layer needs those databases and the app
- * layer in its context (`Layer.provideMerge`), and listeners and schedules run
+ * layer in its context (`Layer.provideMerge`), and listeners and parts run
  * with that context.
  *
- * @throws When two listeners or two schedules share a name, or the schedules
- * have no (or more than one) `scheduleTable()` among the services' databases.
+ * @throws When two listeners share a name, or a part's `bind` refuses what the app declared.
  */
 export function createEvents(
   options: EventsOptions & {
-    /** The listeners and schedules of the services. */
+    /** The listeners of the services. */
     readonly listeners?: readonly EventListener[];
-    readonly schedules?: readonly Schedule[];
+    /** What runs beside them, such as the scheduler. */
+    readonly parts?: readonly AppPart[];
     /** The app has nothing to deliver, in this process or another: an event is only checked. */
     readonly checksOnly?: boolean;
   },
@@ -268,13 +253,6 @@ export function createEvents(
         `Duplicate event listener '${listener.name}'`,
       );
     byName.set(listener.name, listener);
-  }
-  const schedules: readonly Schedule[] = options.schedules ?? [];
-  const scheduleNames = new Set<string>();
-  for (const schedule of schedules) {
-    if (scheduleNames.has(schedule.name))
-      throw new DuplicateNameError(`Duplicate schedule '${schedule.name}'`);
-    scheduleNames.add(schedule.name);
   }
   // An `api` process only records events, as with `dispatch: false`.
   const dispatch =
@@ -319,24 +297,9 @@ export function createEvents(
         "Add outboxTable() to a database's tables so its writes can record events.",
     );
 
-  let scheduleSource:
-    | { handle: AnyDatabaseHandle; table: ScheduleTable }
-    | undefined;
-  if (schedules.length) {
-    const found = new Map<ScheduleTable, AnyDatabaseHandle>();
-    for (const handle of handles) {
-      const table = tablesOf(handle, isScheduleTable);
-      if (table && !found.has(table)) found.set(table, handle);
-    }
-    if (found.size !== 1)
-      throw new Error(
-        found.size
-          ? "Brick: schedules need exactly one scheduleTable(), but several databases hold one."
-          : "Brick: schedules keep their state in a scheduleTable(), and no service database holds one. Add scheduleTable() to a database's tables.",
-      );
-    const [[table, handle]] = [...found];
-    scheduleSource = { handle, table };
-  }
+  const parts = (options.parts ?? []).map((part) =>
+    part.bind({ databases: handles }),
+  );
 
   const matching = (name: string) =>
     [...byName.values()].filter((listener) =>
@@ -371,9 +334,9 @@ export function createEvents(
       // engine. Registering one takes the runs that no process holds, so a process
       // that only records events (`dispatch: false`) does not, unless it drains by hand;
       // it still checks that the engine is there, so a missing one is reported at start.
-      const starters = new Map<EventListener | Schedule, WorkflowStarter>();
+      const starters = new Map<DurableWork, WorkflowStarter>();
       const registering = Semaphore.makeUnsafe(1);
-      const starter = (part: EventListener | Schedule) =>
+      const starter = (part: DurableWork) =>
         registering.withPermits(1)(
           Effect.suspend(() => {
             const found = starters.get(part);
@@ -391,7 +354,10 @@ export function createEvents(
             );
           }),
         );
-      for (const part of [...byName.values(), ...schedules])
+      for (const part of [
+        ...byName.values(),
+        ...parts.flatMap((part) => part.durable),
+      ])
         if (part.workflow)
           yield* dispatch !== false
             ? starter(part)
@@ -525,15 +491,54 @@ export function createEvents(
       }
       const dispatchers = [...recorders.values()].map((r) => r.dispatcher);
 
+      const runWork: AppPartContext["run"] = ({
+        declared,
+        input,
+        failed,
+        where,
+        span,
+        handle,
+      }) => {
+        const ran = declared.workflow
+          ? Effect.suspend(() => {
+              const { attempt: _attempt, ...started } = input;
+              return Effect.flatMap(starter(declared), (found) =>
+                found.start(started as never),
+              );
+            })
+          : asRun(inApp(handle));
+        const logged = Effect.tapCause(
+          ran as Effect.Effect<void, unknown>,
+          (cause) => tell(failed, cause, where),
+        );
+        return typeof BRICK_WITHOUT_TELEMETRY === "undefined" &&
+          telemetry &&
+          span
+          ? span(logged)
+          : logged;
+      };
+      const made: PartRunners[] = [];
+      for (const part of parts)
+        made.push(
+          yield* part.make({
+            scope,
+            options: resolveDispatchOptions(dispatch || {}),
+            services: context,
+            run: runWork,
+            recorded: Effect.suspend(() => hooks.onRecorded ?? Effect.void),
+          }),
+        );
+      const owns = made.map((runners) => runners.own);
+
       /**
-       * The dispatchers and the scheduler for the current fiber. A platform event has its own, in its own scope:
+       * The dispatchers and the parts' runners for the current fiber. A platform event has its own, in its own scope:
        * on Workers a fiber resumed by another event (a shared lock, a shared set of runs) goes on in that event,
        * and its connection is refused there.
        */
       const forFiber = <A>(
         run: (
           dispatchers: readonly Dispatcher[],
-          scheduler: Scheduler | undefined,
+          runners: readonly PartRunner[],
         ) => Effect.Effect<A>,
       ): Effect.Effect<A> =>
         Effect.flatMap(Execution, (execution) => {
@@ -541,63 +546,14 @@ export function createEvents(
           return event
             ? run(
                 [...recorders.values()].map((r) => r.forEvent(event)),
-                schedulerIn?.(event),
+                made.map((runners) => runners.forEvent(event)),
               )
-            : run(dispatchers, scheduler);
+            : run(dispatchers, owns);
         });
       const total = (drains: readonly Effect.Effect<number>[]) =>
         Effect.map(Effect.all(drains), (ran) =>
           ran.reduce((sum, count) => sum + count, 0),
         );
-
-      let scheduler: Scheduler | undefined;
-      let schedulerIn: ((scope: Scope.Scope) => Scheduler) | undefined;
-      if (scheduleSource) {
-        const db = yield* scheduleSource.handle.Database;
-        const shared: Omit<Parameters<typeof makeScheduler>[0], "scope"> = {
-          db,
-          table: scheduleSource.table,
-          schedules,
-          runner: (schedule, run) => {
-            const ran = schedule.workflow
-              ? Effect.suspend(() => {
-                  const { attempt: _attempt, ...started } = run;
-                  return Effect.flatMap(starter(schedule), (found) =>
-                    found.start(started),
-                  );
-                })
-              : asRun(inApp(Effect.suspend(() => schedule.run(run))));
-            // The run's table row keeps the message; the log keeps the whole cause, inside the run's span.
-            const logged = Effect.tapCause(ran, (cause) =>
-              tell(
-                `[Brick] Schedule '${schedule.name}' failed (attempt ${run.attempt})`,
-                cause,
-                {
-                  place: "schedule",
-                  name: schedule.name,
-                  attempt: run.attempt,
-                },
-              ),
-            );
-            return typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry
-              ? traceScheduleRun(run, logged)
-              : logged;
-          },
-          options: resolveDispatchOptions(dispatch || {}),
-          unsynced: new Set(scheduleNames),
-          context,
-        };
-        schedulerIn = (scope) => makeScheduler({ ...shared, scope });
-        const own = schedulerIn(scope);
-        scheduler = {
-          ...own,
-          // As after a commit: a host that polls nothing has to be told.
-          trigger: (name) =>
-            Effect.tap(own.trigger(name), (set) =>
-              set ? (hooks.onRecorded ?? Effect.void) : Effect.void,
-            ),
-        };
-      }
 
       let started = false;
       let stopping = false;
@@ -613,7 +569,7 @@ export function createEvents(
         started = true;
         startedHubs.add(handle);
         return Effect.all(
-          [...dispatchers.map((d) => d.start), scheduler?.start ?? Effect.void],
+          [...dispatchers.map((d) => d.start), ...owns.map((r) => r.start)],
           { discard: true },
         );
       });
@@ -710,10 +666,7 @@ export function createEvents(
             stopping = true;
             started = false;
             return Effect.all(
-              [
-                ...dispatchers.map((d) => d.stop),
-                scheduler?.stop ?? Effect.void,
-              ],
+              [...dispatchers.map((d) => d.stop), ...owns.map((r) => r.stop)],
               { discard: true },
             ).pipe(
               Effect.ensuring(
@@ -756,24 +709,26 @@ export function createEvents(
             if (total && hooks.onRecorded) yield* hooks.onRecorded;
             return total;
           }),
-        scheduler,
+        scheduler: made.find((runners) => runners.scheduler)?.scheduler,
         host: {
-          drain: forFiber((dispatchers, scheduler) =>
+          drain: forFiber((dispatchers, runners) =>
             total([
               ...dispatchers.map(({ drain }) => drain),
-              ...(scheduler ? [scheduler.drainRetries] : []),
+              ...runners.map(({ drain }) => drain),
             ]),
           ),
           fire: (name, at) =>
-            forFiber((_, scheduler) =>
-              scheduler
-                ? scheduler.fire(name, at)
-                : Effect.die(new Error(`No schedule named '${name}'`)),
-            ),
+            forFiber((_, runners) => {
+              for (const runner of runners) {
+                const fired = runner.fire?.(name, at);
+                if (fired) return fired;
+              }
+              return Effect.die(new Error(`No schedule named '${name}'`));
+            }),
           nextAt: Effect.map(
             Effect.all([
               ...dispatchers.map(({ nextAt }) => nextAt),
-              ...(scheduler ? [scheduler.nextRetryAt] : []),
+              ...owns.map(({ nextAt }) => nextAt),
             ]),
             earliest,
           ),
@@ -793,20 +748,7 @@ export function createEvents(
     })),
     dispatch: dispatch !== false,
     recorders: [...recorderNames],
-    ...(schedules.length
-      ? {
-          schedules: schedules.map((schedule) => ({
-            name: schedule.name,
-            kind: schedule.workflow
-              ? ("workflow" as const)
-              : ("handler" as const),
-            ...(schedule.cron
-              ? { cron: schedule.cron.source, timeZone: schedule.timeZone }
-              : { every: schedule.every }),
-            enabled: schedule.enabled,
-          })),
-        }
-      : {}),
+    ...Object.assign({}, ...parts.map((part) => part.definition)),
   });
 
   /** `app.events`, over the runtime that `layer` was built into. Nothing is built until it is used. */
@@ -822,6 +764,7 @@ export function createEvents(
       trigger: (name) => run(Events.use((hub) => hub.scheduler!.trigger(name))),
       drain: () => run(Events.use((hub) => hub.scheduler!.drain)),
     };
+    const scheduled = parts.some((part) => part.definition.schedules);
     return {
       start: () => run(Events.use((hub) => hub.start)),
       // Nothing to stop when the layer was never built: do not open the databases for it.
@@ -833,7 +776,7 @@ export function createEvents(
       retryDead: (deliveryId) =>
         run(Events.use((hub) => hub.retryDead(deliveryId))),
       listDead: (limit) => run(Events.use((hub) => hub.listDead(limit))),
-      schedules: schedules.length ? control : undefined,
+      schedules: scheduled ? control : undefined,
       describe,
     };
   };

@@ -171,6 +171,7 @@ import {
 } from "./db";
 import type { EventListener } from "./events/types";
 import type { Schedule } from "./schedules/schedule";
+import { schedulerPart } from "./schedules/part";
 import type { AnyFiles, Files } from "./files";
 import type { PluginInstance } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
@@ -1440,7 +1441,11 @@ export function createApp(
   const schedules = services.flatMap((service) => service.listSchedules());
   const eventsOptions =
     options.events || listeners.length || schedules.length
-      ? { ...options.events, listeners, schedules }
+      ? {
+          ...options.events,
+          listeners,
+          parts: schedules.length ? [schedulerPart(schedules)] : [],
+        }
       : undefined;
   const events =
     eventsOptions && createEvents(eventsOptions, services, telemetry, role);

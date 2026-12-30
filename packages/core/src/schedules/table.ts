@@ -10,21 +10,9 @@ import {
   sqliteTable,
   text as sqliteText,
 } from "drizzle-orm/sqlite-core";
+import type { ScheduleRunRecord } from "../schedule-control";
 
 const SCHEDULES = Symbol.for("brickkit.core.schedules");
-
-/** One finished run of a schedule, as the schedule table keeps it. */
-export interface ScheduleRunRecord {
-  /** The time the run was due, as an ISO timestamp. */
-  slot: string;
-  trigger: "schedule" | "manual";
-  attempt: number;
-  startedAt: string;
-  finishedAt: string;
-  /** `skipped`: a slot missed while no process ran, with `catchUp: "skip"`. */
-  outcome: "succeeded" | "failed" | "skipped";
-  error?: string;
-}
 
 function sqliteSchedules(name: string) {
   const at = (column: string) =>
