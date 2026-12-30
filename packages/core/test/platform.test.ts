@@ -43,7 +43,6 @@ test("`Bun` is named only in platform/bun.ts, and in what does not run on Node y
     "core/platform/bun.ts",
     "core/static.ts",
     "core/storage.ts",
-    "files/file-storage.ts",
     "sockets/socket-redis.ts",
   ]);
 });
