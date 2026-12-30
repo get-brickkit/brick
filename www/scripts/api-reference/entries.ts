@@ -61,6 +61,14 @@ export const ENTRY_POINTS: EntryPoint[] = [
     description: "Runs a Brick app on Cloudflare through Alchemy.",
   },
   {
+    slug: "schedules",
+    specifier: "@brickkit/schedules",
+    file: "packages/schedules/src/index.ts",
+    tsconfig: "packages/schedules/tsconfig.json",
+    description:
+      "Schedules: schedule, scheduleTable, cron expressions and intervals.",
+  },
+  {
     slug: "cli",
     specifier: "@brickkit/cli",
     file: "packages/cli/src/index.ts",

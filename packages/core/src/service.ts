@@ -39,11 +39,6 @@ import {
   type PayloadOf,
 } from "./events/listener";
 import type { EventListener } from "./events/types";
-import {
-  makeSchedule,
-  type Schedule,
-  type ScheduleConfig,
-} from "./schedules/schedule";
 import type { Reveal } from "./sensitive";
 import { createWebhook, isWebhook, type WebhookConfig } from "./webhook";
 import type { KeyValueStorage } from "./storage";
@@ -72,6 +67,7 @@ import {
   type ResourceIdentity,
   type ResourceTypeOptions,
 } from "./resource";
+import type { Declarable, PartKind } from "./part";
 import { setInternals } from "./service-internals";
 import { makeTool, type AnyTool, type Tool, type ToolOptions } from "./tool";
 
@@ -89,7 +85,7 @@ export type ServiceContext<TDb, TConfig = {}> = BaseContext &
   ConfigPart<TConfig>;
 
 /** What a listener or a schedule of a service receives beside its delivery or run: `ctx.db` and `ctx.config`, when the service has them. */
-type PartContext<TCtx> = {
+export type PartContext<TCtx> = {
   readonly ctx: Pick<TCtx, keyof TCtx & ("db" | "config")>;
 };
 
@@ -428,41 +424,6 @@ export interface Service<
     >,
   ): EventListener<EventPayload<TOn>>;
   listListeners(): EventListener[];
-  /**
-   * Declare a schedule of the service: an Effect that runs at set times, in one
-   * process among all those that run the app. An app that serves the service runs
-   * it: there is no list to add it to. `run` receives the run and this service's
-   * `ctx.db`. What it needs from the app's layer goes in the service's `uses`.
-   *
-   * It runs either on a `cron` expression, at fixed wall-clock times in a time
-   * zone, or `every` so long, counted from the end of the last run (a run that
-   * used up its tries counts too).
-   * State lives in the app's `scheduleTable()`, so a due time runs once however
-   * many processes there are, and a restart or deploy carries on where it
-   * stopped. A due time counts as done only once its run succeeds: a run that
-   * fails is retried with a growing delay, and one whose process died is taken
-   * over by another process. A run is never started while the last one is still
-   * running; due times that pass in the meantime are skipped.
-   *
-   * @param config - `name` (unique in the app), `cron` (and `timeZone`) or `every`, `run`, and
-   * optionally `catchUp`, `maxAttempts`, `backoff`, `jitter`, `enabled` and `workflow`.
-   * @example
-   * export const prune = reports.schedule({
-   *   name: "prune-reports",
-   *   cron: "0 3 * * *",
-   *   run: ({ slot, ctx }) =>
-   *     ctx.db.delete(lines).where(lt(lines.createdAt, dayBefore(slot))),
-   * });
-   */
-  schedule<E = never, R = never, G extends Yielded = never>(
-    config: ScheduleConfig<
-      PartContext<TCtx>,
-      Handled<void, E, R, G>,
-      RunCheck<R | Effect.Services<G>, TUses, TFiles>,
-      WorkflowRunCheck<R | Effect.Services<G>, TUses, TFiles>
-    >,
-  ): Schedule;
-  listSchedules(): Schedule[];
   getAction(name: string): AnyAction | undefined;
   listActions(): AnyAction[];
   /**
@@ -664,7 +625,10 @@ export function Service<
   const tools = new Map<string, AnyTool>();
   const resources = new Map<string, AnyResource>();
   const listeners = new Map<string, EventListener>();
-  const schedules = new Map<string, Schedule>();
+  const declarations = new Map<
+    string,
+    { kind: PartKind; parts: Map<string, any>; sites: typeof sites }
+  >();
   const resolved = new WeakSet<object>();
   rejectRemoved(`Service "${name}"`, options, ["context", "identity"]);
   refuseIgnored("service", `Service "${name}"`, options);
@@ -743,24 +707,24 @@ export function Service<
   };
   // As `sites`: a listener, a schedule and an action may share a name.
   const listenerSites: typeof sites = new Map();
-  const scheduleSites: typeof sites = new Map();
-  /** Keeps a listener or a schedule, made to run with the service's `ctx`. */
+  /** Keeps a listener or a package's declaration, made to run with the service's `ctx`. */
   const attach = <
     T extends {
       readonly name: string;
       readonly run: (given: any) => Effect.Effect<void, unknown, any>;
     },
   >(
-    kind: "listener" | "schedule",
+    label: string,
     parts: Map<string, T>,
     partSites: typeof sites,
     made: T,
+    site = definitionSite(),
   ): T => {
     claimName(
       partSites,
-      `${kind} "${made.name}" in service "${name}"`,
+      `${label} "${made.name}" in service "${name}"`,
       made.name,
-      definitionSite(),
+      site,
     );
     const part = Object.freeze({
       ...made,
@@ -813,9 +777,12 @@ export function Service<
     listener: (config: any) =>
       attach("listener", listeners, listenerSites, makeListener(config)),
     listListeners: () => [...listeners.values()],
-    schedule: (config: any) =>
-      attach("schedule", schedules, scheduleSites, makeSchedule(config)),
-    listSchedules: () => [...schedules.values()],
+    // Not in the types: an app that still calls it learns where it went.
+    schedule: () => {
+      throw new Error(
+        `Service "${name}": \`service.schedule\` is gone. Install @brickkit/schedules (\`bun add @brickkit/schedules\`), and declare it with \`schedule(service, { name, cron, run })\`.`,
+      );
+    },
     getAction: (actionName: string) => actions.get(actionName),
     listActions: () => [...actions.values()],
     socket(config: SocketConfig<any, any, any, any>) {
@@ -884,8 +851,39 @@ export function Service<
     addEvents(refs) {
       events = Object.freeze({ ...events, ...refs });
     },
+    declare(kind, made, site) {
+      let of = declarations.get(kind.name);
+      if (!of)
+        declarations.set(
+          kind.name,
+          (of = {
+            kind: kind as unknown as PartKind<Declarable>,
+            parts: new Map(),
+            sites: new Map(),
+          }),
+        );
+      return attach(
+        kind.name,
+        of.parts,
+        of.sites,
+        { ...made, service: name },
+        site,
+      );
+    },
+    declarations: () =>
+      [...declarations.values()].map(({ kind, parts }) => ({
+        kind,
+        declared: [...parts.values()],
+      })),
     snapshot() {
       const savedEvents = events;
+      const savedDeclarations = [...declarations].map(
+        ([key, { kind, parts, sites }]) =>
+          [
+            key,
+            { kind, parts: new Map(parts), sites: new Map(sites) },
+          ] as const,
+      );
       const maps = [
         actions,
         sockets,
@@ -893,10 +891,8 @@ export function Service<
         tools,
         resources,
         listeners,
-        schedules,
         sites,
         listenerSites,
-        scheduleSites,
       ] as Map<unknown, unknown>[];
       const saved = maps.map((map) => new Map(map));
       const tables = database && new Set(Object.keys(database.tables));
@@ -908,6 +904,9 @@ export function Service<
       );
       return () => {
         events = savedEvents;
+        declarations.clear();
+        for (const [key, value] of savedDeclarations)
+          declarations.set(key, value);
         maps.forEach((map, index) => {
           map.clear();
           for (const [key, value] of saved[index]!) map.set(key, value);

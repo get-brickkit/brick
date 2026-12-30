@@ -1,5 +1,6 @@
 // What an app or a library exports, one of each kind. `scripts/declarations.test.ts` emits its declarations.
 import * as Brick from "@brickkit/core";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 import { TestApp } from "@brickkit/core/testing";
 import { pgTable, text as pgText } from "drizzle-orm/pg-core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -26,7 +27,7 @@ export const notes = sqliteTable("notes", {
 });
 export const orders = pgTable("orders", { id: pgText("id").primaryKey() });
 export const outbox = Brick.outboxTable("sqlite");
-export const schedules = Brick.scheduleTable("postgres");
+export const schedules = scheduleTable("postgres");
 export const audit = Brick.auditTable("sqlite");
 export const patches = Brick.patchTable("postgres");
 
@@ -149,7 +150,7 @@ export const heard = service.listener({
   on: "notes.made",
   run: () => Effect.void,
 });
-export const nightly = plain.schedule({
+export const nightly = schedule(plain, {
   name: "nightly",
   every: "1h",
   run: () => Effect.void,

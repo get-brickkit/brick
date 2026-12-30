@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import * as Brick from "@brickkit/core";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 
 // Listeners and schedules that log, some through a child span that ends before
 // their first await, listeners that fail, and an action that dies: what
@@ -46,7 +47,7 @@ raw.run(`create table if not exists brick_schedules (
 const database = Brick.Database("notes", {
   tables: {
     outbox: Brick.outboxTable("sqlite"),
-    schedules: Brick.scheduleTable("sqlite"),
+    schedules: scheduleTable("sqlite"),
   },
   sqlite: file,
 });
@@ -114,12 +115,12 @@ notes.listener({
   maxAttempts: 1,
   run: () => Effect.die(new Error("silent boom")),
 });
-notes.schedule({
+schedule(notes, {
   name: "tick",
   every: "1h",
   run: () => Effect.log("schedule line"),
 });
-notes.schedule({
+schedule(notes, {
   name: "purge",
   every: "1h",
   run: () =>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { nextCron, parseCron, parseDuration } from "../src/schedules/cron";
+import { nextCron, parseCron, parseDuration } from "../src/cron";
 
 /** The next `count` times `expression` fires after `from`, as ISO strings. */
 function fires(

@@ -3,6 +3,7 @@ import { pgTable, text } from "drizzle-orm/pg-core";
 import { Config, Effect, type Redacted, Schema } from "effect";
 import * as Brick from "../src";
 import type { Equal } from "./type-assert";
+import { schedule } from "../../schedules/src";
 
 const same = <A, B>(_equal: Equal<A, B>) => {};
 
@@ -40,7 +41,7 @@ shop.listener({
     yield* ctx.db.insert(orders).values({ id: payload.id });
   },
 });
-shop.schedule({
+schedule(shop, {
   name: "tick",
   every: "1m",
   run: ({ ctx }) => Effect.log(ctx.config.port),

@@ -207,10 +207,11 @@ export const orders = Brick.Service("orders");
 
   it("finds a database outside the services folder through the app's imports", async () => {
     const database = `import * as Brick from "@brickkit/core";
+import { scheduleTable } from "@brickkit/schedules";
 
 export const database = Brick.Database("main", {
   sqlite: ":memory:",
-  tables: { outbox: Brick.outboxTable("sqlite"), schedules: Brick.scheduleTable("sqlite") },
+  tables: { outbox: Brick.outboxTable("sqlite"), schedules: scheduleTable("sqlite") },
 });
 `;
     const service = (from: string) => `import * as Brick from "@brickkit/core";
@@ -252,6 +253,30 @@ export const orders = Brick.Service("orders");
       "no database in this app has one",
       "schedule",
       "nightly",
+    );
+  });
+
+  it("refuses a schedule for a service whose constant is `schedule`", async () => {
+    const root = await app({
+      "src/services/schedule/schedule.service.ts": `import * as Brick from "@brickkit/core";
+import { scheduleTable } from "@brickkit/schedules";
+
+export const schedule = Brick.Service("schedule", {
+  database: Brick.Database("schedule", {
+    sqlite: ":memory:",
+    tables: { schedules: scheduleTable("sqlite") },
+  }),
+});
+`,
+    });
+    await refuses(
+      root,
+      `the service constant "schedule" has the name of an import`,
+      "schedule",
+      "nightly",
+      {
+        service: "schedule",
+      },
     );
   });
 

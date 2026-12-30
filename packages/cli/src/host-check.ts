@@ -298,7 +298,10 @@ export function roleFor(
   };
 }
 
-const subMinute = ({ every, cron }: Brick.Schedule) =>
+const subMinute = ({
+  every,
+  cron,
+}: import("@brickkit/core/host").AppNeeds["schedules"][number]) =>
   every === undefined
     ? cron !== undefined && (cron.seconds.size !== 1 || !cron.seconds.has(0))
     : every < 60_000;
@@ -317,7 +320,8 @@ export async function needsFrom(app: Brick.App, entry: string) {
   for (const service of app.definition.services) {
     const add = (kind: Kind, name: string, more?: Partial<Need>) =>
       needs.push({ kind, name, service: service.name, ...more });
-    for (const schedule of service.listSchedules()) {
+    for (const schedule of uses.schedules) {
+      if (schedule.service !== service.name) continue;
       if (schedule.workflow) workflows++;
       if (!schedule.enabled) continue;
       add(schedule.workflow ? "workflow" : "schedule", schedule.name, {

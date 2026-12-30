@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli` and `@brickkit/alchemy`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
+What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli`, `@brickkit/alchemy` and `@brickkit/schedules`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
 ## Unreleased
 
@@ -89,7 +89,41 @@ export default defineConfig({ host: "vercel" });
 
 A `KeyValueDriver` of your own can set `shared: false` when each process has its own values, as `memory()` now does. ([#465](https://github.com/get-brickkit/brick/pull/465) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 📦 Schedules got their own place
+
+Every app carried the scheduler, also the app that had never wanted anything done at 3 in the morning. Schedules now live in `@brickkit/schedules`, and you install it when you have one.
+
+```ts
+// Before
+export const schedules = Brick.scheduleTable("sqlite");
+export const prune = reports.schedule({
+  name: "prune",
+  cron: "0 3 * * *",
+  run,
+});
+
+// Now
+import { schedule, scheduleTable } from "@brickkit/schedules";
+
+export const schedules = scheduleTable("sqlite");
+export const prune = schedule(reports, {
+  name: "prune",
+  cron: "0 3 * * *",
+  run,
+});
+```
+
+There is no alias: your app does not start until both calls have moved, and an old `service.schedule` tells you the new one. Your table, its rows, `app.events.schedules` and the dashboard did not move an inch. A script rewrites the calls for you, and [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21) shows how. ([#467](https://github.com/get-brickkit/brick/pull/467) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
+
+**If your app has a schedule,** move it to the new package:
+
+1. Run `bun add @brickkit/core @brickkit/schedules`.
+2. Run the codemod, as [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#run-the-codemod) shows. It rewrites the calls and the imports, and prints what it leaves to you.
+3. Upgrade all `@brickkit` packages together, to the same version.
+
+There is no migration to run. `brick add schedule` now needs `@brickkit/schedules` in your `package.json`.
 
 **If your app runs on Vercel** and `brick build` named no host for it, such as one mounted through `app.fetch`, it now warns once at the start when it has listeners or schedules. Run a worker with `BRICK_ROLE=worker` on its database, and set `BRICK_ROLE=api` on Vercel. `brick lint` needs no change until you set `host`.
 

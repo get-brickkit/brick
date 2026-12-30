@@ -2,9 +2,11 @@ import { describe, expect, it } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
+import { internalsOf } from "../src/service-internals";
 import { sync, waitFor } from "./events-helpers";
 import { definePartElsewhere } from "./fixtures/define-elsewhere";
 import { track } from "./helpers";
+import { schedule, scheduleTable } from "../../schedules/src";
 
 const notes = sqliteTable("notes", { body: text("body").primaryKey() });
 
@@ -27,7 +29,7 @@ function makeDatabase<const T extends Record<string, unknown>>(
 function makeOrders() {
   const { database, migrate } = makeDatabase({
     outbox: Brick.outboxTable("sqlite"),
-    schedules: Brick.scheduleTable("sqlite"),
+    schedules: scheduleTable("sqlite"),
   });
   const orders = Brick.Service("orders", {
     database,
@@ -212,7 +214,7 @@ describe("service.listener", () => {
 describe("service.schedule", () => {
   it("writes with ctx.db, in an app with no events option", async () => {
     const { orders, database, migrate } = makeOrders();
-    orders.schedule({
+    schedule(orders, {
       name: "nightly",
       cron: "0 3 * * *",
       run: ({ schedule, trigger, ctx }) =>
@@ -255,7 +257,9 @@ describe("a service's parts in an app", () => {
     for (const kind of ["listener", "schedule"]) {
       const options = { services: [], events: { [`${kind}s`]: [] } };
       expect(() => Brick.App(options)).toThrow(
-        `declare each one on its service, \`service.${kind}(`,
+        kind === "listener"
+          ? "declare each one on its service, `service.listener("
+          : "declare each one on its service, `schedule(service, ",
       );
     }
   });
@@ -272,7 +276,7 @@ describe("a service's parts in an app", () => {
 
     const third = Brick.Service("third");
     for (const service of [orders, third])
-      service.schedule({ name: "same", every: "1h", run: () => Effect.void });
+      schedule(service, { name: "same", every: "1h", run: () => Effect.void });
     expect(() => Brick.App({ services: [orders, third], ...silent })).toThrow(
       "Duplicate schedule 'same'",
     );
@@ -289,9 +293,15 @@ describe("a service's parts in an app", () => {
       // An action of the same name is another thing.
       service.action({ name: "ship", execute: () => Effect.void });
       const list = () =>
-        kind === "listener" ? service.listListeners() : service.listSchedules();
-      const defined = [1, 2].map(() => (service as any)[kind](config));
-      expect(list()).toEqual([defined[1]!]);
+        kind === "listener"
+          ? service.listListeners()
+          : internalsOf(service).declarations()[0]!.declared;
+      const defined = [1, 2].map(() =>
+        kind === "listener"
+          ? service.listener(config as any)
+          : schedule(service, config as any),
+      );
+      expect<readonly unknown[]>(list()).toEqual([defined[1]!]);
       expect(() => definePartElsewhere(service, kind, config)).toThrow(
         `Brick: duplicate ${kind} "ship" in service "orders"`,
       );
@@ -304,13 +314,13 @@ describe("a service's parts in an app", () => {
       name: "@acme/broken",
       service: ({ service }): void => {
         service.listener({ name: "a", on: "x", run: () => Effect.void });
-        service.schedule({ name: "a", every: "1h", run: () => Effect.void });
+        schedule(service, { name: "a", every: "1h", run: () => Effect.void });
         throw new Error("setup failed");
       },
     });
     expect(() => orders.use(broken())).toThrow("setup failed");
     expect(orders.listListeners()).toEqual([]);
-    expect(orders.listSchedules()).toEqual([]);
+    expect(internalsOf(orders).declarations()).toEqual([]);
   });
 
   it("add no events to an app without any", () => {

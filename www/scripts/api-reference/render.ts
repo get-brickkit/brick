@@ -531,7 +531,7 @@ title: "API Reference"
 description: "Every function, class, and type the Brick packages export, generated from the JSDoc in their source."
 ---
 
-One page per entry point of \`@brickkit/core\` and \`@brickkit/cli\`. Each export has its signature, a description, its parameters, its return value, and examples. \`bun run --cwd www api:generate\` builds the pages from the JSDoc in the source.
+One page per entry point of the Brick packages. Each export has its signature, a description, its parameters, its return value, and examples. \`bun run --cwd www api:generate\` builds the pages from the JSDoc in the source.
 
 ${table(["Import", "What it is", "Exports"], rows)}
 

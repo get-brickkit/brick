@@ -14,6 +14,7 @@ import * as Brick from "../src";
 import { TestApp } from "../src/testing";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { effectTestApp } from "./helpers";
+import { schedule, scheduleTable } from "../../schedules/src";
 
 class Actor extends Context.Service<Actor, { id: string }>()("test/Actor") {}
 class Sent extends Context.Service<Sent, Ref.Ref<string[]>>()("test/Sent") {}
@@ -203,7 +204,7 @@ it("drives a background loop with the TestClock", async () => {
 function eventsApp(name: string) {
   const database = Brick.Database("main", {
     tables: {
-      schedules: Brick.scheduleTable("sqlite"),
+      schedules: scheduleTable("sqlite"),
       outbox: Brick.outboxTable("sqlite"),
     },
     sqlite: ":memory:",
@@ -219,7 +220,7 @@ function eventsApp(name: string) {
 it("drives a schedule with the TestClock", async () => {
   const { service, migrate } = eventsApp("clock_schedules");
   let runs = 0;
-  service.schedule({
+  schedule(service, {
     name: "tick",
     every: "1m",
     run: () => Effect.sync(() => void runs++),

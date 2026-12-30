@@ -8,6 +8,7 @@ import { Execution } from "../src/events/execution";
 import { createEvents } from "../src/events/hub";
 import type { AppPart, AppPartContext, PartRunner } from "../src/part";
 import { OUTBOX_DDL } from "./events-helpers";
+import { schedule } from "../../schedules/src";
 
 // The seam a package fills with work beside requests: a small fake part beside a listener.
 
@@ -169,21 +170,23 @@ describe("a part of the app", () => {
     };
     expect(() => createEvents({ parts: [part] }, [])).toThrow("what is wrong");
     const service = Brick.Service("unbound", {});
-    service.schedule({ name: "job", every: "1h", run: () => Effect.void });
+    schedule(service, { name: "job", every: "1h", run: () => Effect.void });
     expect(() => Brick.App({ services: [service] })).toThrow(
       "no service database holds one",
     );
   });
 
-  it("is all the hub knows: it imports nothing from src/schedules", () => {
-    const source = readFileSync(
-      resolve(import.meta.dir, "../src/events/hub.ts"),
-      "utf8",
+  it("is all core knows: nothing in src imports the schedules package", () => {
+    const src = resolve(import.meta.dir, "../src");
+    const importing = [...new Bun.Glob("**/*.ts").scanSync(src)].filter(
+      (file) =>
+        /(?:from|import\()\s*["'](?:@brickkit\/schedules|[./]*\/schedules\/)/.test(
+          readFileSync(resolve(src, file), "utf8"),
+        ),
     );
-    const imported = [
-      ...source.matchAll(/(?:from|import\()\s*["']([^"']+)["']/g),
-    ].map((match) => match[1]!);
-    expect(imported).toContain("../part");
-    expect(imported.filter((path) => path.includes("schedules/"))).toEqual([]);
+    expect(importing).toEqual([]);
+    expect(readFileSync(resolve(src, "events/hub.ts"), "utf8")).toContain(
+      'from "../part"',
+    );
   });
 });

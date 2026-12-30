@@ -10,7 +10,7 @@ import {
   sqliteTable,
   text as sqliteText,
 } from "drizzle-orm/sqlite-core";
-import type { ScheduleRunRecord } from "../schedule-control";
+import type { ScheduleRunRecord } from "@brickkit/core";
 
 const SCHEDULES = Symbol.for("brickkit.core.schedules");
 
@@ -72,8 +72,9 @@ export type ScheduleRow = ScheduleTable["$inferSelect"];
  * @param options - `name` to call the table something other than `brick_schedules`.
  * @example
  * import * as Brick from "@brickkit/core";
+ * import { scheduleTable } from "@brickkit/schedules";
  *
- * export const schedules = Brick.scheduleTable("postgres");
+ * export const schedules = scheduleTable("postgres");
  * export const database = Brick.Database("shop", {
  *   postgres: process.env.DATABASE_URL!,
  *   tables: { users, schedules },

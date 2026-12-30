@@ -1,12 +1,25 @@
+import type { Service } from "@brickkit/core";
+import {
+  type AnyHandled,
+  declareOn,
+  type Declared,
+  handler,
+  type Handled,
+  type PartContext,
+  type PartKind,
+  type RunCheck,
+  useFeature,
+  type WorkflowRunCheck,
+  type Yielded,
+} from "@brickkit/core/part";
 import type { Effect } from "effect";
-import { useFeature } from "../features";
-import { handler, type AnyHandled } from "../handler";
 import {
   nextCron,
   parseCron,
   parseDuration,
   type CronExpression,
 } from "./cron";
+import { schedulerPart } from "./part";
 
 /** What a workflow schedule's `run` receives: the run, without `attempt` (a run starts one workflow however often it is tried). */
 export type WorkflowScheduleRun = Omit<ScheduleRun, "attempt">;
@@ -51,7 +64,7 @@ type When =
       timeZone?: never;
     };
 
-/** What `service.schedule` takes. `TExtra` is what `run` receives beside the run, `TRun` what it returns, and the checks what else its type must be. */
+/** What `schedule` takes. `TExtra` is what `run` receives beside the run, `TRun` what it returns, and the checks what else its type must be. */
 export type ScheduleConfig<
   TExtra = unknown,
   TRun = AnyHandled<void>,
@@ -96,7 +109,7 @@ export type ScheduleConfig<
       }
   );
 
-/** A schedule, made by `service.schedule`. */
+/** A schedule, made by `schedule`. */
 export interface Schedule {
   readonly name: string;
   readonly cron?: CronExpression;
@@ -113,10 +126,12 @@ export interface Schedule {
   readonly workflow: boolean;
   /** What decides the due times, as stored with them: a change makes the next one be worked out again. */
   readonly spec: string;
+  /** The first due time after `after`, before jitter. `undefined` when there is none. */
+  readonly next: (after: Date) => Date | undefined;
 }
 
 /**
- * Makes the schedule that `service.schedule` keeps.
+ * Makes the schedule that `schedule` keeps on its service.
  *
  * @throws When the name is empty or contains `:`, the cron expression or time
  * zone is invalid, or the schedule has both or neither of `cron` and `every`.
@@ -173,6 +188,7 @@ export function makeSchedule(config: ScheduleConfig): Schedule {
   return Object.freeze({
     name,
     ...when,
+    next: (after: Date) => nextDue(when, after),
     catchUp: config.catchUp ?? "once",
     maxAttempts,
     backoffMs: optionalDuration(config.backoff, 60_000),
@@ -181,6 +197,58 @@ export function makeSchedule(config: ScheduleConfig): Schedule {
     run: handler(`schedule ${name}.run`, config.run),
     workflow: config.workflow === true,
   });
+}
+
+const KIND: PartKind<Schedule> = {
+  name: "schedule",
+  url: import.meta.url,
+  part: schedulerPart,
+};
+
+/**
+ * Declare a schedule of a service: an Effect that runs at set times, in one
+ * process among all those that run the app. An app that serves the service runs
+ * it: there is no list to add it to. `run` receives the run and the service's
+ * `ctx.db` and `ctx.config`. What it needs from the app's layer goes in the
+ * service's `uses`.
+ *
+ * It runs either on a `cron` expression, at fixed wall-clock times in a time
+ * zone, or `every` so long, counted from the end of the last run (a run that
+ * used up its tries counts too).
+ * State lives in the app's `scheduleTable()`, so a due time runs once however
+ * many processes there are, and a restart or deploy carries on where it
+ * stopped. A due time counts as done only once its run succeeds: a run that
+ * fails is retried with a growing delay, and one whose process died is taken
+ * over by another process. A run is never started while the last one is still
+ * running; due times that pass in the meantime are skipped.
+ *
+ * @param config - `name` (unique in the app), `cron` (and `timeZone`) or `every`, `run`, and
+ * optionally `catchUp`, `maxAttempts`, `backoff`, `jitter`, `enabled` and `workflow`.
+ * @example
+ * export const prune = schedule(reports, {
+ *   name: "prune-reports",
+ *   cron: "0 3 * * *",
+ *   run: ({ slot, ctx }) =>
+ *     ctx.db.delete(lines).where(lt(lines.createdAt, dayBefore(slot))),
+ * });
+ */
+export function schedule<
+  TCtx,
+  TUses,
+  TFiles,
+  E = never,
+  R = never,
+  G extends Yielded = never,
+>(
+  service: Service<string, TCtx, any, any, any, TUses, any, TFiles>,
+  config: ScheduleConfig<
+    PartContext<TCtx>,
+    Handled<void, E, R, G>,
+    RunCheck<R | Effect.Services<G>, TUses, TFiles>,
+    WorkflowRunCheck<R | Effect.Services<G>, TUses, TFiles>
+  >,
+): Declared<Schedule> {
+  return declareOn(service, KIND, makeSchedule(config as ScheduleConfig));
 }
 
 /** What decides the due times of a schedule. */

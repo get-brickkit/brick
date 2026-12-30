@@ -697,6 +697,8 @@ Outside a call, such as in an auth library's callback, run the Effect in the app
 
 ### Schedules
 
+Schedules moved again in the release after 0.21, to the package `@brickkit/schedules`: see [Upgrade from 0.21](/docs/upgrade-from-0-21).
+
 `defineSchedule` keeps its options (`name`, `cron`, `timeZone`, `every`, `catchUp`, `maxAttempts`, `backoff`, `jitter`, `enabled`) and its `scheduleTable()`. `run` returns an Effect, and `database.getDb()` becomes `yield* database.Database`:
 
 ```ts

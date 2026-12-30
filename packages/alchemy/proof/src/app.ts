@@ -12,6 +12,7 @@ import {
   Scope,
   Stream,
 } from "effect";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 
 export class Mailer extends Context.Service<
   Mailer,
@@ -53,7 +54,7 @@ export const shopDb = Brick.Database("shop", {
     orders: orderTable,
     runs,
     outbox: Brick.outboxTable("postgres"),
-    schedules: Brick.scheduleTable("postgres"),
+    schedules: scheduleTable("postgres"),
   },
 });
 export const ledgerDb = Brick.Database("ledger", {
@@ -283,7 +284,7 @@ orders.listener({
         )
       : Effect.void,
 });
-orders.schedule({
+schedule(orders, {
   name: "yearly",
   cron: "@yearly",
   workflow: true,
@@ -296,14 +297,14 @@ orders.schedule({
     ),
 });
 
-orders.schedule({
+schedule(orders, {
   name: "tick",
   every: "1m",
   run: function* ({ slot, attempt, ctx }) {
     yield* ctx.db.insert(runs).values(noted("tick", slot, attempt));
   },
 });
-orders.schedule({
+schedule(orders, {
   name: "berlin",
   cron: "0 9 * * 1-5",
   timeZone: "Europe/Berlin",

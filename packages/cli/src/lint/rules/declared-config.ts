@@ -111,9 +111,9 @@ export const declaredConfig: Rule = defineRule(
     /** Whether the service or the resource `identifier` names is in the app. */
     const inApp = (identifier: Node, seen: Set<Node>): boolean => {
       const variable = variableOf(identifier);
-      const owner = definitionOf(variable?.defs[0]?.node.init)?.owner;
+      const owner = definitionOf(variable?.defs[0]?.node.init)?.ownerNode;
       return owner
-        ? inApp(variable.defs[0].node.init.callee.object, seen)
+        ? inApp(owner, seen)
         : !!variable && usedByApp(variable, seen);
     };
 
@@ -228,11 +228,11 @@ export const declaredConfig: Rule = defineRule(
               break;
             }
             const attached = definitionOf(parent);
-            if (attached?.owner)
+            if (attached?.ownerNode)
               return (
                 ran &&
                 runsWith(parent)?.type === "Program" &&
-                inApp(parent.callee.object, seen)
+                inApp(attached.ownerNode, seen)
               );
             if (defined) {
               if (!ran && !PARTS.has(key ?? "")) return false;

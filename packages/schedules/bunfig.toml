@@ -1,0 +1,3 @@
+[test]
+# Empties @brickkit/core's global service registry after each test, as the root bunfig does, so `bun test` inside this package can define the same service names again.
+preload = ["../core/test/setup.ts"]

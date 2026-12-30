@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, it, spyOn } from "bun:test";
 import { Effect, Schema } from "effect";
 import * as Brick from "../src";
+import { schedule, scheduleTable } from "../../schedules/src";
 
 const BUILT_HOST = Symbol.for("brickkit.core.built-host");
 const shared = globalThis as Record<symbol, unknown>;
@@ -26,15 +27,15 @@ const make = () => {
     sqlite: ":memory:",
     tables: {
       outbox: Brick.outboxTable("sqlite"),
-      schedules: Brick.scheduleTable("sqlite"),
+      schedules: scheduleTable("sqlite"),
     },
   });
   const jobs = Brick.Service("jobs", {
     database,
     events: { done: Schema.Struct({}) },
   });
-  jobs.schedule({ name: "cleanup", every: "1h", run: () => Effect.void });
-  jobs.schedule({
+  schedule(jobs, { name: "cleanup", every: "1h", run: () => Effect.void });
+  schedule(jobs, {
     name: "paused",
     every: "1h",
     enabled: false,

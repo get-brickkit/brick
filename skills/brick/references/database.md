@@ -64,7 +64,7 @@ export default Brick.App({ services: [bank], layer: Migrated });
 
 ## Tables that Brick needs
 
-- `outboxTable`, `scheduleTable`, `auditTable` and `patchTable` come from `@brickkit/core`. Each takes `"sqlite"` or `"postgres"`. Add it to `tables`, and your migrations create it.
+- `outboxTable`, `auditTable` and `patchTable` come from `@brickkit/core`, and `scheduleTable` from `@brickkit/schedules`. Each takes `"sqlite"` or `"postgres"`. Add it to `tables`, and your migrations create it.
 - With an `auditTable`, Brick writes a row for each change that the service makes. The service then needs a middleware with an `identity`: see `auth.md`.
 
 ## Migrations

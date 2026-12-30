@@ -18,6 +18,8 @@
       ],
       "@brickkit/core/host": ["./packages/core/src/host.ts"],
       "@brickkit/core/testing": ["./packages/core/src/testing.ts"],
+      "@brickkit/core/part": ["./packages/core/src/part-entry.ts"],
+      "@brickkit/schedules": ["./packages/schedules/src"],
       "@brickkit/cli": ["./packages/cli/src"],
       "@brickkit/cli/config": ["./packages/cli/src/config.ts"]
     }

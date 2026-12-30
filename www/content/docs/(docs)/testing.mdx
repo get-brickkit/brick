@@ -157,24 +157,29 @@ In a test, nothing delivers events on its own, unless `BRICK_ROLE` is `worker`. 
 - `events.schedules.drain()` runs the schedules that are due.
 - `events.schedules.trigger(name)` makes one schedule due now.
 
+The schedule comes from `@brickkit/schedules`, so the app lists that package.
+
 ```ts
 import * as Brick from "@brickkit/core";
 import { expect, it } from "bun:test";
 import { TestApp } from "@brickkit/core/testing";
+import { scheduleTable } from "@brickkit/schedules";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 const database = Brick.Database("jobs", {
   sqlite: ":memory:",
-  tables: { schedules: Brick.scheduleTable("sqlite") },
+  tables: { schedules: scheduleTable("sqlite") },
 });
 const service = Brick.Service("jobs", { database });
 const migrate = Layer.effectDiscard(Brick.syncSchema(database)).pipe(
   Layer.provide(database.layer),
 );
 // ---cut---
+import { schedule } from "@brickkit/schedules";
+
 it("runs the report every hour", () => {
   let runs = 0;
-  const report = service.schedule({
+  const report = schedule(service, {
     name: "report",
     every: "1h",
     run: () => Effect.sync(() => void runs++),

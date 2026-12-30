@@ -22,25 +22,26 @@ import {
   Semaphore,
   type Scope,
 } from "effect";
-import { nowDate } from "../clock";
-import { drainWith, earliest } from "../events/dispatcher";
-import { executionContext } from "../events/execution";
-import { query } from "../events/query";
-import { pollUnref, unref } from "../events/unref";
+import type { ScheduleRunRecord, ScheduleState } from "@brickkit/core";
+import {
+  drainWith,
+  earliest,
+  executionContext,
+  logLineOf,
+  nowDate,
+  pollUnref,
+  query,
+  type Scheduler,
+  shownError,
+  unref,
+} from "@brickkit/core/part";
 import {
   nextDue,
   timetableOf,
   type Schedule,
   type ScheduleRun,
 } from "./schedule";
-import type {
-  Scheduler,
-  ScheduleRunRecord,
-  ScheduleState,
-} from "../schedule-control";
 import { type ScheduleRow, type ScheduleTable } from "./table";
-import { shownError } from "../validation-issues";
-import { logLineOf } from "../failures";
 
 /** A due time this late, on its first try, counts as missed for `catchUp: "skip"`, and one that another version of the app set is this version's to take. */
 const MISSED_AFTER_MS = 60_000;

@@ -5,6 +5,7 @@ import { withOptions } from "@brickkit/core/host";
 import { Effect, Schema } from "effect";
 import { Worker } from "../src/cloudflare";
 import { checkCache, inSocketsObject } from "../src/cloudflare/worker";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 
 let names = 0;
 const deploy = (
@@ -22,12 +23,12 @@ describe("a Worker refuses at deploy", () => {
   it("a schedule that no Cron Trigger can fire, by name", () => {
     const database = Brick.Database("schedules", {
       engine: "postgres",
-      tables: { schedules: Brick.scheduleTable("postgres") },
+      tables: { schedules: scheduleTable("postgres") },
     });
     expect(
       deploy(
         (service) =>
-          service.schedule({
+          schedule(service, {
             name: "too-often",
             every: "10s",
             run: () => Effect.void,

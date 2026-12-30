@@ -109,6 +109,15 @@ const IMPORTED = [
 /** The shape of the event a listener hears: `orders.shipped`, `orders.*` or `*`. */
 const EVENT_NAME = /^(?:\*|[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)*(?:\.\*)?)$/;
 
+/** Whether the app's package.json names the package: the nearest one, as the config may be in a folder below it. */
+function dependsOn(root: string, name: string): boolean {
+  const file = join(root, "package.json");
+  if (existsSync(file))
+    // Not parsed: Bun takes comments and trailing commas there, and `JSON.parse` does not.
+    return new RegExp(`"${name}"\\s*:`).test(readFileSync(file, "utf8"));
+  return dirname(root) !== root && dependsOn(dirname(root), name);
+}
+
 /** The import specifier of `target`, written in the file at `from`. */
 function specifier(from: string, target: string): string {
   const path = posix(
@@ -698,10 +707,19 @@ export function planAdd(
       break;
     }
     case "schedule": {
+      if (!dependsOn(project.root, "@brickkit/schedules"))
+        throw new ConfigError(
+          "Brick: schedules are in a package of their own, and the package.json of this app does not list it. Install it with `bun add @brickkit/schedules`, then run `brick add` again.",
+        );
       // Brick.App({ ... }) throws on a schedule when no database holds the table, so the app would not load.
       if (!calls("scheduleTable"))
         throw new ConfigError(
-          `Brick: a schedule keeps its state in a scheduleTable(), and no database in this app has one. Add schedules: Brick.scheduleTable("sqlite") to the tables of a database (Brick.scheduleTable("postgres") for Postgres), run the migration, then run \`brick add\` again.`,
+          `Brick: a schedule keeps its state in a scheduleTable(), and no database in this app has one. Add schedules: scheduleTable("sqlite") of @brickkit/schedules to the tables of a database (scheduleTable("postgres") for Postgres), run the migration, then run \`brick add\` again.`,
+        );
+      unshadowed([def.id], ["schedule"]);
+      if (["schedule", "Effect"].includes(service.id))
+        throw new ConfigError(
+          `Brick: the service constant "${service.id}" has the name of an import that a schedule needs. Rename the constant, then run \`brick add\` again.`,
         );
       write(file, templates.schedule(def, here));
       break;

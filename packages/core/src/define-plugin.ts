@@ -83,7 +83,7 @@ export interface PluginSetupContext<O, S, T, E extends Events> {
   /** The plugin's events, as `emitEvent` and `service.listener` take them. */
   events: EventRefs<E>;
   /**
-   * The host service: `service.listener` and `service.schedule` add to it. What
+   * The host service: `service.listener` and `schedule(service, ...)` add to it. What
    * they need is not checked against the host's `uses`: `unknown` lists everything.
    */
   service: Service<string, PluginServiceContext, never, any, any, unknown>;

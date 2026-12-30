@@ -82,11 +82,12 @@ Every command that takes an entry needs a module that exports the app, as its de
 
 ## Packages
 
-| Package             | Directory           | What it holds                                                                                                                                                                         |
-| ------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@brickkit/core`    | `packages/core/`    | Services, actions, CRUD, events, schedules, workflows, sockets, the `Brick.App()` server and testing helpers. The browser client is at `@brickkit/core/client` and `/tanstack-query`. |
-| `@brickkit/cli`     | `packages/cli/`     | The `brick` binary: `new`, `add`, `dev`, `start`, `build`, `worker`, `gen`, `lint`, `db`, `events`, `schedules` and `info`, plus the Vite client plugin and the dev dashboard.        |
-| `@brickkit/alchemy` | `packages/alchemy/` | Runs an app on Cloudflare through Alchemy: a Worker, a queue, crons, buckets and Durable Objects, made from the app itself.                                                           |
+| Package               | Directory             | What it holds                                                                                                                                                                  |
+| --------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@brickkit/core`      | `packages/core/`      | Services, actions, CRUD, events, workflows, sockets, the `Brick.App()` server and testing helpers. The browser client is at `@brickkit/core/client` and `/tanstack-query`.     |
+| `@brickkit/cli`       | `packages/cli/`       | The `brick` binary: `new`, `add`, `dev`, `start`, `build`, `worker`, `gen`, `lint`, `db`, `events`, `schedules` and `info`, plus the Vite client plugin and the dev dashboard. |
+| `@brickkit/schedules` | `packages/schedules/` | Schedules: cron expressions and intervals, run once among all processes that share a table.                                                                                    |
+| `@brickkit/alchemy`   | `packages/alchemy/`   | Runs an app on Cloudflare through Alchemy: a Worker, a queue, crons, buckets and Durable Objects, made from the app itself.                                                    |
 
 The docs site is in `www/`, with content in `www/content/docs`. Example apps are in `examples/`.
 

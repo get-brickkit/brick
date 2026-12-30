@@ -25,7 +25,7 @@ const eventsOf = (app: App): TestEvents => {
     get schedules() {
       if (!events.schedules)
         throw new Error(
-          "The app under test has no schedules: give a service in `services` one with `service.schedule`",
+          "The app under test has no schedules: give a service in `services` one with `schedule()` of @brickkit/schedules",
         );
       return events.schedules;
     },

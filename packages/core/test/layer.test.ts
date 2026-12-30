@@ -26,6 +26,7 @@ import {
 import * as Brick from "../src";
 import { Execution, RecordingHooks } from "../src/host";
 import { waitFor } from "./events-helpers";
+import { schedule, scheduleTable } from "../../schedules/src";
 
 type Fetch = (request: Request) => Promise<Response>;
 
@@ -419,7 +420,7 @@ describe("the services of the host's fiber", () => {
       sqlite: ":memory:",
       tables: {
         outbox: Brick.outboxTable("sqlite"),
-        schedules: Brick.scheduleTable("sqlite"),
+        schedules: scheduleTable("sqlite"),
       },
     });
     return {
@@ -514,7 +515,7 @@ describe("the services of the host's fiber", () => {
       on: jobs.events.made,
       run: () => use("listener") as Effect.Effect<void, never, Connection>,
     });
-    jobs.schedule({
+    schedule(jobs, {
       name: "sweep",
       cron: "0 0 1 1 *",
       run: () => use("schedule") as Effect.Effect<void, never, Connection>,

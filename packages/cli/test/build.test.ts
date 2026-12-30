@@ -27,10 +27,10 @@ const EXTENSION = join(
   "fixtures/dashboard-extension/index.ts",
 );
 
-/** The repo's core and CLI as installed packages of the app in `dir`. */
+/** The repo's core, CLI and schedules as installed packages of the app in `dir`. */
 async function linkPackages(dir: string) {
   await mkdir(join(dir, "node_modules/@brickkit"), { recursive: true });
-  for (const name of ["core", "cli"])
+  for (const name of ["core", "cli", "schedules"])
     await symlink(
       join(root, "packages", name),
       join(dir, "node_modules/@brickkit", name),
@@ -403,6 +403,15 @@ it("a compiled app runs as it does uncompiled: tables of an engine without a dri
   await mkdir(app, { recursive: true });
   await cp(join(core, "dist"), join(app, "core/dist"), { recursive: true });
   await Bun.write(join(app, "core/package.json"), JSON.stringify(manifest));
+  // A copy too, so that it finds this core and not the repo's.
+  for (const part of ["dist", "package.json"])
+    await cp(
+      join(root, "packages/schedules", part),
+      join(app, "schedules", part),
+      {
+        recursive: true,
+      },
+    );
   await symlink(join(root, "packages/cli"), join(app, "cli"));
   const { dependencies, peerDependencies } = manifest;
   for (const name of Object.keys({ ...dependencies, ...peerDependencies })) {
@@ -424,11 +433,12 @@ export const itself = () => import("./lazy");`,
     join(dir, "app.ts"),
     `import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
+import { scheduleTable } from "@brickkit/schedules";
 import "./sub/lazy";
 const tables = (engine: "sqlite") => ({
   outbox: Brick.outboxTable(engine),
   audit: Brick.auditTable(engine),
-  schedules: Brick.scheduleTable(engine),
+  schedules: scheduleTable(engine),
   patches: Brick.patchTable(engine),
 });
 const development = tables("sqlite");
@@ -592,12 +602,13 @@ it("stops at what the host cannot run, and gives a build for a worker the role a
     join(dir, "app.ts"),
     `import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 const database = Brick.Database("jobs", {
   engine: "postgres",
-  tables: { schedules: Brick.scheduleTable("postgres") },
+  tables: { schedules: scheduleTable("postgres") },
 });
 const jobs = Brick.Service("jobs", { database });
-jobs.schedule({ name: "cleanup", every: "1h", run: () => Effect.void });
+schedule(jobs, { name: "cleanup", every: "1h", run: () => Effect.void });
 export const app = Brick.App({ services: [jobs] });
 `,
   );

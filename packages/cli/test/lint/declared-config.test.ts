@@ -19,7 +19,13 @@ export default Brick.App({ services: [orders] });\n`;
 const action = (body: string) =>
   `${KEY}${ORDERS}orders.action({ name: "pay", execute: function* ({ input }) { ${body} } });\n`;
 
+/** A schedule of `orders` that reads the Config, called as `define`. */
+const scheduled = (imported: string, define: string) =>
+  `import ${imported} from "@brickkit/schedules";\n${KEY}${ORDERS}${define}(orders, { name: "prune", every: "1h", run: function* () { yield* key; } });\n`;
+
 const REPORTED: Record<string, string> = {
+  "a schedule": scheduled("{ schedule }", "schedule"),
+  "a schedule by a namespace import": scheduled("* as S", "S.schedule"),
   "a layer": LIVE + APP,
   "a Config with no name of its own":
     MAILER +
@@ -120,6 +126,9 @@ export default Brick.App({ services: [] });\n`,
 ${ORDERS}`,
   "a listed record of a service the app does not have": `${KEY}const authConfig = { key };
 const orders = Brick.Service("orders", { config: { ...authConfig } });
+export default Brick.App({ services: [] });\n`,
+  "a schedule of a service the app does not have": `import { schedule } from "@brickkit/schedules";\n${KEY}const orders = Brick.Service("orders", {});
+schedule(orders, { name: "prune", every: "1h", run: function* () { yield* key; } });
 export default Brick.App({ services: [] });\n`,
   "a local of the same name": `${LIVE}const make = (MailerLive) => Brick.App({ services: [], layer: MailerLive });
 export default make(Layer.empty);\n`,

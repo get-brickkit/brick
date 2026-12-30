@@ -11,6 +11,7 @@ const DIST = /^dist\/[\w.-]+\.(js|d\.ts)(\.map)?$/;
 const FILES: Record<string, RegExp[]> = {
   "@brickkit/alchemy": [DIST],
   "@brickkit/core": [DIST, /^dist\/skills\/brick\/[\w./-]+\.md$/],
+  "@brickkit/schedules": [DIST],
   "@brickkit/cli": [
     DIST,
     /^bin\/brick\.js$/,
@@ -29,6 +30,7 @@ const ALWAYS = ["package.json", "README.md", "LICENSE"];
 /** The files without which a package is broken, besides those that its "exports" name. */
 const NEEDS: Record<string, string[]> = {
   "@brickkit/alchemy": ["dist/cloudflare.js"],
+  "@brickkit/schedules": ["dist/index.js"],
   "@brickkit/core": [
     "dist/index.js",
     "dist/client.js",

@@ -5,6 +5,7 @@ import type { HttpRouter } from "effect/http";
 import * as Brick from "../src";
 import type { ContextOf, RequirementOf } from "../src/plugin-types";
 import { assert, type Equal } from "./type-assert";
+import { schedule } from "../../schedules/src";
 
 type Needs<L> = L extends Layer.Layer<any, any, infer R> ? R : never;
 
@@ -34,7 +35,7 @@ orders.listener({
   on: "x",
   run: () => receipts.in("a").delete("b"),
 });
-orders.schedule({
+schedule(orders, {
   name: "sweep",
   every: "1h",
   run: () => receipts.in("a").delete("b"),
@@ -66,7 +67,7 @@ orders.listener({
   // @ts-expect-error avatars is not in `files`
   run: () => avatars.in("a").delete("b"),
 });
-orders.schedule({
+schedule(orders, {
   name: "unlisted",
   every: "1h",
   // @ts-expect-error avatars is not in `files`

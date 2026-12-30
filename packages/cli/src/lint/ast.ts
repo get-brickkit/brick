@@ -239,6 +239,8 @@ export interface Definition {
   call: Node;
   /** The service or resource it attaches to (`orders` in `orders.action(...)`). */
   owner?: string;
+  /** The identifier that `owner` is the name of. */
+  ownerNode?: Node;
   config?: Node;
   name?: string;
   nameNode?: Node;
@@ -258,14 +260,17 @@ const TABLE_FUNCTIONS = ["sqliteTable", "pgTable"];
  * `Brick.Service(...)`, `Service(...)` and an alias of it. `undefined` for a
  * function of another module, such as Effect's `Context.Service`.
  */
-export function coreName(callee: Node): string | undefined {
+export function coreName(
+  callee: Node,
+  from = "@brickkit/core",
+): string | undefined {
   const member = callee?.type === "MemberExpression" && !callee.computed;
   const id = member ? callee.object : callee;
   if (id?.type !== "Identifier") return undefined;
   for (const statement of programOf(callee).body) {
     if (
       statement.type !== "ImportDeclaration" ||
-      statement.source.value !== "@brickkit/core"
+      statement.source.value !== from
     )
       continue;
     for (const { type, local, imported } of statement.specifiers) {
@@ -284,7 +289,6 @@ const ATTACH_METHODS: Record<string, Definition["kind"]> = {
   webhook: "webhook",
   socket: "socket",
   listener: "listener",
-  schedule: "schedule",
   resource: "resource",
   command: "command",
 };
@@ -294,6 +298,11 @@ export function definitionOf(call: Node): Definition | undefined {
   if (call?.type !== "CallExpression") return undefined;
   const [first, second] = call.arguments;
   const callee = call.callee;
+  // `schedule(orders, { ... })`: the service is the first argument, not the object of the call.
+  if (coreName(callee, "@brickkit/schedules") === "schedule")
+    return first?.type === "Identifier"
+      ? attached(call, "schedule", first, second)
+      : undefined;
   const defined = coreName(callee);
   const kind = defined
     ? DEFINE_FUNCTIONS[defined]
@@ -324,7 +333,7 @@ export function definitionOf(call: Node): Definition | undefined {
     return undefined;
   const attaches = ATTACH_METHODS[callee.property.name];
   if (!attaches) return undefined;
-  const owner = callee.object.name;
+  const ownerNode = callee.object;
   if (attaches === "command") {
     const name = stringValue(first);
     if (name === undefined || second?.type !== "ObjectExpression")
@@ -332,19 +341,20 @@ export function definitionOf(call: Node): Definition | undefined {
     return {
       kind: attaches,
       call,
-      owner,
+      owner: ownerNode.name,
+      ownerNode,
       name,
       nameNode: first,
       config: second,
     };
   }
-  return attached(call, attaches, owner, first);
+  return attached(call, attaches, ownerNode, first);
 }
 
 function attached(
   call: Node,
   kind: Definition["kind"],
-  owner: string,
+  ownerNode: Node,
   config: Node,
 ): Definition | undefined {
   if (config?.type !== "ObjectExpression") return undefined;
@@ -358,7 +368,8 @@ function attached(
     !getProperty(config, "run")
   )
     return undefined;
-  return { kind, call, owner, config, name, nameNode };
+  const owner = ownerNode.name;
+  return { kind, call, owner, ownerNode, config, name, nameNode };
 }
 
 /** The nearest enclosing definition of one of `kinds`. */

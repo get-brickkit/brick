@@ -4,6 +4,7 @@ import { Effect, Layer, Logger, References, Schema } from "effect";
 import * as Brick from "../src";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { postJson, track } from "./helpers";
+import { scheduleTable } from "../../schedules/src";
 
 const items = sqliteTable("call_items", {
   id: integer("id").primaryKey(),
@@ -18,7 +19,7 @@ function setup(catalog = true) {
     tables: {
       items,
       outbox: Brick.outboxTable("sqlite"),
-      schedules: Brick.scheduleTable("sqlite"),
+      schedules: scheduleTable("sqlite"),
     },
     sqlite: ":memory:",
   });

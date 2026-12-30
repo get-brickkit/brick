@@ -2,24 +2,25 @@ import { expect, it } from "bun:test";
 import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 import { check, needsFrom, roleFor, type Need } from "../src/host-check";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 
 const limit = { per: "ip", max: 1, windowMs: 1000 };
 
 it("asks a loaded app what it uses", async () => {
   const database = Brick.Database("jobs", {
     sqlite: "./jobs.db",
-    tables: { schedules: Brick.scheduleTable("sqlite") },
+    tables: { schedules: scheduleTable("sqlite") },
   });
   const uploads = Brick.Files("uploads", {
     driver: Brick.s3({ local: "./uploads" }),
   });
   const jobs = Brick.Service("jobs", { database, files: [uploads] });
   const run = () => Effect.void;
-  jobs.schedule({ name: "often", every: "10s", run });
-  jobs.schedule({ name: "seconds", cron: "*/10 * * * * *", run });
-  jobs.schedule({ name: "minutely", cron: "* * * * *", run });
-  jobs.schedule({ name: "hourly", every: "1h", run });
-  jobs.schedule({ name: "off", every: "1h", enabled: false, run });
+  schedule(jobs, { name: "often", every: "10s", run });
+  schedule(jobs, { name: "seconds", cron: "*/10 * * * * *", run });
+  schedule(jobs, { name: "minutely", cron: "* * * * *", run });
+  schedule(jobs, { name: "hourly", every: "1h", run });
+  schedule(jobs, { name: "off", every: "1h", enabled: false, run });
   jobs.action({
     name: "go",
     method: "GET",
@@ -75,10 +76,10 @@ it("leaves out what the app itself leaves to another process", async () => {
   const kinds = async (options: Partial<Brick.AppOptions>) => {
     const database = Brick.Database("later", {
       postgres: "postgres://localhost/later",
-      tables: { schedules: Brick.scheduleTable("postgres") },
+      tables: { schedules: scheduleTable("postgres") },
     });
     const later = Brick.Service("later", { database });
-    later.schedule({ name: "often", every: "10s", run: () => Effect.void });
+    schedule(later, { name: "often", every: "10s", run: () => Effect.void });
     const app = Brick.App({
       services: [later],
       layer: Brick.background("tick", Effect.void, { every: "1 hour" }),
@@ -91,10 +92,10 @@ it("leaves out what the app itself leaves to another process", async () => {
   const workflowKinds = async () => {
     const database = Brick.Database("runs", {
       postgres: "postgres://localhost/runs",
-      tables: { schedules: Brick.scheduleTable("postgres") },
+      tables: { schedules: scheduleTable("postgres") },
     });
     const runs = Brick.Service("runs", { database });
-    runs.schedule({
+    schedule(runs, {
       name: "daily",
       every: "1d",
       workflow: true,
@@ -168,10 +169,10 @@ it("tells the missing storage of listeners from the one of requests", async () =
 it("keeps the role api for a worker's app that has dispatch off and a loop", async () => {
   const database = Brick.Database("off", {
     postgres: "postgres://localhost/off",
-    tables: { schedules: Brick.scheduleTable("postgres") },
+    tables: { schedules: scheduleTable("postgres") },
   });
   const off = Brick.Service("off", { database });
-  off.schedule({ name: "daily", every: "1d", run: () => Effect.void });
+  schedule(off, { name: "daily", every: "1d", run: () => Effect.void });
   const app = Brick.App({
     services: [off],
     events: { dispatch: false },
