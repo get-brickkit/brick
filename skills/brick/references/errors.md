@@ -76,7 +76,7 @@ export default Brick.App({ services: [orders], layer: Reports });
 
 - It gets each unexpected failure once: a 5xx of an action, a webhook, an endpoint or a plugin, and every failure of a listener (each try), a schedule, a workflow, a `background()` loop, a socket callback and a hook. A workflow of your own is reported when it ends with a defect, not with an error it declares, and a socket handler's declared error goes to the client. A raw socket with an `error` callback handles its failures there. `onError` sees HTTP requests only, so do not report with it.
 - A 404, a refused input and a client that left are not reported.
-- `where` has `place`, `service`, `name`, `requestId`, `traceId` and `attempt`. A plugin's middleware has only `place`, and only actions, webhooks and sockets have a `service`. No request, header or body is handed over, and `Sensitive` values are replaced. An error's own message is not: write no secret in one.
+- `where` has `place`, `service`, `name`, `requestId`, `traceId` and `attempt`. A plugin's middleware has `place` and the ids, and only actions, webhooks and sockets have a `service`. No request, header or body is handed over, and `Sensitive` values are replaced. An error's own message is not: write no secret in one.
 - Two tools go in one call: `reportFailures(a, b)`. A second layer replaces the first.
 - An error with `[ErrorReporter.ignore]: true` is logged and not reported.
 - A returned Promise is not awaited. Flush the tool in a finalizer of the `layer`.

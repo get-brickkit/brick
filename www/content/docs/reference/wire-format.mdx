@@ -103,7 +103,7 @@ The [error catalog](/docs/reference/errors) lists each `name`, `code`, and statu
 | `retry-after`  | Response             | Seconds to wait, on a 429 or 503 from a rate limit and on a 503 from a raw socket that is full or draining.                                            |
 | `content-type` | Response             | `application/json;charset=utf-8` for JSON answers.                                                                                                     |
 
-Every action response, success or error, carries `x-request-id` and `x-trace-id`. An `onError` replacement keeps them unless it sets its own. With `cors` set, responses to allowed origins also carry `access-control-allow-origin`, `access-control-expose-headers: Retry-After`, and `vary: Origin`.
+Every action response, success or error, carries `x-request-id` and `x-trace-id`. So does the error that answers for a plugin's middleware. An `onError` replacement keeps them unless it sets its own. With `cors` set, responses to allowed origins also carry `access-control-allow-origin`, `access-control-expose-headers: Retry-After`, and `vary: Origin`.
 
 ## Socket connection
 

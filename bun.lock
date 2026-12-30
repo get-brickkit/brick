@@ -163,6 +163,7 @@
       "name": "@brickkit/core",
       "version": "0.21.0",
       "devDependencies": {
+        "@effect/platform-bun": "4.2.1",
         "@effect/sql-pg": "catalog:",
         "@effect/sql-sqlite-bun": "catalog:",
         "@tanstack/query-core": "catalog:",

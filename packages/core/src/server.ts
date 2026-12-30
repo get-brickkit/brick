@@ -7,7 +7,7 @@ import {
   Context,
   Effect,
   Exit,
-  type Fiber,
+  Fiber,
   Layer,
   Logger,
   ManagedRuntime,
@@ -20,6 +20,7 @@ import {
   Tracer,
 } from "effect";
 import {
+  Cookies,
   FindMyWay,
   HttpEffect,
   type HttpMethod,
@@ -558,6 +559,10 @@ const RequestState = Context.Service<RequestState>(
   "effect/http/HttpEffect/CurrentRequestState",
 );
 
+/** That of the request that the running fiber answers. */
+const requestState = () =>
+  Context.getOrUndefined(Fiber.getCurrent()!.context, RequestState);
+
 /** An answer of text or of nothing, as almost every one is: sent as it is, or as Effect's response where its router sends it. */
 interface Plain {
   readonly status: number;
@@ -578,25 +583,151 @@ const plain = (text: string, type: string, status: number): Plain => ({
 const isPlain = (answer: Answer): answer is Plain =>
   !HttpServerResponse.isHttpServerResponse(answer);
 
-/** Whether a `Response` can be made with this status: not with the 0 of `Response.error()`, and with a 101 on Bun but not on Node. */
-const canAnswer = (status: number) => {
-  if (status >= 200 && status <= 599) return true;
+/** Throws for a status that no `Response` can have: the 0 of `Response.error()`, and a 101 on Node but not on Bun. */
+const checkStatus = (status: number) => {
+  if (status >= 200 && status <= 599) return;
   try {
     new Response(null, { status });
-    return true;
   } catch {
-    return false;
+    throw new Error(`Brick: no response can have the status ${status}`);
   }
 };
 
-/** The defect of a reply that `canAnswer` refuses. */
-const unanswerable = (status: number) =>
-  Cause.die(new Error(`Brick: no response can have the status ${status}`));
+/** `make`, with the name of the header that made it throw. An engine's own message can hold the value. */
+const namingHeader = <A>(
+  headers: Readonly<Record<string, string>>,
+  make: () => A,
+): A => {
+  try {
+    return make();
+  } catch (error) {
+    for (const [name, value] of Object.entries(headers))
+      try {
+        new Headers([[name, value]]);
+      } catch {
+        throw new Error(
+          `Brick: the response header ${JSON.stringify(name)} cannot be sent`,
+        );
+      }
+    throw error;
+  }
+};
+
+/** Throws when `answer` cannot be sent: its status, headers and cookies as Effect makes them, and a raw body that was read. */
+const checkSendable = ({
+  status,
+  statusText,
+  headers,
+  cookies,
+  body,
+}: HttpServerResponse.HttpServerResponse) => {
+  namingHeader(headers, () =>
+    HttpServerResponse.toWeb(
+      HttpServerResponse.empty({ status, statusText, headers, cookies }),
+    ),
+  );
+  if (body._tag !== "Raw") return;
+  const raw = body.body;
+  if (raw instanceof Response) checkResponse(raw);
+  else if (raw instanceof ReadableStream) new Response(raw);
+};
+const checkResponse = (response: Response) => {
+  checkStatus(response.status);
+  if (response.bodyUsed || response.body?.locked)
+    throw new Error(
+      "Brick: the body of a response was read before it was sent",
+    );
+};
+/** Ends the body of a `Response` that is not sent, so that its source can close. */
+const drop = (result: unknown) => {
+  if (result instanceof Response) result.body?.cancel().catch(() => {});
+};
+/** `response` as Effect sends it. Throws when it cannot be sent. */
+const fromResponse = (response: Response) => {
+  checkResponse(response);
+  const answer = HttpServerResponse.fromWeb(response);
+  try {
+    // The headers were in a `Response` already. The cookies Effect reads and writes again, and refuses some.
+    if (!Cookies.isEmpty(answer.cookies)) checkSendable(answer);
+  } catch (error) {
+    drop(response);
+    throw error;
+  }
+  return answer;
+};
+/** The answer that a failed pre-response handler itself asks for, such as a 404, or `undefined` when it only failed. */
+const answerIn = (cause: Cause.Cause<unknown>) => {
+  const error = Cause.squash(cause);
+  return HttpServerRespondable.isRespondable(error) &&
+    !HttpServerError.isHttpServerError(error)
+    ? error[HttpServerRespondable.symbol]()
+    : Effect.map(HttpServerError.causeResponse(cause), ([response]) =>
+        response.status < 500 || HttpServerResponse.isHttpServerResponse(error)
+          ? response
+          : undefined,
+      );
+};
+/**
+ * `handler`, whose answer can be sent: its own, the one its failure asks for, or what `failed` makes of its failure.
+ * The body of `source` ends when the answer cannot hold it.
+ */
+const guarded =
+  (
+    handler: HttpEffect.PreResponseHandler,
+    source: unknown,
+    failed: (
+      cause: Cause.Cause<unknown>,
+    ) => Effect.Effect<HttpServerResponse.HttpServerResponse>,
+    sending: (status: number) => void = () => {},
+  ): HttpEffect.PreResponseHandler =>
+  (request, response) => {
+    const checked = (answer: HttpServerResponse.HttpServerResponse) => {
+      checkSendable(answer);
+      sending(answer.status);
+      return answer;
+    };
+    const refused = (cause: Cause.Cause<unknown>) => {
+      drop(source);
+      return failed(cause);
+    };
+    return Effect.suspend(() => handler(request, response)).pipe(
+      Effect.map(checked),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.map(HttpServerError.causeResponse(cause), ([own]) =>
+              checked(own),
+            )
+          : Effect.matchCauseEffect(
+              Effect.map(
+                Effect.suspend(() => answerIn(cause)),
+                (own) => own && checked(own),
+              ),
+              {
+                onFailure: refused,
+                onSuccess: (own) =>
+                  own ? Effect.succeed(own) : refused(cause),
+              },
+            ),
+      ),
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          const body = Exit.isSuccess(exit) ? exit.value.body : undefined;
+          // Another stream may read this one.
+          if (
+            body !== response.body &&
+            body?._tag !== "Stream" &&
+            body?._tag !== "Raw"
+          )
+            drop(source);
+        }),
+      ),
+    );
+  };
 
 /** A `Response` the action returns is answered as it is, whatever `status` says. */
 const success = (result: unknown, status = 200): Answer =>
   result instanceof Response
-    ? HttpServerResponse.fromWeb(result)
+    ? fromResponse(result)
     : result === undefined || status === 204 || status === 205
       ? { status, headers: {}, text: undefined }
       : typeof result === "string"
@@ -659,22 +790,26 @@ const answer = (
 ): Response =>
   result instanceof Response
     ? result
-    : new Response(
-        result === undefined
-          ? null
-          : typeof result === "string"
-            ? result
-            : JSON.stringify(result),
-        {
-          status: set.status === undefined ? 200 : Number(set.status),
-          headers: {
-            ...(result !== undefined &&
-              typeof result !== "string" && {
-                "content-type": "application/json",
-              }),
-            ...set.headers,
-          },
-        },
+    : namingHeader(
+        set.headers,
+        () =>
+          new Response(
+            result === undefined
+              ? null
+              : typeof result === "string"
+                ? result
+                : JSON.stringify(result),
+            {
+              status: set.status === undefined ? 200 : Number(set.status),
+              headers: {
+                ...(result !== undefined &&
+                  typeof result !== "string" && {
+                    "content-type": "application/json",
+                  }),
+                ...set.headers,
+              },
+            },
+          ),
       );
 
 /** `error`, or for a port that something else listens on, one that says what to do. */
@@ -1521,19 +1656,8 @@ export function createApp(
     runtime.cachedContext as Context.Context<never> | undefined;
   const tellNow: TellFailure = (message, cause, where) =>
     tellWith(servicesNow(), message, cause, where);
-  /** The error for which a request's answer was lost, once it is told of. */
-  const lost = new WeakMap<Request, unknown>();
-  const unsent = (
-    web: Request,
-    cause: Cause.Cause<unknown>,
-    where: FailurePlace,
-  ) => {
-    const error = Cause.squash(cause);
-    // `exchange` tells of it first, and what it throws comes by here again.
-    if (lost.has(web) && lost.get(web) === error) return;
-    lost.set(web, error);
+  const unsent = (cause: Cause.Cause<unknown>, where: FailurePlace) =>
     tellNow("[Brick] A response could not be sent", cause, where);
-  };
   const placeOf = (index: number): FailurePlace => {
     const { action } = bindings[index]!;
     return {
@@ -1550,7 +1674,7 @@ export function createApp(
     cause: Cause.Cause<unknown>,
     envelope: { status: number },
   ) => {
-    if (envelope.status < 500) return;
+    if (envelope.status < 500 || failures.has(request)) return;
     const error = Cause.squash(cause);
     if (isQuiet(error)) return;
     // A failure keeps the error it stands for as `cause`.
@@ -1558,7 +1682,48 @@ export function createApp(
     failures.set(request, source === undefined ? error : source);
   };
 
-  /** What `respond` answers, as `toAnswer` makes it, or the error JSON of its failure, with the trace ids echoed. */
+  /** The error JSON of a request that failed with `cause`: one log line, one report, and the error for `onError`. */
+  const errorJson = (
+    request: Request,
+    cause: Cause.Cause<unknown>,
+    where: FailurePlace & ReturnType<typeof requestIds>,
+  ) => {
+    const { requestId } = where;
+    const logger = failureLog(where, servicesNow);
+    // What crashed beside the failure has a line of its own, before it.
+    const lines: unknown[][] = [];
+    const envelope = toErrorResponse(cause, {
+      logger: { ...logger, error: (...args) => void lines.push(args) },
+      requestId,
+    });
+    noteFailure(request, cause, envelope);
+    let answered = envelope;
+    let json: string;
+    try {
+      checkStatus(envelope.status);
+      json = JSON.stringify(envelope);
+    } catch (error) {
+      // A status that nothing can have, or details that JSON cannot hold.
+      const defect = Cause.die(error);
+      answered = toErrorResponse(defect, {
+        logger: lines.length ? { error() {} } : logger,
+        requestId,
+      });
+      noteFailure(request, defect, answered);
+      lines
+        .at(-1)
+        ?.splice(
+          2,
+          0,
+          `Its error JSON cannot be sent (${(error as Error).message})`,
+        );
+      json = JSON.stringify(answered);
+    }
+    for (const line of lines) logger.error(...(line as [unknown]));
+    return { envelope: answered, json };
+  };
+
+  /** What `respond` answers, as `toAnswer` makes it, or the error JSON of its failure, with the trace ids echoed. What it answers can be sent, also after the pre-response handlers, which run later. */
   const exchange = <A, R>(
     web: Request,
     respond: (
@@ -1568,14 +1733,14 @@ export function createApp(
     toAnswer: (result: A) => Answer,
     where: () => FailurePlace,
     span?: Tracer.Span,
+    sending?: (status: number) => void,
   ): Effect.Effect<Answer, never, R> => {
     const ids = requestIds(web.headers, span?.traceId);
     const answered = (
       answer: Answer,
       failure?: ReturnType<typeof toErrorResponse>,
     ): Answer => {
-      // Effect's router never answers a request whose response it cannot make.
-      if (!canAnswer(answer.status)) return failed(unanswerable(answer.status));
+      checkStatus(answer.status);
       const echoed = {
         "x-trace-id": ids.traceId,
         "x-request-id": ids.requestId,
@@ -1588,22 +1753,10 @@ export function createApp(
       return answer;
     };
     const failed = (cause: Cause.Cause<unknown>): Answer => {
-      const envelope = toErrorResponse(cause, {
-        logger: failureLog({ ...where(), ...ids }, servicesNow),
-        requestId: ids.requestId,
-      });
-      noteFailure(web, cause, envelope);
+      const { envelope, json } = errorJson(web, cause, { ...where(), ...ids });
       const { status, details } = envelope;
       const retry = (details as { retryAfterSeconds?: unknown })
         ?.retryAfterSeconds;
-      let json: string;
-      try {
-        json = JSON.stringify(envelope);
-      } catch (error) {
-        // Details that JSON cannot hold, such as a BigInt.
-        unsent(web, Cause.die(error), { ...where(), ...ids });
-        throw error;
-      }
       const answer = plain(json, "application/json", status);
       if ((status === 429 || status === 503) && Number.isFinite(retry))
         answer.headers["retry-after"] = String(
@@ -1617,16 +1770,39 @@ export function createApp(
     } catch (error) {
       run = Effect.die(error);
     }
+    /** Guards the pre-response handlers of the call, which run on `answer`. A host runs them after CORS and the hooks, see `answerInFiber`. */
+    const leaving = (answer: Answer, source?: unknown) => {
+      const state = host ? undefined : requestState();
+      if (state?.preResponseHandler)
+        state.preResponseHandler = guarded(
+          state.preResponseHandler,
+          source,
+          (cause) =>
+            Effect.sync(() => {
+              const answer = toHttp(failed(cause));
+              try {
+                sending?.(answer.status);
+              } catch {
+                // A request logger that throws, which can be the failure.
+              }
+              return answer;
+            }),
+          sending,
+        );
+      return answer;
+    };
     return Effect.matchCause(run, {
       onSuccess: (result) => {
+        let answer: Answer;
         try {
-          return answered(toAnswer(result));
+          answer = answered(toAnswer(result));
         } catch (error) {
           // A result that cannot be sent, such as a BigInt without an output schema.
-          return failed(Cause.die(error));
+          answer = failed(Cause.die(error));
         }
+        return leaving(answer, result);
       },
-      onFailure: (cause) => failed(markedInRequest(cause)),
+      onFailure: (cause) => leaving(failed(markedInRequest(cause))),
     });
   };
   const logRequest = (web: Request, status: number, started: number) =>
@@ -1661,19 +1837,22 @@ export function createApp(
           : yield* HttpServerRequest.toWeb(request);
       markDashboardArrival(web);
       const started = Date.now();
+      const sending = (status: number) => logRequest(web, status, started);
       const response =
         typeof BRICK_WITHOUT_TELEMETRY === "undefined" && trace && telemetry
           ? yield* inApp(
               traceRequest(web, trace.method, trace.path, (span) =>
-                exchange(web, respond, toAnswer, where, span),
+                exchange(web, respond, toAnswer, where, span, sending),
               ),
             )
-          : yield* exchange(web, respond, toAnswer, where);
+          : yield* exchange(web, respond, toAnswer, where, undefined, sending);
       try {
-        logRequest(web, response.status, started);
+        // A pre-response handler can still change the status, and says so itself.
+        if (host || !requestState()?.preResponseHandler)
+          sending(response.status);
         return toHttp(response);
       } catch (error) {
-        unsent(web, Cause.die(error), {
+        unsent(Cause.die(error), {
           ...where(),
           requestId: response.headers["x-request-id"],
           traceId: response.headers["x-trace-id"],
@@ -1795,7 +1974,7 @@ export function createApp(
                     traceId,
                     requestId,
                   });
-                if (custom) return HttpServerResponse.fromWeb(custom);
+                if (custom) return custom;
                 return yield* new RateLimited({
                   message: `Too many requests to '${def.method} ${def.path}'; retry in ${retryAfterSeconds} s`,
                   details: { retryAfterSeconds },
@@ -1847,9 +2026,9 @@ export function createApp(
               Effect.provideContext(provided),
               inApp,
             );
-            return HttpServerResponse.fromWeb(answer(result, set));
+            return answer(result, set);
           }),
-        identity,
+        fromResponse,
         () => ({ place: "endpoint", name: `${def.method} ${def.path}` }),
         { method: def.method, path: def.path },
       ),
@@ -1967,7 +2146,7 @@ export function createApp(
             const response = yield* mcpHandlers[caller.write ? 1 : 0]!(web, {
               dashboard: caller.user ? { user: caller.user } : {},
             }).pipe(inApp);
-            return HttpServerResponse.fromWeb(response);
+            return fromResponse(response);
           }),
         identity,
       ),
@@ -1978,9 +2157,8 @@ export function createApp(
         path,
         serve(
           // In the app, so a `TestClock` there is the route's clock too.
-          (_, web) =>
-            Effect.map(inApp(handle(web)), HttpServerResponse.fromWeb),
-          identity,
+          (_, web) => inApp(handle(web)),
+          fromResponse,
         ),
       ),
     ),
@@ -2020,7 +2198,7 @@ export function createApp(
               ? notFound
               : serve(
                   () => found as Exit.Exit<Response>,
-                  (file) => HttpServerResponse.fromWeb(file),
+                  (file) => fromResponse(file),
                 );
           }),
         ),
@@ -2179,7 +2357,7 @@ export function createApp(
       let ended: Exit.Exit<unknown, unknown> | undefined = exit;
       // Every failure of the call is an answer by now, so this one is of the answer. Nobody waits for it when the client left.
       if (Exit.isFailure(exit) && !web.signal.aborted)
-        unsent(web, exit.cause, { ...where(), ...called });
+        unsent(exit.cause, { ...where(), ...called });
       try {
         const answer = Exit.isSuccess(exit)
           ? exit.value
@@ -2204,7 +2382,7 @@ export function createApp(
       } catch (error) {
         // A request logger that throws, or a status no response can have.
         ended = Exit.die(error);
-        unsent(web, Cause.die(error), { ...where(), ...called });
+        unsent(Cause.die(error), { ...where(), ...called });
         return HttpServerResponse.toWeb(unanswered(Cause.die(error)));
       } finally {
         const closing = ended && Scope.closeUnsafe(scope, ended);
@@ -2230,37 +2408,82 @@ export function createApp(
   };
   const answerRoute = (request: Request) =>
     direct(request) ?? router().handler(request);
-  /** What a plugin's middleware answers with, or `undefined` to let the request through. `carried` collects the headers each one set, for the response either way. */
-  const intercept = (request: Request, carried: Record<string, string>) => {
-    const failed = (cause: Cause.Cause<unknown>): Response => {
-      const envelope = toErrorResponse(cause, {
-        logger: failureLog({ place: "plugin" }, servicesNow),
-      });
-      if (!canAnswer(envelope.status))
-        return failed(unanswerable(envelope.status));
-      noteFailure(request, cause, envelope);
+  /** The error JSON for what fails around the routes, with the ids of the answer that it `replaces`, if that has them. */
+  const broken = (
+    request: Request,
+    cause: Cause.Cause<unknown>,
+    where: FailurePlace,
+    replaces?: Response,
+  ): Response => {
+    const ids = requestIds(
+      replaces?.headers.has("x-request-id")
+        ? replaces.headers
+        : request.headers,
+    );
+    const traceparent = replaces?.headers.get("traceparent");
+    const { envelope, json } = errorJson(request, cause, { ...where, ...ids });
+    const { status } = envelope;
+    // Node refuses a body here, even an empty one.
+    const bodiless = status === 204 || status === 205 || status === 304;
+    return new Response(bodiless ? null : json, {
+      status,
+      headers: {
+        // Bun adds the charset, and Node does not.
+        "content-type": Response.json(null).headers.get("content-type")!,
+        "x-trace-id": ids.traceId,
+        "x-request-id": ids.requestId,
+        ...(traceparent && { traceparent }),
+      },
+    });
+  };
+  /** `response`, when it can be made again with other headers and sent. A host sends it through Effect, which refuses more. */
+  const sendable = (response: Response): Response => {
+    if (host) fromResponse(response);
+    else {
+      checkResponse(response);
+      new Response(null, response);
+    }
+    return response;
+  };
+  /** Takes what cannot be sent out of the headers of a middleware. Gives the error of the first one that `response` does not have itself. */
+  const refit = (carried: Record<string, string>, response?: Response) => {
+    let problem: unknown;
+    for (const [name, value] of Object.entries(carried)) {
+      const headers = { [name]: value };
       try {
-        return Response.json(envelope, { status: envelope.status });
+        namingHeader(headers, () => sendable(new Response(null, { headers })));
       } catch (error) {
-        // Details that JSON cannot hold. The answer to this has none.
-        return failed(Cause.die(error));
+        delete carried[name];
+        try {
+          if (response?.headers.has(name)) continue;
+        } catch {
+          // No response has a header of such a name.
+        }
+        problem ??= error;
       }
-    };
-    return Effect.gen(function* () {
+    }
+    return problem;
+  };
+  /** What a plugin's middleware answers with, or `undefined` to let the request through. `carried` collects the headers each one set, for the response either way. */
+  const intercept = (request: Request, carried: Record<string, string>) =>
+    Effect.gen(function* () {
       for (const handler of plugins.middleware) {
         const set: {
           status?: number | string;
           headers: Record<string, string>;
         } = { headers: {} };
-        const answered = yield* asRun(handler({ request, set })).pipe(
-          Effect.map((result) => {
-            if (result === undefined) return undefined;
-            const response = answer(result, set);
-            return canAnswer(response.status)
-              ? response
-              : failed(unanswerable(response.status));
-          }),
-          Effect.catchCause((cause) => Effect.sync(() => failed(cause))),
+        const answered = yield* asRun(
+          Effect.suspend(() => handler({ request, set })),
+        ).pipe(
+          Effect.map((result) =>
+            result === undefined ? undefined : sendable(answer(result, set)),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.sync(() => {
+              refit(set.headers);
+              return broken(request, cause, { place: "plugin" });
+            }),
+          ),
           inApp,
         );
         Object.assign(carried, set.headers);
@@ -2268,7 +2491,6 @@ export function createApp(
       }
       return undefined;
     });
-  };
   /** Run an app hook: its result, or `undefined` after logging a failure of it, which is never the request's. */
   const runHook = <A>(
     name: string,
@@ -2290,22 +2512,48 @@ export function createApp(
   const onError = options.onError && handler("onError", options.onError);
   const onResponse =
     options.onResponse && handler("onResponse", options.onResponse);
+  /** The requests that `onError` was asked about. It is asked once. */
+  const asked = new WeakSet<Request>();
   /** `onError`, then `onResponse`, on what the app is about to send. */
   const replaced = (request: Request, response: Response) =>
     Effect.gen(function* () {
-      if (!onError || response.status < 500 || !failures.has(request))
+      if (
+        !onError ||
+        response.status < 500 ||
+        !failures.has(request) ||
+        asked.has(request)
+      )
         return response;
+      asked.add(request);
+      // The hook may read the body, and the answer is still to be sent.
+      const spare = response.clone();
+      const before = new Headers(response.headers);
+      const checkHeaders = () =>
+        void sendable(new Response(null, { headers: response.headers }));
       // Made inside the hook's run, so a replacement that cannot be sent is a failure of the hook.
       const replacement = yield* runHook("onError", () =>
         Effect.map(
           onError({ error: failures.get(request), request, response }),
           (value) =>
             value instanceof Response
-              ? keepTraceIds(value, response)
-              : undefined,
+              ? keepTraceIds(sendable(value), response)
+              : checkHeaders(),
         ),
       );
-      return replacement?.value ?? response;
+      if (replacement?.value) {
+        drop(spare);
+        return replacement.value;
+      }
+      try {
+        checkHeaders();
+      } catch {
+        drop(response);
+        return withHeaders(spare, before);
+      }
+      if (response.bodyUsed || response.body?.locked)
+        return withHeaders(spare, response.headers);
+      drop(spare);
+      return response;
     });
   const hooked = (request: Request, response: Response) =>
     Effect.gen(function* () {
@@ -2318,6 +2566,8 @@ export function createApp(
       // A hook that failed may have left `headers` half changed.
       return done ? withHeaders(response, headers) : response;
     });
+  /** Adds the headers of the plugins' middleware and of CORS to an answer for the request. */
+  const dressing = new WeakMap<Request, (response: Response) => Response>();
   /** Everything around a route: CORS, the plugins' middleware and the hooks. `routed` answers from the routes. */
   const respond = <E, R>(
     request: Request,
@@ -2326,17 +2576,25 @@ export function createApp(
   ) =>
     Effect.gen(function* () {
       markAddressSource(request, { clientIp: options.clientIp, server: peer });
+      // A caller of `app.fetch` may send one `Request` twice.
+      failures.delete(request);
+      asked.delete(request);
       // CORS first, so a preflight is answered and its headers reach what plugins' middleware answers too.
-      const policy = cors?.(request);
-      if (policy?.preflight) return yield* hooked(request, policy.preflight);
+      let policy: ReturnType<NonNullable<typeof cors>> | undefined;
+      let answered: Response | undefined;
+      try {
+        policy = cors?.(request);
+      } catch (error) {
+        answered = broken(request, Cause.die(error), {
+          place: "hook",
+          name: "cors",
+        });
+      }
       const carried: Record<string, string> = {};
-      let response =
-        (plugins.middleware.length
-          ? yield* intercept(request, carried)
-          : undefined) ?? (yield* routed);
-      response = yield* replaced(request, response);
       const corsHeaders = policy?.headers ?? {};
-      if (Object.keys(carried).length || Object.keys(corsHeaders).length) {
+      const withCarried = (response: Response) => {
+        if (!Object.keys(carried).length && !Object.keys(corsHeaders).length)
+          return response;
         const headers = new Headers(response.headers);
         // Headers a middleware set, under the response's own; CORS over both.
         for (const [name, value] of Object.entries(carried))
@@ -2347,9 +2605,43 @@ export function createApp(
           headers.set(name, value);
         if (vary && corsHeaders.vary)
           headers.set("vary", mergeVary(vary, corsHeaders.vary));
-        response = withHeaders(response, headers);
+        return withHeaders(response, headers);
+      };
+      if (host) dressing.set(request, withCarried);
+      let response = policy?.preflight;
+      if (!response) {
+        if (!answered && plugins.middleware.length)
+          answered = yield* intercept(request, carried);
+        answered ??= yield* routed;
+        const unfit = refit(carried, answered);
+        // A request that failed keeps its first failure.
+        if (unfit && !failures.has(request)) {
+          drop(answered);
+          answered = broken(
+            request,
+            Cause.die(unfit),
+            { place: "plugin" },
+            answered,
+          );
+        }
+        response = withCarried(yield* replaced(request, answered));
       }
-      return yield* hooked(request, response);
+      const sent = yield* hooked(request, response);
+      if (!host || !onResponse) return sent;
+      try {
+        // Effect refuses cookies that `Headers` takes.
+        fromResponse(new Response(null, { headers: sent.headers }));
+        return sent;
+      } catch (error) {
+        drop(sent);
+        const failed = broken(
+          request,
+          Cause.die(error),
+          { place: "hook", name: "onResponse" },
+          sent,
+        );
+        return withCarried(yield* replaced(request, failed));
+      }
     });
   /** The Bun server that `app.fetch` was given to, which knows where a request came from. */
   let mountedOn: BunServer | undefined;
@@ -2392,6 +2684,27 @@ export function createApp(
         ) as Effect.Effect<HttpRouter.HttpRouter>,
       ).asHttpEffect()),
   );
+  /** What a host sends for `replaces` when a pre-response handler of the call fails: the error JSON, after `onError`, with the headers of the middleware and CORS. */
+  const refused = (
+    request: Request,
+    cause: Cause.Cause<unknown>,
+    replaces?: Response,
+  ) =>
+    Effect.map(
+      replaced(
+        request,
+        broken(
+          request,
+          cause,
+          { place: "hook", name: "preResponse" },
+          replaces,
+        ),
+      ),
+      (response) =>
+        HttpServerResponse.fromWeb(
+          dressing.get(request)?.(response) ?? response,
+        ),
+    );
   const answerInFiber: HostedApp["answer"] = Effect.gen(function* () {
     const incoming = yield* HttpServerRequest.HttpServerRequest;
     const web = yield* HttpServerRequest.toWeb(incoming);
@@ -2404,6 +2717,12 @@ export function createApp(
             url: incoming.url,
             remoteAddress: incoming.remoteAddress,
           });
+    // The host runs its own handlers, then those that this call leaves.
+    const { context } = Fiber.getCurrent()!;
+    const state = Context.getOrUndefined(context, RequestState);
+    const hosts = state?.preResponseHandler;
+    if (state) state.preResponseHandler = undefined;
+    let answered: Response | undefined;
     const response = yield* respond(
       web,
       () => ({
@@ -2418,6 +2737,21 @@ export function createApp(
           ),
           (routed) => HttpServerResponse.toWeb(routed, { context }),
         ),
+      ),
+    ).pipe(
+      Effect.tap((sent) => Effect.sync(() => void (answered = sent))),
+      Effect.ensuring(
+        Effect.sync(() => {
+          const left = state?.preResponseHandler;
+          if (state) state.preResponseHandler = hosts;
+          if (left)
+            HttpEffect.appendPreResponseHandlerUnsafe(
+              context,
+              guarded(left, answered, (cause) =>
+                Effect.provideContext(refused(web, cause, answered), context),
+              ),
+            );
+        }),
       ),
     );
     return HttpServerResponse.fromWeb(response);
