@@ -389,6 +389,59 @@ it("says how to pick another port when the port is taken", () => {
   }
 });
 
+it("leaves no rejection behind when an app is stopped after its port was taken", async () => {
+  const taken = Bun.serve({ port: 0, fetch: () => new Response() });
+  const lost: unknown[] = [];
+  const onLost = (error: unknown) => void lost.push(error);
+  process.on("unhandledRejection", onLost);
+  try {
+    const app = Brick.App({
+      services: [],
+      requestLogging: false,
+      layer: Layer.effectDiscard(Effect.sleep(20)),
+    });
+    expect(() => app.listen(taken.port!)).toThrow("already in use");
+    await app.stop();
+    await Bun.sleep(50);
+    expect(lost).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onLost);
+    taken.stop(true);
+  }
+});
+
+it.each(["stays", "listens on another port"])(
+  "logs a start that fails once, when the port was taken and the app %s",
+  async (then) => {
+    const taken = Bun.serve({ port: 0, fetch: () => new Response() });
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const app = track(
+        Brick.App({
+          services: [],
+          requestLogging: false,
+          layer: Layer.effectDiscard(
+            Effect.andThen(Effect.sleep(20), Effect.die(new Error("no layer"))),
+          ),
+        }),
+      );
+      expect(() => app.listen(taken.port!)).toThrow("already in use");
+      if (then !== "stays") app.listen(0);
+      const starts = () =>
+        logged.mock.calls.filter((call) =>
+          call.join(" ").includes("The app failed to start"),
+        );
+      await waitFor(() => starts().length > 0);
+      await Bun.sleep(50);
+      expect(starts()).toHaveLength(1);
+      expect(starts()[0]!.join(" ")).toContain("no layer");
+    } finally {
+      logged.mockRestore();
+      taken.stop(true);
+    }
+  },
+);
+
 const KEY = "customer-key-123456";
 const Told = Schema.String.check(
   Schema.makeFilter((value: string) => `custom says ${value}`),

@@ -24,7 +24,12 @@
     },
     // Type tests are only typechecked. Tests start fixtures by path.
     "packages/core": {
-      "entry": ["test/{*.types,types}.ts", "test/fixtures/*.ts", "bench/*.ts"],
+      "entry": [
+        "test/{*.types,types}.ts",
+        "test/fixtures/*.ts",
+        "test/conformance/*.mjs",
+        "bench/*.ts",
+      ],
     },
     "packages/cli": {
       "entry": ["test/fixtures/**/*.ts"],

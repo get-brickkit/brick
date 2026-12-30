@@ -1060,7 +1060,7 @@ const attacked = (
       const after = await fetch(`http://localhost:${port}/ok`, {
         signal: AbortSignal.timeout(5000),
       }).catch(async () => {
-        target.child.kill();
+        target.child.kill("SIGKILL");
         throw new Error(`the server is gone: ${await target.errors}`);
       });
       expect(await after.text()).toBe("ok");
