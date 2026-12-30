@@ -808,7 +808,7 @@ test("adds the package beside core in the nearest package.json that lists it", (
 
 // The files of the examples that 0.21 wrote and this release changes, as they
 // were in 0.21. CI clones without that history, so they are copied here. No
-// other file of the examples had a schedule, a workflow or a webhook.
+// other file of the examples had a schedule, a workflow, a webhook or a socket.
 const BEFORE = {
   "billing/src/services/billing/webhooks/stripe.webhook.ts": `import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
@@ -846,6 +846,50 @@ export const stripe = billing.webhook({
         break;
       }
     }
+  },
+});
+`,
+  "chat/src/services/chat/sockets/live.socket.ts": `import { Forbidden } from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { Schema } from "effect";
+import { chat } from "../chat.service";
+import { allowChatter, Chatter } from "../chatter";
+import { Message } from "../message";
+import { RoomId } from "../room-id";
+import { rooms } from "../resources/room/rooms.table";
+
+const ROOM_PREFIX = "room:";
+
+export const roomChannel = (roomId: string) => \`\${ROOM_PREFIX}\${roomId}\`;
+
+const Typing = Schema.Struct({
+  roomId: RoomId,
+  nickname: Schema.String,
+});
+
+export const live = chat.socket({
+  name: "live",
+  input: { typing: Schema.Struct({ roomId: RoomId }) },
+  output: { message: Message, typing: Typing },
+  guard: () => allowChatter,
+  join: function* ({ ctx, room }) {
+    if (!room.startsWith(ROOM_PREFIX)) return false;
+    const [found] = yield* ctx.db
+      .select({ id: rooms.id })
+      .from(rooms)
+      .where(eq(rooms.id, room.slice(ROOM_PREFIX.length)));
+    return found !== undefined;
+  },
+  handlers: {
+    typing: function* ({ input, socket }) {
+      if (!socket.rooms.has(roomChannel(input.roomId)))
+        return yield* new Forbidden({ message: "Join the room first" });
+      const { nickname } = yield* Chatter;
+      yield* socket.emit(roomChannel(input.roomId), "typing", {
+        roomId: input.roomId,
+        nickname,
+      });
+    },
   },
 });
 `,
@@ -1010,7 +1054,7 @@ test("turns the three examples of 0.21 into those of today", () => {
       writeFileSync(
         manifest,
         readFileSync(manifest, "utf8").replace(
-          /\n.*"@brickkit\/(schedules|workflows|webhooks)".*/,
+          /\n.*"@brickkit\/(schedules|workflows|webhooks|sockets)".*/g,
           "",
         ),
       );
@@ -1080,4 +1124,48 @@ import { webhook, hmacSignature, type WebhookSecretLookup, type TwilioSignatureO
 `);
   expect(text).toContain(`export const b = webhook(a, {\n  name: "b",`);
   expect(text).toContain("Brick.isWebhook(b)");
+});
+
+test("moves the sockets of a service, under their names beside a handler's `socket`", () => {
+  const { text, left } = one(`import * as Brick from "@brickkit/core";
+import { localBroker, SocketDenied, type SocketConfig } from "@brickkit/core";
+
+const a = Brick.Service("a");
+export const live = a.socket({
+  name: "live",
+  handlers: { say: ({ socket }) => socket.emit("x", "y", 1) },
+});
+export const media = a.rawSocket({ name: "media", message: () => {} });
+export const broker = Brick.redisBroker();
+export const config = { trim: { remove: ["brick:sockets"] } };
+export function add(service: Brick.AnyService) {
+  service.socket({ name: "c", input, output, handlers });
+  service.rawSocket({ name: "d", message });
+  return [a.listSockets(), a.listRawSockets()];
+}
+io.socket({ name: "e" });
+client.socket("/live");
+`);
+  expect(places(left)).toEqual([
+    "app.ts:11",
+    "app.ts:13",
+    "app.ts:14",
+    "app.ts:15",
+    "app.ts:15",
+  ]);
+  expect(text).toContain(
+    `import { socket, rawSocket, redisBroker, localBroker, SocketDenied, type SocketConfig } from "@brickkit/sockets";`,
+  );
+  expect(text).toContain(`export const live = socket(a, {\n  name: "live",`);
+  expect(text).toContain(`export const media = rawSocket(a, { name: "media",`);
+  expect(text).toContain("export const broker = redisBroker();");
+});
+
+test("gives a socket another name where `socket` is something else", () => {
+  const { text } = one(`import * as Brick from "@brickkit/core";
+const a = Brick.Service("a");
+const socket = new WebSocket(url);
+export const live = a.socket({ name: "live" });
+`);
+  expect(text).toContain("export const live = brickSocket(a, {");
 });

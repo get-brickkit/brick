@@ -8,6 +8,7 @@ import {
   text,
 } from "../../core/node_modules/drizzle-orm/sqlite-core";
 import { generateClientContract } from "../src/client-contract";
+import { socket } from "@brickkit/sockets";
 
 beforeEach(Brick.resetGlobalRegistry);
 
@@ -231,7 +232,7 @@ describe("the client types of an app", () => {
 
   it("type the output of a socket", () => {
     const chat = Brick.Service("chat");
-    chat.socket({
+    socket(chat, {
       name: "live",
       input: { say: S.Struct({ text: S.optional(S.String) }) },
       output: { said: S.Struct({ text: S.optional(S.String) }) },
@@ -316,7 +317,7 @@ describe("the client types of an app", () => {
     const open = S.StructWithRest(S.Struct({ doctype: S.optional(S.String) }), [
       S.Record(S.String, S.Unknown),
     ]);
-    chat.socket({
+    socket(chat, {
       name: "live",
       input: {},
       output: { refetch: open },

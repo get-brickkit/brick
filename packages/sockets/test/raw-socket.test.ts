@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Context, Effect, Layer, Schema } from "effect";
-import * as Brick from "../src";
-import { closed, openSocket as open, waitFor } from "./socket-helpers";
+import * as Brick from "../../core/src";
+import {
+  closed,
+  openSocket as open,
+  waitFor,
+} from "../../core/test/socket-helpers";
+import { RawSocketPhase, rawSocket, socket } from "../src";
 
 afterEach(Brick.resetGlobalRegistry);
 
@@ -54,7 +59,7 @@ describe("raw sockets", () => {
   it("delivers frames exactly as the client sent them", async () => {
     const service = Brick.Service("calls");
     const frames: (string | Uint8Array)[] = [];
-    service.rawSocket({
+    rawSocket(service, {
       name: "feed",
       message: ({ data }) => log(frames, data),
     });
@@ -73,7 +78,7 @@ describe("raw sockets", () => {
   it("serves a Twilio-shaped stream from a plain WebSocket, keeping state", async () => {
     const service = Brick.Service("calls");
     const events: string[] = [];
-    service.rawSocket({
+    rawSocket(service, {
       name: "media",
       path: "/twilio",
       parse: (raw) =>
@@ -120,7 +125,7 @@ describe("raw sockets", () => {
         }),
       ],
     });
-    service.rawSocket({
+    rawSocket(service, {
       name: "feed",
       guard: function* () {
         if ((yield* Actor).token !== "ok")
@@ -128,7 +133,7 @@ describe("raw sockets", () => {
       },
       message: () => Effect.void,
     });
-    service.rawSocket({
+    rawSocket(service, {
       name: "open",
       allowedOrigins: ["https://app.example"],
       message: () => Effect.void,
@@ -158,7 +163,7 @@ describe("raw sockets", () => {
       ],
     });
     const seen: string[] = [];
-    service.rawSocket({
+    rawSocket(service, {
       name: "feed",
       guard: function* () {
         yield* Actor;
@@ -177,7 +182,7 @@ describe("raw sockets", () => {
 
   it("answers 403 to any Origin by default", async () => {
     const service = Brick.Service("calls");
-    service.rawSocket({ name: "feed", message: () => Effect.void });
+    rawSocket(service, { name: "feed", message: () => Effect.void });
     const { url } = start(service);
     const refused = await upgrade(`${url}/api/calls/feed`, { origin: url });
     expect(refused.status).toBe(403);
@@ -194,7 +199,7 @@ describe("raw sockets", () => {
       ],
     });
     const seen: number[] = [];
-    service.rawSocket({
+    rawSocket(service, {
       name: "feed",
       message: function* () {
         seen.push((yield* Actor).n);
@@ -212,17 +217,17 @@ describe("raw sockets", () => {
     function checked() {
       const service = Brick.Service("calls");
       const got: unknown[] = [];
-      service.rawSocket({
+      rawSocket(service, {
         name: "schema",
         schema: Schema.Struct({ n: Schema.Number }),
         message: ({ data }) => log(got, data.n),
       });
-      service.rawSocket({
+      rawSocket(service, {
         name: "decoded",
         schema: Schema.Struct({ at: Schema.Date }),
         message: ({ data }) => log(got, data.at.getTime()),
       });
-      service.rawSocket({
+      rawSocket(service, {
         name: "parse",
         parse(raw) {
           if (typeof raw !== "string") throw new Error("text only");
@@ -230,17 +235,17 @@ describe("raw sockets", () => {
         },
         message: ({ data }) => log(got, data),
       });
-      service.rawSocket({
+      rawSocket(service, {
         name: "small",
         maxPayloadBytes: 10,
         message: ({ data }) => log(got, data),
       });
-      service.rawSocket({
+      rawSocket(service, {
         name: "big",
         maxPayloadBytes: 200_000,
         message: ({ data }) => log(got, (data as string).length),
       });
-      service.rawSocket({
+      rawSocket(service, {
         name: "default",
         message: ({ data }) => log(got, data),
       });
@@ -305,7 +310,7 @@ describe("raw sockets", () => {
     it("delivers a frame between 1 MiB and a raised maxPayloadBytes", async () => {
       const service = Brick.Service("calls");
       const got: number[] = [];
-      service.rawSocket({
+      rawSocket(service, {
         name: "big",
         maxPayloadBytes: 4 * 1024 * 1024,
         message: ({ data }) => log(got, (data as string).length),
@@ -321,7 +326,7 @@ describe("raw sockets", () => {
     function guarded() {
       const service = Brick.Service("calls");
       const seen: unknown[] = [];
-      service.rawSocket({
+      rawSocket(service, {
         name: "feed",
         state: () => Effect.succeed({ user: "" }),
         preAuth: {
@@ -382,7 +387,7 @@ describe("raw sockets", () => {
   describe("maxConnections", () => {
     it("answers 503 over the cap and frees the slot at close", async () => {
       const service = Brick.Service("calls");
-      const handle = service.rawSocket({
+      const handle = rawSocket(service, {
         name: "feed",
         maxConnections: 1,
         message: () => Effect.void,
@@ -403,7 +408,7 @@ describe("raw sockets", () => {
       const service = Brick.Service("calls");
       const entered = Promise.withResolvers<void>();
       const refuse = Promise.withResolvers<void>();
-      service.rawSocket({
+      rawSocket(service, {
         name: "feed",
         maxConnections: 1,
         guard: () =>
@@ -429,7 +434,7 @@ describe("raw sockets", () => {
     it("logs and closes 1011 when a callback fails", async () => {
       const error = spyOn(console, "error").mockImplementation(() => {});
       const service = Brick.Service("calls");
-      service.rawSocket({
+      rawSocket(service, {
         name: "feed",
         message: () => Effect.die(new Error("boom")),
       });
@@ -444,7 +449,7 @@ describe("raw sockets", () => {
     it("treats a callback that throws as a failure too", async () => {
       spyOn(console, "error").mockImplementation(() => {});
       const service = Brick.Service("calls");
-      service.rawSocket({
+      rawSocket(service, {
         name: "feed",
         message() {
           throw new Error("boom");
@@ -459,8 +464,8 @@ describe("raw sockets", () => {
 
     it("calls the error hook, and stays open on 'continue'", async () => {
       const service = Brick.Service("calls");
-      const seen: [Brick.RawSocketPhase, string][] = [];
-      service.rawSocket({
+      const seen: [RawSocketPhase, string][] = [];
+      rawSocket(service, {
         name: "feed",
         message: ({ data, socket }) =>
           data === "boom"
@@ -483,8 +488,8 @@ describe("raw sockets", () => {
 
     it("closes 1011 after a hook that does not continue", async () => {
       const service = Brick.Service("calls");
-      const phases: Brick.RawSocketPhase[] = [];
-      service.rawSocket({
+      const phases: RawSocketPhase[] = [];
+      rawSocket(service, {
         name: "feed",
         open: () => Effect.fail(new Error("open failed")),
         message: () => Effect.void,
@@ -501,7 +506,7 @@ describe("raw sockets", () => {
     function echoApp(options: { drainTimeoutMs?: number } = {}) {
       const service = Brick.Service("calls");
       const events: string[] = [];
-      service.rawSocket({
+      rawSocket(service, {
         name: "feed",
         maxConnections: 5,
         message: ({ data, socket }) =>
@@ -610,7 +615,7 @@ describe("raw sockets", () => {
       const service = Brick.Service("calls");
       const entered = Promise.withResolvers<void>();
       const admit = Promise.withResolvers<void>();
-      service.rawSocket({
+      rawSocket(service, {
         name: "feed",
         guard: () =>
           Effect.promise(() => {
@@ -643,7 +648,7 @@ describe("raw sockets", () => {
     const live = Brick.Plugin({
       name: "@acme/live",
       service: ({ service }) => {
-        service.rawSocket({
+        rawSocket(service, {
           name: "feed",
           message: function* () {
             seen.push((yield* Mailer).from);
@@ -665,8 +670,8 @@ describe("raw sockets", () => {
   describe("visibility", () => {
     it("keeps raw routes out of definitions, /_brick, OpenAPI and the client contract", async () => {
       const service = Brick.Service("calls");
-      service.rawSocket({ name: "secretFeed", message: () => Effect.void });
-      service.socket({
+      rawSocket(service, { name: "secretFeed", message: () => Effect.void });
+      socket(service, {
         name: "live",
         input: { say: Schema.String },
         output: {},
@@ -690,9 +695,9 @@ describe("raw sockets", () => {
 
     it("refuses names and routes that clash", async () => {
       const service = Brick.Service("calls");
-      service.rawSocket({ name: "feed", message: () => Effect.void });
+      rawSocket(service, { name: "feed", message: () => Effect.void });
       expect(() =>
-        service.socket({
+        socket(service, {
           name: "feed",
           input: {},
           output: {},
@@ -700,7 +705,7 @@ describe("raw sockets", () => {
         }),
       ).toThrow("duplicate");
       expect(() =>
-        service.rawSocket({ name: "feed", message: () => Effect.void }),
+        rawSocket(service, { name: "feed", message: () => Effect.void }),
       ).toThrow("duplicate");
       expect(() =>
         Brick.App({
@@ -729,7 +734,7 @@ describe("raw sockets", () => {
     it("checks the config", () => {
       const service = Brick.Service("calls");
       expect(() =>
-        service.rawSocket({
+        rawSocket(service, {
           name: "a",
           schema: Schema.String,
           parse: String,
@@ -737,7 +742,7 @@ describe("raw sockets", () => {
         }),
       ).toThrow("schema or a parse");
       expect(() =>
-        service.rawSocket({
+        rawSocket(service, {
           name: "b",
           maxConnections: 0,
           message: () => Effect.void,
@@ -763,7 +768,7 @@ describe("raw socket telemetry", () => {
 
   function traced() {
     const service = Brick.Service("calls");
-    service.rawSocket({
+    rawSocket(service, {
       name: "feed",
       message: ({ data, socket }) =>
         Effect.gen(function* () {
@@ -841,7 +846,7 @@ describe("raw socket telemetry", () => {
   it("marks the span as an error when a callback fails", async () => {
     spyOn(console, "error").mockImplementation(() => {});
     const service = Brick.Service("calls");
-    service.rawSocket({
+    rawSocket(service, {
       name: "feed",
       message: () => Effect.die(new Error("boom")),
     });
@@ -856,7 +861,7 @@ describe("raw socket telemetry", () => {
 
   it("ends the span of a refused upgrade with its status", async () => {
     const service = Brick.Service("calls");
-    service.rawSocket({
+    rawSocket(service, {
       name: "feed",
       guard: () => Effect.fail(new Brick.Forbidden({ message: "Refused" })),
       message: () => Effect.void,
@@ -878,7 +883,7 @@ describe("raw socket telemetry", () => {
       spyOn(console, "error").mockImplementation(() => {});
       for (const verdict of [false, true, null, 0, ""]) {
         const service = Brick.Service("calls");
-        service.rawSocket({
+        rawSocket(service, {
           name: "feed",
           guard: (() => Effect.succeed(verdict)) as never,
           message: () => Effect.void,
@@ -897,7 +902,7 @@ describe("raw socket telemetry", () => {
         resolve: () => Effect.fail(new SessionExpired({ message: "Expired" })),
       });
       const service = Brick.Service("calls", { middleware: [Session] });
-      service.rawSocket({ name: "feed", message: () => Effect.void });
+      rawSocket(service, { name: "feed", message: () => Effect.void });
       const { url } = start(service);
       expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(403);
     });
@@ -910,7 +915,7 @@ describe("raw socket telemetry", () => {
           Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
       });
       const service = Brick.Service("calls", { middleware: [Never] });
-      service.rawSocket({
+      rawSocket(service, {
         name: "feed",
         public: true,
         preAuth: {
@@ -919,7 +924,7 @@ describe("raw socket telemetry", () => {
         },
         message: () => Effect.void,
       });
-      service.rawSocket({ name: "closed", message: () => Effect.void });
+      rawSocket(service, { name: "closed", message: () => Effect.void });
       const { url } = start(service);
       await open(`${url}/api/calls/feed`);
       expect((await upgrade(`${url}/api/calls/closed`)).status).toBe(403);

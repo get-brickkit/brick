@@ -149,7 +149,7 @@ A feature that a file names is not listed, also when that code never runs. With 
 The executable holds every part of Brick. At the end of the build, `brick build --compile` lists the parts that the app did not use while it loaded:
 
 ```text
-Not used while the app loaded: brick:sockets, brick:telemetry.
+Not used while the app loaded: brick:plugins, brick:telemetry.
 ```
 
 Name a part in `build.trim.remove` to leave it out:
@@ -160,12 +160,12 @@ import { defineConfig } from "@brickkit/cli/config";
 export default defineConfig({
   build: {
     compile: true,
-    trim: { remove: ["brick:sockets", "brick:telemetry"] },
+    trim: { remove: ["brick:plugins", "brick:telemetry"] },
   },
 });
 ```
 
-The parts are `brick:openapi`, `brick:plugins`, `brick:sockets`, and `brick:telemetry`. Files, webhooks and workflows are not a part of this list: an app that does not install `@brickkit/files`, `@brickkit/webhooks` or `@brickkit/workflows` carries none of them. Telemetry is the one that counts: without it, a small app went from 61.7 to 56.5 MB on Linux, and from 54.9 to 49.2 MB on macOS. An app on Postgres gains less than 0.3 MB from it, unless it also uses [`build.bundle`](#compile-one-bundle).
+The parts are `brick:openapi`, `brick:plugins`, and `brick:telemetry`. Files, sockets, webhooks and workflows are not a part of this list: an app that does not install `@brickkit/files`, `@brickkit/sockets`, `@brickkit/webhooks` or `@brickkit/workflows` carries none of them. Telemetry is the one that counts: without it, a small app went from 61.7 to 56.5 MB on Linux, and from 54.9 to 49.2 MB on macOS. An app on Postgres gains less than 0.3 MB from it, unless it also uses [`build.bundle`](#compile-one-bundle).
 
 **Name only what the app never uses.** The list cannot show a part that the app turns on with an environment variable in production, such as `telemetry: Boolean(process.env.OTEL_URL)`, or a part that it first uses in a request. An app that uses a part that was left out throws an error that names the part, when it starts or in that request. The build stops when you name a part that the app uses while it loads.
 

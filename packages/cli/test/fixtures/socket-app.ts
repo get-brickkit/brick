@@ -1,8 +1,9 @@
 import { Schema } from "effect";
 import * as Brick from "@brickkit/core";
+import { socket } from "@brickkit/sockets";
 
 const service = Brick.Service("socket_fixture");
-service.socket({
+socket(service, {
   name: "live",
   allowMissingOrigin: true,
   input: { echo: Schema.String },

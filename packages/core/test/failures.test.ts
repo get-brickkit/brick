@@ -21,6 +21,7 @@ import { track } from "./helpers";
 import { schedule, scheduleTable } from "../../schedules/src";
 import { durable, workflowEngine } from "../../workflows/src";
 import { webhook } from "../../webhooks/src";
+import { rawSocket, socket } from "../../sockets/src";
 
 const items = sqliteTable("items", { id: text("id").primaryKey() });
 let made = 0;
@@ -132,7 +133,7 @@ function crashing(
     maxAttempts: 1,
     run: () => boom("schedule"),
   });
-  service.socket({
+  socket(service, {
     name: "live",
     public: true,
     input: { hit: Schema.Null },
@@ -648,7 +649,7 @@ it("reports a crash in a raw socket, and of an afterCommit hook", async () => {
     tables: { items },
   });
   const service = Brick.Service(name, { database });
-  service.rawSocket({
+  rawSocket(service, {
     name: "bytes",
     public: true,
     message: () => boom("raw"),
@@ -1056,7 +1057,7 @@ it("tells of a socket handler that interrupts itself", async () => {
   const given = tools();
   const name = `stops${++made}`;
   const service = Brick.Service(name);
-  service.socket({
+  socket(service, {
     name: "live",
     public: true,
     input: { hit: Schema.Null },
@@ -1389,7 +1390,7 @@ it("tells of a hook and of an upgrade that are interrupted from inside, and give
   const given = tools();
   const name = `inside${++made}`;
   const service = Brick.Service(name);
-  service.rawSocket({
+  rawSocket(service, {
     name: "bytes",
     public: true,
     state: () => Effect.interrupt,
@@ -1744,7 +1745,7 @@ it("reports no message that a handler sends to a client that left", async () => 
   const given = tools();
   const service = Brick.Service(`gone${++made}`);
   let sent = 0;
-  service.socket({
+  socket(service, {
     name: "live",
     public: true,
     input: { hit: Schema.Null },
@@ -2255,7 +2256,7 @@ it("reports a cleanup that crashes beside an error that a socket answers", async
   const given = tools();
   const name = `beside${++made}`;
   const service = Brick.Service(name);
-  service.socket({
+  socket(service, {
     name: "live",
     public: true,
     input: { hit: Schema.Null },
@@ -2832,7 +2833,7 @@ it("reports a 5xx of a socket handler whose client left, and both failures of a 
   const given = tools();
   const name = `after${++made}`;
   const service = Brick.Service(name);
-  service.socket({
+  socket(service, {
     name: "live",
     public: true,
     input: { hit: Schema.Null },
@@ -2850,7 +2851,7 @@ it("reports a 5xx of a socket handler whose client left, and both failures of a 
         ),
     },
   } as never);
-  service.rawSocket({
+  rawSocket(service, {
     name: "bytes",
     public: true,
     message: () => boom("bytes"),

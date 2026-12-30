@@ -34,6 +34,9 @@
     "packages/files": {
       "entry": ["test/*.types.ts", "test/fixtures/*.ts"],
     },
+    "packages/sockets": {
+      "entry": ["test/*.types.ts"],
+    },
     "packages/webhooks": {
       "entry": ["test/*.types.ts"],
     },

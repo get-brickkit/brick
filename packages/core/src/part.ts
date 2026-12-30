@@ -5,6 +5,9 @@ import type { AnyDatabaseHandle } from "./db";
 import type { resolveDispatchOptions } from "./events/dispatcher";
 import type { EventsDefinition } from "./events/hub";
 import type { DurableWork } from "./durable";
+import type { CallContext } from "./context";
+import type { AnyMiddleware } from "./middleware";
+import type { AppSockets } from "./socket-host";
 import type { FailurePlace } from "./failures";
 import type { DeclaredSchedule, Scheduler } from "./schedule-control";
 import type { AppNeeds } from "./server";
@@ -32,6 +35,8 @@ export interface AppPart {
   readonly configs?: readonly AnyConfig[];
   /** What a host reads in `needsOf(app)`. */
   readonly needs?: Partial<Pick<AppNeeds, "files" | "localFiles">>;
+  /** The sockets it declared, typed and raw ones. */
+  readonly sockets?: AppSockets;
 }
 
 /** A route of a part. `handle` runs with the app's services and its clock. */
@@ -63,10 +68,27 @@ export interface UsedPart<T = any> {
 /** A declaration, with the name of the service that has it. */
 export type Declared<T> = T & { readonly service: string };
 
-/** What a declaration on a service needs: a name that is unique in the service, and what runs. */
+/** What a declaration on a service needs: a name that is unique in the service, and what runs, if it runs beside requests. */
 export interface Declarable {
   readonly name: string;
-  readonly run: (given: any) => Effect.Effect<void, unknown, any>;
+  readonly run?: (given: any) => Effect.Effect<void, unknown, any>;
+}
+
+/**
+ * What a socket needs of the service that has it.
+ *
+ * For Brick's own packages: it can change in any release.
+ */
+export interface SocketHost {
+  readonly name: string;
+  readonly middleware: readonly AnyMiddleware[];
+  readonly resolveContext: (
+    call?: CallContext,
+  ) => Effect.Effect<unknown, unknown, any>;
+  /** `resolveContext` with what the service's middleware provides to `request`. */
+  readonly resolveRequest: (
+    call: CallContext & { request: Request },
+  ) => Effect.Effect<unknown, unknown, any>;
 }
 
 /**

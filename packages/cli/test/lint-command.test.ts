@@ -484,6 +484,7 @@ schedule(orders, {
 it("finds a finding in its own service's files first", async () => {
   const service = (name: string, define: string) =>
     `import * as Brick from "@brickkit/core";
+import { socket } from "@brickkit/sockets";
 
 export const ${name} = Brick.Service("${name}");
 
@@ -501,7 +502,7 @@ export default Brick.App({ services: [billing, orders] });
       // The other service matches the more telling pattern.
       [`${S}/billing/billing.service.ts`]: service(
         "billing",
-        `billing.socket({ name: "live", path: "/live", public: true, client: {}, server: {} });`,
+        `socket(billing, { name: "live", path: "/live", public: true, client: {}, server: {} });`,
       ),
       [`${S}/orders/orders.service.ts`]: service(
         "orders",
@@ -512,11 +513,11 @@ export default Brick.App({ services: [billing, orders] });
   client: {},
   server: {},
 };
-orders.socket(live);`,
+socket(orders, live);`,
       ),
     }),
   );
   expect(found.stdout).toContain(
-    `${S}/orders/orders.service.ts:7:1  warning  Brick: the socket 'orders.live'`,
+    `${S}/orders/orders.service.ts:8:1  warning  Brick: the socket 'orders.live'`,
   );
 });

@@ -51,6 +51,7 @@
         "@brickkit/cli": "workspace:*",
         "@brickkit/core": "workspace:*",
         "@brickkit/schedules": "workspace:*",
+        "@brickkit/sockets": "workspace:*",
         "@effect/sql-sqlite-bun": "catalog:",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
@@ -70,6 +71,7 @@
         "@brickkit/core": "workspace:*",
         "@brickkit/files": "workspace:*",
         "@brickkit/schedules": "workspace:*",
+        "@brickkit/sockets": "workspace:*",
         "@brickkit/webhooks": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/platform-bun": "4.2.1",
@@ -110,6 +112,7 @@
         "@brickkit/core": "workspace:*",
         "@brickkit/files": "workspace:*",
         "@brickkit/schedules": "workspace:*",
+        "@brickkit/sockets": "workspace:*",
         "@brickkit/webhooks": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/ui": "catalog:",
@@ -222,6 +225,24 @@
         "effect": "^4.2.1",
       },
     },
+    "packages/sockets": {
+      "name": "@brickkit/sockets",
+      "version": "0.21.0",
+      "devDependencies": {
+        "@brickkit/core": "workspace:*",
+        "@effect/sql-sqlite-bun": "catalog:",
+        "@tanstack/query-core": "catalog:",
+        "@types/bun": "catalog:",
+        "drizzle-orm": "catalog:",
+        "effect": "catalog:",
+        "tsdown": "catalog:",
+        "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "@brickkit/core": "^0.21.0",
+        "effect": "^4.2.1",
+      },
+    },
     "packages/webhooks": {
       "name": "@brickkit/webhooks",
       "version": "0.21.0",
@@ -305,6 +326,7 @@
         "@brickkit/core": "workspace:*",
         "@brickkit/files": "workspace:*",
         "@brickkit/schedules": "workspace:*",
+        "@brickkit/sockets": "workspace:*",
         "@brickkit/webhooks": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/sql-pg": "catalog:",
@@ -467,6 +489,8 @@
     "@brickkit/files": ["@brickkit/files@workspace:packages/files"],
 
     "@brickkit/schedules": ["@brickkit/schedules@workspace:packages/schedules"],
+
+    "@brickkit/sockets": ["@brickkit/sockets@workspace:packages/sockets"],
 
     "@brickkit/webhooks": ["@brickkit/webhooks@workspace:packages/webhooks"],
 

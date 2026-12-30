@@ -1,6 +1,6 @@
 # Chat example
 
-A small realtime chat backend on `@brickkit/core`. A client creates a room, joins it over a WebSocket, and receives every message posted to it. History pages back with a cursor, and a schedule deletes old messages.
+A small realtime chat backend on `@brickkit/core` and `@brickkit/sockets`. A client creates a room, joins it over a WebSocket, and receives every message posted to it. History pages back with a cursor, and a schedule deletes old messages.
 
 | Part                                                                                     | What it shows                                                                                                                           | Docs                                                                                                     |
 | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
@@ -123,4 +123,4 @@ bun run lint
 ## Limits of this example
 
 - Broadcast is at most once and the listener delivers at least once. A client that reconnects misses what was sent while it was offline, so it reads `history` to catch up, and it ignores a message id it has already shown.
-- One process: a second process needs `sockets: { broker: redisBroker() }`.
+- One process: a second process needs `sockets: { broker: redisBroker() }`, with `redisBroker` of `@brickkit/sockets`.

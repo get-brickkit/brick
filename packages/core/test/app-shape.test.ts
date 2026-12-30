@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { get, track } from "./helpers";
+import { socket } from "../../sockets/src";
 
 class Gone extends Schema.TaggedError<Gone>()(
   "Gone",
@@ -96,7 +97,7 @@ describe("sockets and the client contract", () => {
 
   function chatApp() {
     const chat = Brick.Service("chat");
-    chat.socket({
+    socket(chat, {
       name: "live",
       path: "/live",
       description: "Live messages",

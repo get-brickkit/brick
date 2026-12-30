@@ -506,6 +506,7 @@ describe("the entry points", () => {
       "cli",
       "files",
       "schedules",
+      "sockets",
       "webhooks",
       "workflows",
     ]) {

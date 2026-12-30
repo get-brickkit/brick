@@ -332,12 +332,13 @@ export async function needsFrom(app: Brick.App, entry: string) {
       if (listener.workflow) workflows++;
       add(listener.workflow ? "workflow" : "listener", listener.name);
     }
-    for (const socket of service.listSockets()) {
-      add("socket", socket.schema.name);
-      if (uses.localBroker) add("broker", socket.schema.name);
+    for (const socket of app.definition.sockets) {
+      if (socket.service !== service.name) continue;
+      add("socket", socket.name);
+      if (uses.localBroker) add("broker", socket.name);
     }
-    for (const socket of service.listRawSockets())
-      add("rawSocket", socket.schema.name);
+    for (const route of app.rawSockets().routes)
+      if (route.service === service.name) add("rawSocket", route.name);
   }
   // An older core says nothing of these.
   if (uses.workflows && !workflows) needs.push({ kind: "engine" });

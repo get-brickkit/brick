@@ -125,7 +125,6 @@ import {
   type AnyConfig,
   type ConfigRecord,
 } from "./config";
-import { isRedisBroker, settleBroker } from "./socket-redis";
 import {
   Telemetry,
   instrumentFetch,
@@ -188,19 +187,20 @@ import {
 import { isOutboxTable } from "./events/outbox";
 import type { EventsOptions } from "./events/types";
 import {
-  mountSockets,
+  AppBroker,
+  isLocalBroker,
+  isRedisBroker,
+  noBroker,
+  noRawSockets,
+  settleOf,
+  type RawSocketStats,
   type SocketMount,
   type SocketsOptions,
-} from "./socket-server";
-import {
-  mountRawSockets,
-  noRawSockets,
-  type RawSocketStats,
-} from "./raw-socket";
+} from "./socket-host";
+import { SOCKET_CORE } from "./socket-core";
 import { WorkflowRunSource, type WorkflowRuns } from "./workflow-runs";
 import { BackgroundScope } from "./background";
 import { ProcessRole, resolveRole, type Role } from "./role";
-import { AppBroker, isLocalBroker, localBroker, socketPath } from "./socket";
 import { prettyCause } from "./validation-issues";
 import {
   failureLog,
@@ -1080,7 +1080,6 @@ export function createApp(
         );
   // Made here: a part checks what the app declared, and may claim routes.
   const parts = partsOf(services);
-  if (options.sockets) useFeature("sockets");
 
   // Routes the app serves, by key; `true` marks a plugin's. Built-ins first, so nothing shadows them.
   const claimed = new Map<string, boolean>();
@@ -1274,7 +1273,13 @@ export function createApp(
   ]);
   const backgroundScope = Scope.makeUnsafe();
   const end = { over: false };
-  const broker = options.sockets?.broker ?? localBroker();
+  const appSockets = parts.find((part) => part.sockets)?.sockets;
+  // `mount` refuses an empty secret. Without the package, core does.
+  if (!appSockets && options.sockets?.secret === "")
+    throw new Error("Brick: sockets.secret can't be empty");
+  const broker =
+    options.sockets?.broker ?? appSockets?.localBroker() ?? noBroker;
+  const describedSockets = appSockets?.describe(prefix) ?? [];
   // A logger the app's own layer provides replaces this one.
   const loggerLayer = Logger.layer([brickLogger]);
   // These open after the app's layer: a host or that layer provides the client of the one, and the `ConfigProvider` of the other.
@@ -1390,7 +1395,7 @@ export function createApp(
           catch: (error) => error,
         });
       yield* checkAtStart;
-      yield* Effect.catch(settleBroker(broker), (problem) =>
+      yield* Effect.catch(settleOf(broker) ?? Effect.void, (problem) =>
         Effect.sync(() =>
           console.warn(
             `[Brick] The Redis socket broker cannot connect, so events stay in this process: ${problem.message}`,
@@ -1443,13 +1448,11 @@ export function createApp(
     routes: Object.freeze(routes),
     ...(documentation ? { documentation } : {}),
     sockets: Object.freeze(
-      services.flatMap((service) =>
-        service.listSockets().map((socket) => ({
-          ...socket.schema,
-          service: service.name,
-          path: socketPath(prefix, service.name, socket),
-        })),
-      ),
+      describedSockets.map(({ schema, service, path }) => ({
+        ...schema,
+        service,
+        path,
+      })),
     ),
     ...(events ? { events: events.describe() } : {}),
     plugins: Object.freeze(plugins.plugins),
@@ -2418,30 +2421,18 @@ export function createApp(
     runtime.runPromiseExit(
       (host ? Effect.scoped(effect) : effect) as Effect.Effect<any, any, never>,
     );
-  const raw =
-    typeof BRICK_WITHOUT_SOCKETS !== "undefined"
-      ? noRawSockets()
-      : mountRawSockets({
-          services,
-          prefix,
-          run,
-          tell: tellNow,
-          telemetry,
-          drainTimeoutMs: options.drainTimeoutMs ?? 30_000,
-        });
-  const sockets =
-    typeof BRICK_WITHOUT_SOCKETS !== "undefined"
-      ? undefined
-      : mountSockets({
-          services,
-          prefix,
-          routes: [...routes, ...endpointDefs],
-          sockets: options.sockets,
-          broker,
-          raw,
-          run,
-          tell: tellNow,
-        });
+  const sockets = appSockets?.mount({
+    prefix,
+    routes: [...routes, ...endpointDefs],
+    run,
+    tell: tellNow,
+    telemetry,
+    drainTimeoutMs: options.drainTimeoutMs ?? 30_000,
+    broker,
+    sockets: options.sockets,
+    core: SOCKET_CORE,
+  });
+  const raw = sockets ?? noRawSockets();
   const plugged = pluginLifecycle(plugins.lifecycles, (effect) =>
     runtime.runPromise(effect as Effect.Effect<void, unknown>),
   );
@@ -2576,7 +2567,9 @@ export function createApp(
                   isReady = true;
                   return handle(request, bun);
                 }),
-          websocket: sockets?.websocket ?? { message() {} },
+          websocket: (sockets?.websocket ?? {
+            message() {},
+          }) as Bun.WebSocketHandler<any>,
         });
       } catch (error) {
         throw portTaken(error, port);
@@ -2608,7 +2601,10 @@ export function createApp(
         server = undefined;
         try {
           try {
-            await sockets?.dispose();
+            // Without a socket nothing else closes the broker of the app's setting.
+            await (sockets
+              ? sockets.dispose()
+              : options.sockets?.broker?.close?.());
           } finally {
             await plugged.stop();
           }
@@ -2650,7 +2646,8 @@ export function createApp(
     rawSockets: raw.stats,
     openApiDocument,
     architecture: () => JSON.parse(architectureJson()) as ArchitectureSchema,
-    clientContract: () => describeClientContract(services, routes, prefix),
+    clientContract: () =>
+      describeClientContract(services, routes, describedSockets),
     workflowRuns: async () => {
       const source = Option.getOrUndefined(
         await runtime.runPromise(Effect.serviceOption(WorkflowRunSource)),
@@ -2692,7 +2689,7 @@ export function createApp(
       if (
         def.method === "GET" &&
         (definition.sockets.some((socket) => socket.path === def.path) ||
-          raw.paths.includes(def.path))
+          raw.rawPaths.includes(def.path))
       )
         throw new DuplicateNameError(
           `Brick: route '${def.method} ${def.path}' conflicts with a socket`,
@@ -2752,7 +2749,7 @@ export function createApp(
           files: hostedFiles,
           listeners,
           schedules,
-          sockets: definition.sockets.length + raw.paths.length > 0,
+          sockets: definition.sockets.length + raw.rawPaths.length > 0,
           storage: counting.some((storage) => !storage),
           sqliteFiles: [
             ...new Set([

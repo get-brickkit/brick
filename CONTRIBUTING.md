@@ -16,9 +16,10 @@ A version that more than one package uses is in `catalog` in the root `package.j
 
 ## Decide where your change lives
 
-- `packages/core/` is `@brickkit/core`: services, actions, CRUD, events, sockets, `Brick.App()` and the testing helpers, all on Effect. Its browser client is in `src/client`, published as `@brickkit/core/client` and `@brickkit/core/tanstack-query`. Its design decisions are in `packages/core/DESIGN.md`.
+- `packages/core/` is `@brickkit/core`: services, actions, CRUD, events, `Brick.App()` and the testing helpers, all on Effect. Its browser client is in `src/client`, published as `@brickkit/core/client` and `@brickkit/core/tanstack-query`. Its design decisions are in `packages/core/DESIGN.md`.
 - `packages/files/` is `@brickkit/files`: `files()`, the `s3()` driver, the local driver and the route of its signed links. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
 - `packages/workflows/` is `@brickkit/workflows`: `durable()`, the database-backed workflow engine and the reader of its runs. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
+- `packages/sockets/` is `@brickkit/sockets`: `socket()`, `rawSocket()`, the server side of the `brick.v1` protocol and the brokers. The browser client and the protocol it shares stay in `@brickkit/core`. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
 - `packages/webhooks/` is `@brickkit/webhooks`: `webhook()` and the signature verifiers. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
 - `packages/schedules/` is `@brickkit/schedules`: `schedule()`, the cron parser, the scheduler and its table. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
 - `packages/cli/` is `@brickkit/cli`, the `brick` binary. Details live in `packages/cli/README.md`.

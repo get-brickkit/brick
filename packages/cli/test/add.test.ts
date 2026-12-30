@@ -163,8 +163,8 @@ export default Brick.App(config());
   it("finds the broker in what the entry imports", async () => {
     const root = await app({
       "brick.config.ts": `export default { host: "vercel" };\n`,
-      "src/sockets.ts": `import * as Brick from "@brickkit/core";
-export const sockets = { broker: Brick.redisBroker() };
+      "src/sockets.ts": `import { redisBroker } from "@brickkit/sockets";
+export const sockets = { broker: redisBroker() };
 `,
       "src/app.ts": `import * as Brick from "@brickkit/core";
 import "../_brick/services.gen";

@@ -5,11 +5,10 @@ declare global {
   var BRICK_WITHOUT_JIT: true | undefined;
   var BRICK_WITHOUT_OPENAPI: true | undefined;
   var BRICK_WITHOUT_PLUGINS: true | undefined;
-  var BRICK_WITHOUT_SOCKETS: true | undefined;
   var BRICK_WITHOUT_TELEMETRY: true | undefined;
 }
 
-export type Feature = "openapi" | "plugins" | "sockets" | "telemetry";
+export type Feature = "openapi" | "plugins" | "telemetry";
 
 /**
  * What an app may do without. `brick build --compile` reads which of them the
@@ -25,7 +24,6 @@ const used = ((globalThis as Record<symbol, unknown>)[FEATURES] ??
 const without = new Set<Feature | "">([
   typeof BRICK_WITHOUT_OPENAPI === "undefined" ? "" : "openapi",
   typeof BRICK_WITHOUT_PLUGINS === "undefined" ? "" : "plugins",
-  typeof BRICK_WITHOUT_SOCKETS === "undefined" ? "" : "sockets",
   typeof BRICK_WITHOUT_TELEMETRY === "undefined" ? "" : "telemetry",
 ]);
 

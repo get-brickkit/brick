@@ -1,6 +1,7 @@
 // Compile-time checks: `bun run typecheck` fails when an inference regresses.
 import { Context, Effect, Schema } from "effect";
-import * as Brick from "../src";
+import * as Brick from "../../core/src";
+import { rawSocket } from "../src";
 
 class Actor extends Context.Service<Actor, { id: string }>()("types/Actor") {}
 
@@ -14,7 +15,7 @@ const service = Brick.Service("calls", {
 });
 
 // Neither schema nor parse: the frame as the client sent it.
-const handle = service.rawSocket({
+const handle = rawSocket(service, {
   name: "plain",
   *message({ data }) {
     const frame: string | Uint8Array = data;
@@ -29,7 +30,7 @@ const max: number | undefined = handle.max;
 void [live, max];
 
 // schema: the Type of the schema.
-service.rawSocket({
+rawSocket(service, {
   name: "validated",
   schema: Schema.Struct({
     event: Schema.String,
@@ -54,7 +55,7 @@ service.rawSocket({
 });
 
 // schema: the decoded Type, not the JSON it arrives as.
-service.rawSocket({
+rawSocket(service, {
   name: "dated",
   schema: Schema.Struct({ at: Schema.Date }),
   message({ data }) {
@@ -65,7 +66,7 @@ service.rawSocket({
 });
 
 // parse: its return type.
-service.rawSocket({
+rawSocket(service, {
   name: "parsed",
   parse: (raw) => ({ length: raw.length }),
   message({ data }) {
@@ -76,7 +77,7 @@ service.rawSocket({
 });
 
 // state: inferred from `state`, mutable, and `authenticate` takes a partial.
-service.rawSocket({
+rawSocket(service, {
   name: "stateful",
   state: () => Effect.succeed({ sid: "", count: 0 }),
   preAuth: {
@@ -116,14 +117,14 @@ service.rawSocket({
   },
 });
 
-service.rawSocket({
+rawSocket(service, {
   name: "wrongError",
   message: () => Effect.void,
   // @ts-expect-error The hook succeeds with "continue", "close" or nothing.
   error: () => Effect.succeed("retry" as const),
 });
 
-service.rawSocket({
+rawSocket(service, {
   name: "notEffect",
   // @ts-expect-error Callbacks return Effects.
   message: () => undefined,

@@ -10,6 +10,7 @@ import {
   twilioSignature,
   webhook,
 } from "../src";
+import { socket } from "../../sockets/src";
 
 beforeEach(() => Brick.spanStore.clear());
 
@@ -647,7 +648,7 @@ describe("absolutePath", () => {
 
   it("throws for a GET webhook on a socket's path", () => {
     const chat = Brick.Service("chat");
-    chat.socket({ name: "live", input: {}, output: {}, handlers: {} });
+    socket(chat, { name: "live", input: {}, output: {}, handlers: {} });
     hook(chat, {
       absolutePath: "/api/chat/live",
       method: "GET",

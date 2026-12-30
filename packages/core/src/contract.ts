@@ -4,7 +4,7 @@ import { actionMeta } from "./action-meta";
 import { toJsonSchemaDocument } from "./json-schema";
 import type { RouteIR } from "./routes";
 import type { AnyService } from "./service";
-import { socketPath } from "./socket";
+import type { DescribedSocket } from "./socket-host";
 
 /** An error an action or socket declares, as the client sees it: the `code` and `status` it answers with. */
 export interface ContractError {
@@ -79,7 +79,7 @@ function jsonSchemaOf(schema: AnySchema): JsonSchema {
 export function describeClientContract(
   services: readonly AnyService[],
   routes: readonly RouteIR[],
-  prefix: string,
+  sockets: readonly DescribedSocket[],
 ): ClientContractSource {
   const byAction = new Map(
     routes.map((route) => [`${route.service}\0${route.action}`, route]),
@@ -107,25 +107,23 @@ export function describeClientContract(
         ];
       }),
     ),
-    sockets: services.flatMap((service) =>
-      service.listSockets().map((socket) => ({
-        service: service.name,
-        name: socket.schema.name,
-        path: socketPath(prefix, service.name, socket),
-        input: Object.fromEntries(
-          Object.entries(socket.input).map(([event, schema]) => [
-            event,
-            jsonSchemaOf(schema),
-          ]),
-        ),
-        output: Object.fromEntries(
-          Object.entries(socket.output).map(([event, schema]) => [
-            event,
-            jsonSchemaOf(schema),
-          ]),
-        ),
-        errors: contractErrors(socket.errors),
-      })),
-    ),
+    sockets: sockets.map((socket) => ({
+      service: socket.service,
+      name: socket.schema.name,
+      path: socket.path,
+      input: Object.fromEntries(
+        Object.entries(socket.input).map(([event, schema]) => [
+          event,
+          jsonSchemaOf(schema),
+        ]),
+      ),
+      output: Object.fromEntries(
+        Object.entries(socket.output).map(([event, schema]) => [
+          event,
+          jsonSchemaOf(schema),
+        ]),
+      ),
+      errors: contractErrors(socket.errors),
+    })),
   };
 }

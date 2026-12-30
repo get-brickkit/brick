@@ -61,7 +61,9 @@ test("every generated API reference page keeps a redirect from its old URL", () 
     ENTRY_POINTS.map((entry) => entry.slug)
       .filter(
         (slug) =>
-          !["files", "schedules", "webhooks", "workflows"].includes(slug),
+          !["files", "schedules", "sockets", "webhooks", "workflows"].includes(
+            slug,
+          ),
       )
       .sort(),
   );

@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { waitFor } from "./events-helpers";
 import { postJson } from "./helpers";
+import { rawSocket } from "../../sockets/src";
 
 type Span = {
   name: string;
@@ -153,7 +154,7 @@ describe("raw socket spans over OTLP", () => {
   it("exports the connection span", async () => {
     const sink = collector();
     const calls = Brick.Service("calls");
-    calls.rawSocket({
+    rawSocket(calls, {
       name: "media",
       message: ({ data, socket }) => socket.send(String(data)),
     });

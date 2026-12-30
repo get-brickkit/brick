@@ -58,6 +58,6 @@ In the `api` and `all` roles, `app.listen(port)`, `app.serve({ port })`, and `br
 
 One `all` process is enough for most apps. Split them when the background work and the HTTP traffic need different scaling, or when a slow listener must not take CPU from requests. Run as many `api` processes as the traffic needs and one or more `worker` processes. The outbox, the schedule table, and the workflow leases make sure each piece of work runs in one process at a time.
 
-Sockets need a shared broker once more than one process serves them. Set `sockets: { broker: redisBroker() }`. See [WebSockets](/docs/websockets).
+Sockets need a shared broker once more than one process serves them. Set `sockets: { broker: redisBroker() }`, with `redisBroker` from `@brickkit/sockets`. See [WebSockets](/docs/websockets).
 
 `dispatch: false` in `Brick.App({ events })` stops a process from delivering events and running schedules whatever its role. Use it for a process that must never deliver, such as a one-off script that imports the app.

@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli`, `@brickkit/alchemy`, `@brickkit/files`, `@brickkit/schedules`, `@brickkit/webhooks` and `@brickkit/workflows`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
+What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli`, `@brickkit/alchemy`, `@brickkit/files`, `@brickkit/schedules`, `@brickkit/sockets`, `@brickkit/webhooks` and `@brickkit/workflows`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
 ## Unreleased
 
@@ -188,17 +188,44 @@ webhook(billing, {
 
 There is no alias. Routes, statuses, OpenAPI and the dashboard stay as they were. So do the keys that remember handled events: a delivery that was handled before the upgrade is still known after it. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#webhooks-are-in-brickkitwebhooks) has each old and new call. ([#471](https://github.com/get-brickkit/brick/pull/471) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🔌 Sockets unplugged, politely
+
+The sockets were the last big box in the hall. They now live in `@brickkit/sockets`, and you install it when something holds a connection open. `service.socket` and `service.rawSocket` become functions that take the service:
+
+```ts
+// Before
+export const live = chat.socket({ name: "live", input, output, handlers });
+Brick.App({ services, sockets: { broker: Brick.redisBroker() } });
+
+// Now
+import { redisBroker, socket } from "@brickkit/sockets";
+
+export const live = socket(chat, { name: "live", input, output, handlers });
+Brick.App({ services, sockets: { broker: redisBroker() } });
+```
+
+There is no alias. Your front end stays as it is: the client in `@brickkit/core/client`, the protocol, the close codes, the paths and the generated contract do not change. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#sockets-are-in-brickkitsockets) has each old and new call. ([#472](https://github.com/get-brickkit/brick/pull/472) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
-**If your app has a schedule, a workflow or a webhook, or keeps files,** move them to the new packages:
+**If your app has a schedule, a workflow, a webhook or a socket, or keeps files,** move them to the new packages:
 
-1. Run `bun add @brickkit/core`, with `@brickkit/schedules` for schedules, `@brickkit/workflows` for workflows, `@brickkit/files` for files and `@brickkit/webhooks` for webhooks.
+1. Run `bun add @brickkit/core`, and add the package of each thing that your app has:
+
+   | Your app has             | Add                   |
+   | ------------------------ | --------------------- |
+   | a schedule               | `@brickkit/schedules` |
+   | a workflow               | `@brickkit/workflows` |
+   | files                    | `@brickkit/files`     |
+   | a webhook                | `@brickkit/webhooks`  |
+   | a socket or a raw socket | `@brickkit/sockets`   |
+
 2. Run the codemod once, as [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#run-the-codemod) shows. It rewrites the calls and the imports, and prints what it leaves to you. Give each `Brick.Storage` of files a name by hand.
 3. Upgrade all `@brickkit` packages together, to the same version.
 
 If only an endpoint or a background loop uses some files, put them in the `uses` of a service too.
 
-There is no migration to run. `brick add schedule`, `brick add workflow` and `brick add webhook` now need their package in your `package.json`. If `build.trim.remove` in your `brick.config.ts` names `brick:workflows`, `brick:files` or `brick:webhooks`, take the name out, or a build of an executable stops.
+There is no migration to run. `brick add schedule`, `brick add workflow`, `brick add webhook` and `brick add socket` now need their package in your `package.json`. If `build.trim.remove` in your `brick.config.ts` names `brick:workflows`, `brick:files`, `brick:webhooks` or `brick:sockets`, take the name out, or a build of an executable stops.
 
 **If your app runs on Vercel** and `brick build` named no host for it, such as one mounted through `app.fetch`, it now warns once at the start when it has listeners or schedules. Run a worker with `BRICK_ROLE=worker` on its database, and set `BRICK_ROLE=api` on Vercel. `brick lint` needs no change until you set `host`.
 

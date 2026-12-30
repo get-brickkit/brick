@@ -88,7 +88,7 @@ describe("the app in the object of its sockets", () => {
     const start = () =>
       withOptions(app, (options) => ({
         ...options,
-        ...inSocketsObject(app, Brick.localBroker()),
+        ...inSocketsObject(app),
       }));
     return { start, emit: Brick.emitEvent(events.added, { id: "1" }) };
   };
@@ -115,9 +115,7 @@ describe("the app in the object of its sockets", () => {
     const service = Brick.Service(`worker_${++names}`);
     service.listener({ name: "l", on: "*", run: () => Effect.void });
     const app = Brick.App({ services: [service] });
-    expect(inSocketsObject(app, Brick.localBroker())).not.toHaveProperty(
-      "events",
-    );
+    expect(inSocketsObject(app)).not.toHaveProperty("events");
   });
 
   it("does not hide that an app with the role api has no listener", () => {

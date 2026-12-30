@@ -1,11 +1,3 @@
-import { asRun } from "./told";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { Cause, Effect, ErrorReporter, Exit, Result } from "effect";
-import { publicOrigin } from "./cors";
-import { failureOfCause, isDeclaredOrStandard, toWireError } from "./errors";
-import type { AnyService } from "./service";
-import type { RawSocketMount } from "./raw-socket";
-import { SocketDenied, socketPath } from "./socket";
 import {
   SOCKET_BUFFER_BYTES,
   SOCKET_BUFFER_MESSAGES,
@@ -26,7 +18,15 @@ import {
   replayFrame,
   signSeq,
   splitSeq,
-} from "./client/protocol";
+  type SocketCore,
+  type SocketRunner,
+  type SocketsOptions,
+  type TellFailure,
+} from "@brickkit/core/part";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { Cause, Effect, ErrorReporter, Exit, Result } from "effect";
+import type { RawSocketMount, RegisteredRawSocket } from "./raw-socket";
+import { isSocketDenied, SocketDenied, socketPath } from "./socket";
 import type {
   RegisteredSocket,
   SocketBroker,
@@ -35,20 +35,6 @@ import type {
   SocketSession,
   SocketWire,
 } from "./socket-types";
-import { interruptAsFailure, type TellFailure } from "./failures";
-
-/** `Brick.App({ sockets })`. */
-export interface SocketsOptions {
-  /** Carries emits and kicks between processes (default: `localBroker()`, this process only). */
-  broker?: SocketBroker;
-  /** Signs replay sequences, so they hold across processes and restarts (default: random per process). */
-  secret?: string;
-}
-
-/** Runs an Effect in the app's runtime. */
-export type SocketRunner = <A, E>(
-  effect: Effect.Effect<A, E, any>,
-) => Promise<Exit.Exit<A, E>>;
 
 /** What a broker may deliver late. */
 type Late = Exclude<SocketDelivered, { type: "kick" }>;
@@ -148,7 +134,7 @@ function tokenRequest(request: Request): Request {
 }
 
 /** What `app.listen` serves sockets with: a check and an upgrade for the `fetch` handler, and the `websocket` handler. */
-export interface SocketMount {
+export interface SocketServerMount {
   /** Whether `request` asks to upgrade to one of the app's sockets. */
   matches(request: Request): boolean;
   /** Upgrades the request, or answers why it can't be. Resolves to `undefined` once upgraded, as `Bun.serve` requires. */
@@ -172,7 +158,11 @@ export interface SocketMount {
  * or a socket has replay and the broker has no history.
  */
 export function mountSockets(options: {
-  services: readonly AnyService[];
+  services: readonly {
+    name: string;
+    listSockets(): RegisteredSocket[];
+    listRawSockets(): RegisteredRawSocket[];
+  }[];
   prefix: string;
   routes: readonly { method: string; path: string }[];
   run: SocketRunner;
@@ -181,7 +171,8 @@ export function mountSockets(options: {
   broker: SocketBroker;
   sockets?: SocketsOptions | undefined;
   raw?: RawSocketMount | undefined;
-}): SocketMount | undefined {
+  core: SocketCore;
+}): SocketServerMount {
   const { services, prefix, routes, run, broker } = options;
   const { secret } = options.sockets ?? {};
   if (secret === "") throw new Error("Brick: sockets.secret can't be empty");
@@ -193,8 +184,6 @@ export function mountSockets(options: {
     })),
   );
   const { raw } = options;
-  if (!sockets.length && !raw?.paths.length && !options.sockets)
-    return undefined;
   const taken = new Set<string>();
   for (const path of [
     ...sockets.map((socket) => socket.path),
@@ -244,6 +233,7 @@ export function mountSockets(options: {
       sign,
       verify,
       options.tell,
+      options.core,
     ),
   }));
   const byPath = new Map(mounted.map(({ path, socket }) => [path, socket]));
@@ -308,7 +298,16 @@ function mountSocket(
   sign: (topic: string, seq: string) => string,
   verify: (topic: string, signed: string) => string | undefined,
   tell: TellFailure,
+  core: SocketCore,
 ): MountedSocket {
+  const {
+    asRun,
+    failureOfCause,
+    interruptAsFailure,
+    isDeclaredOrStandard,
+    publicOrigin,
+    toWireError,
+  } = core;
   const where = `[Brick socket ${service}.${definition.schema.name}]`;
   const holders = new Map<
     string,
@@ -549,7 +548,7 @@ function mountSocket(
     });
   };
   const fail = (ws: Bun.ServerWebSocket<SocketData>, error: unknown) => {
-    const denied = failureOf(error) instanceof SocketDenied;
+    const denied = isSocketDenied(failureOf(error));
     if (!denied) told(error);
     if (ws.readyState !== 1) return;
     ws.close(
@@ -575,7 +574,7 @@ function mountSocket(
         session = await attempt(definition.connect(resolved));
       } catch (error) {
         const failure = failureOf(error);
-        const denied = failure instanceof SocketDenied;
+        const denied = isSocketDenied(failure);
         if (!denied) told(error);
         else if (
           failure.refusal &&

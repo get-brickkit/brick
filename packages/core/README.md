@@ -1,10 +1,10 @@
 # @brickkit/core
 
-Brick on [Effect](https://effect.website): services, actions, CRUD, events, sockets and tools, with `effect/Schema` for validation and Drizzle's Effect drivers for the database.
+Brick on [Effect](https://effect.website): services, actions, CRUD, events and tools, with `effect/Schema` for validation and Drizzle's Effect drivers for the database.
 
 `@brickkit/core/client` is the typed browser client, and `@brickkit/core/tanstack-query` wraps it for TanStack Query. Both import nothing from the server.
 
-Webhooks are in `@brickkit/webhooks`, schedules in `@brickkit/schedules`, durable workflows in `@brickkit/workflows`, and file storage in `@brickkit/files`.
+Webhooks are in `@brickkit/webhooks`, schedules in `@brickkit/schedules`, durable workflows in `@brickkit/workflows`, file storage in `@brickkit/files`, and WebSockets in `@brickkit/sockets`.
 
 ## Install
 

@@ -96,6 +96,7 @@
     "@brickkit/core": "workspace:*",
     "@brickkit/files": "workspace:*",
     "@brickkit/schedules": "workspace:*",
+    "@brickkit/sockets": "workspace:*",
     "@brickkit/webhooks": "workspace:*",
     "@brickkit/workflows": "workspace:*",
     "@effect/ui": "catalog:",

@@ -5,6 +5,7 @@ import * as Brick from "../src";
 import { resolveAll } from "../src/middleware";
 import { AUDIT_DDL, get, postJson, sqliteFile, track } from "./helpers";
 import { hmacSignature, webhook } from "../../webhooks/src";
+import { rawSocket, socket } from "../../sockets/src";
 
 interface Caller {
   readonly id: string;
@@ -330,7 +331,7 @@ it("throws at definition for an option 0.17 removed, instead of ignoring it", ()
     } as never),
   ).toThrow(/`authorize` is gone/);
   expect(() =>
-    service.socket({
+    socket(service, {
       name: "s",
       input: {},
       output: {},
@@ -339,7 +340,7 @@ it("throws at definition for an option 0.17 removed, instead of ignoring it", ()
     } as never),
   ).toThrow(/`authorize` is gone/);
   expect(() =>
-    service.rawSocket({
+    rawSocket(service, {
       name: "r",
       authorize,
       message: () => Effect.void,

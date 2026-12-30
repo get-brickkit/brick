@@ -1,6 +1,7 @@
-import { localBroker, type App, type SocketBroker } from "@brickkit/core";
+import type { App } from "@brickkit/core";
 import {
   socketsOf,
+  type SocketBroker,
   type HostSocket,
   type HostSocketServer,
 } from "@brickkit/core/host";
@@ -148,18 +149,19 @@ export function socketServer(
 
 /**
  * The Durable Object that holds the app's connections. It runs the app as well,
- * for the handlers of the sockets: `start` builds it with the broker it is given.
+ * for the handlers of the sockets: `start` builds it with no broker of its own, so it delivers here.
  */
 export const SocketsObject = (
   id: string,
-  start: (broker: SocketBroker) => Effect.Effect<App, never, Scope.Scope>,
+  start: Effect.Effect<App, never, Scope.Scope>,
 ) =>
   declareObject(
     `${id}Sockets`,
     Effect.succeed(
       Effect.gen(function* () {
-        const broker = localBroker();
-        const server = socketServer(socketsOf(yield* start(broker))!);
+        const sockets = socketsOf(yield* start)!;
+        const { broker } = sockets;
+        const server = socketServer(sockets);
         return {
           fetch: Effect.gen(function* () {
             const request = yield* HttpServerRequest.HttpServerRequest;

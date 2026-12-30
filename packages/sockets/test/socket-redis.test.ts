@@ -1,27 +1,28 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { Config, Context, Effect, Schema } from "effect";
-import * as Brick from "../src";
+import * as Brick from "../../core/src";
 import { heapStats } from "bun:jsc";
 import { connection, reconnectDelay } from "../src/socket-redis";
-import { redisReachable, requireService, track } from "./helpers";
-import { createBrickClient } from "../src/client";
+import { redisReachable, requireService, track } from "../../core/test/helpers";
+import { createBrickClient } from "../../core/src/client";
 import {
   chatContract,
   openSocket,
   run,
   start,
   waitFor,
-} from "./socket-helpers";
+} from "../../core/test/socket-helpers";
 import { replayScenario } from "./socket-replay";
+import { SocketBroker, redisBroker, socket as declareSocket } from "../src";
 
 const url = requireService("REDIS_URL", "redis broker");
 if (url && !(await redisReachable(url)))
   throw new Error(`REDIS_URL is set, but no Redis answers at ${url}`);
 
-const open: Brick.SocketBroker[] = [];
+const open: SocketBroker[] = [];
 /** A broker that is closed after the current test. One left open reconnects into a later test, as these drop every connection. */
 const connected = (address: Brick.Setting = url!) => {
-  const broker = Brick.redisBroker({ url: address });
+  const broker = redisBroker({ url: address });
   open.push(broker);
   return broker;
 };
@@ -42,7 +43,7 @@ const Caller = Brick.Middleware({
 /** One app with its own broker, as a separate process would have. */
 function process_(address: Brick.Setting = url!) {
   const service = Brick.Service("chat", { middleware: [Caller] });
-  const live = service.socket({
+  const live = declareSocket(service, {
     name: "live",
     input: {},
     output: { message: Schema.String },
@@ -173,7 +174,7 @@ describe.skipIf(!url)("redis broker", () => {
   it("sends connected clients what they missed while Redis was away, or tells them there is a gap", async () => {
     const app = () => {
       const service = Brick.Service("chat");
-      const live = service.socket({
+      const live = declareSocket(service, {
         name: "live",
         input: {},
         output: { message: Schema.String },
@@ -245,7 +246,7 @@ describe.skipIf(!url)("redis broker", () => {
       const lobby = `lobby:${crypto.randomUUID()}`;
       const app = () => {
         const service = Brick.Service("chat");
-        const live = service.socket({
+        const live = declareSocket(service, {
           name: "live",
           input: {},
           output: { message: Schema.String },
@@ -425,7 +426,7 @@ it("logs a failed publish once, and keeps going", async () => {
     close() {}
   };
   const warn = spyOn(console, "warn").mockImplementation(() => {});
-  const broker = Brick.redisBroker({ url: "redis://fake" });
+  const broker = redisBroker({ url: "redis://fake" });
   try {
     await broker.head!("room");
     for (let i = 0; i < 2; i++) {
@@ -462,7 +463,7 @@ it.skipIf(!url)(
     const login = new URL(url!);
     login.username = user;
     login.password = "p";
-    const broker = Brick.redisBroker({ url: login.toString() });
+    const broker = redisBroker({ url: login.toString() });
     try {
       const got: unknown[] = [];
       const topic = `t${crypto.randomUUID()}`;

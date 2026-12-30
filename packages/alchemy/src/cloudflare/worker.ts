@@ -125,10 +125,10 @@ export const checkCache = (
  */
 export const inSocketsObject = (
   app: Brick.App<any, any>,
-  broker: Brick.SocketBroker,
 ): Partial<Brick.AppOptions> => ({
   role: "api",
-  sockets: { broker },
+  // No broker: the connections are in this object.
+  sockets: {},
   ...(!app.definition.events &&
     app.role !== "api" && {
       events: { dispatch: { timer: false } },
@@ -297,9 +297,10 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
       ).pipe(Effect.orDie);
 
     const sockets = needs.sockets
-      ? yield* SocketsObject(id, (broker) =>
+      ? yield* SocketsObject(
+          id,
           Effect.map(
-            start(inSocketsObject(app, broker)),
+            start(inSocketsObject(app)),
             (built) => Context.get(built, Brick.RunningApp).app,
           ),
         )

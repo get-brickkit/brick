@@ -7,7 +7,8 @@
 // from another file. A second run changes nothing. A call that may be meant and
 // that it is not certain of stays as it is, and is printed as `file:line reason`.
 // A `workflow: true` of a listener or a schedule becomes `run: durable(run)`.
-// `service.webhook({...})` becomes `webhook(service, {...})`, as a schedule does.
+// `service.webhook({...})` becomes `webhook(service, {...})`, as a schedule does,
+// and so do `service.socket({...})` and `service.rawSocket({...})`.
 // `Brick.Files` becomes `files`, and the `files` of a service goes into its `uses`.
 // It does not follow every way to reach a service, such as a member of an object:
 // the type checker finds those, so run it after. It adds each package to the
@@ -103,6 +104,35 @@ const MOVED: Record<
       webhook: (keys) => keys.includes("verify") && keys.includes("execute"),
     },
   },
+  "@brickkit/sockets": {
+    values: ["SocketDenied", "localBroker", "redisBroker"],
+    types: [
+      "BrickSocketHandle",
+      "BrickSocketSender",
+      "SocketBroker",
+      "SocketBrokerMessage",
+      "SocketConfig",
+      "SocketEmitArgs",
+      "SocketEmitOptions",
+      "SocketEventArgs",
+      "SocketPayloads",
+      "SocketReplay",
+      "SocketSchema",
+      "SocketSchemas",
+      "RawSocket",
+      "RawSocketConfig",
+      "RawSocketFrame",
+      "RawSocketHandle",
+      "RawSocketMessage",
+      "RawSocketPhase",
+      "RedisBrokerOptions",
+    ],
+    methods: {
+      socket: (keys) =>
+        ["input", "output", "handlers"].every((key) => keys.includes(key)),
+      rawSocket: (keys) => keys.includes("name") && keys.includes("message"),
+    },
+  },
 };
 
 const CORE = "@brickkit/core";
@@ -126,6 +156,14 @@ const GONE = {
       "listSchedules",
       "`listSchedules` is gone: `app.events.schedules.list()` lists the schedules of an app",
     ],
+    [
+      "listSockets",
+      "`listSockets` is gone: `app.definition.sockets` lists the sockets of an app",
+    ],
+    [
+      "listRawSockets",
+      "`listRawSockets` is gone: `app.rawSockets().routes` lists the raw sockets of an app",
+    ],
   ]),
   types: new Map([
     [
@@ -139,6 +177,10 @@ const GONE = {
     [
       "StorageOf",
       "`StorageOf` is gone: `Brick.Storage` returns a `KeyValueStorage`",
+    ],
+    [
+      "RegisteredSocket",
+      "`RegisteredSocket` is gone: `app.definition.sockets` lists the sockets of an app",
     ],
   ]),
   host: new Map([
@@ -701,15 +743,36 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       }
     }
 
-    const taken = (name: string) =>
-      identifiers.some((id) => id.text === name && isBinding(id));
+    /** Whether `id` names something where `at` is, or anywhere without it. */
+    const binds = (id: ts.Identifier, at?: ts.Node) => {
+      if (!isBinding(id)) return false;
+      if (!at) return true;
+      // A parameter, and what reads it, reaches only into its function.
+      let node: ts.Node = declarationOf(id) ?? id;
+      while (
+        ts.isIdentifier(node) ||
+        ts.isBindingElement(node) ||
+        ts.isBindingPattern(node)
+      )
+        node = node.parent;
+      if (!ts.isParameter(node)) return true;
+      const fn = node.parent;
+      return fn.pos <= at.pos && at.end <= fn.end;
+    };
+    const taken = (name: string, at?: ts.Node) =>
+      identifiers.some((id) => id.text === name && binds(id, at));
     /** The local name of `imported` from `pkg`, after asking for its import. `undefined` when none is free. */
-    const localFor = (pkg: string, imported: string, typeOnly: boolean) => {
+    const localFor = (
+      pkg: string,
+      imported: string,
+      typeOnly: boolean,
+      at?: ts.Node,
+    ) => {
       const known = has.get(`${pkg} ${imported}`);
       if (known && (!known.typeOnly || typeOnly)) {
         // Another declaration of that name would hide the import.
         const hidden = identifiers.some((id) => {
-          if (id.text !== known.local || !isBinding(id)) return false;
+          if (id.text !== known.local || !binds(id, at)) return false;
           const bound = declarationOf(id);
           return !!bound && !ts.isImportSpecifier(bound);
         });
@@ -721,7 +784,8 @@ export function codemod(sources: readonly Source[]): CodemodResult {
         : `brick${imported[0]!.toUpperCase()}${imported.slice(1)}`;
       const local = [imported, prefixed].find((name) => {
         const own = unit.wanted.get(pkg)?.find((entry) => entry.local === name);
-        return own ? own.imported === imported : !taken(name);
+        if (own && own.imported !== imported) return false;
+        return !taken(name, at);
       });
       if (local) want(pkg, { imported, local, typeOnly });
       return local;
@@ -822,7 +886,7 @@ export function codemod(sources: readonly Source[]): CodemodResult {
         between.includes("/")
       )
         return by("this call has more than a config to move");
-      const local = localFor(pkg, method, false);
+      const local = localFor(pkg, method, false, call);
       if (!local) return by(`\`${method}\` is the name of something else here`);
       const start = receiver.getStart(ast);
       edit(start, start, `${local}(`);
@@ -984,9 +1048,12 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       // `build.trim.remove` of a brick.config.ts.
       if (
         ts.isStringLiteral(node) &&
-        ["brick:workflows", "brick:files", "brick:webhooks"].includes(
-          node.text,
-        ) &&
+        [
+          "brick:workflows",
+          "brick:files",
+          "brick:webhooks",
+          "brick:sockets",
+        ].includes(node.text) &&
         ts.isArrayLiteralExpression(node.parent)
       )
         leave(

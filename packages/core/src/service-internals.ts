@@ -6,10 +6,12 @@ import {
   type Declarable,
   type Declared,
   type PartKind,
+  type SocketHost,
   USED_PART,
   type UsedPart,
 } from "./part";
 import type { AnyService } from "./service";
+import type { SocketCore } from "./socket-core";
 
 /** What the plugin system needs of a service beyond its public API. */
 export interface ServiceInternals {
@@ -28,6 +30,13 @@ export interface ServiceInternals {
     make: (host: ActionHost, core: ActionCore) => T,
     site: string | undefined,
   ): T;
+  /** Keeps the socket that a package makes: one name serves one socket of the service. */
+  declareSocket<T extends Declarable>(
+    kind: PartKind<T>,
+    name: string,
+    make: (host: SocketHost, core: SocketCore) => T,
+    site: string | undefined,
+  ): Declared<T>;
   /** What the packages declared, by kind. */
   declarations(): {
     readonly kind: PartKind;
@@ -39,7 +48,7 @@ const internals = new WeakMap<object, ServiceInternals>();
 
 type Declarations = Pick<
   ServiceInternals,
-  "declare" | "declarations" | "declareAction"
+  "declare" | "declarations" | "declareAction" | "declareSocket"
 >;
 
 // One for all copies of this package: a package declares on a service that another copy made, and either copy serves it.
@@ -55,6 +64,7 @@ export const setInternals = (service: object, own: ServiceInternals) => {
     declare: own.declare,
     declarations: own.declarations,
     declareAction: own.declareAction,
+    declareSocket: own.declareSocket,
   });
 };
 
@@ -101,6 +111,24 @@ export function declareOn<T extends Declarable>(
   if (!own) throw notAService(kind.name, made.name);
   // Found here: the copy that made the service may be another one, which does not know the frames of this one.
   return own.declare(kind, made, definitionSite(kind.url));
+}
+
+/**
+ * Keeps the socket that `make` returns on the service: a second one of its name
+ * is refused, and a plugin that fails takes it along.
+ *
+ * @throws When the service has a socket of that name, or `service` is not a service.
+ */
+export function declareSocket<T extends Declarable>(
+  service: AnyService,
+  kind: PartKind<T>,
+  name: string,
+  make: (host: SocketHost, core: SocketCore) => T,
+): Declared<T> {
+  const own = declarations.get(service);
+  // A copy of core from before this has no `declareSocket`.
+  if (!own?.declareSocket) throw notAService(kind.name, name);
+  return own.declareSocket(kind, name, make, definitionSite(kind.url));
 }
 
 /** Whether a value in `uses` brings a part. */

@@ -14,6 +14,7 @@ import { waitFor } from "./events-helpers";
 import { hostSuite } from "./host-suite";
 import { workflowEngine } from "../../workflows/src";
 import { webhook } from "../../webhooks/src";
+import { localBroker, redisBroker, socket } from "../../sockets/src";
 
 describe("a host's queue and cron, on SQLite", () =>
   hostSuite(
@@ -172,7 +173,7 @@ describe("socketsOf", () => {
 
   it("serves the app's sockets on a server that is not Bun's", async () => {
     const service = Brick.Service("host_live");
-    const live = service.socket({
+    const live = socket(service, {
       name: "live",
       allowMissingOrigin: true,
       rooms: () => Effect.succeed(["room:all"]),
@@ -224,7 +225,7 @@ describe("socketsOf", () => {
 
   it("has the server accept a refused connection and close it with the reason", async () => {
     const service = Brick.Service("host_refused");
-    service.socket({
+    socket(service, {
       name: "live",
       input: {},
       output: {},
@@ -288,7 +289,7 @@ describe("socketsOf", () => {
   it("makes an emit wait for a broker that answers later, so emits keep their order", async () => {
     const sent: string[] = [];
     const service = Brick.Service("host_order");
-    const live = service.socket({
+    const live = socket(service, {
       name: "live",
       input: {},
       output: { n: Schema.Number },
@@ -332,7 +333,7 @@ describe("needsOf, for a host check", () => {
 
   const chat = () => {
     const service = Brick.Service("chat");
-    service.socket({
+    socket(service, {
       name: "live",
       path: "/live",
       public: true,
@@ -396,7 +397,7 @@ describe("needsOf, for a host check", () => {
       Brick.App({
         services: [chat()],
         storage: Brick.Storage({ driver: Brick.redis() }),
-        sockets: { broker: Brick.redisBroker(), secret: "s".repeat(32) },
+        sockets: { broker: redisBroker(), secret: "s".repeat(32) },
       }),
     );
     expect(needs.redisStorage).toBe(true);
@@ -411,8 +412,8 @@ describe("needsOf, for a host check", () => {
     const local = (sockets?: object) =>
       needsOf(Brick.App({ services: [service], sockets } as never)).localBroker;
     expect(local()).toBe(true);
-    expect(local({ broker: Brick.localBroker() })).toBe(true);
-    expect(local({ broker: Brick.redisBroker(), secret: "s".repeat(32) })).toBe(
+    expect(local({ broker: localBroker() })).toBe(true);
+    expect(local({ broker: redisBroker(), secret: "s".repeat(32) })).toBe(
       false,
     );
   });

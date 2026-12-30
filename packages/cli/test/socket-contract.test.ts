@@ -5,6 +5,7 @@ import { createBrickClient } from "@brickkit/core/client";
 import { Effect, Schema } from "effect";
 import { generateClientContract } from "../src/client-contract";
 import { tempProject } from "./helpers";
+import { socket } from "@brickkit/sockets";
 
 beforeEach(Brick.resetGlobalRegistry);
 
@@ -25,7 +26,7 @@ it("generates and runs a typed, browser-safe socket contract alongside HTTP acti
     text: Schema.String,
     __brick_kind: Schema.String,
   });
-  service.socket({
+  socket(service, {
     name: "room.live",
     path: "/custom/live",
     description: "Live echo",
@@ -149,7 +150,7 @@ live.onHandlerError(e=>{const code:'TOO_LONG'|'FORBIDDEN'|'BAD_REQUEST'|'UNAUTHO
 
 it("refuses socket/action client namespace collisions", () => {
   const service = Brick.Service("collision");
-  service.socket({ name: "live", input: {}, output: {}, handlers: {} });
+  socket(service, { name: "live", input: {}, output: {}, handlers: {} });
   service.action({ name: "live", execute: () => Effect.void });
   expect(() =>
     generateClientContract(Brick.App({ services: [service], docs: false })),

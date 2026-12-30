@@ -1,20 +1,20 @@
-import { asRun } from "./told";
-import { Cause, Effect, Exit, Option, Schema, Tracer } from "effect";
-import type { AnySchema } from "./action";
-import { isRefusal } from "./errors";
-import { runGuard, type AnyGuarded } from "./guard";
-import { handler, type AnyHandled } from "./handler";
-import { checkSocketRoute, socketPath } from "./socket";
 import {
+  type AnyGuarded,
+  type AnyHandled,
+  ATTR,
   SOCKET_BUFFER_BYTES,
   SOCKET_CLOSE,
   SOCKET_MAX_BYTES,
-} from "./client/protocol";
-import type { SocketRunner } from "./socket-server";
-import { ATTR, SPAN } from "./client/telemetry-names";
-import { startSocketSpan, type SocketSpan } from "./telemetry";
-import { refuseInSocket } from "./sensitive";
-import { interruptAsFailure, type TellFailure } from "./failures";
+  SPAN,
+  type RawSocketStats,
+  type SocketCore,
+  type SocketRunner,
+  type SocketSpan,
+  type TellFailure,
+} from "@brickkit/core/part";
+import type { AnySchema } from "@brickkit/core";
+import { Cause, Effect, Exit, Option, Schema, Tracer } from "effect";
+import { checkSocketRoute, socketPath } from "./socket";
 
 /** Frames one connection may have waiting for its handlers. */
 const RAW_QUEUE_FRAMES = 1024;
@@ -54,7 +54,7 @@ export interface RawSocket<State> {
   link(traceparent: string): Effect.Effect<void>;
 }
 
-/** Returned by `service.rawSocket()`. Sums across the apps the route is mounted in. */
+/** Returned by `rawSocket()`. Sums across the apps the route is mounted in. */
 export interface RawSocketHandle {
   readonly live: number;
   readonly max?: number;
@@ -65,7 +65,7 @@ type Callback<A, Run extends boolean> = Run extends true
   ? Effect.Effect<A, unknown, any>
   : AnyHandled<A>;
 
-/** The declaration of `service.rawSocket`. Every callback returns an Effect, or is a generator that yields them, and may need the services of the app's `layer`. */
+/** The declaration of `rawSocket()`. Every callback returns an Effect, or is a generator that yields them, and may need the services of the app's `layer`. */
 export interface RawSocketConfig<
   Ctx,
   State,
@@ -135,19 +135,6 @@ export interface RawSocketConfig<
   }) => Callback<void | "continue" | "close", Run>;
 }
 
-export interface RawSocketStats {
-  draining: boolean;
-  live: number;
-  max?: number;
-  routes: {
-    service: string;
-    name: string;
-    path: string;
-    live: number;
-    max?: number;
-  }[];
-}
-
 export interface RegisteredRawSocket {
   /** `name` and `path` only: a raw route is not described to clients. */
   readonly schema: { name: string; path?: string | undefined };
@@ -166,7 +153,9 @@ export function defineRawSocket(
   service: string,
   declared: RawSocketConfig<any, any, any, any, any>,
   resolve: (request: Request) => Effect.Effect<any, unknown, any>,
+  core: SocketCore,
 ): RegisteredRawSocket {
+  const { handler, refuseInSocket } = core;
   // A generator callback runs as `Effect.fn("<service>.<socket>.<callback>")`.
   const named = <F extends (...args: any[]) => unknown>(
     callback: string,
@@ -276,22 +265,6 @@ export interface RawSocketMount {
   dispose(): void;
 }
 
-/** What `mountRawSockets` returns to an app without raw sockets. */
-export function noRawSockets(): RawSocketMount {
-  let draining = false;
-  return {
-    paths: [],
-    maxPayloadBytes: 0,
-    matches: () => false,
-    upgrade: async () => undefined,
-    dispose: () => {},
-    drain: async () => {
-      draining = true;
-    },
-    stats: () => ({ draining, live: 0, routes: [] }),
-  };
-}
-
 /**
  * Mounts the raw routes of the services: each answers a plain WebSocket upgrade
  * (no subprotocol, no `brick.v1`) and hands its callbacks the frames exactly as
@@ -308,8 +281,11 @@ export function mountRawSockets(options: {
   tell: TellFailure;
   telemetry: boolean;
   drainTimeoutMs: number;
+  core: SocketCore;
 }): RawSocketMount {
   const { run, telemetry } = options;
+  const { asRun, interruptAsFailure, isRefusal, runGuard, startSocketSpan } =
+    options.core;
   // Read on the first upgrade, so mounting does not build the app's layer.
   let tracer: Promise<Tracer.Tracer | undefined> | undefined;
   const appTracer = () =>
