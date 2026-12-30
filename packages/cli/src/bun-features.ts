@@ -52,15 +52,15 @@ const NAME = /^\s*(?!default\b)([\w$]+)\s*(?:(?::|=|as\s)[^,]*)?$/;
 const VALUE =
   /(?<!typeof (?:\(0, )?)__brickBun__(?!\??\.(?!default\b)[\w$])|\bfrom\s*["'`]bun["'`]|(?:(?<![.\w$])[\w$]+|\))\(["'`]bun["'`]\)/;
 
-const literal = (text: string) => text.replace(/[$.]/g, "\\$&");
-
 const MATCHERS = Object.entries(FEATURES).map(([feature, naming]) => {
   const { bun = [], patterns = [], modules = [] } = naming;
   const all = [
     ...patterns,
     ...modules.map((name) => `["'\`]${name}["'\`]`),
     ...(bun.length
-      ? [`${BUN}\\??\\.(?:${bun.map(literal).join("|")})(?![\\w$])`]
+      ? [
+          `${BUN}\\??\\.(?:${bun.map((name) => RegExp.escape(name)).join("|")})(?![\\w$])`,
+        ]
       : []),
   ];
   return {
