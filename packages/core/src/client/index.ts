@@ -77,7 +77,7 @@ export interface BrickClientAction<
 }
 
 export interface BrickCallOptions {
-  /** Extra headers merged over the client defaults for this call only. */
+  /** Extra headers merged over the client defaults for this call only, in any letter case. */
   headers?: Record<string, string>;
   /** Abort signal for this call only. Never wrapped: aborts reject with `AbortError`. */
   signal?: AbortSignal;
@@ -286,6 +286,21 @@ function isClientAction(value: unknown): value is BrickClientAction {
   );
 }
 
+/** `before` and `value` as one segment of a path, which cannot be empty. A URL drops `.` and `..`, escaped too, and cannot hold half of a surrogate pair. */
+function pathSegment(what: string, value: string, before = ""): string {
+  if (/^\.{0,2}$|\p{Cs}/u.test(before + value))
+    throw new Error(
+      `[Brick-TS client] ${what} cannot be ${JSON.stringify(value)} in a URL.`,
+    );
+  return before + encodeURIComponent(value);
+}
+
+/** Drops the header `name` in every letter case. */
+function dropHeader(headers: Record<string, string>, name: string) {
+  for (const key of Object.keys(headers))
+    if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
+}
+
 function planRequest(
   path: string[],
   /** Runtime contract value at `path`, when the `contract` option is set. */
@@ -307,10 +322,10 @@ function planRequest(
   const config = isClientAction(target) ? target.config : undefined;
   const method = config?.method ?? "POST";
   const configuredPath = config?.path;
-  const [service, ...action] = path.map((part) =>
-    encodeURIComponent(kebabCase(part)),
-  );
-  let actionPath = configuredPath ?? `${prefix}/${service}/${action.join(".")}`;
+  const [service, ...action] = path.map(kebabCase);
+  let actionPath =
+    configuredPath ??
+    `${prefix}/${pathSegment("A name", service!)}/${pathSegment("A name", action.join("."))}`;
   let remaining = input;
   if (configuredPath !== undefined) {
     if (!configuredPath.startsWith("/")) {
@@ -318,14 +333,19 @@ function planRequest(
     }
     const source = (input ?? {}) as Record<string, unknown>;
     const record = { ...source };
-    actionPath = actionPath.replace(/:([^/]+)/g, (_match, key: string) => {
-      const value = Object.hasOwn(source, key) ? source[key] : undefined;
-      if (value === undefined || value === null || value === "") {
-        throw new Error(`[Brick-TS client] Missing path parameter '${key}'.`);
-      }
-      delete record[key];
-      return encodeURIComponent(String(value));
-    });
+    actionPath = actionPath.replace(
+      /([^/:]*):([^/]+)/g,
+      (_match, before: string, key: string) => {
+        const value = String(
+          (Object.hasOwn(source, key) ? source[key] : undefined) ?? "",
+        );
+        if (value === "") {
+          throw new Error(`[Brick-TS client] Missing path parameter '${key}'.`);
+        }
+        delete record[key];
+        return pathSegment(`Path parameter '${key}'`, value, before);
+      },
+    );
     remaining = input === undefined ? undefined : record;
   }
   const queryOnly = inputSource(method) === "query";
@@ -381,17 +401,19 @@ async function dispatch(
       : (resolved.headers ?? {});
   const headers: Record<string, string> = {
     accept: "application/json",
-    ...staticHeaders,
-    ...callOptions?.headers,
   };
+  // A later one replaces an earlier one, as header names have no letter case.
+  for (const source of [staticHeaders, callOptions?.headers])
+    for (const [name, value] of Object.entries(source ?? {})) {
+      dropHeader(headers, name);
+      headers[name] = value;
+    }
   let payload: string | FormData | undefined;
   if (hasBody) {
+    dropHeader(headers, "content-type");
     // `fetch` sets the multipart content-type, with its boundary, itself.
     payload = formDataIfFiles(body);
-    if (payload) {
-      for (const key of Object.keys(headers))
-        if (key.toLowerCase() === "content-type") delete headers[key];
-    } else {
+    if (!payload) {
       headers["content-type"] = "application/json";
       payload = JSON.stringify(body ?? null);
     }

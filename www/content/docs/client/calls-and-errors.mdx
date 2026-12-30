@@ -48,7 +48,7 @@ The client reads the method and path of each action from the contract. For `GET`
 - A path parameter such as `:id` in `/api/orders/order/:id` is filled from the input field of the same name, and the field is removed from the rest of the input.
 - A query string holds one pair per field. An array repeats the key, and an object is sent as JSON text.
 - If a body field holds a `Blob` or `File`, the client sends `multipart/form-data` instead of JSON, and `fetch` sets the boundary.
-- A missing path parameter throws before any request is sent.
+- A call rejects before any request is sent when a path parameter is missing, is empty, or cannot be one segment of a URL.
 - An action with no input, or whose input fields are all optional, can be called with no argument, such as `api.orders.list()`. The server reads a missing input as `{}`.
 
 ## Options apply per client and per call
@@ -90,7 +90,7 @@ const api = createBrickClient({
 });
 ```
 
-The second argument of a call overrides the defaults for that call. Its `headers` merge over the client's headers. Its `signal` replaces the client's signal, and its `timeoutMs` replaces the client's timeout:
+The second argument of a call overrides the defaults for that call. Its `headers` merge over the client's headers: a header of the call replaces the client's, in any letter case. The client sets `content-type` itself when a call has a body. Its `signal` replaces the client's signal, and its `timeoutMs` replaces the client's timeout:
 
 ```ts
 import {
