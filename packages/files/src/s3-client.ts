@@ -208,7 +208,7 @@ export function s3Client(settings: S3Settings): S3Client {
   const endpoint = settings.endpoint || env("ENDPOINT");
   const region = settings.region || env("REGION") || regionOf(endpoint);
   const virtual = settings.virtualHostedStyle;
-  const bucket = settings.bucket.replace(/^\/+|\/+$/g, "");
+  const bucket = settings.bucket.replace(/^\/+/, "").replace(/(?<!\/)\/+$/, "");
   const address = endpoint
     ? endpoint.includes("://")
       ? endpoint
