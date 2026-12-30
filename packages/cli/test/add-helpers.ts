@@ -19,6 +19,8 @@ import "../src/services/orders/actions/ping.action";
 export {};
 `,
   "brick.config.ts": `export default { lint: { presets: ["recommended", "layout"] } };\n`,
+  // Bun reads comments and trailing commas in a package.json.
+  "package.json": `{\n  // The app.\n  "dependencies": { "@brickkit/schedules": "*" },\n}\n`,
   "src/app.ts": `import * as Brick from "@brickkit/core";
 import "../_brick/services.gen";
 import { orders } from "./services/orders/orders.service";
@@ -29,10 +31,11 @@ export default Brick.App({
 });
 `,
   "src/services/orders/orders.service.ts": `import * as Brick from "@brickkit/core";
+import { scheduleTable } from "@brickkit/schedules";
 
 const database = Brick.Database("orders", {
   sqlite: ":memory:",
-  tables: { outbox: Brick.outboxTable("sqlite"), schedules: Brick.scheduleTable("sqlite") },
+  tables: { outbox: Brick.outboxTable("sqlite"), schedules: scheduleTable("sqlite") },
 });
 
 export const orders = Brick.Service("orders", { database });

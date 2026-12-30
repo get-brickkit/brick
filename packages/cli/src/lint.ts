@@ -425,7 +425,10 @@ function definedAs({ kind, name }: Need): RegExp[] {
       return [/\bworkflowEngine\s*\(/];
     case "schedule":
       return [
-        new RegExp(`\\.schedule\\(\\s*\\{\\s*${property.source}`),
+        // `schedule(orders, {`: the service comes first.
+        new RegExp(
+          `\\bschedule\\(\\s*[\\w$.]+\\s*,\\s*\\{\\s*${property.source}`,
+        ),
         property,
       ];
     case "listener":

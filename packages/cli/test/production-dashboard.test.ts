@@ -14,6 +14,7 @@ import {
   waitFor,
   tempDir,
 } from "./helpers";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 
 const token = "0123456789abcdef-secret";
 const bearer = { authorization: `Bearer ${token}` };
@@ -27,7 +28,7 @@ afterEach(resetTracing);
 async function schedulesDatabase() {
   const folder = tempDir("brick-production");
   const database = Brick.Database("main", {
-    tables: { schedules: Brick.scheduleTable("sqlite") },
+    tables: { schedules: scheduleTable("sqlite") },
     sqlite: join(folder, "app.db"),
   });
   await Effect.runPromise(
@@ -471,7 +472,7 @@ describe("startProductionDashboard", () => {
     const port = freePort();
     const serve = spyOn(Bun, "serve");
     const service = Brick.Service("reports", { database });
-    service.schedule({
+    schedule(service, {
       name: "nightly",
       every: "6h",
       run: () => Effect.void,
@@ -545,7 +546,7 @@ describe("startProductionDashboard", () => {
       const database = await schedulesDatabase();
       const port = freePort();
       const service = Brick.Service("reports", { database });
-      service.schedule({
+      schedule(service, {
         name: "nightly",
         every: "6h",
         run: () => Effect.void,

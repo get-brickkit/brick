@@ -8,12 +8,19 @@ Add a schedule that deletes expired sessions at 03:00 Berlin time every night. B
 
 You need a Brick app with a SQLite or PostgreSQL database. The [quickstart](/docs/quickstart) sets one up.
 
+Schedules are a package of their own. Install it beside `@brickkit/core`:
+
+```sh
+bun add @brickkit/core @brickkit/schedules
+```
+
 ## Add the schedule
 
-`service.schedule` takes a name, a cron expression with its time zone, and a `run` generator. A schedule stores its next due time and its last run in the table that `scheduleTable()` defines, so add that table to your database.
+`schedule` takes your service and a name, a cron expression with its time zone, and a `run` generator. A schedule stores its next due time and its last run in the table that `scheduleTable()` defines, so add that table to your database.
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 import { lt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Clock, Effect, Layer } from "effect";
@@ -23,7 +30,7 @@ const sessions = sqliteTable("sessions", {
   userId: text("user_id").notNull(),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 });
-const schedules = Brick.scheduleTable("sqlite");
+const schedules = scheduleTable("sqlite");
 
 const database = Brick.Database("auth", {
   sqlite: "./app.db",
@@ -32,7 +39,7 @@ const database = Brick.Database("auth", {
 
 const auth = Brick.Service("auth", { database });
 
-auth.schedule({
+schedule(auth, {
   name: "delete-expired-sessions",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",

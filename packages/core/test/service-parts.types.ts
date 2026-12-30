@@ -1,4 +1,4 @@
-// Compile-time checks for a service's `uses`, `listener` and `schedule`: `bun run typecheck` fails when one regresses.
+// Compile-time checks for a service's `uses` and `listener`: `bun run typecheck` fails when one regresses.
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
@@ -86,26 +86,11 @@ mailing.listener({
     return Effect.void;
   },
 });
-mailing.schedule({
-  name: "nightly",
-  cron: "0 3 * * *",
-  run: ({ ctx, slot, attempt }) => {
-    assert<Equal<typeof ctx.db, Db>>();
-    assert<Equal<typeof attempt, number>>();
-    return Effect.asVoid(ctx.db.insert(notes).values({ body: slot }));
-  },
-});
 plain.listener({
   name: "no-db",
   on: orders.events.shipped,
   // @ts-expect-error the service has no database, so ctx has no db
   run: ({ ctx }) => Effect.log(ctx.db),
-});
-mailing.schedule({
-  name: "no-request",
-  every: "1h",
-  // @ts-expect-error ctx is not a request's
-  run: ({ ctx }) => Effect.log(ctx.traceId),
 });
 
 // ── the config's own rules still hold ──────────────────────────────────
@@ -115,13 +100,6 @@ mailing.listener({
   concurrency: 2,
   rateLimit: { max: 5, windowMs: 2_000 },
   retry: (error) => (error._tag === "UnknownFailure" ? "dead" : "retry"),
-  run: () => Effect.void,
-});
-// @ts-expect-error a schedule has cron or every, not both
-mailing.schedule({
-  name: "both",
-  cron: "* * * * *",
-  every: "1h",
   run: () => Effect.void,
 });
 
@@ -137,18 +115,6 @@ mailing.listener({
   run: function* ({ payload }) {
     yield* (yield* Mailer).send(payload.id);
   },
-});
-mailing.schedule({
-  name: "generator",
-  every: "1h",
-  run: function* ({ slot }) {
-    yield* (yield* Mailer).send(slot);
-  },
-});
-mailing.schedule({
-  name: "effect",
-  every: "1h",
-  run: () => Mailer.use((mailer) => mailer.send("a")),
 });
 
 // ── what it does not ───────────────────────────────────────────────────
@@ -166,34 +132,12 @@ mailing.listener({
   // @ts-expect-error Billing is not in `uses`
   run: () => Billing.use((billing) => billing.charge),
 });
-mailing.schedule({
-  name: "generator",
-  every: "1h",
-  // @ts-expect-error Billing is not in `uses`
-  run: function* () {
-    yield* (yield* Billing).charge;
-  },
-});
-mailing.schedule({
-  name: "effect",
-  every: "1h",
-  // @ts-expect-error Billing is not in `uses`
-  run: () => Billing.use((billing) => billing.charge),
-});
-// Without `uses`, a listener and a schedule may need nothing.
+// Without `uses`, a listener may need nothing.
 plain.listener({
   name: "no-uses",
   on: orders.events.shipped,
   // @ts-expect-error the service has no `uses`
   run: () => Mailer.use((mailer) => mailer.send("a")),
-});
-plain.schedule({
-  name: "no-uses",
-  every: "1h",
-  // @ts-expect-error the service has no `uses`
-  run: function* () {
-    yield* Mailer;
-  },
 });
 // The middleware does not run for a listener.
 listed.listener({
@@ -252,18 +196,6 @@ mailing.listener({
   // @ts-expect-error every delivery of a listener counts together
   rateLimit: { max: 1, windowMs: 1000, per: "ip" },
   run: () => Effect.void,
-});
-durable.schedule({
-  name: "workflow",
-  every: "1h",
-  workflow: true,
-  run: () => Effect.asVoid(step),
-});
-// @ts-expect-error only the run of a `workflow: true` schedule has a WorkflowInstance
-durable.schedule({
-  name: "not-a-workflow",
-  every: "1h",
-  run: () => Effect.asVoid(step),
 });
 
 // ── actions and webhooks ───────────────────────────────────────────────
@@ -380,7 +312,6 @@ Brick.App({
 });
 
 // Beside how the events are delivered.
-mailing.schedule({ name: "loose", every: "1h", run: () => Effect.void });
 Brick.App({
   services: [mailing],
   layer: MailerLive,

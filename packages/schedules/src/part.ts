@@ -1,11 +1,12 @@
 // The scheduler, as a part of the app.
+import {
+  type AnyDatabaseHandle,
+  DuplicateNameError,
+  traceScheduleRun,
+} from "@brickkit/core";
+import type { AppPart, Scheduler } from "@brickkit/core/part";
 import { Effect, type Scope } from "effect";
-import type { AnyDatabaseHandle } from "../db";
-import { DuplicateNameError } from "../errors";
-import type { AppPart } from "../part";
-import { traceScheduleRun } from "../telemetry";
 import type { Schedule } from "./schedule";
-import type { Scheduler } from "../schedule-control";
 import { makeScheduler } from "./scheduler";
 import { isScheduleTable, type ScheduleTable } from "./table";
 
@@ -28,6 +29,7 @@ function scheduleSourceOf(databases: readonly AnyDatabaseHandle[]) {
 
 /** Runs the app's schedules: at least one. */
 export const schedulerPart = (schedules: readonly Schedule[]): AppPart => ({
+  schedules,
   bind: ({ databases }) => {
     const names = new Set<string>();
     for (const schedule of schedules) {

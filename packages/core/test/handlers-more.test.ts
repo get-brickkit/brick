@@ -4,7 +4,7 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
 import { makeListener } from "../src/events/listener";
-import { makeSchedule } from "../src/schedules/schedule";
+import { makeSchedule } from "../../schedules/src/schedule";
 import { json } from "./crud-helpers";
 import { get, postJson, track } from "./helpers";
 import { openSocket } from "./socket-helpers";

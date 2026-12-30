@@ -8,6 +8,7 @@ import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import * as Brick from "../src";
 import { OUTBOX_DDL, sync, waitFor } from "./events-helpers";
 import { postJson, track } from "./helpers";
+import { schedule, scheduleTable } from "../../schedules/src";
 
 const items = sqliteTable("items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -248,7 +249,7 @@ describe("an emit that no loaded listener wants", () => {
   ) => {
     const name = `roles${++serial}`;
     const database = Brick.Database(name, {
-      tables: { items, outbox, schedules: Brick.scheduleTable("sqlite") },
+      tables: { items, outbox, schedules: scheduleTable("sqlite") },
       sqlite: ":memory:",
     });
     const service = Brick.Service(name, { database });
@@ -278,7 +279,7 @@ describe("an emit that no loaded listener wants", () => {
   const other = (service: Brick.Service<string, any, any>): void =>
     void service.listener({ name: "other", on: "order.*", run });
   const nightly = (service: Brick.Service<string, any, any>): void =>
-    void service.schedule({ name: "nightly", every: "1d", run });
+    void schedule(service, { name: "nightly", every: "1d", run });
 
   it.each([
     [

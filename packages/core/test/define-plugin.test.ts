@@ -8,6 +8,7 @@ import { version } from "../package.json";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { get, postJson, track } from "./helpers";
 import { waitFor } from "./socket-helpers";
+import { schedule, scheduleTable } from "../../schedules/src";
 
 class Labeller extends Context.Service<Labeller, { label: string }>()(
   "test/define-plugin/Labeller",
@@ -763,7 +764,7 @@ describe("plugin services", () => {
     const database = Brick.Database("listened", {
       tables: {
         outbox: Brick.outboxTable("sqlite"),
-        schedules: Brick.scheduleTable("sqlite"),
+        schedules: scheduleTable("sqlite"),
       },
       sqlite: ":memory:",
     });
@@ -784,7 +785,7 @@ describe("plugin services", () => {
             seen.push((yield* Mailer).send("listener"));
           },
         });
-        service.schedule({
+        schedule(service, {
           name: "digest",
           every: "1h",
           run: function* ({ ctx }) {

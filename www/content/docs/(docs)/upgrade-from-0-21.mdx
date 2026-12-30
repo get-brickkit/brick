@@ -1,0 +1,88 @@
+---
+title: Upgrade from 0.21
+description: Move an app from Brick 0.21 to the release after it, where schedules are a package of their own, with a codemod and a table of the old and new calls.
+snippets: checked
+---
+
+Parts of Brick that not every app needs are moving out of `@brickkit/core`, into packages of their own. There are no aliases for the old calls. The routes, the JSON and the framework's tables do not change, so your clients and your data stay as they are.
+
+## Update the packages
+
+Upgrade all `@brickkit` packages together, to the same version:
+
+```sh
+bun add @brickkit/core@latest
+bun add -d @brickkit/cli@latest
+```
+
+If your app uses `@brickkit/alchemy`, upgrade it too. Then add the new packages that your app needs, which each section below names.
+
+## Run the codemod
+
+The Brick repository has a script that rewrites the calls and the imports, and adds the new packages to your `package.json`. Commit your work first, then run it from the folder of your app:
+
+```sh
+git clone --depth 1 https://github.com/get-brickkit/brick.git ../brick
+(cd ../brick && bun install)
+bun ../brick/scripts/codemod-packages.ts src
+bun install
+```
+
+It rewrites `.ts` and `.tsx` files, and the `ts` blocks of Markdown files. Give it every folder that holds code, such as `src test`. Where it is not certain, it changes nothing and prints the file, the line and what to do. Run your formatter after it, then `tsc`: an old call that the script could not follow, such as one on a member of an object, is a type error there.
+
+## Schedules are in `@brickkit/schedules`
+
+Do you have no schedules? Then there is nothing to do here. If you have one:
+
+```sh
+bun add @brickkit/core @brickkit/schedules
+```
+
+| 0.21                                  | Now                                                 |
+| ------------------------------------- | --------------------------------------------------- |
+| `service.schedule({ ... })`           | `schedule(service, { ... })`                        |
+| `Brick.scheduleTable("sqlite")`       | `scheduleTable("sqlite")`                           |
+| the types `Brick.Schedule` and others | the same names, imported from `@brickkit/schedules` |
+| `service.listSchedules()`             | gone: `app.events.schedules.list()` lists them      |
+| `nextCron` from `@brickkit/core/host` | gone: the `next(after)` of a schedule               |
+
+The types are `Schedule`, `ScheduleConfig`, `ScheduleRun`, `WorkflowScheduleRun`, `ScheduleTable` and `CronExpression`.
+
+```ts
+import * as Brick from "@brickkit/core";
+import { schedule, scheduleTable } from "@brickkit/schedules";
+import { Effect } from "effect";
+
+const database = Brick.Database("reports", {
+  sqlite: "reports.db",
+  tables: { schedules: scheduleTable("sqlite") },
+});
+const reports = Brick.Service("reports", { database });
+
+export const prune = schedule(reports, {
+  name: "prune",
+  cron: "0 3 * * *",
+  run: () => Effect.log("Pruned"),
+});
+```
+
+`Brick.scheduleTable` is not there any more. An app that still calls it fails as soon as it loads, mostly with this line, and the codemod is the way out:
+
+```text
+TypeError: Brick.scheduleTable is not a function
+```
+
+An old call to `service.schedule` also stops the app, and names the new one:
+
+```text
+Service "reports": `service.schedule` is gone. Install @brickkit/schedules (`bun add @brickkit/schedules`), and declare it with `schedule(service, { name, cron, run })`.
+```
+
+`brick add schedule` now needs the package too. It refuses until your `package.json` lists `@brickkit/schedules`.
+
+These stay as they were:
+
+- The options of a schedule and what `run` receives.
+- The schedule table, its name and its columns. There is no migration to run.
+- Its rows, so each schedule keeps its next due time and its last runs. Keep the schedule's `name`.
+- `app.events.schedules`, `brick schedules` and the Schedules view of the dashboard.

@@ -68,3 +68,6 @@ www/.doc-snippets/
 # The local state of `packages/alchemy/proof`
 .alchemy/
 packages/alchemy/proof/.home-*/
+
+# Scratch folders of the tests of `packages/schedules`
+.package-test-*/

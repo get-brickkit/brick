@@ -69,13 +69,29 @@ describe("brick add on the app brick new writes", () => {
       for (const [kind, name, options, file] of STEPS) {
         // Brick.App({ ... }) throws on a schedule with no scheduleTable(): brick add refuses until a database has one.
         if (kind === "schedule") {
+          await refuses(
+            root,
+            "bun add @brickkit/schedules",
+            kind,
+            name,
+            options,
+          );
+          const manifest = JSON.parse(read(root, "package.json"));
+          manifest.dependencies["@brickkit/schedules"] = "*";
+          await Bun.write(
+            join(root, "package.json"),
+            JSON.stringify(manifest, null, 2),
+          );
           await refuses(root, "scheduleTable", kind, name, options);
           await Bun.write(
             join(root, `${S}/todos.service.ts`),
-            read(root, `${S}/todos.service.ts`).replace(
+            `import { scheduleTable } from "@brickkit/schedules";\n${read(
+              root,
+              `${S}/todos.service.ts`,
+            ).replace(
               "tables: {",
-              `tables: { schedules: Brick.scheduleTable("sqlite"),`,
-            ),
+              `tables: { schedules: scheduleTable("sqlite"),`,
+            )}`,
           );
         }
         await addIn(root, kind, name, options);

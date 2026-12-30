@@ -14,19 +14,9 @@
  * once, the first time.
  */
 
-/** A parsed cron expression: the allowed values of each field. */
-export interface CronExpression {
-  readonly source: string;
-  readonly seconds: ReadonlySet<number>;
-  readonly minutes: ReadonlySet<number>;
-  readonly hours: ReadonlySet<number>;
-  readonly days: ReadonlySet<number>;
-  readonly months: ReadonlySet<number>;
-  /** 0 is Sunday. */
-  readonly weekdays: ReadonlySet<number>;
-  /** Both day fields are restricted: a day matches when either does. */
-  readonly eitherDay: boolean;
-}
+import type { CronExpression } from "@brickkit/core/part";
+
+export type { CronExpression };
 
 const MACROS: Record<string, string> = {
   "@yearly": "0 0 1 1 *",

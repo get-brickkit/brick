@@ -501,13 +501,15 @@ describe("the entry points", () => {
   const root = join(import.meta.dir, "../..");
 
   it("cover every subpath each package publishes", () => {
-    for (const pkg of ["core", "cli"]) {
+    for (const pkg of ["core", "cli", "schedules"]) {
       const manifest = JSON.parse(
         readFileSync(join(root, "packages", pkg, "package.json"), "utf8"),
       ) as { name: string; exports: Record<string, unknown> };
       for (const subpath of Object.keys(manifest.exports)) {
         // Ambient declarations for `import.meta`, not an API.
         if (subpath === "./vite/client") continue;
+        // What Brick's own packages build on. Apps do not use it.
+        if (subpath === "./part") continue;
         const specifier =
           subpath === "."
             ? manifest.name

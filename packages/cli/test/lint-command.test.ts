@@ -452,15 +452,17 @@ it("reports what the host cannot run, at the definition", async () => {
     "src/app.ts": app("orders/actions/get-summary.action"),
     [`${S}/orders/orders.service.ts`]: `import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 
 export const orders = Brick.Service("orders", {
   database: Brick.Database("orders", {
     sqlite: "./orders.db",
-    tables: { schedules: Brick.scheduleTable("sqlite") },
+    tables: { schedules: scheduleTable("sqlite") },
   }),
 });
 
-orders.schedule({
+export const tag = { name: "cleanup" };
+schedule(orders, {
   name: "cleanup",
   every: "1h",
   run: () => Effect.void,
@@ -472,10 +474,10 @@ orders.schedule({
   const found = await lint(root);
   expect(found.code).toBe(1);
   expect(found.stdout).toContain(
-    `${S}/orders/orders.service.ts:5:1  error  Brick: the database 'orders' is a SQLite file`,
+    `${S}/orders/orders.service.ts:6:1  error  Brick: the database 'orders' is a SQLite file`,
   );
   expect(found.stdout).toContain(
-    `${S}/orders/orders.service.ts:11:1  error  Brick: the schedule 'orders.cleanup' would never run on Vercel`,
+    `${S}/orders/orders.service.ts:13:1  error  Brick: the schedule 'orders.cleanup' would never run on Vercel`,
   );
 });
 

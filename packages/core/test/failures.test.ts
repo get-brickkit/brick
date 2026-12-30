@@ -18,6 +18,7 @@ import * as Brick from "../src";
 import { logLineOf, tellWith } from "../src/failures";
 import { waitFor } from "./events-helpers";
 import { track } from "./helpers";
+import { schedule, scheduleTable } from "../../schedules/src";
 
 const items = sqliteTable("items", { id: text("id").primaryKey() });
 let made = 0;
@@ -72,7 +73,7 @@ function crashing(
     tables: {
       items,
       outbox: Brick.outboxTable("sqlite"),
-      schedules: Brick.scheduleTable("sqlite"),
+      schedules: scheduleTable("sqlite"),
     },
   });
   const service = Brick.Service(name, {
@@ -124,7 +125,7 @@ function crashing(
     workflow: true,
     run: () => boom("workflow"),
   });
-  service.schedule({
+  schedule(service, {
     name: `tick-${name}`,
     every: "1h",
     maxAttempts: 1,

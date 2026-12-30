@@ -11,13 +11,15 @@ import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 const pages = Brick.Service("pages");
 // ---cut---
-pages.schedule({
+import { schedule } from "@brickkit/schedules";
+
+schedule(pages, {
   name: "cleanup",
   every: "1m",
   run: () => Effect.log("cleanup ran"),
 });
 
-pages.schedule({
+schedule(pages, {
   name: "nightly-report",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",

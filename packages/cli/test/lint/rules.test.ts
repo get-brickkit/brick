@@ -74,12 +74,12 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: `${S}/orders/schedules/prune.schedule.ts`,
-      code: `orders.schedule({ name: "prune", every: "1h", run: () => Effect.void });\n`,
+      code: `import { schedule } from "@brickkit/schedules";\nschedule(orders, { name: "prune", every: "1h", run: () => Effect.void });\n`,
       errors: 0,
     },
     {
       file: "src/parts.ts",
-      code: `orders.listener({ name: "notify", on: "x", run: () => Effect.void });\norders.schedule({ name: "prune", every: "1h", run() {} });\n`,
+      code: `import { schedule } from "@brickkit/schedules";\norders.listener({ name: "notify", on: "x", run: () => Effect.void });\nschedule(orders, { name: "prune", every: "1h", run() {} });\n`,
       errors: 2,
     },
     {
@@ -250,7 +250,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: `${S}/orders/schedules/nightly.schedule.ts`,
-      code: `orders.schedule({ name: "prune", every: "1h", run: () => Effect.void });\n`,
+      code: `import { schedule } from "@brickkit/schedules";\nschedule(orders, { name: "prune", every: "1h", run: () => Effect.void });\n`,
       errors: 1,
     },
   ],
@@ -295,7 +295,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: `${S}/orders/schedules/charge.schedule.ts`,
-      code: `import { billing } from "../../billing/billing.service";\nbilling.schedule({ name: "charge", every: "1h", run: () => Effect.void });\n`,
+      code: `import { schedule } from "@brickkit/schedules";\nimport { billing } from "../../billing/billing.service";\nschedule(billing, { name: "charge", every: "1h", run: () => Effect.void });\n`,
       errors: 1,
     },
   ],

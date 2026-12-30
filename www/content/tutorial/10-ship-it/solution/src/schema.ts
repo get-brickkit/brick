@@ -1,4 +1,5 @@
 import * as Brick from "@brickkit/core";
+import { scheduleTable } from "@brickkit/schedules";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const notes = sqliteTable("notes", {
@@ -23,4 +24,4 @@ export const activity = sqliteTable("activity", {
 export const outbox = Brick.outboxTable("sqlite");
 
 // Brick keeps the state of each schedule here: when it is next due, and its last runs.
-export const schedules = Brick.scheduleTable("sqlite");
+export const schedules = scheduleTable("sqlite");

@@ -32,6 +32,12 @@ const browserShims: Bun.BunPlugin = {
     build.onResolve({ filter: /^@brickkit\/core$/ }, () => ({
       path: join(www, "../packages/core/src/index.ts"),
     }));
+    build.onResolve({ filter: /^@brickkit\/core\/part$/ }, () => ({
+      path: join(www, "../packages/core/src/part-entry.ts"),
+    }));
+    build.onResolve({ filter: /^@brickkit\/schedules$/ }, () => ({
+      path: join(www, "../packages/schedules/src/index.ts"),
+    }));
     // db.ts loads the Bun SQLite client, and drizzle's session and codecs for it; the wasm ones have the same shape.
     build.onResolve(
       { filter: /^@effect\/sql-sqlite-bun\/SqliteClient$/ },

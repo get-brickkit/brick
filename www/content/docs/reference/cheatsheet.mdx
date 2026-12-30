@@ -170,15 +170,17 @@ export const receipt = billing.listener({
 import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 // ---cut---
+import { schedule, scheduleTable } from "@brickkit/schedules";
+
 const auth = Brick.Service("auth", {
   // One database of the app holds the table.
   database: Brick.Database("auth", {
     sqlite: ":memory:",
-    tables: { schedules: Brick.scheduleTable("sqlite") },
+    tables: { schedules: scheduleTable("sqlite") },
   }),
 });
 
-auth.schedule({
+schedule(auth, {
   name: "nightly-cleanup",
   cron: "0 3 * * *",
   timeZone: "UTC",

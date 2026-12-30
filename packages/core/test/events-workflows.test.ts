@@ -14,13 +14,14 @@ import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as Brick from "../src";
 import { makeListener } from "../src/events/listener";
-import { makeSchedule } from "../src/schedules/schedule";
+import { makeSchedule } from "../../schedules/src/schedule";
 import { createEvents } from "../src/events/hub";
-import { schedulerPart } from "../src/schedules/part";
+import { schedulerPart } from "../../schedules/src/part";
 import { OUTBOX_DDL, SCHEDULES_DDL, waitFor } from "./events-helpers";
+import { scheduleTable } from "../../schedules/src";
 
 const outbox = Brick.outboxTable("sqlite");
-const schedules = Brick.scheduleTable("sqlite");
+const schedules = scheduleTable("sqlite");
 
 const dir = mkdtempSync(join(tmpdir(), "brick-events-workflows-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

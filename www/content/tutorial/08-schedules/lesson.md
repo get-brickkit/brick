@@ -5,8 +5,12 @@ description: Run an Effect every second, and watch it delete old notes.
 
 A schedule runs an Effect on a timer: at fixed times of day with `cron`, or at a fixed gap with `every`. Its state lives in a table, so each due time runs once however many processes run the app, and a restart carries on where the last process stopped.
 
+Schedules are a package of their own, `@brickkit/schedules`. The tutorial has it installed. In your own app, run `bun add @brickkit/core @brickkit/schedules`.
+
 ```ts
-export const purgeOldNotes = notesService.schedule({
+import { schedule } from "@brickkit/schedules";
+
+export const purgeOldNotes = schedule(notesService, {
   name: "purge-old-notes",
   every: "1s",
   run: function* ({ ctx }) {
@@ -23,8 +27,8 @@ A schedule has no request, so its `ctx` describes none. It holds the database of
 
 ## Assignment
 
-1. In `src/schema.ts`, `schedules` is the table that holds schedule state. Add it to the tables of `database` in `src/notes.ts`.
-2. In `src/jobs.ts`, declare a schedule named `purge-old-notes` on `notesService` that runs `every: "1s"`.
+1. In `src/schema.ts`, `schedules` is the table that holds schedule state. `scheduleTable` of `@brickkit/schedules` makes it. Add it to the tables of `database` in `src/notes.ts`.
+2. In `src/jobs.ts`, use `schedule` to declare a schedule named `purge-old-notes` on `notesService` that runs `every: "1s"`.
 3. In `run`, delete the notes created more than two seconds ago and log how many it deleted when that is more than zero:
 
    ```ts

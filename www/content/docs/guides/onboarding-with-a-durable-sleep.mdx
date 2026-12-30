@@ -97,7 +97,7 @@ On PostgreSQL, call `outboxTable("postgres")`.
 
 Each step name must be unique within the workflow, because Brick saves results by name. Brick starts one run per delivery, named after the delivery ID, so a retried delivery never starts a second run. The workflow retries its own steps, and a failure of `run` is logged instead of retrying the delivery.
 
-To trigger the same workflow on a timer instead of an event, give a `service.schedule` the same `workflow: true` option.
+To trigger the same workflow on a timer instead of an event, give a [`schedule`](/docs/schedules) of `@brickkit/schedules` the same `workflow: true` option.
 
 ## Restart during the sleep
 

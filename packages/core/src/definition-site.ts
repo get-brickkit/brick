@@ -7,8 +7,12 @@ const brickRoot = fileURLToPath(new URL("..", import.meta.url));
 /**
  * The first `file:line` outside Brick on the current stack: where a name is
  * being defined. Best-effort: `undefined` when there is no stack.
+ *
+ * @param url - `import.meta.url` of a package of Brick's whose frames are skipped too.
  */
-export function definitionSite(): string | undefined {
+export function definitionSite(url?: string): string | undefined {
+  const roots = [brickRoot];
+  if (url) roots.push(fileURLToPath(new URL("..", url)));
   // Plugins nest several Brick frames above the caller's.
   const limit = Error.stackTraceLimit;
   Error.stackTraceLimit = 50;
@@ -22,8 +26,10 @@ export function definitionSite(): string | undefined {
     if (!match) continue;
     const [, file, row] = match;
     if (
-      file!.startsWith(`${brickRoot}src/`) ||
-      file!.startsWith(`${brickRoot}dist/`)
+      roots.some(
+        (root) =>
+          file!.startsWith(`${root}src/`) || file!.startsWith(`${root}dist/`),
+      )
     )
       continue;
     return `${file}:${row}`;

@@ -9,7 +9,7 @@ You have a Brick app on Postgres and want it on Cloudflare. `@brickkit/alchemy` 
 It deploys through [Alchemy](https://alchemy.run), which describes infrastructure in TypeScript. Alchemy 2 is a beta, so install the exact versions:
 
 ```sh
-bun add @brickkit/alchemy @brickkit/core effect@4.2.1 @effect/sql-pg@4.2.1 drizzle-orm@1.0.0-rc.6
+bun add @brickkit/alchemy @brickkit/core @brickkit/schedules effect@4.2.1 @effect/sql-pg@4.2.1 drizzle-orm@1.0.0-rc.6
 bun add alchemy@2.0.0-beta.88 @alchemy.run/cloudflare@2.0.0-beta.88 @alchemy.run/sql@2.0.0-beta.88
 bun add @effect/platform-node@4.2.1 @effect/platform-bun@4.2.1
 ```
@@ -20,6 +20,7 @@ The app names what it needs, and leaves out where that is. A database has `engin
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Config, Context, Effect, Schema } from "effect";
 
@@ -39,7 +40,7 @@ export const shopDb = Brick.Database("shop", {
   tables: {
     orders: orderTable,
     outbox: Brick.outboxTable("postgres"),
-    schedules: Brick.scheduleTable("postgres"),
+    schedules: scheduleTable("postgres"),
   },
 });
 
@@ -78,7 +79,7 @@ orders.listener({
   },
 });
 
-orders.schedule({
+schedule(orders, {
   name: "daily-report",
   cron: "0 9 * * 1-5",
   timeZone: "Europe/Berlin",

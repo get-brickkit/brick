@@ -2,6 +2,7 @@
 // The globals shim must evaluate before core does, so it stays the first import.
 import "./shims/globals.js";
 import * as core from "@brickkit/core";
+import * as schedules from "@brickkit/schedules";
 import * as drizzle from "drizzle-orm";
 import * as sqliteCore from "drizzle-orm/sqlite-core";
 import * as effect from "effect";
@@ -28,6 +29,7 @@ const post = (message: FromWorker) => self.postMessage(message);
 /** What a learner file may import. `effect/<Name>` is every namespace the barrel has. */
 const sandbox: Record<string, unknown> = {
   "@brickkit/core": core,
+  "@brickkit/schedules": schedules,
   effect,
   "drizzle-orm": drizzle,
   "drizzle-orm/sqlite-core": sqliteCore,

@@ -1,16 +1,17 @@
 import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { join } from "node:path";
 import { Context, Effect, ManagedRuntime, Scope } from "effect";
-import * as Brick from "../src";
-import { makeSchedule } from "../src/schedules/schedule";
-import { makeScheduler } from "../src/schedules/scheduler";
-import { waitFor } from "./events-helpers";
+import * as Brick from "../../core/src";
+import { makeSchedule } from "../src/schedule";
+import { makeScheduler } from "../src/scheduler";
+import { waitFor } from "../../core/test/events-helpers";
 import {
   cleanupAfterAll,
   requireDatabase,
   unique,
   useDatabase,
-} from "./postgres";
+} from "../../core/test/postgres";
+import { scheduleTable } from "../src";
 
 const url = requireDatabase("schedules.postgres");
 useDatabase();
@@ -23,7 +24,7 @@ describe.skipIf(!url)("schedules on Postgres", () => {
   /** A schedule table of its own, and a database connection per "process". */
   async function setup(processes: number) {
     const name = `schedules_${unique()}`;
-    const table = Brick.scheduleTable("postgres", { name });
+    const table = scheduleTable("postgres", { name });
     cleanupAfterAll(`drop table if exists "${name}"`);
     const dbs = [];
     for (let index = 0; index < processes; index++) {

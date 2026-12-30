@@ -2,8 +2,11 @@
 
 Docs: `https://www.brickkit.dev/docs/schedules.md`, `/docs/guides/run-a-nightly-cleanup.md`, `/docs/guides/test-with-a-fake-clock.md`, `/docs/cli/schedules.md`
 
+Schedules are a package of their own: `bun add @brickkit/core @brickkit/schedules`, with the same version for every `@brickkit` package.
+
 ```ts title="src/auth.ts"
 import * as Brick from "@brickkit/core";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 import { lt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Clock, Config } from "effect";
@@ -14,11 +17,11 @@ export const sessions = sqliteTable("sessions", {
 });
 export const database = Brick.Database("accounts", {
   sqlite: Config.String("DATABASE_FILE"), // :memory: in .env.test
-  tables: { sessions, schedules: Brick.scheduleTable("sqlite") },
+  tables: { sessions, schedules: scheduleTable("sqlite") },
 });
 export const accounts = Brick.Service("accounts", { database });
 
-accounts.schedule({
+schedule(accounts, {
   name: "delete-expired-sessions",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
@@ -30,8 +33,9 @@ accounts.schedule({
 });
 ```
 
-- `service.schedule({ name, cron, timeZone, run })` runs at a time of day. `{ name, every: "6h", run }` runs that long after the last run finished. A schedule takes one of the two.
-- One database of the app needs a `scheduleTable()`.
+- `schedule(service, { name, cron, timeZone, run })` runs at a time of day. `{ name, every: "6h", run }` runs that long after the last run finished. A schedule takes one of the two.
+- One database of the app needs a `scheduleTable()`, from `@brickkit/schedules` too.
+- `service.schedule` and `Brick.scheduleTable` are gone. An app that calls them follows `https://www.brickkit.dev/docs/upgrade-from-0-21.md`.
 - `run` receives the run and `ctx.db`. What else it reads from the layer must be in the service's `uses`: see `layers.md`.
 - Never write a job with `setInterval`. A schedule runs once per due time across all processes, survives restarts and retries failures.
 - A failed run is tried again up to `maxAttempts` times in all (3 by default). The first wait is `backoff` (`"1m"`), and it doubles.

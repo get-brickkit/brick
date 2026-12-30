@@ -15,7 +15,7 @@ brick db migrate                      # apply what has not run yet
 
 You never write `CREATE TABLE` by hand. The tables you pass to `Brick.Database` describe the schema you want, and each migration moves the database one step toward it. [`brick db generate`](/docs/cli/db) loads your app the way the server does, so it sees every table the app uses:
 
-- the tables in `Brick.Database(name, { tables })`, including `outboxTable`, `scheduleTable`, `auditTable`, and `patchTable`,
+- the tables in `Brick.Database(name, { tables })`, including `outboxTable`, `scheduleTable` (from `@brickkit/schedules`), `auditTable`, and `patchTable`,
 - the table of every resource and CRUD resource,
 - the tables that [plugins](/docs/plugins/build-plugin) own.
 

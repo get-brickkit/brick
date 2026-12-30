@@ -24,6 +24,7 @@ import * as Brick from "../src";
 import { configNames } from "../src/config";
 import { TestApp } from "../src/testing";
 import { get, track } from "./helpers";
+import { schedule, scheduleTable } from "../../schedules/src";
 
 const quiet = { requestLogging: false, docs: false } as const;
 const env = (values: Record<string, string>) =>
@@ -58,7 +59,7 @@ describe("ctx.config", () => {
       sqlite: ":memory:",
       tables: {
         outbox: Brick.outboxTable("sqlite"),
-        schedules: Brick.scheduleTable("sqlite"),
+        schedules: scheduleTable("sqlite"),
       },
     });
     const service = Brick.Service("pay", {
@@ -88,7 +89,7 @@ describe("ctx.config", () => {
       on: "pay.charged",
       run: ({ ctx }) => note("listener", ctx),
     });
-    service.schedule({
+    schedule(service, {
       name: "tick",
       every: "1h",
       run: ({ ctx }) => note("schedule", ctx),

@@ -48,7 +48,7 @@ The name is the first segment of every route, and it names the service in traces
 
 A service is the boundary of its tables. Other services call its actions or listen to its events, and never query its tables. The [project structure](/docs/project-structure) page explains the rule and the lint that enforces it.
 
-A service also holds its [listeners](/docs/events-and-listeners) and [schedules](/docs/schedules): `service.listener({ ... })` and `service.schedule({ ... })`. An app that serves the service runs them.
+A service also holds its [listeners](/docs/events-and-listeners) and [schedules](/docs/schedules): `service.listener({ ... })`, and `schedule(service, { ... })` from `@brickkit/schedules`. An app that serves the service runs them.
 
 ## `uses` lists what a service calls
 

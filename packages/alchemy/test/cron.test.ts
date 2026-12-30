@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import * as Brick from "@brickkit/core";
-import { nextCron } from "@brickkit/core/host";
+import { schedule as declare } from "@brickkit/schedules";
 import { Effect } from "effect";
 import { cronTriggers, isDue, slotOf } from "../src/cloudflare/cron";
 
@@ -9,7 +9,7 @@ const schedule = (
   when: { cron: string; timeZone?: string } | { every: string },
   more: object = {},
 ) =>
-  Brick.Service(`cron_${++names}`).schedule({
+  declare(Brick.Service(`cron_${++names}`), {
     name: `job-${names}`,
     ...when,
     ...more,
@@ -144,9 +144,9 @@ describe("a cron schedule", () => {
         const fires = cloudflare(trigger!.expression);
         const due = new Set<number>();
         for (
-          let at = nextCron(made.cron!, new Date(from - 1), timeZone)!;
+          let at = made.next(new Date(from - 1))!;
           at.getTime() < until;
-          at = nextCron(made.cron!, at, timeZone)!
+          at = made.next(at)!
         ) {
           due.add(at.getTime());
           if (!fires(at))

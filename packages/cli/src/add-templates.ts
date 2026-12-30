@@ -226,10 +226,14 @@ export const ${names.id} = ${service.id}.listener({
 });
 `,
 
-  schedule: (names: Names, service: Owner) => `import { Effect } from "effect";
+  schedule: (
+    names: Names,
+    service: Owner,
+  ) => `import { schedule } from "@brickkit/schedules";
+import { Effect } from "effect";
 import { ${service.id} } from "${service.from}";
 
-export const ${names.id} = ${service.id}.schedule({
+export const ${names.id} = schedule(${service.id}, {
   name: "${names.name}",
   cron: "0 3 * * *",
   timeZone: "UTC",

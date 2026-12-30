@@ -8,6 +8,8 @@ import * as Brick from "../src";
 import { drainDue, fireSchedule, nextDueAt, RecordingHooks } from "../src/host";
 import { waitFor } from "./events-helpers";
 import { unique } from "./postgres";
+import { schedule, scheduleTable } from "../../schedules/src";
+import type { ScheduleRun } from "../../schedules/src";
 
 class Platform extends Context.Service<Platform, { readonly id: number }>()(
   "test/host/Platform",
@@ -29,7 +31,7 @@ export function hostSuite(
     const outbox = Brick.outboxTable(engine as "sqlite", {
       name: `host_outbox_${id}`,
     });
-    const schedules = Brick.scheduleTable(engine as "sqlite", {
+    const schedules = scheduleTable(engine as "sqlite", {
       name: `host_schedules_${id}`,
     });
     const database = open({ outbox, schedules });
@@ -636,9 +638,9 @@ export function hostSuite(
   });
 
   it("fires a due time once, however often and however at once it is delivered", async () => {
-    const ran: Brick.ScheduleRun[] = [];
+    const ran: ScheduleRun[] = [];
     const host = await setup((service) => {
-      service.schedule({
+      schedule(service, {
         name: "every",
         every: "15m",
         run: (run) =>
@@ -647,12 +649,12 @@ export function hostSuite(
             await Bun.sleep(2);
           }),
       });
-      service.schedule({
+      schedule(service, {
         name: "daily",
         cron: "0 9 * * *",
         run: (run) => Effect.sync(() => void ran.push(run)),
       });
-      service.schedule({
+      schedule(service, {
         name: "off",
         every: "15m",
         enabled: false,
@@ -694,7 +696,7 @@ export function hostSuite(
     let release!: () => void;
     let ran = 0;
     const host = await setup((service) => {
-      service.schedule({
+      schedule(service, {
         name: "slow",
         every: "1m",
         run: () =>
@@ -706,7 +708,7 @@ export function hostSuite(
               }),
           ),
       });
-      service.schedule({
+      schedule(service, {
         name: "strict",
         cron: "0 * * * *",
         catchUp: "skip",
@@ -730,7 +732,7 @@ export function hostSuite(
   it("leaves a failed run to the drain, at its retry time, and never drains a new due time", async () => {
     const attempts: number[] = [];
     const host = await setup((service) => {
-      service.schedule({
+      schedule(service, {
         name: "flaky",
         every: "1h",
         backoff: "30s",
@@ -760,7 +762,7 @@ export function hostSuite(
   it("takes over a run whose process died, in the drain or at the next fire", async () => {
     const ran: string[] = [];
     const host = await setup((service) => {
-      service.schedule({
+      schedule(service, {
         name: "job",
         every: "1h",
         run: ({ slot, attempt }: any) =>
@@ -818,7 +820,7 @@ export function hostSuite(
   it("tells the host about a run asked for by hand, and drains it", async () => {
     let ran = 0;
     const host = await setup((service) => {
-      service.schedule({
+      schedule(service, {
         name: "job",
         cron: "0 0 1 1 *",
         enabled: false,

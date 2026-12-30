@@ -2,6 +2,37 @@
 
 import type { Effect } from "effect";
 
+/** A parsed cron expression: the allowed values of each field. */
+export interface CronExpression {
+  readonly source: string;
+  readonly seconds: ReadonlySet<number>;
+  readonly minutes: ReadonlySet<number>;
+  readonly hours: ReadonlySet<number>;
+  readonly days: ReadonlySet<number>;
+  readonly months: ReadonlySet<number>;
+  /** 0 is Sunday. */
+  readonly weekdays: ReadonlySet<number>;
+  /** Both day fields are restricted: a day matches when either does. */
+  readonly eitherDay: boolean;
+}
+
+/** What core and a host read of a schedule that a package declared. */
+export interface DeclaredSchedule {
+  readonly name: string;
+  /** The service that declared it. */
+  readonly service?: string;
+  readonly cron?: CronExpression;
+  readonly timeZone?: string;
+  /** The interval, in milliseconds. */
+  readonly every?: number;
+  readonly enabled: boolean;
+  /** `run` is a durable workflow. */
+  readonly workflow: boolean;
+  readonly run: (run: any) => Effect.Effect<void, unknown, any>;
+  /** The first due time after `after`, before jitter. `undefined` when there is none. */
+  readonly next: (after: Date) => Date | undefined;
+}
+
 /** One finished run of a schedule, as the schedule table keeps it. */
 export interface ScheduleRunRecord {
   /** The time the run was due, as an ISO timestamp. */

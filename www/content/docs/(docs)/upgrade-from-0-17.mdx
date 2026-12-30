@@ -128,6 +128,8 @@ A listener that belongs to no service in particular, such as one that hears `*`,
 
 `events: { dispatch }` stays. An app that still passes `listeners` or `schedules` throws when you create it.
 
+Schedules moved again in the release after 0.21, to the package `@brickkit/schedules`: see [Upgrade from 0.21](/docs/upgrade-from-0-21).
+
 ## Replace secrets with `Config`
 
 `defineSecret` is gone. Brick reads Effect's own `Config`, and a service lists the ones its handlers read:

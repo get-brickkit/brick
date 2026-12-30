@@ -1,12 +1,18 @@
 import { asRun } from "../told";
 import { Context, Effect, Layer, Schema, type Scope } from "effect";
 import { Workflow, WorkflowEngine } from "effect/workflow";
-import type { Schedule, ScheduleRun } from "../schedules/schedule";
-import type { EventDelivery, EventListener } from "./types";
+import type { EventListener } from "./types";
 import { ofEvent, tell } from "../failures";
 
+/** A run that is not a listener's: a schedule's. */
+interface DurableRun {
+  readonly name: string;
+  readonly workflow: boolean;
+  readonly run: (input: any) => Effect.Effect<void, unknown, any>;
+}
+
 /** A listener or a schedule: what `workflow: true` makes durable. */
-export type DurableWork = EventListener | Schedule;
+export type DurableWork = EventListener | DurableRun;
 
 /** What a run of a workflow listener starts with: the delivery, without `attempt`. */
 const EventFields = {
@@ -50,9 +56,7 @@ const kindOf = (
 
 /** Starts a durable run of a listener's or schedule's `run`, and returns once it has started. */
 export interface WorkflowStarter {
-  readonly start: (
-    input: Omit<EventDelivery, "attempt"> | Omit<ScheduleRun, "attempt">,
-  ) => Effect.Effect<void, unknown>;
+  readonly start: (input: object) => Effect.Effect<void, unknown>;
 }
 
 /** Dies when the app has no `WorkflowEngine` for `part`, which runs a workflow. */

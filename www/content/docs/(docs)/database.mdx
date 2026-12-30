@@ -227,7 +227,7 @@ The queries fail after the app stops, because the app closes the connections. [A
 
 ## Framework tables live in your database
 
-Some features keep their state in a table that you add to `tables`. Brick makes the Drizzle table, and your migrations create it:
+Some features keep their state in a table that you add to `tables`. Brick makes the Drizzle table, and your migrations create it. `scheduleTable` comes from `@brickkit/schedules`, and the other three from `@brickkit/core`:
 
 | Function                | Default name      | Used by                              |
 | ----------------------- | ----------------- | ------------------------------------ |

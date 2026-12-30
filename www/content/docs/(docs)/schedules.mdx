@@ -6,6 +6,12 @@ snippets: checked
 
 A schedule runs an Effect on a cron expression or at a fixed interval. Its state lives in a database table, so each due time runs once however many processes run the app, and a deploy carries on where the last process stopped.
 
+Schedules are a package of their own. Install it beside `@brickkit/core`, and give all `@brickkit` packages the same version:
+
+```sh
+bun add @brickkit/core @brickkit/schedules
+```
+
 ```ts
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 const sessions = sqliteTable("sessions", {
@@ -14,16 +20,17 @@ const sessions = sqliteTable("sessions", {
 });
 // ---cut---
 import * as Brick from "@brickkit/core";
+import { schedule, scheduleTable } from "@brickkit/schedules";
 import { lt } from "drizzle-orm";
 import { Effect } from "effect";
 
 const database = Brick.Database("auth", {
   sqlite: "./app.db",
-  tables: { sessions, schedules: Brick.scheduleTable("sqlite") },
+  tables: { sessions, schedules: scheduleTable("sqlite") },
 });
 const auth = Brick.Service("auth", { database });
 
-auth.schedule({
+schedule(auth, {
   name: "delete-expired-sessions",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
@@ -36,7 +43,7 @@ auth.schedule({
 export default Brick.App({ services: [auth] });
 ```
 
-`service.schedule` declares a schedule on a service. An app that serves the service runs it, so there is no list to add it to. An app with a schedule needs no `events` option, which only tunes delivery. `ctx.db` is the service's database. What else `run` reads from the app's `layer` goes in the service's [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls).
+`schedule(service, config)` declares a schedule on a service. An app that serves the service runs it, so there is no list to add it to. An app with a schedule needs no `events` option, which only tunes delivery. `ctx.db` is the service's database. What else `run` reads from the app's `layer` goes in the service's [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls).
 
 ## The schedule table holds the state
 
@@ -66,7 +73,9 @@ import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 const rates = Brick.Service("rates");
 // ---cut---
-rates.schedule({
+import { schedule } from "@brickkit/schedules";
+
+schedule(rates, {
   name: "refresh-exchange-rates",
   every: "6h",
   jitter: "5m",

@@ -170,7 +170,7 @@ The notes appear only when the project does not mention the prerequisite yet. Fo
 
 With a `host` in the config, `brick add schedule`, `workflow`, `listener` and `socket` also print a `note:` for what that host cannot run: see [What a host has to give](/docs/hosts). The file is written all the same.
 
-A `schedule` is the exception: `Brick.App()` throws when a schedule has no `scheduleTable()`, so `brick add schedule` refuses, and writes nothing, until a database has one. Add `schedules: Brick.scheduleTable("sqlite")` to its `tables`, run the migration, and add the schedule again.
+A `schedule` is the exception. It needs the package `@brickkit/schedules`, so `brick add schedule` refuses, and writes nothing, until your `package.json` lists it: run `bun add @brickkit/core @brickkit/schedules`. `Brick.App()` also throws when a schedule has no `scheduleTable()`, so the command refuses until a database has one. Add `schedules: scheduleTable("sqlite")` from `@brickkit/schedules` to its `tables`, run the migration, and add the schedule again.
 
 ## A generated action starts public or refusing
 

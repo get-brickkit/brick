@@ -53,6 +53,7 @@
     "@alchemy.run/cloudflare": "catalog:",
     "@alchemy.run/sql": "2.0.0-beta.88",
     "@brickkit/core": "workspace:*",
+    "@brickkit/schedules": "workspace:*",
     "@effect/platform-bun": "4.2.1",
     "@effect/platform-node": "4.2.1",
     "@effect/sql-pg": "catalog:",

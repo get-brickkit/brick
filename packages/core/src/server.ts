@@ -170,8 +170,8 @@ import {
   type HostedDatabase,
 } from "./db";
 import type { EventListener } from "./events/types";
-import type { Schedule } from "./schedules/schedule";
-import { schedulerPart } from "./schedules/part";
+import type { DeclaredSchedule } from "./schedule-control";
+import { partsOf } from "./service-internals";
 import type { AnyFiles, Files } from "./files";
 import type { PluginInstance } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
@@ -896,7 +896,7 @@ export interface AppNeeds {
   /** Its files without a driver. */
   readonly files: readonly Files<string, any>[];
   readonly listeners: readonly EventListener[];
-  readonly schedules: readonly Schedule[];
+  readonly schedules: readonly DeclaredSchedule[];
   /** Whether it has sockets, raw ones included. */
   readonly sockets: boolean;
   /** Whether a rate limit or a webhook keeps its keys in the app's `storage`, and the app has none. */
@@ -1438,14 +1438,11 @@ export function createApp(
       "schedules",
     ]);
   const listeners = services.flatMap((service) => service.listListeners());
-  const schedules = services.flatMap((service) => service.listSchedules());
+  const parts = partsOf(services);
+  const schedules = parts.flatMap((part) => part.schedules ?? []);
   const eventsOptions =
-    options.events || listeners.length || schedules.length
-      ? {
-          ...options.events,
-          listeners,
-          parts: schedules.length ? [schedulerPart(schedules)] : [],
-        }
+    options.events || listeners.length || parts.length
+      ? { ...options.events, listeners, parts }
       : undefined;
   const events =
     eventsOptions && createEvents(eventsOptions, services, telemetry, role);
@@ -2522,12 +2519,14 @@ export function createApp(
       )
         return;
       const idle = services.flatMap((service) => {
-        const told = (kind: string, part: EventListener | Schedule) =>
+        const told = (kind: string, part: EventListener | DeclaredSchedule) =>
           `the ${part.workflow ? "workflow" : kind} '${part.name.startsWith(`${service.name}.`) ? part.name : `${service.name}.${part.name}`}'`;
         return [
-          ...service
-            .listSchedules()
-            .filter(({ enabled }) => enabled)
+          ...schedules
+            .filter(
+              (schedule) =>
+                schedule.enabled && schedule.service === service.name,
+            )
             .map((schedule) => told("schedule", schedule)),
           ...service
             .listListeners()
