@@ -1,0 +1,59 @@
+{
+  "name": "@brickkit/workflows",
+  "version": "0.21.0",
+  "description": "Durable workflows for a Brick app: listeners and schedules whose runs survive a restart, on the app's own database",
+  "homepage": "https://brickkit.dev",
+  "keywords": [
+    "typescript",
+    "bun",
+    "effect",
+    "backend-framework",
+    "workflow",
+    "durable-execution",
+    "drizzle-orm"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/get-brickkit/brick.git",
+    "directory": "packages/workflows"
+  },
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit -p test/tsconfig.json",
+    "test": "bun test --timeout 30000",
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check ."
+  },
+  "peerDependencies": {
+    "@brickkit/core": "^0.21.0",
+    "drizzle-orm": "1.0.0-rc.6",
+    "effect": "^4.2.1"
+  },
+  "devDependencies": {
+    "@brickkit/core": "workspace:*",
+    "@brickkit/schedules": "workspace:*",
+    "@effect/sql-pg": "catalog:",
+    "@effect/sql-sqlite-bun": "catalog:",
+    "@types/bun": "catalog:",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:",
+    "tsdown": "catalog:",
+    "typescript": "catalog:"
+  }
+}

@@ -45,6 +45,7 @@ import { traceAction } from "./telemetry";
 import { issuesForLog, issuesOf, withoutThrownText } from "./validation-issues";
 
 import { HTTP_METHODS, type HttpMethod } from "./client/http";
+import { DURABLE } from "./durable";
 import { failureLog } from "./failures";
 export { HTTP_METHODS, type HttpMethod };
 
@@ -565,6 +566,10 @@ export function createAction(
     `Service '${host.name}' action '${config.name}'`,
     config.errors,
   );
+  if (DURABLE in Object(config.execute))
+    throw new Error(
+      `Service '${host.name}' action '${config.name}': durable() is for the run of a listener or a schedule, and an action would run it once, as any other function. Emit an event, and give its listener the durable run.`,
+    );
   if (
     config.status !== undefined &&
     !(

@@ -43,4 +43,4 @@ description: The terms the Brick docs use, each with a one-line definition and t
 | Uses            | The Effect services that the code of a service calls. The compiler and the app check that something provides them.                  | `uses` of `Brick.Service`                                     |
 | Webhook         | An action that verifies a signed request from another service before it runs.                                                       | `service.webhook`                                             |
 | Wire format     | The HTTP and WebSocket messages a Brick app sends and accepts.                                                                      | [Wire format](/docs/reference/wire-format)                    |
-| Workflow        | A listener or schedule whose steps survive a restart.                                                                               | `workflowEngine`, `workflow: true`                            |
+| Workflow        | A listener or schedule whose steps survive a restart.                                                                               | `durable`, `workflowEngine` of `@brickkit/workflows`          |

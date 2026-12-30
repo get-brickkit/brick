@@ -1,17 +1,18 @@
 import { describe, expect, it } from "bun:test";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
-import * as Brick from "../src";
-import { makeListener } from "../src/events/listener";
-import { createEvents } from "../src/events/hub";
-import { waitFor } from "./events-helpers";
+import * as Brick from "../../core/src";
+import { makeListener } from "../../core/src/events/listener";
+import { createEvents } from "../../core/src/events/hub";
+import { waitFor } from "../../core/test/events-helpers";
 import {
   cleanupAfterAll,
   requireDatabase,
   unique,
   useDatabase,
-} from "./postgres";
+} from "../../core/test/postgres";
 import { workflowEngineSuite } from "./workflow-engine-suite";
+import { Activity, durable, workflowEngine } from "../src";
 
 const url = requireDatabase("workflows.postgres");
 const suite = url ? describe : describe.skip;
@@ -80,15 +81,15 @@ suite("workflow listeners on Postgres", () => {
       makeListener({
         name: `fulfil_${suffix}`,
         on: "item.create",
-        workflow: true,
-        run: () =>
-          Brick.Activity.make({
+        run: durable(() =>
+          Activity.make({
             name: "charge",
             execute: Effect.suspend(() => {
               calls.push("charge");
               return crash ? Effect.never : Effect.void;
             }),
           }),
+        ),
       });
     /** One process: events and the engine over the shared database. */
     const process_ = (dispatch: false | object) => {
@@ -107,11 +108,7 @@ suite("workflow listeners on Postgres", () => {
       const runtime = ManagedRuntime.make(
         events.layer.pipe(
           Layer.provideMerge(
-            Layer.mergeAll(
-              database.layer,
-              migrate,
-              Brick.workflowEngine(database),
-            ),
+            Layer.mergeAll(database.layer, migrate, workflowEngine(database)),
           ),
         ) as Layer.Layer<any, any, never>,
       );

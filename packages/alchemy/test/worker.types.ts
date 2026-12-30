@@ -2,6 +2,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Brick from "@brickkit/core";
 import { Context, Effect, Layer } from "effect";
+import { WorkflowEngine } from "effect/workflow";
 import * as BrickCloudflare from "../src/cloudflare";
 
 class Mailer extends Context.Service<Mailer, { id: string }>()(
@@ -85,7 +86,7 @@ void BrickCloudflare.Worker("Own", { main, app: own, databases: { shop } });
 // The workflow engine is this package's to provide.
 const durable = Brick.Service("durable", {
   database: shopDb,
-  uses: [Brick.WorkflowEngine.WorkflowEngine],
+  uses: [WorkflowEngine.WorkflowEngine],
 });
 void BrickCloudflare.Worker("Durable", {
   main,

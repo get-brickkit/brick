@@ -3,13 +3,16 @@ import {
   type AnyHandled,
   declareOn,
   type Declared,
+  type Durable,
+  DURABLE,
+  durableOf,
+  type DurableRun,
   handler,
   type Handled,
   type PartContext,
   type PartKind,
+  rejectWorkflowOption,
   type RunCheck,
-  useFeature,
-  type WorkflowRunCheck,
   type Yielded,
 } from "@brickkit/core/part";
 import type { Effect } from "effect";
@@ -21,7 +24,7 @@ import {
 } from "./cron";
 import { schedulerPart } from "./part";
 
-/** What a workflow schedule's `run` receives: the run, without `attempt` (a run starts one workflow however often it is tried). */
+/** What a durable schedule's `run` receives: the run, without `attempt` (a run starts one workflow however often it is tried). */
 export type WorkflowScheduleRun = Omit<ScheduleRun, "attempt">;
 
 /** What a schedule's `run` receives: which run this is. */
@@ -69,7 +72,7 @@ export type ScheduleConfig<
   TExtra = unknown,
   TRun = AnyHandled<void>,
   TCheck = unknown,
-  TWorkflowCheck = unknown,
+  TGiven = never,
 > = When & {
   /** Unique among the app's schedules, and the key its state is stored under: renaming it starts it afresh. */
   name: string;
@@ -87,27 +90,18 @@ export type ScheduleConfig<
   jitter?: string | number;
   /** `false` keeps the schedule from running on its own; `trigger` still runs it. Default `true`. */
   enabled?: boolean;
-} & (
-    | {
-        /**
-         * Runs in the process that claims the due time, with the services of the
-         * app's layer. Failing retries it. An Effect, or a generator that yields them.
-         */
-        run: ((run: ScheduleRun & TExtra) => TRun) & TCheck;
-        workflow?: false;
-      }
-    | {
-        /**
-         * `run` is a durable workflow on the app's `WorkflowEngine`, started for
-         * each due time and named after its run key, so a run that is tried again
-         * starts no second workflow. The run counts as done once the workflow
-         * started; the workflow retries its own steps, and a failure of `run` is
-         * logged and does not retry the due time.
-         */
-        workflow: true;
-        run: ((run: WorkflowScheduleRun & TExtra) => TRun) & TWorkflowCheck;
-      }
-  );
+  /**
+   * Runs in the process that claims the due time, with the services of the
+   * app's layer. Failing retries it. An Effect, or a generator that yields them.
+   *
+   * `durable(run)` of `@brickkit/workflows` makes it a durable workflow,
+   * started for each due time and named after its run key, so a run that is
+   * tried again starts no second workflow. It gets the run without `attempt`.
+   * The run counts as done once the workflow started; the workflow retries its
+   * own steps, and a failure of `run` is logged and does not retry the due time.
+   */
+  run: DurableRun<ScheduleRun & TExtra, TRun, TGiven> & TCheck;
+};
 
 /** A schedule, made by `schedule`. */
 export interface Schedule {
@@ -122,8 +116,9 @@ export interface Schedule {
   readonly jitterMs: number;
   readonly enabled: boolean;
   readonly run: (run: ScheduleRun) => Effect.Effect<void, unknown, any>;
-  /** `run` is a durable workflow: see `ScheduleConfig`. */
+  /** `run` is a durable workflow: see `ScheduleConfig.run`. */
   readonly workflow: boolean;
+  readonly [DURABLE]?: Durable;
   /** What decides the due times, as stored with them: a change makes the next one be worked out again. */
   readonly spec: string;
   /** The first due time after `after`, before jitter. `undefined` when there is none. */
@@ -136,9 +131,11 @@ export interface Schedule {
  * @throws When the name is empty or contains `:`, the cron expression or time
  * zone is invalid, or the schedule has both or neither of `cron` and `every`.
  */
-export function makeSchedule(config: ScheduleConfig): Schedule {
-  if (config.workflow) useFeature("workflows");
+export function makeSchedule(
+  config: ScheduleConfig<unknown, AnyHandled<void>, unknown, any>,
+): Schedule {
   const { name } = config;
+  const durable = durableOf(config.run, "Schedule");
   if (typeof name !== "string" || !name)
     throw new Error("A schedule needs a name");
   if (name.includes(":"))
@@ -164,8 +161,7 @@ export function makeSchedule(config: ScheduleConfig): Schedule {
   if ((config.cron === undefined) === (config.every === undefined))
     fail("give it a cron expression or an interval (every), not both");
   if (typeof config.run !== "function") fail("run must be a function");
-  if (config.workflow !== undefined && typeof config.workflow !== "boolean")
-    fail("workflow must be true or false");
+  rejectWorkflowOption(`Schedule '${name}'`, config);
   const maxAttempts = config.maxAttempts ?? 3;
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1)
     fail("maxAttempts must be a positive integer");
@@ -195,7 +191,8 @@ export function makeSchedule(config: ScheduleConfig): Schedule {
     jitterMs: optionalDuration(config.jitter, 0),
     enabled: config.enabled ?? true,
     run: handler(`schedule ${name}.run`, config.run),
-    workflow: config.workflow === true,
+    workflow: durable !== undefined,
+    ...(durable && { [DURABLE]: durable }),
   });
 }
 
@@ -223,7 +220,7 @@ const KIND: PartKind<Schedule> = {
  * running; due times that pass in the meantime are skipped.
  *
  * @param config - `name` (unique in the app), `cron` (and `timeZone`) or `every`, `run`, and
- * optionally `catchUp`, `maxAttempts`, `backoff`, `jitter`, `enabled` and `workflow`.
+ * optionally `catchUp`, `maxAttempts`, `backoff`, `jitter` and `enabled`.
  * @example
  * export const prune = schedule(reports, {
  *   name: "prune-reports",
@@ -239,13 +236,14 @@ export function schedule<
   E = never,
   R = never,
   G extends Yielded = never,
+  TGiven = never,
 >(
   service: Service<string, TCtx, any, any, any, TUses, any, TFiles>,
   config: ScheduleConfig<
     PartContext<TCtx>,
     Handled<void, E, R, G>,
-    RunCheck<R | Effect.Services<G>, TUses, TFiles>,
-    WorkflowRunCheck<R | Effect.Services<G>, TUses, TFiles>
+    RunCheck<Exclude<R | Effect.Services<G>, TGiven>, TUses, TFiles>,
+    TGiven
   >,
 ): Declared<Schedule> {
   return declareOn(service, KIND, makeSchedule(config as ScheduleConfig));

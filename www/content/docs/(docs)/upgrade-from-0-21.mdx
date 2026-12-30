@@ -1,6 +1,6 @@
 ---
 title: Upgrade from 0.21
-description: Move an app from Brick 0.21 to the release after it, where schedules are a package of their own, with a codemod and a table of the old and new calls.
+description: Move an app from Brick 0.21 to the release after it, where schedules and durable workflows are packages of their own, with a codemod and a table of the old and new calls.
 snippets: checked
 ---
 
@@ -86,3 +86,89 @@ These stay as they were:
 - The schedule table, its name and its columns. There is no migration to run.
 - Its rows, so each schedule keeps its next due time and its last runs. Keep the schedule's `name`.
 - `app.events.schedules`, `brick schedules` and the Schedules view of the dashboard.
+
+## Workflows are in `@brickkit/workflows`
+
+Do you have no workflows? Then there is nothing to do here, unless your `brick.config.ts` names `brick:workflows`, which the last row of the table is about. If you have one:
+
+```sh
+bun add @brickkit/core @brickkit/workflows
+```
+
+| 0.21                                     | Now                        |
+| ---------------------------------------- | -------------------------- |
+| `workflow: true` beside `run`            | `run: durable(run)`        |
+| `Brick.workflowEngine(database)`         | `workflowEngine(database)` |
+| `Brick.Activity`, `Brick.Workflow`       | `Activity`, `Workflow`     |
+| `Brick.DurableClock`                     | `DurableClock`             |
+| `Brick.DurableDeferred`                  | `DurableDeferred`          |
+| `Brick.WorkflowEngine`                   | `WorkflowEngine`           |
+| `Brick.WORKFLOW_TABLE`                   | `WORKFLOW_TABLE`           |
+| the type `Brick.WorkflowEngineOptions`   | `WorkflowEngineOptions`    |
+| `build.trim.remove: ["brick:workflows"]` | gone: take the name out    |
+
+All the new names are imported from `@brickkit/workflows`. The type `Brick.WorkflowEvent` stays in `@brickkit/core`.
+
+```ts
+import * as Brick from "@brickkit/core";
+import {
+  Activity,
+  durable,
+  WorkflowEngine,
+  workflowEngine,
+} from "@brickkit/workflows";
+import { Effect, Schema } from "effect";
+
+const database = Brick.Database("orders", {
+  sqlite: "orders.db",
+  tables: { outbox: Brick.outboxTable("sqlite") },
+});
+const orders = Brick.Service("orders", {
+  database,
+  uses: [WorkflowEngine.WorkflowEngine],
+  events: { cancelled: Schema.Struct({ id: Schema.String }) },
+});
+
+orders.listener({
+  name: "refund",
+  on: orders.events.cancelled,
+  run: durable(function* ({ payload }) {
+    yield* Activity.make({ name: "pay-back", execute: Effect.log(payload.id) });
+  }),
+});
+
+export default Brick.App({
+  services: [orders],
+  layer: workflowEngine(database),
+});
+```
+
+A listener or a schedule that still has `workflow: true` stops the app, and names the new call:
+
+```text
+Event listener 'refund': `workflow: true` is gone. Install @brickkit/workflows (`bun add @brickkit/workflows`), and write `run: durable(run)`.
+```
+
+A schedule says the same after `Schedule '<name>':`.
+
+The other old names are not in `@brickkit/core` any more. An app that still uses one mostly fails as soon as it loads, with a plain line such as one of these:
+
+```text
+TypeError: Brick.workflowEngine is not a function
+TypeError: undefined is not an object (evaluating 'Brick.WorkflowEngine.WorkflowEngine')
+SyntaxError: Export named 'workflowEngine' not found in module '...'
+```
+
+The last one comes from a named import. `brick build` refuses `brick:workflows`:
+
+```text
+Brick build: build.trim names "brick:workflows", which is no part of Brick. The parts are brick:files, brick:openapi, brick:plugins, brick:sockets, brick:telemetry, brick:webhooks. Workflows are a package of their own, and an app without it carries none of them: take the name out.
+```
+
+`brick add workflow` now needs the package too. It refuses until your `package.json` lists `@brickkit/workflows`.
+
+A run that 0.21 left open finishes after the upgrade. Keep the `name` of its listener or schedule, as the run is found by it. These stay as they were:
+
+- The `brick_workflow_state` table, its columns and its rows. There is no migration to run.
+- The workflow names, such as `BrickListener/<name>` and `BrickSchedule/<name>`, and their idempotency keys.
+- `app.workflowRuns()` and the Workflows view of the dashboard.

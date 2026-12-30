@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli`, `@brickkit/alchemy` and `@brickkit/schedules`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
+What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli`, `@brickkit/alchemy`, `@brickkit/schedules` and `@brickkit/workflows`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
 ## Unreleased
 
@@ -115,15 +115,42 @@ export const prune = schedule(reports, {
 
 There is no alias: your app does not start until both calls have moved, and an old `service.schedule` tells you the new one. Your table, its rows, `app.events.schedules` and the dashboard did not move an inch. A script rewrites the calls for you, and [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21) shows how. ([#467](https://github.com/get-brickkit/brick/pull/467) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🧵 Workflows followed the schedules out the door
+
+Schedules got a place of their own, and the durable workflows saw the empty boxes. They now live in `@brickkit/workflows`, and you install it when you have one. `workflow: true` next to `run` becomes a `durable` around it:
+
+```ts
+// Before
+orders.listener({
+  name: "refund",
+  on: orders.events.cancelled,
+  workflow: true,
+  run,
+});
+Brick.App({ services, layer: Brick.workflowEngine(database) });
+
+// Now
+import { durable, workflowEngine } from "@brickkit/workflows";
+
+orders.listener({
+  name: "refund",
+  on: orders.events.cancelled,
+  run: durable(run),
+});
+Brick.App({ services, layer: workflowEngine(database) });
+```
+
+There is no alias. `Activity`, `Workflow`, `DurableClock`, `DurableDeferred`, `WorkflowEngine` and the rest come from the new package, and `build.trim.remove` no longer takes `brick:workflows`. Your table, the workflow names, `app.workflowRuns()` and the dashboard stay as they were, and a run that is open when you upgrade finishes afterwards. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21) has each old and new call. ([#469](https://github.com/get-brickkit/brick/pull/469) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
-**If your app has a schedule,** move it to the new package:
+**If your app has a schedule or a workflow,** move it to the new packages:
 
-1. Run `bun add @brickkit/core @brickkit/schedules`.
-2. Run the codemod, as [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#run-the-codemod) shows. It rewrites the calls and the imports, and prints what it leaves to you.
+1. Run `bun add @brickkit/core`, with `@brickkit/schedules` for schedules and `@brickkit/workflows` for workflows.
+2. Run the codemod once, as [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#run-the-codemod) shows. It rewrites the calls and the imports, and prints what it leaves to you.
 3. Upgrade all `@brickkit` packages together, to the same version.
 
-There is no migration to run. `brick add schedule` now needs `@brickkit/schedules` in your `package.json`.
+There is no migration to run. `brick add schedule` and `brick add workflow` now need their package in your `package.json`. If `build.trim.remove` in your `brick.config.ts` names `brick:workflows`, take the name out, or the build stops.
 
 **If your app runs on Vercel** and `brick build` named no host for it, such as one mounted through `app.fetch`, it now warns once at the start when it has listeners or schedules. Run a worker with `BRICK_ROLE=worker` on its database, and set `BRICK_ROLE=api` on Vercel. `brick lint` needs no change until you set `host`.
 

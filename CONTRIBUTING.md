@@ -16,7 +16,8 @@ A version that more than one package uses is in `catalog` in the root `package.j
 
 ## Decide where your change lives
 
-- `packages/core/` is `@brickkit/core`: services, actions, CRUD, events, workflows, sockets, `Brick.App()` and the testing helpers, all on Effect. Its browser client is in `src/client`, published as `@brickkit/core/client` and `@brickkit/core/tanstack-query`. Its design decisions are in `packages/core/DESIGN.md`.
+- `packages/core/` is `@brickkit/core`: services, actions, CRUD, events, sockets, `Brick.App()` and the testing helpers, all on Effect. Its browser client is in `src/client`, published as `@brickkit/core/client` and `@brickkit/core/tanstack-query`. Its design decisions are in `packages/core/DESIGN.md`.
+- `packages/workflows/` is `@brickkit/workflows`: `durable()`, the database-backed workflow engine and the reader of its runs. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
 - `packages/schedules/` is `@brickkit/schedules`: `schedule()`, the cron parser, the scheduler and its table. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
 - `packages/cli/` is `@brickkit/cli`, the `brick` binary. Details live in `packages/cli/README.md`.
 - `packages/alchemy/` is `@brickkit/alchemy`: it runs an app on Cloudflare through Alchemy. `@brickkit/core` never imports Alchemy, which is a beta; what an adapter needs of core is in `@brickkit/core/host`.

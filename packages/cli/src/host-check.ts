@@ -209,7 +209,7 @@ const HOSTS: Record<Host["name"], Partial<Record<Kind, Rule>>> = {
     workflow: tooOften,
     engine: () => [
       "warning",
-      "Brick: this app may register workflows in its own layer, which @brickkit/alchemy does not run on Cloudflare. Define each as a listener or a schedule with workflow.",
+      "Brick: this app may register workflows in its own layer, which @brickkit/alchemy does not run on Cloudflare. Define each as a listener or a schedule with `run: durable(run)`.",
     ],
     background: () => [
       "warning",

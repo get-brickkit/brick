@@ -1,4 +1,20 @@
 import { randomUUID } from "node:crypto";
+import type { DatabaseHandle } from "@brickkit/core";
+import {
+  asRun,
+  asStored,
+  asTold,
+  engineSqliteFiles,
+  isSqliteFile,
+  liveClock,
+  logLineOf,
+  noteWorkflows,
+  pollUnref,
+  prettyCause,
+  ProcessRole,
+  tell,
+  WorkflowRunSource,
+} from "@brickkit/core/part";
 import {
   Cause,
   Clock,
@@ -16,27 +32,11 @@ import {
   Scope,
   Semaphore,
 } from "effect";
-import { Workflow, WorkflowEngine } from "effect/workflow";
 import type { SqlError } from "effect/sql/SqlError";
-import { isSqliteFile, type DatabaseHandle } from "./db";
-import { liveClock, pollUnref } from "./events/unref";
-import { engineSqliteFiles, useFeature } from "./features";
-import { ProcessRole } from "./role";
-import { makeStore, runIdOf } from "./workflow-store";
-import { prettyCause } from "./validation-issues";
-import { isRegistered } from "./events/workflow";
-import { asRun, asStored, asTold } from "./told";
-import { logLineOf, tell } from "./failures";
-
-export {
-  Activity,
-  DurableClock,
-  DurableDeferred,
-  Workflow,
-  WorkflowEngine,
-} from "effect/workflow";
-
-export { WORKFLOW_TABLE } from "./workflow-store";
+import { Workflow, WorkflowEngine } from "effect/workflow";
+import { isRegistered } from "./durable";
+import { workflowRuns } from "./runs";
+import { makeStore, runIdOf } from "./store";
 
 const AnyOrVoid = /* @__PURE__ */ Schema.Union([Schema.Any, Schema.Void]);
 const resultCodec = /* @__PURE__ */ Schema.toCodecJson(
@@ -79,22 +79,6 @@ const toldResult = <A, E>(
         exit: Exit.failCause(toldDefects(result.exit.cause, mark)),
       })
     : result;
-
-/**
- * The rows of the engine's state, which the dashboard reads for its Workflows
- * view. `workflowEngine` provides it beside the engine; `Brick.App()` reads it from
- * the app's runtime. The keys are the engine's own, so it is read with
- * `workflowRuns` only.
- */
-export class WorkflowState extends Context.Service<
-  WorkflowState,
-  {
-    readonly get: (key: string) => Effect.Effect<string | undefined>;
-    readonly list: (
-      prefix: string,
-    ) => Effect.Effect<readonly { key: string; value: string }[]>;
-  }
->()("@brickkit/core/WorkflowState") {}
 
 const RetryingExecution = Context.Reference<string | undefined>(
   "effect/workflow/Activity/RetryingExecution",
@@ -189,7 +173,7 @@ export function workflowEngine<TClient = never>(
   database: DatabaseHandle<any, any, TClient>,
   options: WorkflowEngineOptions = {},
 ): Layer.Layer<WorkflowEngine.WorkflowEngine, SqlError, TClient> {
-  useFeature("workflows");
+  noteWorkflows();
   if (isSqliteFile(database)) engineSqliteFiles.add(database.name);
   const leaseMs = options.leaseMs ?? 30_000;
   const retention =
@@ -438,7 +422,7 @@ export function workflowEngine<TClient = never>(
                 ? exit.value.exit
                 : exit;
             const name = instance.workflow._tag;
-            /** A typed failure is a result of the workflow, which it declares. `registerWorkflow` tells of its own. */
+            /** A typed failure is a result of the workflow, which it declares. `register` tells of its own. */
             const crash = (cause: Cause.Cause<unknown> | undefined) =>
               cause && Cause.hasDies(cause) && !isRegistered(name)
                 ? tell(
@@ -1011,7 +995,10 @@ export function workflowEngine<TClient = never>(
           }),
       });
     return Context.make(WorkflowEngine.WorkflowEngine, engine).pipe(
-      Context.add(WorkflowState, { get: store.get, list: store.list }),
+      Context.add(
+        WorkflowRunSource,
+        workflowRuns({ get: store.get, list: store.list }),
+      ),
     );
   });
   return Layer.effectContext(build).pipe(

@@ -19,6 +19,7 @@ import { logLineOf, tellWith } from "../src/failures";
 import { waitFor } from "./events-helpers";
 import { track } from "./helpers";
 import { schedule, scheduleTable } from "../../schedules/src";
+import { durable, workflowEngine } from "../../workflows/src";
 
 const items = sqliteTable("items", { id: text("id").primaryKey() });
 let made = 0;
@@ -122,8 +123,7 @@ function crashing(
   service.listener({
     name: "flows",
     on: service.events.flowed,
-    workflow: true,
-    run: () => boom("workflow"),
+    run: durable(() => boom("workflow")),
   });
   schedule(service, {
     name: `tick-${name}`,
@@ -150,7 +150,7 @@ function crashing(
         Layer.effectDiscard(Brick.syncSchema(database)).pipe(
           Layer.provide(database.layer),
         ),
-        Brick.workflowEngine(database),
+        workflowEngine(database),
         Brick.background("loop", boom("background"), { every: "1 hour" }),
         given.layer,
         ...layers,
@@ -453,7 +453,7 @@ it("reports a defect of a workflow of your own, and not a failure it declares", 
   });
   const name = `flow${++made}`;
   const database = Brick.Database(name, { sqlite: ":memory:", tables: {} });
-  const engine = Brick.workflowEngine(database);
+  const engine = workflowEngine(database);
   const given = tools();
   const service = Brick.Service(name, { database });
   const app = track(
@@ -884,8 +884,7 @@ it("reports a retry() that throws, and a workflow of a listener that cannot star
         name: "starts",
         on: service.events.made,
         maxAttempts: 1,
-        workflow: true,
-        run: () => Effect.void,
+        run: durable(() => Effect.void),
       });
     },
     [engine],
@@ -907,7 +906,7 @@ it("reports a workflow that an action waits for once", async () => {
   const name = `waits${++made}`;
   const given = tools();
   const database = Brick.Database(name, { sqlite: ":memory:", tables: {} });
-  const engine = Brick.workflowEngine(database);
+  const engine = workflowEngine(database);
   const Flow = Workflow.make(name, {
     payload: { id: Schema.String },
     idempotencyKey: ({ id }) => id,
@@ -1249,7 +1248,7 @@ it("reports a workflow once when its result is read back, and one that does not 
   const name = `stored${++made}`;
   const given = tools();
   const database = Brick.Database(name, { sqlite: ":memory:", tables: {} });
-  const engine = Brick.workflowEngine(database);
+  const engine = workflowEngine(database);
   const flow = (suffix: string) =>
     Workflow.make(`${name}${suffix}`, {
       payload: { id: Schema.String },
@@ -1300,7 +1299,7 @@ it("reports a cleanup that crashes beside an awaited workflow, without the workf
   const name = `mixed${++made}`;
   const given = tools();
   const database = Brick.Database(name, { sqlite: ":memory:", tables: {} });
-  const engine = Brick.workflowEngine(database);
+  const engine = workflowEngine(database);
   const Flow = Workflow.make(name, {
     payload: { id: Schema.String },
     idempotencyKey: ({ id }) => id,
@@ -1998,7 +1997,7 @@ it("reports a workflow that waits with its crash", async () => {
   const name = `waiting${++made}`;
   const given = tools();
   const database = Brick.Database(name, { sqlite: ":memory:", tables: {} });
-  const engine = Brick.workflowEngine(database);
+  const engine = workflowEngine(database);
   const Flow = Workflow.make(name, {
     payload: { id: Schema.String },
     idempotencyKey: ({ id }) => id,

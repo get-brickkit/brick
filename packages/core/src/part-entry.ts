@@ -17,15 +17,43 @@ export type {
   Scheduler,
 } from "./schedule-control";
 export type { PartContext } from "./service";
-export type { DurableWork } from "./events/workflow";
-export type { RunCheck, WorkflowRunCheck } from "./app-requirements";
+export { DURABLE, durableOf } from "./durable";
+export type {
+  Durable,
+  DurableKind,
+  DurableMark,
+  DurableRun,
+  DurableWork,
+  WorkflowStarter,
+} from "./durable";
+export type { RunCheck } from "./app-requirements";
+export { rejectWorkflowOption } from "./guard";
 export { handler } from "./handler";
 export type { AnyHandled, Handled, Yielded } from "./handler";
-export { useFeature } from "./features";
+export { engineSqliteFiles, noteWorkflows } from "./features";
 export { nowDate } from "./clock";
 export { drainWith, earliest } from "./events/dispatcher";
 export { executionContext } from "./events/execution";
 export { query } from "./events/query";
 export { pollUnref, unref } from "./events/unref";
 export { shownError } from "./validation-issues";
-export { logLineOf } from "./failures";
+export { logLineOf, ofEvent, tell } from "./failures";
+export { asRun, asStored, asTold } from "./told";
+export { liveClock } from "./events/unref";
+export { isSqliteFile } from "./db";
+export { ProcessRole } from "./role";
+export { compareText } from "./compare-text";
+export { prettyCause } from "./validation-issues";
+export {
+  WorkflowRunSource,
+  type RunAttempt,
+  type RunClock,
+  type RunDeferred,
+  type RunDetail,
+  type RunError,
+  type RunListOptions,
+  type RunPage,
+  type RunStatus,
+  type RunSummary,
+  type WorkflowRuns,
+} from "./workflow-runs";

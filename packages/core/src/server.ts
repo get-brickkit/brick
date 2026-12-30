@@ -205,10 +205,9 @@ import {
   noRawSockets,
   type RawSocketStats,
 } from "./raw-socket";
-import { workflowRuns, type WorkflowRuns } from "./workflow-runs";
+import { WorkflowRunSource, type WorkflowRuns } from "./workflow-runs";
 import { BackgroundScope } from "./background";
 import { ProcessRole, resolveRole, type Role } from "./role";
-import { WorkflowState } from "./workflows";
 import { AppBroker, isLocalBroker, localBroker, socketPath } from "./socket";
 import { prettyCause } from "./validation-issues";
 import {
@@ -2688,18 +2687,17 @@ export function createApp(
     openApiDocument,
     architecture: () => JSON.parse(architectureJson()) as ArchitectureSchema,
     clientContract: () => describeClientContract(services, routes, prefix),
-    workflowRuns:
-      typeof BRICK_WITHOUT_WORKFLOWS !== "undefined"
-        ? async () => undefined
-        : async () => {
-            const state = Option.getOrUndefined(
-              await runtime.runPromise(Effect.serviceOption(WorkflowState)),
-            );
-            return (
-              state &&
-              workflowRuns(state, (effect) => runtime.runPromise(effect))
-            );
-          },
+    workflowRuns: async () => {
+      const source = Option.getOrUndefined(
+        await runtime.runPromise(Effect.serviceOption(WorkflowRunSource)),
+      );
+      return (
+        source && {
+          list: (options) => runtime.runPromise(source.list(options)),
+          get: (id) => runtime.runPromise(source.get(id)),
+        }
+      );
+    },
     referenceDocuments: async () => {
       const documents: ApiDocument[] = docs
         ? [{ title, document: openApiDocument() as OpenApiDocument }]

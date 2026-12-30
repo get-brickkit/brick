@@ -25,6 +25,7 @@ import { configNames } from "../src/config";
 import { TestApp } from "../src/testing";
 import { get, track } from "./helpers";
 import { schedule, scheduleTable } from "../../schedules/src";
+import { workflowEngine } from "../../workflows/src";
 
 const quiet = { requestLogging: false, docs: false } as const;
 const env = (values: Record<string, string>) =>
@@ -337,7 +338,7 @@ describe("the check at start", () => {
       services: [
         Brick.Service("a", { database, config: { b: Config.String("B_KEY") } }),
       ],
-      layer: Brick.workflowEngine(database),
+      layer: workflowEngine(database),
     });
     expect(message).toStartWith(
       "Missing required config: B_KEY, DATABASE_FILE. Set them in .env (local) or the environment (prod). If a ConfigProvider in the app's `layer`",

@@ -440,15 +440,4 @@ export {
 } from "./file-storage";
 export type { NeededFromHost } from "./app-requirements";
 export { Files, type FilesIn, type NamedFiles } from "./files";
-export {
-  WORKFLOW_TABLE,
-  Activity,
-  DurableClock,
-  DurableDeferred,
-  Workflow,
-  WorkflowEngine,
-  workflowEngine,
-} from "./workflows";
-export type { WorkflowEngineOptions } from "./workflows";
-
 export type { GetAction, QueryAction } from "./crud/types";

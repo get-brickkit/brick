@@ -15,6 +15,7 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import type { HttpEffect } from "alchemy/Http";
 import { Context, Duration, Effect, Layer, Stream } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest } from "effect/http";
+import { WorkflowEngine } from "effect/workflow";
 import { cronTriggers, isDue, slotOf } from "./cron";
 import { r2Driver } from "./files";
 import {
@@ -41,9 +42,7 @@ type FileNames<TNeeds> =
 /** What the app's `uses` name, less what this package provides. */
 type Services<TNeeds> = Exclude<
   TNeeds,
-  | Brick.PostgresClient<any>
-  | Brick.FilesIn<any>
-  | Brick.WorkflowEngine.WorkflowEngine
+  Brick.PostgresClient<any> | Brick.FilesIn<any> | WorkflowEngine.WorkflowEngine
 >;
 
 type LayerPart<TNeeds, TOut> = [Services<TNeeds>] extends [never]
@@ -187,7 +186,7 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
   const runsWorkflows =
     workflows.length > 0 ||
     app.definition.services.some(({ uses }) =>
-      uses.some(({ key }) => key === Brick.WorkflowEngine.WorkflowEngine.key),
+      uses.some(({ key }) => key === WorkflowEngine.WorkflowEngine.key),
     );
   const queued =
     dispatches && needs.listeners.length + needs.schedules.length > 0;

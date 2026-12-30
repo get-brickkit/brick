@@ -241,16 +241,18 @@ export const ${names.id} = schedule(${service.id}, {
 });
 `,
 
-  workflow: (names: Names) => `import * as Brick from "@brickkit/core";
+  workflow: (
+    names: Names,
+  ) => `import { Activity, Workflow } from "@brickkit/workflows";
 import { Effect, Schema } from "effect";
 
-export const ${names.id} = Brick.Workflow.make("${names.id}", {
+export const ${names.id} = Workflow.make("${names.id}", {
   payload: { id: Schema.String },
   idempotencyKey: ({ id }) => id,
 });
 
 export const ${names.id}Live = ${names.id}.toLayer(({ id }) =>
-  Brick.Activity.make({
+  Activity.make({
     name: "${names.name}",
     execute: Effect.log("${names.id}", id),
   }),

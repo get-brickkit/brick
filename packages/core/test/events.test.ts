@@ -33,6 +33,7 @@ import { AppStorage } from "../src/storage";
 import { disposeAfter, OUTBOX_DDL, sync, waitFor } from "./events-helpers";
 import { backlogSuite, claimSuite, type ListenerConfig } from "./events-suite";
 import { postJson, track } from "./helpers";
+import { durable } from "../../workflows/src";
 
 const items = sqliteTable("items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -244,7 +245,7 @@ describe("makeListener", () => {
   });
 
   it("refuses concurrency, rateLimit and claimTimeout on a workflow listener", () => {
-    const base = { name: "a", on: "a", workflow: true as const, run: noop };
+    const base = { name: "a", on: "a", run: durable(noop) };
     expect(() => makeListener({ ...base, concurrency: 2 } as any)).toThrow(
       "Event listener 'a': concurrency does not apply to a workflow listener",
     );

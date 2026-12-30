@@ -6,6 +6,7 @@
 // Give it the whole app at once: the service a schedule belongs to is often read
 // from another file. A second run changes nothing. A call that may be meant and
 // that it is not certain of stays as it is, and is printed as `file:line reason`.
+// A `workflow: true` of a listener or a schedule becomes `run: durable(run)`.
 // It does not follow every way to reach a service, such as a member of an object:
 // the type checker finds those, so run it after. It adds each package to the
 // package.json that lists @brickkit/core. It does not format.
@@ -41,6 +42,19 @@ const MOVED: Record<
       "CronExpression",
     ],
     methods: ["schedule"],
+  },
+  "@brickkit/workflows": {
+    values: [
+      "Activity",
+      "Workflow",
+      "WorkflowEngine",
+      "DurableClock",
+      "DurableDeferred",
+      "workflowEngine",
+      "WORKFLOW_TABLE",
+    ],
+    types: ["WorkflowEngineOptions"],
+    methods: [],
   },
 };
 
@@ -195,11 +209,49 @@ const importOf = (node: ts.Declaration) => {
   return ts.isImportDeclaration(at) ? at : undefined;
 };
 
+const nameOf = ({ name }: ts.ObjectLiteralElementLike) =>
+  name && (ts.isIdentifier(name) || ts.isStringLiteral(name))
+    ? name.text
+    : undefined;
+
+/** The names that the top level of a file or a block declares. */
+const declared = (ast: ts.SourceFile): ts.Identifier[] => {
+  const names = (name: ts.BindingName): ts.Identifier[] =>
+    ts.isIdentifier(name)
+      ? [name]
+      : name.elements.flatMap((element) =>
+          ts.isBindingElement(element) ? names(element.name) : [],
+        );
+  return ast.statements.flatMap((statement) => {
+    if (ts.isVariableStatement(statement))
+      return statement.declarationList.declarations.flatMap((entry) =>
+        names(entry.name),
+      );
+    if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement))
+      return statement.name ? [statement.name] : [];
+    if (!ts.isImportDeclaration(statement)) return [];
+    const { name, namedBindings } = statement.importClause ?? {};
+    return [
+      ...(name ? [name] : []),
+      ...(!namedBindings
+        ? []
+        : ts.isNamespaceImport(namedBindings)
+          ? [namedBindings.name]
+          : namedBindings.elements.map((element) => element.name)),
+    ];
+  });
+};
+
 /** Whether an identifier can name a binding: it is not a key or a member. */
 const isBinding = (id: ts.Identifier) => {
   const { parent } = id;
   if (ts.isPropertyAccessExpression(parent)) return parent.expression === id;
-  if (ts.isQualifiedName(parent)) return parent.left === id;
+  if (ts.isQualifiedName(parent)) {
+    // The names of `import("x").A.B` are those of `x`.
+    let top: ts.Node = parent;
+    while (ts.isQualifiedName(top)) top = top.parent;
+    return parent.left === id && !ts.isImportTypeNode(top);
+  }
   if (ts.isImportSpecifier(parent)) return parent.name === id;
   if (ts.isBindingElement(parent)) return parent.propertyName !== id;
   if (
@@ -284,6 +336,23 @@ export function codemod(sources: readonly Source[]): CodemodResult {
     );
   };
 
+  /** Whether `node` is what `from` exports as `name`, imported by itself or through a namespace. */
+  const isImportOf = (node: ts.Expression, from: string, name: string) => {
+    const member =
+      ts.isPropertyAccessExpression(node) && node.name.text === name;
+    const id = member ? node.expression : node;
+    if (!ts.isIdentifier(id)) return false;
+    const bound = declarationOf(id);
+    return (
+      !!bound &&
+      (member
+        ? ts.isNamespaceImport(bound)
+        : ts.isImportSpecifier(bound) &&
+          (bound.propertyName ?? bound.name).text === name) &&
+      specifierOf(importOf(bound)!) === from
+    );
+  };
+
   /** Whether a parameter is what a plugin's `setup` receives. */
   const isSetupContext = (unit: Unit, parameter: ts.ParameterDeclaration) => {
     const fn = parameter.parent;
@@ -362,14 +431,16 @@ export function codemod(sources: readonly Source[]): CodemodResult {
     if (!ts.isIdentifier(node)) return false;
     const bound = declarationOf(node);
     if (!bound) {
-      // A later block of a page uses what an earlier one declares.
-      return units.some(
+      // A later block of a page uses what the nearest earlier one declares.
+      const earlier = units.filter(
         (other) =>
-          !!unit.page &&
-          other.page === unit.page &&
-          other.offset < unit.offset &&
-          !!exported(other, node.text, seen),
+          !!unit.page && other.page === unit.page && other.offset < unit.offset,
       );
+      for (const other of earlier.reverse()) {
+        const name = declared(other.ast).find((id) => id.text === node.text);
+        if (name) return isService(other, name, seen);
+      }
+      return false;
     }
     if (ts.isVariableDeclaration(bound))
       return !!bound.initializer && isService(unit, bound.initializer, seen);
@@ -425,6 +496,65 @@ export function codemod(sources: readonly Source[]): CodemodResult {
     if (ts.isImportSpecifier(bound) || ts.isImportClause(bound))
       return /^(\.|[@~]\/)/.test(specifierOf(importOf(bound)!) ?? "");
     return false;
+  };
+
+  /** Whether a config that the codemod does not rewrite may hold `workflow`. */
+  const mayHold = (
+    expression: ts.Expression,
+    seen = new Set<ts.Node>(),
+  ): boolean => {
+    const node = unwrap(expression);
+    if (seen.has(node)) return false;
+    seen.add(node);
+    if (ts.isObjectLiteralExpression(node))
+      return node.properties.some((entry) =>
+        ts.isSpreadAssignment(entry)
+          ? mayHold(entry.expression, seen)
+          : nameOf(entry) === "workflow" &&
+            !(
+              ts.isPropertyAssignment(entry) &&
+              entry.initializer.kind === ts.SyntaxKind.FalseKeyword
+            ),
+      );
+    if (ts.isConditionalExpression(node))
+      return mayHold(node.whenTrue, seen) || mayHold(node.whenFalse, seen);
+    if (ts.isBinaryExpression(node))
+      return (
+        mayHold(node.right, seen) ||
+        (node.operatorToken.kind !== ts.SyntaxKind.AmpersandAmpersandToken &&
+          mayHold(node.left, seen))
+      );
+    if (ts.isIdentifier(node)) {
+      if (node.text === "undefined") return false;
+      const bound = declarationOf(node);
+      return bound && ts.isVariableDeclaration(bound) && bound.initializer
+        ? mayHold(bound.initializer, seen)
+        : true;
+    }
+    return !(
+      node.kind === ts.SyntaxKind.FalseKeyword ||
+      node.kind === ts.SyntaxKind.NullKeyword
+    );
+  };
+
+  /** The service and the config of a call that makes a listener or a schedule. */
+  const madeBy = (node: ts.Node) => {
+    if (!ts.isCallExpression(node)) return undefined;
+    const { expression: callee, arguments: args } = node;
+    if (ts.isPropertyAccessExpression(callee))
+      return args.length === 1 &&
+        (callee.name.text === "listener" || callee.name.text === "schedule")
+        ? { service: callee.expression, config: args[0]! }
+        : undefined;
+    if (!ts.isIdentifier(callee) || args.length !== 2) return undefined;
+    const bound = declarationOf(callee);
+    const imported =
+      bound && ts.isImportSpecifier(bound)
+        ? (bound.propertyName ?? bound.name).text
+        : callee.text;
+    return imported === "schedule"
+      ? { service: args[0]!, config: args[1]! }
+      : undefined;
   };
 
   for (const unit of units) {
@@ -609,6 +739,168 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       count(`${method}s moved to a function`);
     });
 
+    // ---- workflow: true
+
+    /** Removes a property and its comma, and its line when nothing else is on it. */
+    const remove = (property: ts.ObjectLiteralElementLike) => {
+      const { properties } = property.parent as ts.ObjectLiteralExpression;
+      let start = property.getStart(ast);
+      let end = property.getEnd();
+      const comma = /^[ \t]*,/.exec(unit.text.slice(end))?.[0];
+      end += comma?.length ?? 0;
+      const lineStart = unit.text.lastIndexOf("\n", start) + 1;
+      const rest = /^[ \t]*\r?\n/.exec(unit.text.slice(end))?.[0];
+      const previous = properties[properties.indexOf(property) - 1];
+      if (rest && !unit.text.slice(lineStart, start).trim()) {
+        start = lineStart;
+        end += rest.length;
+      } else if (comma) end += /^[ \t]*/.exec(unit.text.slice(end))![0].length;
+      else if (
+        previous &&
+        !/\/[/*]/.test(unit.text.slice(previous.getEnd(), start))
+      )
+        start = previous.getEnd();
+      edit(start, end, "");
+    };
+
+    /** Writes `run` as `run: durable(run)`, or says why it cannot. */
+    const wrap = (run: ts.ObjectLiteralElementLike): string | undefined => {
+      if (
+        !ts.isPropertyAssignment(run) &&
+        !ts.isShorthandPropertyAssignment(run) &&
+        !ts.isMethodDeclaration(run)
+      )
+        return "`run` is not written as a value";
+      const value = ts.isPropertyAssignment(run)
+        ? unwrap(run.initializer)
+        : run;
+      if (
+        ts.isFunctionLike(value) &&
+        ts.getCombinedModifierFlags(value) & ts.ModifierFlags.Async
+      )
+        return "`run` is async, and a durable `run` is an Effect or a generator";
+      if (
+        ts.isCallExpression(value) &&
+        isImportOf(value.expression, "@brickkit/workflows", "durable")
+      )
+        return undefined;
+      const local = localFor("@brickkit/workflows", "durable", false);
+      if (!local) return "`durable` is the name of something else here";
+      if (ts.isShorthandPropertyAssignment(run))
+        edit(run.getStart(ast), run.getEnd(), `run: ${local}(run)`);
+      else {
+        if (ts.isMethodDeclaration(run))
+          edit(
+            run.getStart(ast),
+            run.name.getEnd(),
+            `run: ${local}(function${run.asteriskToken ? "*" : ""} `,
+          );
+        else {
+          const start = run.initializer.getStart(ast);
+          edit(start, start, `${local}(`);
+        }
+        edit(run.getEnd(), run.getEnd(), ")");
+      }
+      return undefined;
+    };
+
+    walk(ast, (node) => {
+      // `build.trim.remove` of a brick.config.ts.
+      if (
+        ts.isStringLiteral(node) &&
+        node.text === "brick:workflows" &&
+        ts.isArrayLiteralExpression(node.parent)
+      )
+        leave(
+          unit,
+          node,
+          "the build refuses `brick:workflows`: remove it, an app without @brickkit/workflows has none of it",
+        );
+
+      const made = madeBy(node);
+      if (made) {
+        const config = unwrap(made.config);
+        const written =
+          ts.isObjectLiteralExpression(config) &&
+          config.properties.some((entry) => nameOf(entry) === "workflow");
+        if (!written && isService(unit, made.service) && mayHold(config))
+          leave(
+            unit,
+            made.config,
+            "cannot tell whether this config has `workflow`: if it is true, write `run: durable(run)` and remove it",
+          );
+      }
+
+      if (!ts.isObjectLiteralExpression(node)) return;
+      const property = node.properties.find(
+        (entry) => nameOf(entry) === "workflow",
+      );
+      if (!property) return;
+      let outer: ts.Expression = node;
+      while (
+        ts.isExpression(outer.parent) &&
+        unwrap(outer.parent) === (node as ts.Expression)
+      )
+        outer = outer.parent;
+      const call = madeBy(outer.parent);
+      const at = call?.config === outer ? call : undefined;
+      const keys = node.properties.map(nameOf);
+      const shaped =
+        keys.includes("run") &&
+        ["on", "every", "cron"].some((key) => keys.includes(key));
+      // Another library has a `listener` and a `schedule` too.
+      const certain =
+        (!!at && isService(unit, at.service)) ||
+        (ts.isCallExpression(outer.parent) &&
+          outer.parent.arguments[1] === outer &&
+          isImportOf(
+            outer.parent.expression,
+            "@brickkit/schedules",
+            "schedule",
+          ));
+      if (!certain) {
+        if (shaped)
+          leave(
+            unit,
+            property,
+            "cannot tell whether this is a config of Brick: if it is, remove `workflow`, and if it was true write `run: durable(run)`",
+          );
+        return;
+      }
+      const value = ts.isPropertyAssignment(property)
+        ? unwrap(property.initializer).kind
+        : undefined;
+      if (value === ts.SyntaxKind.FalseKeyword) {
+        const before = node.properties.slice(
+          0,
+          node.properties.indexOf(property),
+        );
+        if (!before.some(ts.isSpreadAssignment)) return remove(property);
+        return leave(
+          unit,
+          property,
+          "`workflow: false` may override a `workflow` of the spread before it: check what is spread, then remove it",
+        );
+      }
+      const run = node.properties.find((entry) => nameOf(entry) === "run");
+      const why =
+        value !== ts.SyntaxKind.TrueKeyword
+          ? "it is not written as `true` or `false` here"
+          : !at
+            ? "this config is not written in the call that makes it"
+            : !run
+              ? "`run` is not written here"
+              : wrap(run);
+      if (why)
+        return leave(
+          unit,
+          property,
+          `\`workflow: true\` is now \`run: durable(run)\` from "@brickkit/workflows": change it by hand, ${why}`,
+        );
+      remove(property);
+      count("workflow: true made a durable(run)");
+    });
+
     // ---- Brick.scheduleTable and the types
 
     /** How often each namespace import of core is used, and how often a use moved. */
@@ -651,10 +943,13 @@ export function codemod(sources: readonly Source[]): CodemodResult {
         const space = bound && spaces.get(bound);
         if (space) space.uses++;
       } else if (ts.isImportTypeNode(node)) {
-        const { argument, qualifier } = node;
+        const { argument } = node;
+        // `import("@brickkit/core").Workflow.Workflow` moves by its first name.
+        let { qualifier } = node;
+        while (qualifier && ts.isQualifiedName(qualifier))
+          qualifier = qualifier.left;
         if (
           !qualifier ||
-          !ts.isIdentifier(qualifier) ||
           !ts.isLiteralTypeNode(argument) ||
           !ts.isStringLiteral(argument.literal) ||
           argument.literal.text !== CORE
@@ -694,6 +989,16 @@ export function codemod(sources: readonly Source[]): CodemodResult {
         packageOf((element.propertyName ?? element.name).text, "export"),
       );
       if (!moving.length) continue;
+      const whole = moving.length === bindings.elements.length && !clause.name;
+      if (whole && /\/[/*]/.test(bindings.getText(ast))) {
+        // The new import would drop the comments.
+        leave(
+          unit,
+          node,
+          `this import has a comment: move ${moving.map((e) => e.name.text).join(", ")} to its new package by hand`,
+        );
+        continue;
+      }
       for (const element of moving) {
         const imported = (element.propertyName ?? element.name).text;
         want(packageOf(imported, "export")!, {
@@ -826,10 +1131,22 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       const after =
         imports.findLast((node) => !/^(\.|[@~]\/)/.test(specifierOf(node)!)) ??
         imports.at(-1);
-      if (after) edit(after.getEnd(), after.getEnd(), `${newline}${text}`);
-      else {
+      if (after) {
+        // Past a comment that ends its line.
+        const end =
+          ts.getTrailingCommentRanges(unit.text, after.getEnd())?.at(-1)?.end ??
+          after.getEnd();
+        edit(end, end, `${newline}${text}`);
+      } else {
         const first = ast.statements[0];
-        const at = first?.getStart(ast) ?? 0;
+        let at = first?.getStart(ast) ?? 0;
+        // Above the comments of the first statement, up to a blank line.
+        const comments =
+          (first && ts.getLeadingCommentRanges(unit.text, first.pos)) || [];
+        for (const comment of comments.reverse()) {
+          if (/\n[ \t\r]*\n/.test(unit.text.slice(comment.end, at))) break;
+          at = comment.pos;
+        }
         // Ahead of a call that is rewritten at the same place.
         unit.edits.unshift({
           start: at,

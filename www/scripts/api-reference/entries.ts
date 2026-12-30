@@ -69,6 +69,14 @@ export const ENTRY_POINTS: EntryPoint[] = [
       "Schedules: schedule, scheduleTable, cron expressions and intervals.",
   },
   {
+    slug: "workflows",
+    specifier: "@brickkit/workflows",
+    file: "packages/workflows/src/index.ts",
+    tsconfig: "packages/workflows/tsconfig.json",
+    description:
+      "Durable workflows: durable, workflowEngine, and the workflow parts of Effect.",
+  },
+  {
     slug: "cli",
     specifier: "@brickkit/cli",
     file: "packages/cli/src/index.ts",

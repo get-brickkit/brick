@@ -3,7 +3,7 @@ import type { Context, Effect, Scope } from "effect";
 import type { AnyDatabaseHandle } from "./db";
 import type { resolveDispatchOptions } from "./events/dispatcher";
 import type { EventsDefinition } from "./events/hub";
-import type { DurableWork } from "./events/workflow";
+import type { DurableWork } from "./durable";
 import type { FailurePlace } from "./failures";
 import type { DeclaredSchedule, Scheduler } from "./schedule-control";
 
@@ -75,7 +75,7 @@ export interface AppPartContext {
   readonly services: Context.Context<never>;
   /**
    * Runs a piece of the user's code in the app, as a listener runs: with the app's
-   * services, or as a durable workflow for `workflow: true`. A failure is logged.
+   * services, or as a durable workflow for `durable(run)`. A failure is logged.
    */
   readonly run: (work: PartWork) => Effect.Effect<void, unknown>;
   /** What a host is told after a part recorded work that waits. */

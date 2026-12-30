@@ -23,7 +23,23 @@ const action = (body: string) =>
 const scheduled = (imported: string, define: string) =>
   `import ${imported} from "@brickkit/schedules";\n${KEY}${ORDERS}${define}(orders, { name: "prune", every: "1h", run: function* () { yield* key; } });\n`;
 
+/** A durable run that reads the Config, on a listener or a schedule, with `durable` called as `wrap`. */
+const durable = (imported: string, wrap: string, define: string) =>
+  `import ${imported} from "@brickkit/workflows";\nimport { schedule } from "@brickkit/schedules";\n${KEY}${ORDERS}${define}run: ${wrap}(function* () { yield* key; }) });\n`;
+const LISTENER = `orders.listener({ name: "refund", on: "x", `;
+
 const REPORTED: Record<string, string> = {
+  "a durable listener": durable("{ durable }", "durable", LISTENER),
+  "a durable listener by an alias": durable(
+    "{ durable as workflow }",
+    "workflow",
+    LISTENER,
+  ),
+  "a durable schedule by a namespace import": durable(
+    "* as W",
+    "W.durable",
+    `schedule(orders, { name: "close", every: "1h", `,
+  ),
   "a schedule": scheduled("{ schedule }", "schedule"),
   "a schedule by a namespace import": scheduled("* as S", "S.schedule"),
   "a layer": LIVE + APP,

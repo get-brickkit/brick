@@ -280,6 +280,12 @@ export const schedule = Brick.Service("schedule", {
     );
   });
 
+  it("refuses a workflow with the name of an import of its file", async () => {
+    const root = await app();
+    for (const name of ["workflow", "activity"])
+      await refuses(root, "is already a name in the file", "workflow", name);
+  });
+
   it("rejects what it cannot place", async () => {
     const root = await app();
     expect((await add(root, "gizmo", "x")).stderr).toContain(

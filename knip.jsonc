@@ -31,6 +31,9 @@
       // Templates are the files of a new app. One fixture is broken on purpose.
       "ignore": ["templates/**", "test/fixtures/plugin-dashboard/broken.ts"],
     },
+    "packages/workflows": {
+      "entry": ["test/*.types.ts"],
+    },
     "packages/schedules": {
       "entry": ["test/*.types.ts", "test/fixtures/*.ts"],
     },

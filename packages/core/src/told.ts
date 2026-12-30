@@ -51,7 +51,12 @@ const requestOf = (context: Context.Context<never>): object | undefined =>
   );
 
 /** The calls, runs and requests in which an action told of an error. */
-const tellings = new WeakMap<object, WeakSet<object>>();
+// One for all copies of this package, as in failures.ts.
+const TELLINGS = Symbol.for("brickkit.core.tellings");
+const tellings: WeakMap<object, WeakSet<object>> = (globalThis as any)[
+  TELLINGS
+] ?? new WeakMap();
+(globalThis as any)[TELLINGS] = tellings;
 
 /**
  * Notes, for the call and the run around the action that ends, that it told of

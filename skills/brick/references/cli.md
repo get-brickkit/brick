@@ -30,6 +30,7 @@ export default defineConfig({
 - Read its `note:` lines. They name what is missing: an outbox table, a webhook secret, the workflow engine layer.
 - An action in a service without middleware gets `public: true`. It also gets a `rateLimit` when the app has a `storage`. Otherwise a `note:` says to add both.
 - A schedule is refused until `package.json` lists `@brickkit/schedules` (`bun add @brickkit/schedules`) and a database has its `scheduleTable()`.
+- A workflow is refused until `package.json` lists `@brickkit/workflows` (`bun add @brickkit/workflows`).
 - It finds an outbox or schedule table in the app entry, in the files under the services folder, and in the project files that they import by a relative path, a `#` import, or a `@/` or `~/` alias. It does not read packages. A new table for a shared database is an `add this yourself:` line.
 - A new command refuses every call until you replace its `guard`. So does a tool in a service without middleware.
 

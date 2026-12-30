@@ -68,7 +68,7 @@ const DURABLE =
 
 const CLOUDFLARE: Partial<Record<keyof typeof NEEDS, string>> = {
   engine:
-    "warning Brick: this app may register workflows in its own layer, which @brickkit/alchemy does not run on Cloudflare. Define each as a listener or a schedule with workflow.",
+    "warning Brick: this app may register workflows in its own layer, which @brickkit/alchemy does not run on Cloudflare. Define each as a listener or a schedule with `run: durable(run)`.",
   connection:
     "error Brick: the database 'ledger' opens its own connection, which a Cloudflare Worker cannot keep, so the deploy stops. Use engine: \"postgres\" and no URL.",
   redis:

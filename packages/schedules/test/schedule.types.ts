@@ -115,21 +115,3 @@ schedule(filing, {
   // @ts-expect-error `invoices` is not in `files`
   run: () => invoices.in("a").delete("b"),
 });
-
-// ── workflows ──────────────────────────────────────────────────────────
-const step = Brick.Activity.make({ name: "step", execute: Effect.void });
-const durable = Brick.Service("durable", {
-  uses: [Brick.WorkflowEngine.WorkflowEngine],
-});
-schedule(durable, {
-  name: "workflow",
-  every: "1h",
-  workflow: true,
-  run: () => Effect.asVoid(step),
-});
-// @ts-expect-error only the run of a `workflow: true` schedule has a WorkflowInstance
-schedule(durable, {
-  name: "not-a-workflow",
-  every: "1h",
-  run: () => Effect.asVoid(step),
-});
