@@ -753,7 +753,20 @@ export function planAdd(
         );
       break;
     case "webhook": {
+      if (!dependsOn(project.root, "@brickkit/webhooks"))
+        throw new ConfigError(
+          "Brick: webhooks are in a package of their own, and the package.json of this app does not list it. Install it with `bun add @brickkit/webhooks`, then run `brick add` again.",
+        );
       unshared(inService("action", "tool"), `service ${service.name}`);
+      unshadowed([def.id], ["webhook", "standardWebhooks"]);
+      if (
+        ["webhook", "standardWebhooks", "Config", "Effect", "Schema"].includes(
+          service.id,
+        )
+      )
+        throw new ConfigError(
+          `Brick: the service constant "${service.id}" has the name of an import that a webhook needs. Rename the constant, then run \`brick add\` again.`,
+        );
       const secret = `${stem.replace(/-/g, "_").toUpperCase()}_WEBHOOK_SECRET`;
       write(file, templates.webhook(def, here, secret));
       plan.notes.push(

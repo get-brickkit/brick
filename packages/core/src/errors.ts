@@ -178,6 +178,9 @@ const CLIENT_CLOSED_REQUEST = {
   message: "Client Closed Request",
 } as const;
 
+// One for all copies of this package: a 503 or a 413 of one copy is answered as such by the server of another.
+const BRICK_ERROR = Symbol.for("brickkit.core.brick-error");
+
 /**
  * A failure with no class of its own: a body over its limit (413), a store that
  * is down (503). It carries a free `code`, an
@@ -190,7 +193,18 @@ export class BrickError extends Data.TaggedError("BrickError")<{
   readonly details?: unknown;
   /** The error this one stands for, kept for the log, as a prefixed CRUD failure keeps the one it prefixes. */
   readonly cause?: unknown;
-}> {}
+}> {
+  get [BRICK_ERROR]() {
+    return true;
+  }
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return this === BrickError
+      ? (value as { [BRICK_ERROR]?: true } | null | undefined)?.[
+          BRICK_ERROR
+        ] === true
+      : Function.prototype[Symbol.hasInstance].call(this, value);
+  }
+}
 
 /** An instance of a class made with `Schema.TaggedError` and an `httpApiStatus`: a failure an action declares. */
 export type TaggedFailure = Error & { readonly _tag: string };

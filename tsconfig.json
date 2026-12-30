@@ -21,6 +21,7 @@
       "@brickkit/core/part": ["./packages/core/src/part-entry.ts"],
       "@brickkit/files": ["./packages/files/src"],
       "@brickkit/schedules": ["./packages/schedules/src"],
+      "@brickkit/webhooks": ["./packages/webhooks/src"],
       "@brickkit/workflows": ["./packages/workflows/src"],
       "@brickkit/cli": ["./packages/cli/src"],
       "@brickkit/cli/config": ["./packages/cli/src/config.ts"]

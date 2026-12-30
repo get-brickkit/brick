@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { Readable } from "node:stream";
 import { Effect, Fiber, Schema, Stream } from "effect";
 import * as Brick from "../../../core/src";
+import { hmacSignature, webhook } from "../../../webhooks/src";
 import { files, s3 as localS3 } from "../../src";
 import { storage } from "../storage";
 
@@ -153,9 +154,9 @@ crm.action({
     return failures;
   },
 });
-crm.webhook({
+webhook(crm, {
   name: "hook",
-  verify: Brick.hmacSignature({ header: "x-signature", secret: "s" }),
+  verify: hmacSignature({ header: "x-signature", secret: "s" }),
   maxBodyBytes: 1000,
   input: Schema.Any,
   eventId: () => Effect.succeed("1"),

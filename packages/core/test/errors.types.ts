@@ -3,6 +3,7 @@ import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { assert, type Equal } from "./type-assert";
+import { webhook } from "../../webhooks/src";
 
 class AlreadyShipped extends Schema.TaggedError<AlreadyShipped>()(
   "AlreadyShipped",
@@ -126,7 +127,7 @@ orders.tool({
   errors: [Unlisted],
   execute: () => Effect.fail(new Unlisted({ message: "u" })),
 });
-orders.webhook({
+webhook(orders, {
   name: "hook",
   verify: () => Effect.succeed(true),
   input: Schema.Struct({ id: Schema.String }),

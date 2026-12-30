@@ -1,8 +1,15 @@
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createHmac } from "node:crypto";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
-import * as Brick from "../src";
-import { track } from "./helpers";
+import * as Brick from "../../core/src";
+import { track } from "../../core/test/helpers";
+import {
+  hmacSignature,
+  standardWebhooks,
+  stripeSignature,
+  twilioSignature,
+  webhook,
+} from "../src";
 
 beforeEach(() => Brick.spanStore.clear());
 
@@ -46,10 +53,10 @@ function quiet() {
 function tenantApp(options: { telemetry?: boolean; lookups?: string[] } = {}) {
   const seen: { rawBody: string }[] = [];
   const hooks = Brick.Service("hooks");
-  hooks.webhook({
+  webhook(hooks, {
     name: "push",
     absolutePath: "/hooks/:tenant",
-    verify: Brick.hmacSignature({
+    verify: hmacSignature({
       secret: function* ({ params }) {
         options.lookups?.push(params.tenant!);
         const found = yield* (yield* Tenants).secretOf(params.tenant!);
@@ -123,9 +130,9 @@ describe("a secret looked up for each delivery", () => {
       bad,
     );
     const hooks = Brick.Service("nullable");
-    hooks.webhook({
+    webhook(hooks, {
       name: "push",
-      verify: Brick.hmacSignature({
+      verify: hmacSignature({
         // A nullable column gives null although the type says undefined.
         secret: () => Effect.succeed(null as unknown as undefined),
         header: "x-signature",
@@ -157,10 +164,10 @@ describe("a secret looked up for each delivery", () => {
       });
 
       const throws = Brick.Service("throws");
-      throws.webhook({
+      webhook(throws, {
         name: "push",
         absolutePath: "/hooks/throws",
-        verify: Brick.hmacSignature({
+        verify: hmacSignature({
           secret: () => Effect.die(new Error(`lost ${SECRETS.acme}`)),
           header: "x-signature",
           prefix: "sha256=",
@@ -239,9 +246,9 @@ describe("a secret looked up for each delivery", () => {
 
     const stripeLookups: string[] = [];
     const hooks = Brick.Service("cheap");
-    hooks.webhook({
+    webhook(hooks, {
       name: "stripe",
-      verify: Brick.stripeSignature({
+      verify: stripeSignature({
         secret: () =>
           Effect.sync(() => {
             stripeLookups.push("stripe");
@@ -275,9 +282,9 @@ describe("a secret looked up for each delivery", () => {
       Effect.succeed(["old-secret", Redacted.make("lookup-secret")]),
     ]) {
       const hooks = Brick.Service("lookups");
-      hooks.webhook({
+      webhook(hooks, {
         name: "push",
-        verify: Brick.hmacSignature({
+        verify: hmacSignature({
           secret: () => found,
           header: "x-signature",
           prefix: "sha256=",
@@ -305,26 +312,26 @@ describe("a secret looked up for each delivery", () => {
   it("works for stripeSignature, standardWebhooks and twilioSignature", async () => {
     const hooks = Brick.Service("others");
     const lookup = (secret: string) => () => Effect.succeed(secret);
-    hooks.webhook({
+    webhook(hooks, {
       name: "stripe",
-      verify: Brick.stripeSignature({ secret: lookup("whsec_x") }),
+      verify: stripeSignature({ secret: lookup("whsec_x") }),
       eventId: ({ input }) => Effect.succeed(input.id),
       replay: false,
       input: Payload,
       execute: () => Effect.void,
     });
     const key = Buffer.from("standard-key").toString("base64");
-    hooks.webhook({
+    webhook(hooks, {
       name: "standard",
-      verify: Brick.standardWebhooks({ secret: lookup(`whsec_${key}`) }),
+      verify: standardWebhooks({ secret: lookup(`whsec_${key}`) }),
       replay: false,
       input: Payload,
       execute: () => Effect.void,
     });
     const url = "https://example.com/api/others/twilio";
-    hooks.webhook({
+    webhook(hooks, {
       name: "twilio",
-      verify: Brick.twilioSignature({ authToken: lookup("twilio-token"), url }),
+      verify: twilioSignature({ authToken: lookup("twilio-token"), url }),
       eventId: ({ input }) => Effect.succeed(input.id),
       replay: false,
       input: Payload,
@@ -407,9 +414,9 @@ describe("the services a lookup or a verifier uses", () => {
     const hooks = Brick.Service("typed");
     const push =
       verify === "lookup"
-        ? hooks.webhook({
+        ? webhook(hooks, {
             name: "push",
-            verify: Brick.hmacSignature({
+            verify: hmacSignature({
               secret: function* ({ params }) {
                 const found = yield* (yield* Tenants).secretOf(params.t!);
                 return found === undefined ? undefined : Redacted.make(found);
@@ -420,7 +427,7 @@ describe("the services a lookup or a verifier uses", () => {
             input: Payload,
             execute: () => Effect.void,
           })
-        : hooks.webhook({
+        : webhook(hooks, {
             name: "push",
             // A generator verifier of your own: its services reach the app's layer too.
             verify: function* ({ params }) {
@@ -458,7 +465,7 @@ describe("the services a lookup or a verifier uses", () => {
 
   it("run for a generator verifier, which gets the path parameters", async () => {
     const hooks = Brick.Service("verifying");
-    hooks.webhook({
+    webhook(hooks, {
       name: "push",
       absolutePath: "/verify/:t",
       verify: function* ({ params }) {
@@ -497,9 +504,9 @@ describe("a webhook's raw body", () => {
 
 describe("absolutePath", () => {
   const hook = (service: Brick.AnyService, config = {}) =>
-    service.webhook({
+    webhook(service, {
       name: "stripe",
-      verify: Brick.hmacSignature({
+      verify: hmacSignature({
         secret: "s",
         header: "x-signature",
         prefix: "sha256=",
@@ -751,10 +758,10 @@ describe("a failed lookup and a rate limit that rejects, both answering 503", ()
       },
     });
     const hooks = Brick.Service("hooks");
-    hooks.webhook({
+    webhook(hooks, {
       name: "push",
       absolutePath: "/hooks/:tenant",
-      verify: Brick.hmacSignature({
+      verify: hmacSignature({
         secret: function* ({ params }) {
           const found = yield* (yield* Tenants).secretOf(params.tenant!);
           return found === undefined ? undefined : Redacted.make(found);

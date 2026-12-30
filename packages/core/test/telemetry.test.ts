@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { Effect, Logger, Schema } from "effect";
 import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
+import { hmacSignature, webhook } from "../../webhooks/src";
 
 beforeEach(() => Brick.spanStore.clear());
 
@@ -435,9 +436,9 @@ describe("webhook deliveries", () => {
     `sha256=${createHmac("sha256", "s").update(text).digest("hex")}`;
   const hooks = () => {
     const service = Brick.Service("hooks");
-    service.webhook({
+    webhook(service, {
       name: "stripe",
-      verify: Brick.hmacSignature({
+      verify: hmacSignature({
         secret: "s",
         header: "x-signature",
         prefix: "sha256=",

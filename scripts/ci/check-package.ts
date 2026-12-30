@@ -13,6 +13,7 @@ const FILES: Record<string, RegExp[]> = {
   "@brickkit/core": [DIST, /^dist\/skills\/brick\/[\w./-]+\.md$/],
   "@brickkit/files": [DIST],
   "@brickkit/schedules": [DIST],
+  "@brickkit/webhooks": [DIST],
   "@brickkit/workflows": [DIST],
   "@brickkit/cli": [
     DIST,
@@ -34,6 +35,7 @@ const NEEDS: Record<string, string[]> = {
   "@brickkit/alchemy": ["dist/cloudflare.js"],
   "@brickkit/files": ["dist/index.js"],
   "@brickkit/schedules": ["dist/index.js"],
+  "@brickkit/webhooks": ["dist/index.js"],
   "@brickkit/workflows": ["dist/index.js"],
   "@brickkit/core": [
     "dist/index.js",

@@ -808,8 +808,47 @@ test("adds the package beside core in the nearest package.json that lists it", (
 
 // The files of the examples that 0.21 wrote and this release changes, as they
 // were in 0.21. CI clones without that history, so they are copied here. No
-// other file of the examples had a schedule or a workflow.
+// other file of the examples had a schedule, a workflow or a webhook.
 const BEFORE = {
+  "billing/src/services/billing/webhooks/stripe.webhook.ts": `import * as Brick from "@brickkit/core";
+import { Effect } from "effect";
+import { stripeWebhookSecret } from "../../../secrets";
+import { billing } from "../billing.service";
+import { recordSubscription } from "../stripe/record-subscription";
+import { isHandledEvent, StripeEvent } from "../stripe/stripe-event";
+
+export const stripe = billing.webhook({
+  name: "stripe",
+  verify: Brick.stripeSignature({ secret: stripeWebhookSecret }),
+  input: StripeEvent,
+  eventId: ({ input }) => Effect.succeed(input.id),
+  execute: function* ({ input, ctx }) {
+    if (!isHandledEvent(input)) return;
+    switch (input.type) {
+      case "customer.subscription.created":
+      case "customer.subscription.updated":
+      case "customer.subscription.deleted":
+        yield* recordSubscription(ctx.db, input.data.object, input.created);
+        break;
+      case "invoice.payment_failed": {
+        const { id: invoiceId, customer_email: email } = input.data.object;
+        if (email === null) {
+          yield* Effect.logWarning(
+            \`Invoice \${invoiceId} has no customer email, so no dunning email goes out\`,
+          );
+          break;
+        }
+        yield* Brick.emitEvent(billing.events.paymentFailed, {
+          eventId: input.id,
+          invoiceId,
+          email,
+        });
+        break;
+      }
+    }
+  },
+});
+`,
   "chat/src/services/chat/tables/schedules.table.ts": `import * as Brick from "@brickkit/core";
 
 export const schedules = Brick.scheduleTable("sqlite");
@@ -963,13 +1002,15 @@ test("turns the three examples of 0.21 into those of today", () => {
     });
     for (const [path, text] of Object.entries(BEFORE))
       writeFileSync(join(dir, path), text);
-    const manifests = ["booking/package.json", "chat/package.json"];
+    const manifests = ["billing", "booking", "chat"].map(
+      (name) => `${name}/package.json`,
+    );
     for (const name of manifests) {
       const manifest = join(dir, name);
       writeFileSync(
         manifest,
         readFileSync(manifest, "utf8").replace(
-          /\n.*"@brickkit\/(schedules|workflows)".*/,
+          /\n.*"@brickkit\/(schedules|workflows|webhooks)".*/,
           "",
         ),
       );
@@ -984,11 +1025,11 @@ test("turns the three examples of 0.21 into those of today", () => {
     expect(left).toEqual([]);
     const all = [...changed, ...packagesFor(changed)];
     const names = all.map(([path]) =>
-      relative(dir, path).replace(/^.*?(?=booking|chat)/, ""),
+      relative(dir, path).replace(/^.*?(?=billing|booking|chat)/, ""),
     );
     expect(names.sort()).toEqual([...Object.keys(BEFORE), ...manifests].sort());
     for (const [path, text] of all) {
-      const name = /(booking|chat)\/.*$/.exec(path)![0];
+      const name = /(billing|booking|chat)\/.*$/.exec(path)![0];
       expect(text).toBe(readFileSync(join(examples, name), "utf8"));
     }
   } finally {
@@ -1012,4 +1053,31 @@ export const a = Brick.Service("a", { files: [r], uses: [Db], ...o });
 export const b = Brick.Service("b", { ...o, files: [r] });
 `);
   expect(places(left)).toEqual(["app.ts:3", "app.ts:4"]);
+});
+
+test("moves a webhook of a service and its verifiers, as it does a schedule", () => {
+  const { text, left } = one(`import * as Brick from "@brickkit/core";
+import { stripeSignature, type WebhookVerifier } from "@brickkit/core";
+
+const a = Brick.Service("a");
+export const b = a.webhook({
+  name: "b",
+  verify: stripeSignature({ secret }),
+  execute: () => {},
+});
+export const verify: WebhookVerifier = Brick.hmacSignature({ secret });
+export type S = Brick.WebhookSecretLookup | Brick.TwilioSignatureOptions;
+export const is = Brick.isWebhook(b);
+export const config = { trim: { remove: ["brick:webhooks"] } };
+export function add(service: Brick.AnyService) {
+  service.webhook({ name: "c", verify, execute: () => {} });
+}
+queue.webhook({ name: "d", run: () => {} });
+`);
+  expect(places(left)).toEqual(["app.ts:13", "app.ts:15"]);
+  expect(text).toStartWith(`import * as Brick from "@brickkit/core";
+import { webhook, hmacSignature, type WebhookSecretLookup, type TwilioSignatureOptions, stripeSignature, type WebhookVerifier } from "@brickkit/webhooks";
+`);
+  expect(text).toContain(`export const b = webhook(a, {\n  name: "b",`);
+  expect(text).toContain("Brick.isWebhook(b)");
 });

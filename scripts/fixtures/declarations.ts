@@ -2,6 +2,7 @@
 import * as Brick from "@brickkit/core";
 import { files as namedFiles } from "@brickkit/files";
 import { schedule, scheduleTable } from "@brickkit/schedules";
+import { hmacSignature, webhook } from "@brickkit/webhooks";
 import { durable, workflowEngine } from "@brickkit/workflows";
 import { TestApp } from "@brickkit/core/testing";
 import { pgTable, text as pgText } from "drizzle-orm/pg-core";
@@ -140,10 +141,10 @@ export const lookup = service.tool({
   output: Schema.String,
   execute: () => Effect.succeed("x"),
 });
-export const hook = plain.webhook({
+export const hook = webhook(plain, {
   name: "hook",
   input: Schema.Struct({}),
-  verify: Brick.hmacSignature({ secret: "s", header: "x-signature" }),
+  verify: hmacSignature({ secret: "s", header: "x-signature" }),
   execute: () => Effect.succeed({ ok: true }),
 });
 export const heard = service.listener({

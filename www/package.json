@@ -65,6 +65,7 @@
     "@brickkit/core": "workspace:*",
     "@brickkit/files": "workspace:*",
     "@brickkit/schedules": "workspace:*",
+    "@brickkit/webhooks": "workspace:*",
     "@brickkit/workflows": "workspace:*",
     "@effect/sql-pg": "catalog:",
     "@effect/sql-sqlite-bun": "catalog:",

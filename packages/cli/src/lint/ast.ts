@@ -286,7 +286,6 @@ export function coreName(
 const ATTACH_METHODS: Record<string, Definition["kind"]> = {
   action: "action",
   tool: "tool",
-  webhook: "webhook",
   socket: "socket",
   listener: "listener",
   resource: "resource",
@@ -298,10 +297,14 @@ export function definitionOf(call: Node): Definition | undefined {
   if (call?.type !== "CallExpression") return undefined;
   const [first, second] = call.arguments;
   const callee = call.callee;
-  // `schedule(orders, { ... })`: the service is the first argument, not the object of the call.
+  // `schedule(orders, { ... })` and `webhook(orders, { ... })`: the service is the first argument, not the object of the call.
   if (coreName(callee, "@brickkit/schedules") === "schedule")
     return first?.type === "Identifier"
       ? attached(call, "schedule", first, second)
+      : undefined;
+  if (coreName(callee, "@brickkit/webhooks") === "webhook")
+    return first?.type === "Identifier"
+      ? attached(call, "webhook", first, second)
       : undefined;
   const defined = coreName(callee);
   const kind = defined

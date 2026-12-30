@@ -4,6 +4,7 @@ import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { resolveAll } from "../src/middleware";
 import { AUDIT_DDL, get, postJson, sqliteFile, track } from "./helpers";
+import { hmacSignature, webhook } from "../../webhooks/src";
 
 interface Caller {
   readonly id: string;
@@ -320,9 +321,9 @@ it("throws at definition for an option 0.17 removed, instead of ignoring it", ()
     } as never),
   ).toThrow(/`authorize` is gone: use `guard`/);
   expect(() =>
-    service.webhook({
+    webhook(service, {
       name: "w",
-      verify: Brick.hmacSignature({ secret: "s", header: "x-signature" }),
+      verify: hmacSignature({ secret: "s", header: "x-signature" }),
       input: Schema.Struct({ id: Schema.String }),
       authorize,
       execute: () => Effect.void,

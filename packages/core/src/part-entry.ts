@@ -1,5 +1,13 @@
 // `@brickkit/core/part`: what Brick's own packages build on. It can change in any release, and apps do not use it.
-export { declareOn } from "./service-internals";
+export { declareAction, declareOn } from "./service-internals";
+export type { ActionCore } from "./action-core";
+export type { ActionHost, AnyActionConfig, InputOf, Stage } from "./action";
+export type { UsesCheck } from "./app-requirements";
+export type { Supplied } from "./middleware";
+export { checkBodyLimit } from "./body-limit";
+export { formFields, formObject } from "./form";
+export { refuseIgnored, refuseInherited } from "./guard";
+export { isObjectSchema } from "./routes";
 export type {
   AppPart,
   AppPartContext,

@@ -174,6 +174,8 @@ A `schedule` is the exception. It needs the package `@brickkit/schedules`, so `b
 
 A `workflow` needs the package `@brickkit/workflows` in the same way. `brick add workflow` refuses until your `package.json` lists it: run `bun add @brickkit/workflows`.
 
+So does a `webhook`, with `@brickkit/webhooks`: run `bun add @brickkit/webhooks`.
+
 ## A generated action starts public or refusing
 
 A new action, and a record action, in a service with no middleware is public. An action says so with `public: true`, which the `explicit-access` rule asks for, and a comment to replace it with middleware before you deploy. When the project has a `storage`, the file also gets a rate limit, and its test runs with a storage, so `brick lint` has nothing to say:

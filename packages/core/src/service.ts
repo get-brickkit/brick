@@ -3,6 +3,7 @@ import type { RunCheck, UsesCheck } from "./app-requirements";
 import { type Handled, type Yielded } from "./handler";
 import {
   createAction,
+  isWebhook,
   type Action,
   type ActionConfig,
   type AnyAction,
@@ -23,6 +24,7 @@ import {
   type BaseContext,
   type CallContext,
 } from "./context";
+import { ACTION_CORE } from "./action-core";
 import { checkRecord, readRecord, type ConfigRecord } from "./config";
 import { useFeature } from "./features";
 import { refuseIgnored, rejectRemoved } from "./guard";
@@ -40,7 +42,6 @@ import {
 } from "./events/listener";
 import type { EventListener } from "./events/types";
 import type { Reveal } from "./sensitive";
-import { createWebhook, isWebhook, type WebhookConfig } from "./webhook";
 import type { KeyValueStorage } from "./storage";
 import type { FilesIn } from "./file-driver";
 import { defineServiceSocket } from "./socket";
@@ -306,52 +307,6 @@ export interface Service<
     TErrors,
     A,
     R | RG | Effect.Services<G | GG> | TRequirement
-  >;
-  /**
-   * Declare a webhook: a route a provider calls. It skips the service's
-   * middleware, as a public action does: `verify` is its check, and `execute`
-   * provides the system actor to any action it runs. `verify` checks the raw body
-   * first and nothing else runs until it accepts; then the payload is checked
-   * against `input`, a delivery already handled is answered `{ duplicate: true }`,
-   * and `execute` runs. Unless `replay` is `false`, the service's or the app's key-value
-   * storage remembers the event ids.
-   *
-   * @example
-   * export const push = hooks.webhook({
-   *   name: "push",
-   *   verify: hmacSignature({ secret, header: "x-hub-signature-256", prefix: "sha256=" }),
-   *   eventId: ({ headers }) => Effect.succeed(headers.get("x-delivery") ?? undefined),
-   *   input: Schema.Struct({ action: Schema.String }),
-   *   execute: ({ input }) => Effect.log(input.action),
-   * });
-   */
-  webhook<
-    TInput extends AnySchema,
-    const TErrors extends ErrorClasses = readonly [],
-    A = never,
-    E = never,
-    R = never,
-    G extends Yielded = never,
-    V = never,
-    VG extends Yielded = never,
-  >(
-    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, G, V, VG> &
-      NoneOf<
-        R | V | Effect.Services<G> | Effect.Services<VG>,
-        Provided<TMiddleware>
-      > & {
-        readonly execute: UsesCheck<
-          R | V | Effect.Services<G> | Effect.Services<VG>,
-          TUses | Supplied<TMiddleware> | Needed<TMiddleware>,
-          TFiles
-        >;
-      },
-  ): Action<
-    TInput,
-    undefined,
-    TErrors,
-    A,
-    R | V | Effect.Services<G> | Effect.Services<VG> | TRequirement
   >;
   /**
    * Declare a listener of the service: an Effect that runs for each event in
@@ -668,7 +623,7 @@ export function Service<
     });
   // Where each action was defined: the same file again replaces it (a dev reload), another file throws.
   const sites = new Map<string, string | undefined>();
-  const keep = <T extends AnyAction>(action: T): T => {
+  const keep = <T extends AnyAction>(action: T, site = definitionSite()): T => {
     const previous = actions.get(action.name);
     if (previous && isWebhook(previous) !== isWebhook(action))
       throw new DuplicateNameError(
@@ -678,7 +633,7 @@ export function Service<
       sites,
       `action "${action.name}" in service "${name}"`,
       action.name,
-      definitionSite(),
+      site,
     );
     actions.set(action.name, action);
     touch();
@@ -753,11 +708,11 @@ export function Service<
       refuseMade("action", config);
       return keep(createAction(service, config));
     },
-    webhook: (config: any) => {
-      useFeature("webhooks");
-      return typeof BRICK_WITHOUT_WEBHOOKS !== "undefined"
-        ? (undefined as never)
-        : keep(createWebhook(service, config));
+    // Not in the types: an app that still calls it learns where it went.
+    webhook: () => {
+      throw new Error(
+        `Service "${name}": \`service.webhook\` is gone. Install @brickkit/webhooks (\`bun add @brickkit/webhooks\`), and declare it with \`webhook(service, { name, verify, input, execute })\`.`,
+      );
     },
     listener: (config: any) =>
       attach("listener", listeners, listenerSites, makeListener(config)),
@@ -833,6 +788,7 @@ export function Service<
     resolveRequest,
   };
   setInternals(service, {
+    declareAction: (make, site) => keep(make(service, ACTION_CORE), site),
     addEvents(refs) {
       events = Object.freeze({ ...events, ...refs });
     },

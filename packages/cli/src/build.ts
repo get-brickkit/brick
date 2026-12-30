@@ -120,11 +120,12 @@ const dashboardInside = (wanted: boolean): BunPlugin => ({
 });
 
 /** The parts of Brick that `build.trim.remove` can name, each as `brick:<name>`. */
-const PARTS = ["openapi", "plugins", "sockets", "telemetry", "webhooks"];
+const PARTS = ["openapi", "plugins", "sockets", "telemetry"];
 const BRICK_NAME = "brick:";
 /** What was a part once, by the name `build.trim.remove` had for it. */
 const PACKAGED: Record<string, string> = {
   files: "Files",
+  webhooks: "Webhooks",
   workflows: "Workflows",
 };
 

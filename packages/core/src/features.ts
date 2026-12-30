@@ -7,15 +7,9 @@ declare global {
   var BRICK_WITHOUT_PLUGINS: true | undefined;
   var BRICK_WITHOUT_SOCKETS: true | undefined;
   var BRICK_WITHOUT_TELEMETRY: true | undefined;
-  var BRICK_WITHOUT_WEBHOOKS: true | undefined;
 }
 
-export type Feature =
-  | "openapi"
-  | "plugins"
-  | "sockets"
-  | "telemetry"
-  | "webhooks";
+export type Feature = "openapi" | "plugins" | "sockets" | "telemetry";
 
 /**
  * What an app may do without. `brick build --compile` reads which of them the
@@ -33,7 +27,6 @@ const without = new Set<Feature | "">([
   typeof BRICK_WITHOUT_PLUGINS === "undefined" ? "" : "plugins",
   typeof BRICK_WITHOUT_SOCKETS === "undefined" ? "" : "sockets",
   typeof BRICK_WITHOUT_TELEMETRY === "undefined" ? "" : "telemetry",
-  typeof BRICK_WITHOUT_WEBHOOKS === "undefined" ? "" : "webhooks",
 ]);
 
 /** Note that the app uses `feature`. Throws in an executable that was built without it. */

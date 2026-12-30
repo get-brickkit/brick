@@ -47,6 +47,7 @@
   "devDependencies": {
     "@brickkit/core": "workspace:*",
     "@brickkit/schedules": "workspace:*",
+    "@brickkit/webhooks": "workspace:*",
     "@brickkit/workflows": "workspace:*",
     "@effect/sql-sqlite-bun": "catalog:",
     "@types/bun": "catalog:",

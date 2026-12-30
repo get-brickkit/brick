@@ -13,6 +13,7 @@ import {
 import { waitFor } from "./events-helpers";
 import { hostSuite } from "./host-suite";
 import { workflowEngine } from "../../workflows/src";
+import { webhook } from "../../webhooks/src";
 
 describe("a host's queue and cron, on SQLite", () =>
   hostSuite(
@@ -78,7 +79,7 @@ describe("needsOf", () => {
     });
     const hooks = (name: string, replay: false | undefined) => {
       const service = Brick.Service(name);
-      service.webhook({
+      webhook(service, {
         name: "hook",
         verify: () => Effect.void,
         input: Schema.Struct({ id: Schema.String }),

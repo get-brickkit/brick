@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
+import { webhook } from "../../webhooks/src";
 import * as Brick from "../src";
 import { IGNORED, type AccessOption } from "../src/guard";
 import { memory } from "../src/storage";
@@ -238,14 +239,15 @@ const FIXTURES: Record<Kind, Fixture> = {
   },
   webhook: {
     declare: ({ service }, make) =>
-      service.webhook(
+      webhook(
+        service,
         make({
           name: "it",
           verify: () => Effect.succeed(true),
           input: Schema.Struct({}),
           replay: false,
           ...run,
-        }),
+        }) as any,
       ),
     path: "/api/main/it",
   },

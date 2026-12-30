@@ -1,3 +1,5 @@
+import type { ActionHost, AnyAction } from "./action";
+import type { ActionCore } from "./action-core";
 import { definitionSite } from "./definition-site";
 import type { EventRef } from "./events/catalog";
 import {
@@ -21,6 +23,11 @@ export interface ServiceInternals {
     made: T,
     site: string | undefined,
   ): Declared<T>;
+  /** Keeps the action that a package makes, as \`service.action\` keeps one. */
+  declareAction<T extends AnyAction>(
+    make: (host: ActionHost, core: ActionCore) => T,
+    site: string | undefined,
+  ): T;
   /** What the packages declared, by kind. */
   declarations(): {
     readonly kind: PartKind;
@@ -30,7 +37,10 @@ export interface ServiceInternals {
 
 const internals = new WeakMap<object, ServiceInternals>();
 
-type Declarations = Pick<ServiceInternals, "declare" | "declarations">;
+type Declarations = Pick<
+  ServiceInternals,
+  "declare" | "declarations" | "declareAction"
+>;
 
 // One for all copies of this package: a package declares on a service that another copy made, and either copy serves it.
 const SHARED = Symbol.for("brickkit.core.declarations");
@@ -44,6 +54,7 @@ export const setInternals = (service: object, own: ServiceInternals) => {
   declarations.set(service, {
     declare: own.declare,
     declarations: own.declarations,
+    declareAction: own.declareAction,
   });
 };
 
@@ -52,6 +63,28 @@ export const internalsOf = (service: object): ServiceInternals =>
 
 /** Whether another installed copy of this package made the service: what this copy keeps beside its own services and handles is missing for it. */
 export const isForeignService = (service: object) => !internals.has(service);
+
+const notAService = (kind: string, name: string) =>
+  new Error(
+    `Brick: the ${kind} "${name}" cannot be declared: what it was given is not a service of this release of @brickkit/core. Pass what Brick.Service() returned, and see \`bun why @brickkit/core\` for a second copy.`,
+  );
+
+/**
+ * Keeps the action that `make` returns on the service: its name is claimed
+ * among the actions, and a plugin that fails takes it along.
+ *
+ * @param url - `import.meta.url` of the module that declares it, so errors name the app's file and not the package's.
+ * @throws When another file declared that name, or `service` is not a service.
+ */
+export function declareAction<T extends AnyAction>(
+  service: AnyService,
+  { kind, name, url }: { kind: string; name: string; url: string },
+  make: (host: ActionHost, core: ActionCore) => T,
+): T {
+  const own = declarations.get(service);
+  if (!own) throw notAService(kind, name);
+  return own.declareAction(make, definitionSite(url));
+}
 
 /**
  * Keeps `made` on the service, as a listener is kept: its name is claimed, its
@@ -65,10 +98,7 @@ export function declareOn<T extends Declarable>(
   made: T,
 ): Declared<T> {
   const own = declarations.get(service);
-  if (!own)
-    throw new Error(
-      `Brick: the ${kind.name} "${made.name}" cannot be declared: what it was given is not a service of this release of @brickkit/core. Pass what Brick.Service() returned, and see \`bun why @brickkit/core\` for a second copy.`,
-    );
+  if (!own) throw notAService(kind.name, made.name);
   // Found here: the copy that made the service may be another one, which does not know the frames of this one.
   return own.declare(kind, made, definitionSite(kind.url));
 }

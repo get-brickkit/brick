@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli`, `@brickkit/alchemy`, `@brickkit/files`, `@brickkit/schedules` and `@brickkit/workflows`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
+What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli`, `@brickkit/alchemy`, `@brickkit/files`, `@brickkit/schedules`, `@brickkit/webhooks` and `@brickkit/workflows`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
 ## Unreleased
 
@@ -160,17 +160,45 @@ const orders = Brick.Service("orders", { uses: [receipts] });
 
 There is no alias. `Brick.Storage` now takes key-value drivers only, so a `Brick.Storage({ driver: s3() })` becomes `files(name, { driver: s3() })`, and `Brick.App({ files })` is gone. The name is no part of a key, so the new name finds the files that are there. Stored files, signed links and `/_brick/files` do not change. `UploadedFile`, `UploadedFiles` and `static` stay in `@brickkit/core`. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#files-are-in-brickkitfiles) has each old and new call. ([#470](https://github.com/get-brickkit/brick/pull/470) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🪝 Webhooks got their own front door
+
+With the schedules, the workflows and the files gone, the webhooks looked around the empty flat and called a van. They now live in `@brickkit/webhooks`, and you install it when a provider calls your app. `service.webhook` becomes a function that takes the service, and the verifiers come with it:
+
+```ts
+// Before
+billing.webhook({
+  name: "stripe",
+  verify: Brick.stripeSignature({ secret }),
+  input,
+  eventId,
+  execute,
+});
+
+// Now
+import { stripeSignature, webhook } from "@brickkit/webhooks";
+
+webhook(billing, {
+  name: "stripe",
+  verify: stripeSignature({ secret }),
+  input,
+  eventId,
+  execute,
+});
+```
+
+There is no alias. Routes, statuses, OpenAPI and the dashboard stay as they were. So do the keys that remember handled events: a delivery that was handled before the upgrade is still known after it. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#webhooks-are-in-brickkitwebhooks) has each old and new call. ([#471](https://github.com/get-brickkit/brick/pull/471) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
-**If your app has a schedule or a workflow, or keeps files,** move them to the new packages:
+**If your app has a schedule, a workflow or a webhook, or keeps files,** move them to the new packages:
 
-1. Run `bun add @brickkit/core`, with `@brickkit/schedules` for schedules, `@brickkit/workflows` for workflows and `@brickkit/files` for files.
+1. Run `bun add @brickkit/core`, with `@brickkit/schedules` for schedules, `@brickkit/workflows` for workflows, `@brickkit/files` for files and `@brickkit/webhooks` for webhooks.
 2. Run the codemod once, as [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#run-the-codemod) shows. It rewrites the calls and the imports, and prints what it leaves to you. Give each `Brick.Storage` of files a name by hand.
 3. Upgrade all `@brickkit` packages together, to the same version.
 
 If only an endpoint or a background loop uses some files, put them in the `uses` of a service too.
 
-There is no migration to run. `brick add schedule` and `brick add workflow` now need their package in your `package.json`. If `build.trim.remove` in your `brick.config.ts` names `brick:workflows` or `brick:files`, take the name out, or the build stops.
+There is no migration to run. `brick add schedule`, `brick add workflow` and `brick add webhook` now need their package in your `package.json`. If `build.trim.remove` in your `brick.config.ts` names `brick:workflows`, `brick:files` or `brick:webhooks`, take the name out, or a build of an executable stops.
 
 **If your app runs on Vercel** and `brick build` named no host for it, such as one mounted through `app.fetch`, it now warns once at the start when it has listeners or schedules. Run a worker with `BRICK_ROLE=worker` on its database, and set `BRICK_ROLE=api` on Vercel. `brick lint` needs no change until you set `host`.
 

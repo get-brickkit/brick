@@ -4,6 +4,7 @@ import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
 import { Activity, WorkflowEngine, durable } from "../../workflows/src";
 import { assert, type Equal } from "./type-assert";
+import { hmacSignature, webhook } from "../../webhooks/src";
 
 class Mailer extends Context.Service<
   Mailer,
@@ -239,14 +240,14 @@ none.action({
   // @ts-expect-error an empty `uses` lists nothing
   execute: () => Mailer.use((mailer) => mailer.send("a")),
 });
-const verify = Brick.hmacSignature({ secret: "s", header: "x-signature" });
-mailing.webhook({
+const verify = hmacSignature({ secret: "s", header: "x-signature" });
+webhook(mailing, {
   name: "ok",
   verify,
   input: Schema.Struct({ id: Schema.String }),
   execute: ({ input }) => Mailer.use((mailer) => mailer.send(input.id)),
 });
-mailing.webhook({
+webhook(mailing, {
   name: "missing",
   verify,
   input: Schema.Struct({ id: Schema.String }),
@@ -258,7 +259,7 @@ plain.action({
   name: "unchecked",
   execute: () => Mailer.use((mailer) => mailer.send("a")),
 });
-plain.webhook({
+webhook(plain, {
   name: "unchecked-hook",
   verify,
   input: Schema.Struct({}),

@@ -235,6 +235,11 @@ export interface Action<
 /** Any action, whatever its schemas. */
 export type AnyAction = Action<any, any, any, any, any>;
 
+/** Whether an action is a webhook's. */
+export function isWebhook(action: object): boolean {
+  return (action as { webhook?: unknown }).webhook !== undefined;
+}
+
 /** The error for input (400) or output (500) that fails its schema. */
 export function invalid(
   action: string,

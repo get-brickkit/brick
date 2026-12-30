@@ -24,6 +24,7 @@ To start a new app instead, run [`bunx @brickkit/cli new my-app`](/docs/cli/new)
 | `@brickkit/cli`          | `brick dev`, `brick build`, `brick start`, the dashboard, and the code generators.      |
 | `@brickkit/files`        | Uploaded files in S3 or a folder. Add it when your app keeps some.                      |
 | `@brickkit/schedules`    | Schedules. Add it when your app has one.                                                |
+| `@brickkit/webhooks`     | Webhooks. Add it when a provider such as Stripe calls your app.                         |
 | `@brickkit/workflows`    | Durable workflows. Add it when your app has one.                                        |
 
 Brick does not re-export Effect or Drizzle. Import `Schema`, `Effect` and `Layer` from `effect`, and tables from `drizzle-orm/sqlite-core` or `drizzle-orm/pg-core`.

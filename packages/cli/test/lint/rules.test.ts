@@ -59,12 +59,12 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: `${S}/orders/webhooks/stripe.webhook.ts`,
-      code: `orders.webhook({ name: "stripe", verify, input: Schema.Struct({}), execute: () => Effect.succeed({}) });\n`,
+      code: `import { webhook } from "@brickkit/webhooks";\nwebhook(orders, { name: "stripe", verify, input: Schema.Struct({}), execute: () => Effect.succeed({}) });\n`,
       errors: 0,
     },
     {
       file: "src/hooks.ts",
-      code: `orders.webhook({ name: "stripe", verify, input: Schema.Struct({}), execute: () => Effect.succeed({}) });\n`,
+      code: `import { webhook } from "@brickkit/webhooks";\nwebhook(orders, { name: "stripe", verify, input: Schema.Struct({}), execute: () => Effect.succeed({}) });\n`,
       errors: 1,
     },
     {
@@ -432,7 +432,7 @@ const CASES: Record<string, Case[]> = {
   "explicit-access": [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "a", guard: () => Effect.void });\ns.action({ name: "b", public: true });\nr.use(Brick.crud({ access: "public" }));\nr.action({ name: "c", record: true, access: "public" });\nr.command("d", { access: { scope } });\ns.webhook({ name: "w", verify, input: Schema.Struct({}) });\n`,
+      code: `import { webhook } from "@brickkit/webhooks";\ns.action({ name: "a", guard: () => Effect.void });\ns.action({ name: "b", public: true });\nr.use(Brick.crud({ access: "public" }));\nr.action({ name: "c", record: true, access: "public" });\nr.command("d", { access: { scope } });\nwebhook(s, { name: "w", verify, input: Schema.Struct({}) });\n`,
       errors: 0,
     },
     {
@@ -515,7 +515,7 @@ const CASES: Record<string, Case[]> = {
   "public-rate-limit": [
     {
       file: "src/a.ts",
-      code: `s.action({ name: "a", guard: () => Effect.void });\ns.action({ name: "b", rateLimit: { per: "ip", max: 5, windowMs: 60_000 } });\nr.action({ name: "c", record: true, access: { scope } });\nr.command("d", { access: "public", rateLimit: [{ per: "ip", max: 5, windowMs: 60_000 }] });\ns.tool({ name: "e", guard: () => Effect.void });\ns.action({ name: "f", dashboard: true });\ns.webhook({ name: "w", verify, input: Schema.Struct({}) });\ns.action({ name: "g", ...secured });\n`,
+      code: `import { webhook } from "@brickkit/webhooks";\ns.action({ name: "a", guard: () => Effect.void });\ns.action({ name: "b", rateLimit: { per: "ip", max: 5, windowMs: 60_000 } });\nr.action({ name: "c", record: true, access: { scope } });\nr.command("d", { access: "public", rateLimit: [{ per: "ip", max: 5, windowMs: 60_000 }] });\ns.tool({ name: "e", guard: () => Effect.void });\ns.action({ name: "f", dashboard: true });\nwebhook(s, { name: "w", verify, input: Schema.Struct({}) });\ns.action({ name: "g", ...secured });\n`,
       errors: 0,
     },
     {
@@ -620,7 +620,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "src/c.ts",
-      code: `s.webhook({ name: "a", description: "A", verify, input });\ns.webhook({ name: "b", verify, input });\n`,
+      code: `import { webhook } from "@brickkit/webhooks";\nwebhook(s, { name: "a", description: "A", verify, input });\nwebhook(s, { name: "b", verify, input });\n`,
       errors: 1,
     },
   ],

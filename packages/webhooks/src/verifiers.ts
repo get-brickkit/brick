@@ -1,8 +1,13 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import type { Setting } from "@brickkit/core";
+import {
+  formFields,
+  type Handled,
+  holdConfigs,
+  readSetting,
+  type Yielded,
+} from "@brickkit/core/part";
 import { Cause, Clock, Effect, Redacted } from "effect";
-import type { Handled, Yielded } from "./handler";
-import { holdConfigs, readSetting, type Setting } from "./config";
-import { formFields } from "./form";
 import type { WebhookRequest, WebhookVerifier } from "./webhook";
 
 type SecretInput = Setting | Redacted.Redacted<string>;
@@ -48,9 +53,18 @@ const holding = <T extends object>(
   verify: T,
 ): T => holdConfigs(verify, typeof secret === "function" ? [] : listOf(secret));
 
+// Another copy of this package may have made the verifier: its failure is known by this mark, not by its class.
+const LOOKUP_FAILED = Symbol.for("brickkit.core.secret-lookup-failed");
+
+/** Whether `error` says that a secret lookup failed. */
+export const isLookupFailure = (error: unknown): error is SecretLookupFailed =>
+  (error as { [LOOKUP_FAILED]?: true } | null | undefined)?.[LOOKUP_FAILED] ===
+  true;
+
 /** A secret lookup failed (an Effect failure, a throw or a defect): the webhook answers 503. Carries the error's class or tag, never its message. */
-export class SecretLookupFailed extends Error {
+class SecretLookupFailed extends Error {
   override readonly name = "SecretLookupFailed";
+  readonly [LOOKUP_FAILED] = true;
   constructor(readonly kind: string) {
     super(`The secret lookup failed (${kind})`);
   }

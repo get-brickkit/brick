@@ -136,7 +136,7 @@ it("ships an order once", () =>
 ## Old versions and the docs
 
 - An app that imports `@brickkit/effect`, `@brickkit/crud`, Elysia or TypeBox, or writes Promise callbacks, runs an older Brick. Read `https://www.brickkit.dev/docs/upgrade-from-0-16.md` before you change it.
-- An app that calls `service.schedule` or `Brick.Files`, or writes `workflow: true`, follows `https://www.brickkit.dev/docs/upgrade-from-0-21.md`.
+- An app that calls `service.schedule`, `service.webhook` or `Brick.Files`, or writes `workflow: true`, follows `https://www.brickkit.dev/docs/upgrade-from-0-21.md`.
 - An app that calls `brick({ ... })`, `defineService` or another `define*` function, or `defineSecret`, runs 0.17. Read `https://www.brickkit.dev/docs/upgrade-from-0-17.md`.
 - `https://www.brickkit.dev/llms.txt` lists every docs page. Each page has a `.md` URL. `/docs/reference/cheatsheet.md` has the most-used calls, `/docs/reference/api.md` every export, and `/docs/guides.md` one recipe per task.
 - Read the package scripts and the existing services before you change code.
