@@ -245,7 +245,7 @@ export function s3Client(settings: S3Settings): S3Client {
     body?: Blob | Uint8Array<ArrayBuffer> | string;
     signal?: AbortSignal;
   }
-  // Signed in its headers: traces and the errors of `fetch` hold the URL.
+  // Signed in its headers, so its URL is the plain address of the object.
   const request = (method: string, key: string, call: Call) => {
     const path = pathOf(key);
     const query = call.query ?? {};
@@ -267,7 +267,7 @@ export function s3Client(settings: S3Settings): S3Client {
       },
       body: call.body,
       signal: call.signal,
-      // A redirect would take the session token to another host.
+      // S3 answers a signed request itself, so a redirect is an error.
       redirect: "manual",
     });
   };

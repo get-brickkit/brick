@@ -476,7 +476,7 @@ describe("the requests", () => {
     expect(await code(s3.client.write("k", stuck, streamed))).toBe("HTTP_403");
   });
 
-  it("never sends the credentials to a redirect's host, or puts them in an error", async () => {
+  it("takes a redirect as an error, and names a wrong setting without its value", async () => {
     let reached = false;
     using other = serve(() => {
       reached = true;

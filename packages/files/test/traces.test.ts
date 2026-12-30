@@ -13,7 +13,6 @@ it("records each call to S3 by its method and path, and no key, token or signatu
   onTestFinished(recordSpans());
   const fake = fakeS3();
   onTestFinished(() => void fake.server.stop(true));
-  // Bun's `fetch` names the URL in the error for such an answer.
   const broken = createServer((socket) => {
     socket.on("error", () => {});
     socket.once("data", () => socket.end("not http\r\n\r\n"));
