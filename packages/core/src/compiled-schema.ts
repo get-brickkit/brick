@@ -42,14 +42,17 @@ const codeOf = (ast: SchemaAST.AST) => {
  * Has Effect check `ast` with a function written for it, and not by walking it
  * for each value: both give the same values and issues. An executable has the
  * function when the build saw the same schema, which the hash tells: one that
- * reads a limit from the environment may differ. Elsewhere Effect writes it now,
+ * takes a field from the environment differs. Elsewhere Effect writes it now,
  * or walks the schema where code cannot be made from text, as on Cloudflare: an
- * answer of 50 rows then takes twice the time, and no test notices.
+ * answer of 50 rows then takes twice the time, and no test notices. An
+ * executable walks it without that try, as the call alone makes Bun keep more
+ * of itself.
  */
 const prepare = (ast: SchemaAST.AST): void => {
   const install = built && built.get(codeOf(ast).hash);
   if (install) install([ast]);
-  else SchemaJITCompiler.enable(ast);
+  else if (typeof BRICK_WITHOUT_JIT === "undefined")
+    SchemaJITCompiler.enable(ast);
 };
 
 /** Tells a running build which decoder the app will want. */

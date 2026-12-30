@@ -122,13 +122,27 @@ export default defineConfig({
     compile: true,
     trim: {
       allow: ["interpreter"],
-      remove: ["webassembly", "image", "shell"],
+      remove: ["ffi", "image", "shell"],
     },
   },
 });
 ```
 
 `allow` keeps a feature. Allow `interpreter` when a dependency calls `eval()` or `new Function()`. `remove` leaves out a feature even when code uses it, so test the executable after you add a name. `locales` limits the languages that `Intl` knows on Linux and Windows.
+
+### Remove the features that nothing names
+
+Bun keeps a feature when it cannot prove that your program never uses it. At the end of the build, `brick build --compile` lists the features of Bun that no file of the build names, dependencies included:
+
+```text
+No file of the build names these features of Bun: ffi, image, temporal, shell.
+```
+
+Put the names in `build.trim.remove` for a smaller file. The build only tells: without your change, it compiles as before. The list holds only the features that save at least 0.1 MB each, the largest first. For a small app, removing the whole list saves about 3 MB on Linux and 4 MB on macOS.
+
+The check reads the text of each file. Code that passes `Bun` itself on, as `export const bun = Bun` does, can use any of its names, so none of the `Bun.*` features is listed then. The check cannot see a name that your code puts together, `Bun` that your code takes out of `globalThis` by its name, as `const { Bun: bun } = globalThis` does, `process.getBuiltinModule("bun")`, or the code that a plugin of `build.plugins` returns. A removed feature that your app or a dependency does use throws `ERR_FEATURE_REMOVED` when it is called, so test the executable.
+
+A feature that a file names is not listed, also when that code never runs. With `interpreter` in `build.trim.allow`, the build lists nothing, as the executable can then run code that the build never read.
 
 ### Leave out parts of Brick
 
@@ -151,7 +165,7 @@ export default defineConfig({
 });
 ```
 
-The parts are `brick:files`, `brick:openapi`, `brick:plugins`, `brick:sockets`, `brick:telemetry`, `brick:webhooks`, and `brick:workflows`. All of them together are less than 1 MB.
+The parts are `brick:files`, `brick:openapi`, `brick:plugins`, `brick:sockets`, `brick:telemetry`, `brick:webhooks`, and `brick:workflows`. Telemetry is the one that counts: without it, a small app went from 61.7 to 56.5 MB on Linux, and from 54.9 to 49.2 MB on macOS. An app on Postgres gains less than 0.3 MB from it, unless it also uses [`build.bundle`](#compile-one-bundle).
 
 **Name only what the app never uses.** The list cannot show a part that the app turns on with an environment variable in production, such as `telemetry: Boolean(process.env.OTEL_URL)`, or a part that it first uses in a request. An app that uses a part that was left out throws an error that names the part, when it starts or in that request. The build stops when you name a part that the app uses while it loads.
 
@@ -169,7 +183,7 @@ An old profile still works: Bun skips the functions it no longer finds.
 
 ### Compile one bundle
 
-The compiler reads the app module by module, and it compiles functions that nothing calls. `build.bundle: true` bundles the app into one file first, which drops those functions. One app with 1,500 modules became 2.7 MB smaller. Check these points before you turn it on:
+The compiler reads the app module by module, and it compiles functions that nothing calls. `build.bundle: true` bundles the app into one file first, which drops those functions. One app with 1,500 modules became 2.7 MB smaller, and a small app on Linux went from 61.7 to 58.1 MB. Check these points before you turn it on:
 
 - **Files beside a module**: `import.meta.url` and `import.meta.dir` belong to the bundle, not to your module. Code that finds a file with them no longer finds it. An app with a production dashboard cannot use `build.bundle`.
 - **Computed imports**: `import("./jobs/" + name)` finds no module in a bundle, and throws when it runs. The build warns when it sees such an import in your own files. It does not look inside packages, and it can miss one, so search your code for `import(` too. Import by a fixed name.

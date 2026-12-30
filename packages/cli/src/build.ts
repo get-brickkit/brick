@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import type * as Brick from "@brickkit/core";
 import type { BunPlugin } from "bun";
 import { loadBrickApp } from "./app-entry";
+import { bunFeatures } from "./bun-features";
 import { missingDriversThrow } from "./optional-drivers";
 import { ownModule } from "./own-module";
 import { GLOBAL_SYMBOL } from "./protocol";
@@ -29,6 +30,7 @@ import {
   writeDashboardExtension,
   type DashboardExtensionOptions,
 } from "./dashboard-extension";
+import { effectLiterals } from "./effect-literals";
 
 export interface BuildApplicationOptions {
   /** A module that exports an app, as its default export or as `app`, without starting a server. */
@@ -478,6 +480,7 @@ export async function buildApplication(options: BuildApplicationOptions) {
   await mkdir(dirname(outdir), { recursive: true });
   let unused: string[] = [];
   let warnings: string[] = [];
+  let unnamed: string[] = [];
   const staging = await mkdtemp(join(dirname(outdir), ".brick-build-"));
   try {
     const dashboard = (await writeDashboardExtension(
@@ -534,12 +537,21 @@ export function named() {}
         define: {
           "process.env.NODE_ENV": "process.env.NODE_ENV",
           ...parts.define,
+          // An executable cannot make code from text, unless it holds the interpreter.
+          ...(options.trim?.allow?.includes("interpreter")
+            ? {}
+            : { BRICK_WITHOUT_JIT: "true" }),
         },
-        plugins: [missingDriversThrow, dashboardInside(inside)],
+        plugins: [missingDriversThrow, dashboardInside(inside), effectLiterals],
       };
+      const features = bunFeatures(options.trim ?? {});
       const withAppPlugins = {
         ...shared,
-        plugins: [...(options.plugins ?? []), ...shared.plugins],
+        plugins: [
+          features.plugin,
+          ...(options.plugins ?? []),
+          ...shared.plugins,
+        ],
       };
       const compile = async () => {
         const bundled = options.bundle
@@ -570,6 +582,7 @@ export function named() {}
       ]);
       if (types.status === "rejected") throw types.reason;
       if (compiled.status === "rejected") throw compiled.reason;
+      unnamed = features.unnamed();
     } else
       await bundle({
         entrypoints: [main],
@@ -597,6 +610,7 @@ export function named() {}
       ir,
       dashboard,
       unused,
+      unnamed,
       warnings,
       notes,
     };

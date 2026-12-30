@@ -49,6 +49,34 @@ export default Brick.App({ services, layer: Reports });
 
 A logger in your `layer` now gets every failure that Brick logs while your app runs, also those of requests, sockets and background loops, which went around it to the console. And three crashes that nobody heard of are told of now: a defect in your own workflow, a cleanup that crashes beside an error that was answered, and an answer that breaks after its call, such as a 409 with a `BigInt` in its details. ([#463](https://github.com/get-brickkit/brick/pull/463) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🧳 The executable packs lighter
+
+Your compiled server took Bun features along that it could not reach, like a suitcase full of ski boots for a week at the beach. Bun keeps whatever it cannot rule out, and a few lines in Brick and Effect left it unsure. The build now writes them so that Bun can tell. Your app answers as before.
+
+You open the suitcase yourself, though: with the default settings, the file is as large as it was. With `build.bundle: true`, a small app went from 68.1 to 58.1 MB on Linux, where a bundle used to make the file larger, and from 53.9 to 51.2 MB on macOS. An app that does not use telemetry can leave it out. That now takes a small app from 61.7 to 56.5 MB on Linux and from 54.9 to 49.2 MB on macOS, without a bundle:
+
+```ts
+build: {
+  compile: true,
+  trim: { remove: ["brick:telemetry"] },
+},
+```
+
+With both, it is 52.9 MB on Linux and 45.3 MB on macOS. An app on Postgres gains only from the bundle: 70.1 to 62.5 MB on Linux. ([#464](https://github.com/get-brickkit/brick/pull/464) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🧾 The build tells you what else can go
+
+`brick build --compile` now lists the features of Bun that no file of your app or its dependencies names. It only tells you. To leave them out, copy the names:
+
+```ts
+build: {
+  compile: true,
+  trim: { remove: ["ffi", "image", "shell"] },
+},
+```
+
+It names only features that save at least 0.1 MB each. For a small app, the whole list saves about 3 MB on Linux and 4 MB on macOS. The check reads text, so it cannot see everything: a removed feature that is used after all throws `ERR_FEATURE_REMOVED`. Test the executable after you add a name. ([#464](https://github.com/get-brickkit/brick/pull/464) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### 🏕️ Your host tells you before, not after
 
 You added a nightly schedule and deployed to Vercel. The API answered, and the schedule never ran, because a function stops between requests. Nothing said so, then or later. Now you name the host:

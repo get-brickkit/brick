@@ -2,6 +2,8 @@ declare global {
   // What `brick build --compile` defines, with Bun's `define`. Read each with `typeof` where the code is, as the
   // bundler drops a branch only when it can see the test.
   var BRICK_WITHOUT_FILES: true | undefined;
+  /** No part of Brick: an executable that cannot make code from text, unless `build.trim.allow` names `interpreter`. */
+  var BRICK_WITHOUT_JIT: true | undefined;
   var BRICK_WITHOUT_OPENAPI: true | undefined;
   var BRICK_WITHOUT_PLUGINS: true | undefined;
   var BRICK_WITHOUT_SOCKETS: true | undefined;

@@ -547,6 +547,10 @@ const build = Command.make(
       console.log(
         `Not used while the app loaded: ${result.unused.join(", ")}. The executable holds them. If the app never uses one, also not later or with other environment variables, name it in build.trim.remove for a smaller file.`,
       );
+    if (result.unnamed.length)
+      console.log(
+        `No file of the build names these features of Bun: ${result.unnamed.join(", ")}. Name them in build.trim.remove for a smaller file. If a dependency uses a removed feature in a way that this check cannot see, the call throws ERR_FEATURE_REMOVED, so test the executable.`,
+      );
   }),
 ).pipe(
   Command.withDescription("Compile the app an entry exports into a Bun server"),
