@@ -51,6 +51,7 @@
     "testing",
     "openapi",
     "deploy",
+    "hosts",
     "upgrade-from-0-17",
     "upgrade-from-0-16",
     "[Changelog](/changelog)"

@@ -8,6 +8,7 @@ import {
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { kebabCase } from "@brickkit/core/client";
 import { ConfigError, type LoadedConfig } from "./config";
+import { check, hostOf, type Need } from "./host-check";
 import {
   DEFINITION_EXTENSIONS,
   DEFINITION_FILE,
@@ -511,12 +512,19 @@ export function planAdd(
   const middleware = /\bmiddleware\b/.test(code(service.source!));
   const database = databaseOf(service);
   const storage = /\bStorage\(|storage\s*:/.test(text);
+  /** The storage a note suggests: `memory()`, unless the host refuses it. */
+  const host = hostOf(project.config.host);
+  // @brickkit/alchemy gives an app without a storage one.
+  const given = host.name === "cloudflare";
+  const driver = check([{ kind: "memory" }], host).length
+    ? "Brick.redis()"
+    : "Brick.memory()";
   /** A public handler gets a rate limit when a storage can count; otherwise a note says to add both. */
   const limited = (what: string, target: string) => {
     if (middleware) return false;
     if (storage) return true;
     plan.notes.push(
-      `${what} is public: add storage: Brick.Storage({ driver: Brick.memory() }) to Brick.App({ ... }), and rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }] to ${target}.`,
+      `${what} is public: add ${given ? "" : `storage: Brick.Storage({ driver: ${driver} }) to Brick.App({ ... }), and `}rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }] to ${target}.`,
     );
     return false;
   };
@@ -728,12 +736,29 @@ export function planAdd(
       plan.notes.push(
         `Set ${secret} in the environment, which brick start checks.`,
       );
-      if (!storage)
+      if (!storage && !given)
         plan.notes.push(
-          `Webhooks drop repeated deliveries in a storage: add storage: Brick.Storage({ driver: Brick.memory() }) to Brick.App({ ... }).`,
+          `Webhooks drop repeated deliveries in a storage: add storage: Brick.Storage({ driver: ${driver} }) to Brick.App({ ... }).`,
         );
       break;
     }
+  }
+  if (
+    kind === "schedule" ||
+    kind === "workflow" ||
+    kind === "listener" ||
+    kind === "socket"
+  ) {
+    const need = { name: def.name, service: service.name };
+    const needs: Need[] = [
+      // On Cloudflare it counts that the workflow is registered in the app's layer.
+      { kind: kind === "workflow" && given ? "engine" : kind, ...need },
+    ];
+    // shortcut: a text search for the option; the app is not loaded here.
+    if (kind === "socket" && !/\bbroker\b/.test(codeOf(importedFiles(project))))
+      needs.push({ kind: "broker", ...need });
+    for (const { text: note } of check(needs, hostOf(project.config.host)))
+      plan.notes.push(note);
   }
   return plan;
 }

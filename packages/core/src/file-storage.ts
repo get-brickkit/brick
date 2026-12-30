@@ -475,6 +475,10 @@ export const fileStorage = (driver: FileDriver): FileStorage => {
       );
 };
 
+/** The directory that `storage` writes to, when it is a local one. */
+export const localDirOf = (storage: object): string | undefined =>
+  drivers.get(storage)?.local;
+
 const warned = new WeakSet<FileDriver>();
 
 /**

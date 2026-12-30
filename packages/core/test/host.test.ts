@@ -310,3 +310,137 @@ describe("socketsOf", () => {
     await app.stop();
   });
 });
+
+describe("needsOf, for a host check", () => {
+  const limit = { per: "ip" as const, max: 1, windowMs: 1000 };
+  const storage = () => Brick.Storage({ driver: Brick.memory() });
+  const limited = () => {
+    const service = Brick.Service("limited");
+    service.action({
+      name: "go",
+      public: true,
+      method: "GET",
+      path: "/go",
+      rateLimit: [limit],
+      execute: () => Effect.void,
+    });
+    return service;
+  };
+
+  const chat = () => {
+    const service = Brick.Service("chat");
+    service.socket({
+      name: "live",
+      path: "/live",
+      public: true,
+      client: {},
+      server: {},
+    } as never);
+    return service;
+  };
+
+  it("counts the rate limit of a tool without http", () => {
+    const service = Brick.Service("bot");
+    service.tool({
+      name: "ask",
+      description: "Ask",
+      public: true,
+      rateLimit: [limit],
+      input: Schema.Struct({}),
+      execute: () => Effect.void,
+    } as never);
+    const of = (options: object) =>
+      needsOf(Brick.App({ services: [service], ...options }));
+    expect(of({}).storage).toBe(true);
+    expect(of({ storage: storage() }).memoryStorage).toBe(true);
+  });
+
+  it("keeps a listener's counter apart from those of requests", () => {
+    const service = Brick.Service("mail", {
+      events: { sent: Schema.Struct({}) },
+      database: Brick.Database("mail", {
+        sqlite: ":memory:",
+        tables: { outbox: Brick.outboxTable("sqlite") },
+      }),
+    });
+    service.listener({
+      name: "send",
+      on: "mail.sent",
+      rateLimit: { max: 1, windowMs: 1000 },
+      run: () => Effect.void,
+    });
+    const needs = needsOf(
+      Brick.App({ services: [service], storage: storage() }),
+    );
+    expect(needs.memoryStorage).toBe(false);
+    expect(needs.memoryListeners).toBe(true);
+    expect(needs.memoryValues).toBe(false);
+    expect(needsOf(Brick.App({ services: [service] })).storage).toBe(true);
+  });
+
+  it("tells a memory() that only holds the app's own values", () => {
+    const needs = needsOf(Brick.App({ services: [], storage: storage() }));
+    expect(needs.memoryValues).toBe(true);
+    expect(needs.memoryStorage).toBe(false);
+    expect(
+      needsOf(Brick.App({ services: [limited()], storage: storage() }))
+        .memoryValues,
+    ).toBe(false);
+  });
+
+  it("tells redis() and redisBroker()", () => {
+    const needs = needsOf(
+      Brick.App({
+        services: [chat()],
+        storage: Brick.Storage({ driver: Brick.redis() }),
+        sockets: { broker: Brick.redisBroker(), secret: "s".repeat(32) },
+      }),
+    );
+    expect(needs.redisStorage).toBe(true);
+    expect(needs.redisBroker).toBe(true);
+    expect(needs.memoryValues).toBe(false);
+    const none = needsOf(Brick.App({ services: [] }));
+    expect([none.redisStorage, none.redisBroker]).toEqual([false, false]);
+  });
+
+  it("counts an explicit localBroker() as local", () => {
+    const service = chat();
+    const local = (sockets?: object) =>
+      needsOf(Brick.App({ services: [service], sockets } as never)).localBroker;
+    expect(local()).toBe(true);
+    expect(local({ broker: Brick.localBroker() })).toBe(true);
+    expect(local({ broker: Brick.redisBroker(), secret: "s".repeat(32) })).toBe(
+      false,
+    );
+  });
+
+  it("tells the databases that open their own connection", () => {
+    const service = (name: string, config: object) =>
+      Brick.Service(name, {
+        database: Brick.Database(name, { tables: {}, ...config } as never),
+      });
+    const needs = needsOf(
+      Brick.App({
+        services: [
+          service("file", { sqlite: "./a.db" }),
+          service("ram", { sqlite: ":memory:" }),
+          service("url", { postgres: "postgres://localhost/a" }),
+          service("hosted", { engine: "postgres" }),
+        ],
+      }),
+    );
+    expect(needs.sqliteFiles).toEqual(["file"]);
+    expect(needs.ownConnections).toEqual(["ram", "url"]);
+  });
+
+  it("tells a SQLite file that only a workflow engine uses", () => {
+    const database = Brick.Database("flows", {
+      sqlite: "./flows.db",
+      tables: {},
+    });
+    const layer = Brick.workflowEngine(database);
+    expect(
+      needsOf(Brick.App({ services: [], layer: layer as never })).sqliteFiles,
+    ).toContain("flows");
+  });
+});

@@ -13,6 +13,8 @@ import { isCrudEvent } from "./protocol";
 import { loadBrickApp } from "./app-entry";
 import type { LintSeverity, LoadedConfig } from "./config";
 import { APP_RULES } from "./lint/presets";
+import { canFind, check as checkHost, hostOf, needsFrom } from "./host-check";
+import type { Need } from "./host-check";
 import { projectRules } from "./lint/project";
 import { serviceFolders, type BrickSettings } from "./lint/ast";
 import { runFileRules, type LintMessage } from "./lint/run";
@@ -31,6 +33,7 @@ const SOURCE = new Bun.Glob(
 );
 
 interface AppCheck {
+  host: ReturnType<typeof hostOf>;
   settings: BrickSettings;
   root: string;
   entry: string;
@@ -58,6 +61,7 @@ export async function runLint(options: {
     if (project.file) await writeServiceManifest(project);
     messages.push(
       ...(await checkApp({
+        host: hostOf(project.config.host),
         settings,
         root,
         entry,
@@ -119,7 +123,13 @@ function lineOf(source: string, index: number) {
   return source.slice(0, index).split("\n").length;
 }
 
-type Add = (file: string, message: string, line?: number) => void;
+/** `severity` lowers one finding below that of its rule. */
+type Add = (
+  file: string,
+  message: string,
+  line?: number,
+  severity?: "warn",
+) => void;
 type AppRule = (check: AppCheck, app: Brick.App, add: Add) => unknown;
 
 /** Each app rule's check; a rule in APP_RULES without one fails to compile. */
@@ -131,6 +141,7 @@ const APP_CHECKS: Record<(typeof APP_RULES)[number], AppRule> = {
   "declared-events": declaredEvents,
   "declared-config": declaredConfig,
   "test-colocated": testColocated,
+  host: hostCannotRun,
 };
 
 async function checkApp(check: AppCheck): Promise<LintMessage[]> {
@@ -164,8 +175,8 @@ async function checkApp(check: AppCheck): Promise<LintMessage[]> {
   for (const [rule, run] of Object.entries(APP_CHECKS)) {
     const severity = check.severity(rule);
     if (severity === "off") continue;
-    await run(check, app, (file, text, line) =>
-      messages.push(message(rule, severity, file, text, line)),
+    await run(check, app, (file, text, line, lower) =>
+      messages.push(message(rule, lower ?? severity, file, text, line)),
     );
   }
   return messages;
@@ -389,5 +400,89 @@ function testColocated(check: AppCheck, app: Brick.App, add: Add) {
     );
     if (!tested)
       add(file, `${basename(file)} has no ${match[1]}.test.ts beside it.`);
+  }
+}
+
+/** The calls that define what a finding of `brick/host` names, the most telling first. */
+function definedAs({ kind, name }: Need): RegExp[] {
+  const quoted = name && `(["'\`])${RegExp.escape(name)}\\1`;
+  const property = new RegExp(`\\bname\\s*:\\s*${quoted}`);
+  switch (kind) {
+    case "database":
+      return [new RegExp(`\\bDatabase\\(\\s*${quoted}`)];
+    case "files":
+      return [new RegExp(`\\bFiles\\(\\s*${quoted}`), /\blocal\s*:/];
+    case "memory":
+    case "listenerMemory":
+    case "values":
+      return [/\bmemory\s*\(/];
+    case "storage":
+    case "listenerStorage":
+      return [/\brateLimit\s*:/, /\breplay\s*:/];
+    case "background":
+      return [/\bbackground\s*\(/];
+    case "engine":
+      return [/\bworkflowEngine\s*\(/];
+    case "schedule":
+      return [
+        new RegExp(`\\.schedule\\(\\s*\\{\\s*${property.source}`),
+        property,
+      ];
+    case "listener":
+      return [
+        new RegExp(`\\.listener\\(\\s*\\{\\s*${property.source}`),
+        property,
+      ];
+    case "connection":
+      return [new RegExp(`\\bDatabase\\(\\s*${quoted}`)];
+    case "redis":
+      return [/\bredis\s*\(/];
+    case "redisBroker":
+      return [/\bredisBroker\s*\(/];
+    case "socket":
+    case "rawSocket":
+    case "broker":
+      return [
+        new RegExp(`\\.(?:socket|rawSocket)\\(\\s*\\{\\s*${property.source}`),
+        property,
+      ];
+    case "workflow":
+      return [property];
+  }
+}
+
+async function hostCannotRun(check: AppCheck, app: Brick.App, add: Add) {
+  if (!canFind(check.host)) return;
+  const found = checkHost(await needsFrom(app, check.entry), check.host);
+  const files = found.length
+    ? sourceFiles(check, app).map((file) => ({
+        file,
+        source: readFileSync(file, "utf8"),
+      }))
+    : [];
+  for (const { level, text, need } of found) {
+    // The service's own folder first: two services may give a name to their own.
+    const folders = need.service
+      ? serviceFolders(need.service).map(
+          (folder) => resolve(check.services, folder) + sep,
+        )
+      : [];
+    const own = (file: string) =>
+      folders.some((folder) => file.startsWith(folder));
+    // Every pattern in the service's files, then every pattern in the others.
+    const groups = [
+      files.filter(({ file }) => own(file)),
+      files.filter(({ file }) => !own(file)),
+    ];
+    let at: [string, number] = [check.entry, 1];
+    search: for (const group of groups)
+      for (const pattern of definedAs(need))
+        for (const { file, source } of group) {
+          const index = source.search(pattern);
+          if (index === -1) continue;
+          at = [file, lineOf(source, index)];
+          break search;
+        }
+    add(at[0], text, at[1], level === "warning" ? "warn" : undefined);
   }
 }

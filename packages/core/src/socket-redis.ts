@@ -153,6 +153,12 @@ export function connection(
   };
 }
 
+const onRedis = new WeakSet<SocketBroker>();
+
+/** Whether `redisBroker()` made `broker`. */
+export const isRedisBroker = (broker: SocketBroker): boolean =>
+  onRedis.has(broker);
+
 /**
  * Fans socket emits and kicks out across processes through Redis pub/sub, one
  * channel per room topic. An emit is a PUBLISH only: every process, the emitting
@@ -368,5 +374,6 @@ export function redisBroker(options: RedisBrokerOptions = {}): SocketBroker {
       holdConfigs(broker, [url]),
       Effect.map(readSetting(url!), known.resolve),
     );
+  onRedis.add(broker);
   return broker;
 }

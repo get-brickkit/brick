@@ -10,6 +10,7 @@ import {
 } from "effect";
 import { unref } from "./events/unref";
 import { ProcessRole } from "./role";
+import { noteBackground } from "./features";
 import { ATTR } from "./client/telemetry-names";
 import { logLineOf, tell } from "./failures";
 import { asRun } from "./told";
@@ -112,6 +113,7 @@ export const background = <E, R>(
     throw new Error(
       `Brick: background '${name}': every must be a positive duration.`,
     );
+  noteBackground();
   const work = run(name, effect);
   return Layer.effectDiscard(
     Effect.gen(function* () {
