@@ -123,7 +123,7 @@ export const questions = [
   {
     ask: "Where can I run it?",
     answer:
-      "Anywhere Bun runs, such as your own server or a Docker container. Brick also runs on Cloudflare Workers.",
+      "Anywhere Bun runs, such as your own server or a Docker container. Brick also runs on Cloudflare Workers, and an app can serve on Node, where some parts still need Bun.",
   },
   {
     ask: "Is it ready for production?",

@@ -11,12 +11,14 @@
     "sourceMap": true,
     "types": ["bun"],
     "paths": {
+      "#brick-platform": ["./packages/core/src/platform/bun.ts"],
       "@brickkit/core": ["./packages/core/src"],
       "@brickkit/core/client": ["./packages/core/src/client/index.ts"],
       "@brickkit/core/tanstack-query": [
         "./packages/core/src/client/tanstack-query.ts"
       ],
       "@brickkit/core/host": ["./packages/core/src/host.ts"],
+      "@brickkit/core/node": ["./packages/core/src/node-entry.ts"],
       "@brickkit/core/testing": ["./packages/core/src/testing.ts"],
       "@brickkit/core/part": ["./packages/core/src/part-entry.ts"],
       "@brickkit/files": ["./packages/files/src"],

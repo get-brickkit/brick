@@ -10,7 +10,12 @@ import {
   type AppNeeds,
   type AppOptions,
 } from "./server";
-import type { SocketBroker, SocketMount } from "./socket-host";
+import type {
+  HostSocket,
+  HostSocketServer,
+  SocketBroker,
+  SocketMount,
+} from "./socket-host";
 
 export { Execution } from "./events/execution";
 export { RecordingHooks } from "./events/recording-hooks";
@@ -58,38 +63,6 @@ export const fireSchedule = (
 export const nextDueAt: Effect.Effect<Date | undefined, never, Events> =
   Events.use(({ host }) => host.nextAt);
 
-/** One connection of a server that is not Bun's, as the app's sockets use it. */
-export interface HostSocket {
-  /** What `upgrade` was given. */
-  readonly data: any;
-  readonly readyState: number;
-  /** Returns 0 when the frame was dropped. */
-  send(frame: string | ArrayBufferView | ArrayBuffer): number;
-  close(code?: number, reason?: string): void;
-  subscribe(topic: string): void;
-  unsubscribe(topic: string): void;
-  isSubscribed(topic: string): boolean;
-}
-
-/** A server that is not Bun's, as the app's sockets use it. */
-export interface HostSocketServer {
-  /**
-   * Accepts the connection, and calls `open` with its `HostSocket`. With
-   * `refusal`, `open` only closes it with that code and reason, so a server
-   * whose connections cost something may do so itself, without calling `open`.
-   */
-  upgrade(
-    request: Request,
-    options: {
-      readonly data: any;
-      readonly headers?: HeadersInit;
-      readonly refusal?: { readonly code: number; readonly reason: string };
-    },
-  ): boolean;
-  /** Sends to every connection that subscribed to `topic`. */
-  publish(topic: string, frame: string): void;
-}
-
 /** The app's sockets, for a server that is not Bun's. */
 export interface HostSockets {
   /** Whether `request` asks for one of the app's sockets. */
@@ -113,16 +86,18 @@ export const socketsOf = (app: App<any, any>): HostSockets | undefined => {
     mount && {
       broker: mount.broker,
       matches: mount.matches,
-      upgrade: (request, server) => mount.upgrade(request, server as never),
-      open: (socket) => mount.websocket.open!(socket as never),
+      upgrade: (request, server) => mount.upgrade(request, server),
+      open: (socket) => mount.websocket.open!(socket),
       message: (socket, value) =>
-        void mount.websocket.message!(socket as never, value as string),
+        void mount.websocket.message!(socket, value as string),
       close: (socket, code, reason) =>
-        void mount.websocket.close!(socket as never, code, reason),
+        void mount.websocket.close!(socket, code, reason),
     }
   );
 };
 export type {
+  HostSocket,
+  HostSocketServer,
   SocketBroker,
   SocketBrokerMessage,
   SocketDelivered,

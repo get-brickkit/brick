@@ -25,7 +25,7 @@ Brick is a TypeScript backend framework on Bun and [Effect](https://effect.websi
 
 ## Install
 
-You need Bun 1.2 or later.
+You need Bun 1.2 or later. An app can also [serve on Node](https://www.brickkit.dev/docs/node) 22.19 or newer, while the `brick` command and SQLite still need Bun.
 
 ```sh
 bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6

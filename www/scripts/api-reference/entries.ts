@@ -54,6 +54,13 @@ export const ENTRY_POINTS: EntryPoint[] = [
       "TestApp: an app per test, as a layer, with a fetch handler and a cleanup.",
   },
   {
+    slug: "core-node",
+    specifier: "@brickkit/core/node",
+    file: "packages/core/src/node-entry.ts",
+    tsconfig: "packages/core/tsconfig.json",
+    description: "createServer: a node:http server of an app, for a host.",
+  },
+  {
     slug: "alchemy-cloudflare",
     specifier: "@brickkit/alchemy/cloudflare",
     file: "packages/alchemy/src/cloudflare/index.ts",

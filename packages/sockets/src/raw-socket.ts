@@ -6,6 +6,8 @@ import {
   SOCKET_CLOSE,
   SOCKET_MAX_BYTES,
   SPAN,
+  type HostSocket,
+  type HostSocketServer,
   type RawSocketStats,
   type SocketCore,
   type SocketRunner,
@@ -216,15 +218,14 @@ export function defineRawSocket(
   };
 }
 
+/** A connection of the server, with what it keeps. */
+type Ws = HostSocket & { readonly data: RawData };
+
 interface RawData {
   mounted: {
-    open(ws: Bun.ServerWebSocket<RawData>): void;
-    message(ws: Bun.ServerWebSocket<RawData>, value: string | Buffer): void;
-    close(
-      ws: Bun.ServerWebSocket<RawData>,
-      code: number,
-      reason: string,
-    ): Promise<void>;
+    open(ws: Ws): void;
+    message(ws: Ws, value: string | Buffer): void;
+    close(ws: Ws, code: number, reason: string): Promise<void>;
   };
   connection: Connection;
 }
@@ -233,7 +234,7 @@ interface Connection {
   socket: RawSocket<any>;
   ctx: any;
   span: SocketSpan | undefined;
-  ws?: Bun.ServerWebSocket<RawData>;
+  ws?: Ws;
   closed: boolean;
   tail: Promise<void>;
   frames: number;
@@ -251,13 +252,13 @@ interface Connection {
 export interface RawSocketMount {
   /** Every route's path: they join the duplicate and conflict checks of the sockets. */
   readonly paths: readonly string[];
-  /** The largest `maxPayloadBytes` of the routes, at least 64 KiB: Bun's limit is the server's. */
+  /** The largest `maxPayloadBytes` of the routes, at least 64 KiB: a server has one limit. */
   readonly maxPayloadBytes: number;
   matches(request: Request): boolean;
   /** Upgrades the request, or answers why it can't be. Resolves to `undefined` once upgraded. */
   upgrade(
     request: Request,
-    server: Bun.Server<any>,
+    server: HostSocketServer,
   ): Promise<Response | undefined>;
   drain(timeoutMs?: number): Promise<void>;
   stats(): RawSocketStats;
@@ -362,7 +363,7 @@ export function mountRawSockets(options: {
       headers: status === 503 ? { "Retry-After": "1" } : undefined,
     });
 
-  /** The handlers Bun calls for a connection of `route`, through `ws.data.mounted`. */
+  /** The handlers the server calls for a connection of `route`, through `ws.data.mounted`. */
   const mountRoute = (route: (typeof routes)[number]) => {
     const { service, path, definition } = route;
     const { config } = definition;
@@ -572,7 +573,7 @@ export function mountRawSockets(options: {
       },
     };
 
-    return async (request: Request, server: Bun.Server<any>) => {
+    return async (request: Request, server: HostSocketServer) => {
       if (draining) return refuse(503, "Server is shutting down");
       const origin = request.headers.get("origin");
       if (origin && !origins.includes(origin))
@@ -658,7 +659,7 @@ export function mountRawSockets(options: {
       }
       if (status === undefined)
         try {
-          status = (server as Bun.Server<RawData>).upgrade(request, {
+          status = server.upgrade(request, {
             data: { mounted: handlers, connection: conn },
           })
             ? undefined

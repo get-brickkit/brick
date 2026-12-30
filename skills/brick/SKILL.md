@@ -132,7 +132,7 @@ it("ships an order once", () =>
 | Build or use a plugin                                                      | `references/plugins.md`     |
 | Test with `TestApp`, a fake clock, fake services                           | `references/testing.md`     |
 | `brick new`, `add`, `dev`, `lint`, `build`, the dashboard, debugging       | `references/cli.md`         |
-| Run inside an Effect app, TanStack Start or Cloudflare                     | `references/hosting.md`     |
+| Serve on Node, or run in Effect, TanStack or Cloudflare                    | `references/hosting.md`     |
 
 ## Old versions and the docs
 

@@ -414,6 +414,43 @@ describe("app part and lifecycle", () => {
     );
   });
 
+  it("a plugin never starts once the app stops, however late its layer is ready", async () => {
+    // Each round lets the layer end one step later, while the app stops.
+    for (let steps = 0; steps < 30; steps++) {
+      const calls: string[] = [];
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const plugin = Brick.Plugin({
+        name: "@acme/late",
+        app: ({ on }) => {
+          on("start", () => Effect.sync(() => void calls.push("start")));
+          on("stop", () => Effect.sync(() => void calls.push("stop")));
+        },
+      });
+      const app = Brick.App({
+        services: [],
+        plugins: [plugin()],
+        layer: Layer.effectDiscard(Effect.promise(() => promise)),
+        sockets: {
+          broker: {
+            // `stop` calls it just before it stops the plugins.
+            close: () => {
+              void (async () => {
+                for (let i = 0; i < steps; i++) await Promise.resolve();
+                resolve();
+              })();
+            },
+          } as never,
+        },
+      });
+      const started = app.start().then(
+        () => "ready",
+        () => "refused",
+      );
+      await app.stop();
+      expect([steps, await started, calls]).toEqual([steps, "refused", []]);
+    }
+  });
+
   it("a failed start stops what started and rethrows", async () => {
     const calls: string[] = [];
     const ok = Brick.Plugin({

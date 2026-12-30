@@ -177,6 +177,38 @@ export function noRawSockets(): RawSocketAccess {
   };
 }
 
+/** One connection, as the app's sockets use it: Bun's own, or what a server of another runtime makes. */
+export interface HostSocket {
+  /** What `upgrade` was given. */
+  readonly data: any;
+  readonly readyState: number;
+  /** Returns 0 when the frame was dropped. */
+  send(frame: string | ArrayBufferView | ArrayBuffer): number;
+  close(code?: number, reason?: string): void;
+  subscribe(topic: string): void;
+  unsubscribe(topic: string): void;
+  isSubscribed(topic: string): boolean;
+}
+
+/** A server, as the app's sockets use it: Bun's own, or one of another runtime. */
+export interface HostSocketServer {
+  /**
+   * Accepts the connection, and calls `open` with its `HostSocket`. With
+   * `refusal`, `open` only closes it with that code and reason, so a server
+   * whose connections cost something may do so itself, without calling `open`.
+   */
+  upgrade(
+    request: Request,
+    options: {
+      readonly data: any;
+      readonly headers?: HeadersInit;
+      readonly refusal?: { readonly code: number; readonly reason: string };
+    },
+  ): boolean;
+  /** Sends to every connection that subscribed to `topic`. */
+  publish(topic: string, frame: string): void;
+}
+
 /** What `app.listen`, and a host's server, serve the sockets with. */
 export interface SocketMount extends RawSocketAccess {
   /** The broker of the app. */
@@ -184,15 +216,22 @@ export interface SocketMount extends RawSocketAccess {
   /** Whether `request` asks to upgrade to one of the app's sockets. */
   matches(request: Request): boolean;
   /** Upgrades the request with `server`, or answers why it can't be. Resolves to `undefined` once upgraded, as `Bun.serve` requires. */
-  upgrade(request: Request, server: any): Promise<Response | undefined>;
+  upgrade(
+    request: Request,
+    server: HostSocketServer,
+  ): Promise<Response | undefined>;
   /** The handlers of the connections, as `Bun.serve` takes them. */
   readonly websocket: {
     readonly maxPayloadLength?: number;
     readonly backpressureLimit?: number;
     readonly closeOnBackpressureLimit?: boolean;
-    open?(socket: any): void | Promise<void>;
-    message?(socket: any, value: string | Buffer): void | Promise<void>;
-    close?(socket: any, code: number, reason: string): void | Promise<void>;
+    open?(socket: HostSocket): void | Promise<void>;
+    message?(socket: HostSocket, value: string | Buffer): void | Promise<void>;
+    close?(
+      socket: HostSocket,
+      code: number,
+      reason: string,
+    ): void | Promise<void>;
   };
   dispose(): Promise<void>;
 }

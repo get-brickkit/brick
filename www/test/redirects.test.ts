@@ -62,6 +62,7 @@ test("every generated API reference page keeps a redirect from its old URL", () 
       .filter(
         (slug) =>
           ![
+            "core-node",
             "files",
             "schedules",
             "sockets",

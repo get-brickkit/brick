@@ -55,7 +55,7 @@ export default Brick.App({ services: [documents] });
 - `maxSize` is checked before `execute` runs, and also caps the request body. The upload is in memory while the action runs.
 - The name and the type come from the client. `accept` does not look at the bytes.
 - **50 MB:** set `maxSize`, as above. Nothing else is needed.
-- **More than 128 MiB:** Bun refuses the request body. Serve the app with `Bun.serve({ maxRequestBodySize, idleTimeout: 60, fetch: (request) => app.fetch(request) })`, after `await app.start()`. Sockets and event delivery do not start that way: see `hosting.md`.
+- **More than 128 MiB:** Bun refuses the request body. Serve the app with `Bun.serve({ maxRequestBodySize, idleTimeout: 60, fetch: (request) => app.fetch(request) })`, after `await app.start()`. Sockets and event delivery do not start that way: see `hosting.md`. On Node the limit cannot be raised.
 
 ## Store and link
 

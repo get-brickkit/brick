@@ -16,8 +16,9 @@ Brick on Effect alone. Apps and typed clients written for 0.16, which ran on Ely
   - `BrickError` stays for what the framework refuses itself (a body over its limit, an unavailable store).
   - An unknown failure or a defect is a 500 `INTERNAL_SERVER_ERROR`, with the cause logged and not returned.
 - **HTTP.**
-  - Use `effect/http` (HttpRouter, HttpServerRequest, HttpServerResponse) and serve it through `HttpRouter.toWebHandler`, so `app.fetch(request)` is a plain fetch handler. `app.listen(port)` uses `Bun.serve`, and `app.stop()` disposes everything.
-  - No platform package.
+  - Use `effect/http` (HttpRouter, HttpServerRequest, HttpServerResponse) and serve it through `HttpRouter.toWebHandler`, so `app.fetch(request)` is a plain fetch handler. `app.listen(port)` serves it, and `app.stop()` disposes everything.
+  - No platform package of Brick's own. What differs between runtimes is in `src/platform`, behind the private name `#brick-platform`, which `package.json` resolves by export condition: `bun` (`Bun.serve`), `node`, and `web`, also for `workerd`, which has no server. The server gets the finished app, a `fetch` and its sockets, so it can skip no rule.
+  - `node.ts` is `node:http` with `NodeHttpServer.makeHandler` and the `ws` server of `@effect/platform-node`, an optional peer loaded on demand. It copies the limits of `Bun.serve` (10 s idle, 128 MiB of body) and serves with Bun's when it runs on Bun. `@brickkit/core/node` gives the server without listening. `test/conformance` runs one suite over the network against each runtime.
 - **App.**
   - `Brick.App({ services, layer, prefix, title, version, docs, cors, endpoints, events, ... })` returns `{ fetch, handle, listen, stop, endpoint, listEndpoints, definition }`. Without `services` it serves the global registry, which `Brick.Service` fills.
   - A service has no `deps`: what its code uses is a `Context.Service` provided by `layer`, read with `yield*`. The files of `@brickkit/files` name the tenant on each call (`files.in(tenant)`), and `/_brick/files` serves only those in the `uses` of the app's services.

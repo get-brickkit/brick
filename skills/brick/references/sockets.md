@@ -119,5 +119,5 @@ try {
 - An upgrade without an `Origin` header, as a server sends, is accepted. `allowMissingOrigin: false` refuses it.
 - Sockets work under `app.listen`, `brick dev` and `brick start`, not through `app.fetch`. Test one with `app.listen(0)`.
 - A client without Brick's subprotocols, such as a plain `new WebSocket(url)`, gets no reason when it is refused: HTTP 403, and close code 1006 in a browser. Use the typed client, or check the credentials first.
-- For several processes, set `Brick.App({ sockets: { broker: redisBroker() } })`, with `redisBroker` of `@brickkit/sockets`.
+- For several processes, set `Brick.App({ sockets: { broker: redisBroker() } })`, with `redisBroker` of `@brickkit/sockets`. It needs Bun.
 - `rawSocket(service, { name, message })` serves a client whose frames you do not control, such as a telephony stream. It takes `public: true` too.

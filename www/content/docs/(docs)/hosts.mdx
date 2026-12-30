@@ -33,7 +33,7 @@ export default defineConfig({ host: "vercel" });
 | `vercel`     | Vercel Functions                                                            | `plan`, `background: "elsewhere"` |
 | `cloudflare` | A Worker, deployed by [`@brickkit/alchemy`](/docs/guides/run-on-cloudflare) |                                   |
 
-On `server`, everything runs. Say `sleeps: true` when the server stops without traffic, as a free plan does. Listeners, schedules, workflows and `background()` loops then get a warning.
+On `server`, everything runs on Bun. On Node, [some parts do not yet](/docs/node#what-does-not-work-on-node-yet). Say `sleeps: true` when the server stops without traffic, as a free plan does. Listeners, schedules, workflows and `background()` loops then get a warning.
 
 On `vercel`, a function stops between requests:
 

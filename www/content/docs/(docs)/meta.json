@@ -51,6 +51,7 @@
     "testing",
     "openapi",
     "deploy",
+    "node",
     "hosts",
     "upgrade-from-0-21",
     "upgrade-from-0-17",

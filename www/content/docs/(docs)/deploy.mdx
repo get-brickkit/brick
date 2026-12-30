@@ -13,6 +13,8 @@ PORT=8080 bun dist/brick/server.js
 
 The entry must export the app that `Brick.App()` returns, as its default export or as `app`, and must not call `listen()` itself.
 
+To run the app on Node instead, [serve it yourself](/docs/node): `brick build` output needs Bun.
+
 Not every host runs every feature. Before you pick one, read [What a host has to give](/docs/hosts).
 
 ## The build writes three files
