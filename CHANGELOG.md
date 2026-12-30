@@ -53,7 +53,7 @@ A logger in your `layer` now gets every failure that Brick logs while your app r
 
 Your compiled server took Bun features along that it could not reach, like a suitcase full of ski boots for a week at the beach. Bun keeps whatever it cannot rule out, and a few lines in Brick and Effect left it unsure. The build now writes them so that Bun can tell. Your app answers as before.
 
-What you get depends on your app. If you change nothing, the file is only about 0.2 MB smaller. If you also leave out telemetry, a small app loses about 5 MB (61.6 to 56.2 MB on Linux, 54.7 to 48.8 MB on macOS):
+You open the suitcase yourself, though: with the default settings, the file is as large as it was. With `build.bundle: true`, a small app went from 68.1 to 58.1 MB on Linux, where a bundle used to make the file larger, and from 53.9 to 51.2 MB on macOS. An app that does not use telemetry can leave it out. That now takes a small app from 61.7 to 56.5 MB on Linux and from 54.9 to 49.2 MB on macOS, without a bundle:
 
 ```ts
 build: {
@@ -62,7 +62,7 @@ build: {
 },
 ```
 
-An app on Postgres gains nothing from this without `build.bundle`, and about 3 MB with it. And if you use `build.bundle`, which used to make a small app 6 MB larger on Linux, the file is now smaller. ([TODO_PR] by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+With both, it is 52.9 MB on Linux and 45.3 MB on macOS. An app on Postgres gains only from the bundle: 70.1 to 62.5 MB on Linux. ([TODO_PR] by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🧾 The build tells you what else can go
 

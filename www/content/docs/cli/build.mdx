@@ -165,7 +165,7 @@ export default defineConfig({
 });
 ```
 
-The parts are `brick:files`, `brick:openapi`, `brick:plugins`, `brick:sockets`, `brick:telemetry`, `brick:webhooks`, and `brick:workflows`. Telemetry is the one that counts: without it, a small app went from 61.4 to 56.2 MB on Linux, and from 54.5 to 48.8 MB on macOS. An app on Postgres gains about 0.1 MB from it, unless it also uses [`build.bundle`](#compile-one-bundle).
+The parts are `brick:files`, `brick:openapi`, `brick:plugins`, `brick:sockets`, `brick:telemetry`, `brick:webhooks`, and `brick:workflows`. Telemetry is the one that counts: without it, a small app went from 61.7 to 56.5 MB on Linux, and from 54.9 to 49.2 MB on macOS. An app on Postgres gains less than 0.3 MB from it, unless it also uses [`build.bundle`](#compile-one-bundle).
 
 **Name only what the app never uses.** The list cannot show a part that the app turns on with an environment variable in production, such as `telemetry: Boolean(process.env.OTEL_URL)`, or a part that it first uses in a request. An app that uses a part that was left out throws an error that names the part, when it starts or in that request. The build stops when you name a part that the app uses while it loads.
 
@@ -183,7 +183,7 @@ An old profile still works: Bun skips the functions it no longer finds.
 
 ### Compile one bundle
 
-The compiler reads the app module by module, and it compiles functions that nothing calls. `build.bundle: true` bundles the app into one file first, which drops those functions. One app with 1,500 modules became 2.7 MB smaller, and a small app on Linux went from 61.4 to 58.0 MB. Check these points before you turn it on:
+The compiler reads the app module by module, and it compiles functions that nothing calls. `build.bundle: true` bundles the app into one file first, which drops those functions. One app with 1,500 modules became 2.7 MB smaller, and a small app on Linux went from 61.7 to 58.1 MB. Check these points before you turn it on:
 
 - **Files beside a module**: `import.meta.url` and `import.meta.dir` belong to the bundle, not to your module. Code that finds a file with them no longer finds it. An app with a production dashboard cannot use `build.bundle`.
 - **Computed imports**: `import("./jobs/" + name)` finds no module in a bundle, and throws when it runs. The build warns when it sees such an import in your own files. It does not look inside packages, and it can miss one, so search your code for `import(` too. Import by a fixed name.
