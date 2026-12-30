@@ -154,33 +154,7 @@ export {
   type ServiceOptions,
   Service,
 } from "./service";
-export {
-  type BrickSocketHandle,
-  type BrickSocketSender,
-  type RegisteredSocket,
-  type SocketBroker,
-  type SocketBrokerMessage,
-  type SocketConfig,
-  type SocketEmitArgs,
-  type SocketEmitOptions,
-  type SocketPayloads,
-  type SocketReplay,
-  type SocketSchema,
-  type SocketSchemas,
-} from "./socket-types";
-export type { SocketEventArgs } from "./client/socket-types";
-export type {
-  RawSocket,
-  RawSocketConfig,
-  RawSocketFrame,
-  RawSocketHandle,
-  RawSocketMessage,
-  RawSocketPhase,
-  RawSocketStats,
-} from "./raw-socket";
-export { SocketDenied, localBroker } from "./socket";
-export { redisBroker, type RedisBrokerOptions } from "./socket-redis";
-export type { SocketsOptions } from "./socket-server";
+export type { RawSocketStats, SocketsOptions } from "./socket-host";
 export type { StaticOptions } from "./static";
 export { type AppOptions, type ListeningServer, App } from "./server";
 export { RunningApp, layer } from "./layer";

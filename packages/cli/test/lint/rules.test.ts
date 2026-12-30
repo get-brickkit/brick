@@ -401,12 +401,12 @@ const CASES: Record<string, Case[]> = {
   "socket-schemas": [
     {
       file: "src/a.ts",
-      code: `s.socket({ name: "live", input: { typing: Schema.Struct({ doc: Schema.String }) }, output: {} });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nsocket(s, { name: "live", input: { typing: Schema.Struct({ doc: Schema.String }) }, output: {} });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `s.socket({ name: "live", input: { $join: Schema.Struct({}) }, output: { $left: Schema.Struct({}) } });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nsocket(s, { name: "live", input: { $join: Schema.Struct({}) }, output: { $left: Schema.Struct({}) } });\n`,
       errors: 2,
     },
   ],
@@ -545,53 +545,53 @@ const CASES: Record<string, Case[]> = {
   "socket-guard": [
     {
       file: "src/a.ts",
-      code: `s.socket({ name: "a", guard: () => Effect.void, join: () => true });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nsocket(s, { name: "a", guard: () => Effect.void, join: () => true });\n`,
       errors: 0,
     },
     {
       file: "src/b.ts",
-      code: `s.socket({ name: "a", guard: () => Effect.void });\ns.socket({ name: "b", public: true });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nsocket(s, { name: "a", guard: () => Effect.void });\nsocket(s, { name: "b", public: true });\n`,
       errors: 2,
     },
     {
       // The service's middleware authenticates the socket, as it does for public-rate-limit.
       file: "src/c.ts",
-      code: `const s = Brick.Service("s", { middleware: [Authenticated] });\ns.socket({ name: "a", join: () => true });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nconst s = Brick.Service("s", { middleware: [Authenticated] });\nsocket(s, { name: "a", join: () => true });\n`,
       errors: 0,
     },
     {
       // Middleware does not cover `join`, and `public: true` skips the middleware.
       file: "src/d.ts",
-      code: `const s = Brick.Service("s", { middleware: [Authenticated] });\ns.socket({ name: "a" });\ns.socket({ name: "b", public: true, join: () => true });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nconst s = Brick.Service("s", { middleware: [Authenticated] });\nsocket(s, { name: "a" });\nsocket(s, { name: "b", public: true, join: () => true });\n`,
       errors: 2,
     },
     {
       // No middleware, or a service this file cannot see: the socket needs its own guard.
       file: "src/e.ts",
-      code: `const s = Brick.Service("s", {});\ns.socket({ name: "a", join: () => true });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nconst s = Brick.Service("s", {});\nsocket(s, { name: "a", join: () => true });\n`,
       errors: 1,
     },
     {
       file: "src/f.ts",
-      code: `import { s } from "./elsewhere";\ns.socket({ name: "a", join: () => true });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nimport { s } from "./elsewhere";\nsocket(s, { name: "a", join: () => true });\n`,
       errors: 1,
     },
     {
       // A comment, a string, an empty list or `undefined` is no middleware: the socket is open.
       file: "src/g.ts",
-      code: `const a = Brick.Service("a", {\n  // middleware: [AdminKey],\n});\na.socket({ name: "x", join: () => true });\nconst b = Brick.Service("b", { middleware: [] });\nb.socket({ name: "y", join: () => true });\nconst c = Brick.Service("c", { middleware: undefined, description: "middleware: [A]" });\nc.socket({ name: "z", join: () => true });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nconst a = Brick.Service("a", {\n  // middleware: [AdminKey],\n});\nsocket(a, { name: "x", join: () => true });\nconst b = Brick.Service("b", { middleware: [] });\nsocket(b, { name: "y", join: () => true });\nconst c = Brick.Service("c", { middleware: undefined, description: "middleware: [A]" });\nsocket(c, { name: "z", join: () => true });\n`,
       errors: 3,
     },
     {
       // A config the file cannot read may hold middleware, but the rule does not trust it: guard the socket.
       file: "src/h.ts",
-      code: `const a = Brick.Service("a", cfg);\na.socket({ name: "x", join: () => true });\nconst b = Brick.Service("b", { ...withAuth, middleware: [Auth] });\nb.socket({ name: "y", join: () => true });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nconst a = Brick.Service("a", cfg);\nsocket(a, { name: "x", join: () => true });\nconst b = Brick.Service("b", { ...withAuth, middleware: [Auth] });\nsocket(b, { name: "y", join: () => true });\n`,
       errors: 2,
     },
     {
       // Only an absent `public` or a literal `false` leaves the middleware in force.
       file: "src/i.ts",
-      code: `const s = Brick.Service("s", { middleware: [Auth] });\ns.socket({ name: "a", join: () => true, public: false });\ns.socket({ name: "b", join: () => true });\ns.socket({ name: "c", join: () => true, public: isOpen });\ns.socket({ name: "d", join: () => true, public: true as const });\ns.socket({ name: "e", join: () => true, public: !0 });\ns.socket({ name: "f", join: () => true, ...open });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nconst s = Brick.Service("s", { middleware: [Auth] });\nsocket(s, { name: "a", join: () => true, public: false });\nsocket(s, { name: "b", join: () => true });\nsocket(s, { name: "c", join: () => true, public: isOpen });\nsocket(s, { name: "d", join: () => true, public: true as const });\nsocket(s, { name: "e", join: () => true, public: !0 });\nsocket(s, { name: "f", join: () => true, ...open });\n`,
       errors: 4,
     },
   ],
@@ -615,7 +615,7 @@ const CASES: Record<string, Case[]> = {
     },
     {
       file: "src/b.ts",
-      code: `s.socket({ name: "a" });\nBrick.Service("o", { events: { placed: Schema.Struct({}) } });\n`,
+      code: `import { socket } from "@brickkit/sockets";\nsocket(s, { name: "a" });\nBrick.Service("o", { events: { placed: Schema.Struct({}) } });\n`,
       errors: 2,
     },
     {

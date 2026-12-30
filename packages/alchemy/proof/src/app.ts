@@ -21,6 +21,7 @@ import {
   DurableClock,
   WorkflowEngine,
 } from "@brickkit/workflows";
+import { socket } from "@brickkit/sockets";
 
 export class Mailer extends Context.Service<
   Mailer,
@@ -118,7 +119,7 @@ const place = (
   );
 const kick = (room: string): Effect.Effect<void> =>
   chat.kick(room, { reason: "asked" });
-const chat = orders.socket({
+const chat = socket(orders, {
   name: "live",
   allowMissingOrigin: true,
   replay: { keep: 50, maxAgeMs: 60_000 },

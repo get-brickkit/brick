@@ -9,6 +9,7 @@ import {
 import { Context, Effect } from "effect";
 import { createServer, isRunnableDevEnvironment, build } from "vite";
 import { brickClient } from "../src/vite";
+import { socket } from "@brickkit/sockets";
 import { tempProject, waitFor } from "./helpers";
 
 const serve = (root: string, entry: string) =>
@@ -336,7 +337,7 @@ it("passes a refused socket on through the dev proxy, so the client stops", asyn
     resolve: () => Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
   });
   const service = Brick.Service("chat", { middleware: [Never] });
-  service.socket({ name: "live", input: {}, output: {}, handlers: {} });
+  socket(service, { name: "live", input: {}, output: {}, handlers: {} });
   const app = Brick.App({ services: [service], requestLogging: false });
   const server = await createServer({
     configFile: false,

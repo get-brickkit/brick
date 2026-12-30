@@ -5,6 +5,7 @@ import { startDevServer } from "../src/runner";
 import { printBanner } from "../src/serve";
 import path from "path";
 import { freePort, tempDir } from "./helpers";
+import { socket } from "@brickkit/sockets";
 
 describe("startDevServer", () => {
   it("needs an entry", async () => {
@@ -58,7 +59,7 @@ describe("startDevServer", () => {
 
 it("the banner lists each socket under its service", async () => {
   const service = Brick.Service("chat");
-  service.socket({
+  socket(service, {
     name: "live",
     input: { say: Schema.String },
     output: { said: Schema.String },

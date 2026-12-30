@@ -5,6 +5,7 @@ import { Effect, Schema } from "effect";
 import { check, needsFrom, roleFor, type Need } from "../src/host-check";
 import { schedule, scheduleTable } from "@brickkit/schedules";
 import { durable, workflowEngine } from "@brickkit/workflows";
+import { rawSocket, socket } from "@brickkit/sockets";
 
 const limit = { per: "ip", max: 1, windowMs: 1000 };
 
@@ -31,14 +32,14 @@ it("asks a loaded app what it uses", async () => {
     rateLimit: [limit],
     execute: run,
   } as never);
-  jobs.socket({
+  socket(jobs, {
     name: "live",
     path: "/live",
     public: true,
     client: {},
     server: {},
   } as never);
-  jobs.rawSocket({
+  rawSocket(jobs, {
     name: "feed",
     path: "/feed",
     public: true,

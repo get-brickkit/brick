@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { makeEvents, encodePayload } from "../src/events/catalog";
 import { omitUndefined } from "../src/omit-undefined";
-import { socketCodecs } from "../src/socket-schema";
+import { socketCodecs } from "../../sockets/src/socket-schema";
 
 const Row = Schema.Struct({
   name: Schema.String,

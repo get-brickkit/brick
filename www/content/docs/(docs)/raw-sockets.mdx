@@ -1,10 +1,16 @@
 ---
 title: Raw sockets
-description: How service.rawSocket serves WebSocket clients that send their own frames, such as telephony streams and devices.
+description: How rawSocket of @brickkit/sockets serves WebSocket clients that send their own frames, such as telephony streams and devices.
 snippets: checked
 ---
 
 A raw socket is a WebSocket route for a client that you do not write: a telephony media stream, device firmware, another company's server. It is a plain upgrade without the `brick.v1` protocol, and its frames reach your callbacks exactly as the client sent them.
+
+`rawSocket(service, { ... })` declares one. It comes from a package of its own:
+
+```sh
+bun add @brickkit/core @brickkit/sockets
+```
 
 ```ts
 import { Effect } from "effect";
@@ -12,6 +18,7 @@ const verifyDeviceToken = (token: string) =>
   Effect.succeed(token.startsWith("dev_") ? token.slice(4) : undefined);
 // ---cut---
 import * as Brick from "@brickkit/core";
+import { rawSocket } from "@brickkit/sockets";
 import { Schema } from "effect";
 
 const Frame = Schema.Union([
@@ -21,7 +28,7 @@ const Frame = Schema.Union([
 
 const devices = Brick.Service("devices");
 
-devices.rawSocket({
+rawSocket(devices, {
   name: "stream",
   public: true,
   schema: Frame,

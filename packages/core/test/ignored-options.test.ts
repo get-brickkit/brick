@@ -11,6 +11,7 @@ import * as Brick from "../src";
 import { IGNORED, type AccessOption } from "../src/guard";
 import { memory } from "../src/storage";
 import { track } from "./helpers";
+import { rawSocket, socket } from "../../sockets/src";
 
 type Kind = keyof typeof IGNORED;
 /** Options to add to a definition. `any`: an app that the compiler does not check. */
@@ -229,12 +230,15 @@ const FIXTURES: Record<Kind, Fixture> = {
   },
   socket: {
     declare: ({ service }, make) =>
-      service.socket(make({ name: "it", input: {}, output: {}, handlers: {} })),
+      socket(
+        service,
+        make({ name: "it", input: {}, output: {}, handlers: {} }) as never,
+      ),
     path: "ws:/api/main/it",
   },
   rawSocket: {
     declare: ({ service }, make) =>
-      service.rawSocket(make({ name: "it", message: allow })),
+      rawSocket(service, make({ name: "it", message: allow }) as never),
     path: "ws:/api/main/it",
   },
   webhook: {

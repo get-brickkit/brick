@@ -1,18 +1,18 @@
-import { codeOf, isRefusal, statusOf, type ErrorClasses } from "./errors";
-import { runGuard } from "./guard";
-import { Context, Data, Effect, Option } from "effect";
-import { handler, type AnyHandled } from "./handler";
-import { kebabCase } from "./routes";
-import { onTransactionCommit } from "./events/transaction";
-import { refuseInSocket } from "./sensitive";
-import { socketCodecs } from "./socket-schema";
 import {
+  AppBroker,
   SOCKET_MAX_BYTES,
   byteLength,
+  type AnyHandled,
+  type ErrorClasses,
   isControlEvent,
   isSocketRoom,
+  kebabCase,
+  LOCAL_BROKER,
   replayHeadroom,
-} from "./client/protocol";
+  type SocketCore,
+} from "@brickkit/core/part";
+import { Data, Effect, Option } from "effect";
+import { socketCodecs } from "./socket-schema";
 import type {
   BrickSocketHandle,
   BrickSocketSender,
@@ -30,21 +30,15 @@ export class SocketDenied extends Data.TaggedError("SocketDenied")<{
   readonly refusal?: { readonly status: number; readonly code: string };
 }> {}
 
-/**
- * The broker of the running app, which `emit` and `kick` publish to: another app
- * in the process that serves the same service keeps its connections to itself.
- *
- * @internal
- */
-export class AppBroker extends Context.Service<AppBroker, SocketBroker>()(
-  "@brickkit/core/AppBroker",
-) {}
+// A mark, not `instanceof`: the copy that serves the socket may not be the one that refuses.
+const DENIED: unique symbol = Symbol.for(
+  "brickkit.core.socket-denied",
+) as never;
+Object.defineProperty(SocketDenied.prototype, DENIED, { value: true });
 
-const local = new WeakSet<SocketBroker>();
-
-/** Whether `localBroker()` made `broker`, so an emit stays in its process. */
-export const isLocalBroker = (broker: SocketBroker): boolean =>
-  local.has(broker);
+/** Whether `error` is a `SocketDenied`, of any copy of this package. */
+export const isSocketDenied = (error: unknown): error is SocketDenied =>
+  typeof error === "object" && error !== null && DENIED in error;
 
 /** Delivers within this process. The default broker of every app. */
 export function localBroker(): SocketBroker {
@@ -117,7 +111,7 @@ export function localBroker(): SocketBroker {
       };
     },
   };
-  local.add(broker);
+  Object.defineProperty(broker, LOCAL_BROKER, { value: broker });
   return broker;
 }
 
@@ -156,8 +150,18 @@ export function defineServiceSocket<
   config: SocketConfig<I, O, Ctx, TErrors>,
   resolve: (request: Request) => Effect.Effect<Ctx, unknown, any>,
   /** Whether the service's middleware protects it. */
-  guarded = false,
+  guarded: boolean,
+  core: SocketCore,
 ): RegisteredSocket {
+  const {
+    codeOf,
+    handler,
+    isRefusal,
+    onTransactionCommit,
+    refuseInSocket,
+    runGuard,
+    statusOf,
+  } = core;
   checkSocketRoute(config);
   const input = Object.freeze({ ...config.input });
   const output = Object.freeze({ ...config.output });

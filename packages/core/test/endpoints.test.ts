@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
+import { socket } from "../../sockets/src";
 
 class Gone extends Schema.TaggedError<Gone>()(
   "Gone",
@@ -412,7 +413,7 @@ describe("app.endpoint()", () => {
 
   it("refuses a GET endpoint on a socket's route after startup, as Brick.App({ endpoints }) does", async () => {
     const chat = Brick.Service("chat");
-    chat.socket({ name: "live", input: {}, output: {}, handlers: {} });
+    socket(chat, { name: "live", input: {}, output: {}, handlers: {} });
     const app = track(Brick.App({ services: [chat], requestLogging: false }));
     const late = (method: "GET" | "POST") => () =>
       app.endpoint({

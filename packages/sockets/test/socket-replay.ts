@@ -1,20 +1,26 @@
 import { expect, spyOn } from "bun:test";
-import { createBrickClient } from "../src/client";
+import { createBrickClient } from "../../core/src/client";
 import { Effect, Schema } from "effect";
-import * as Brick from "../src";
-import { chatContract, run, start, waitFor } from "./socket-helpers";
+import * as Brick from "../../core/src";
+import {
+  chatContract,
+  run,
+  start,
+  waitFor,
+} from "../../core/test/socket-helpers";
+import { SocketBroker, socket as declareSocket } from "../src";
 
 /**
  * Shared by the in-process and Redis broker tests. Redis trims with
  * `MAXLEN ~`, which keeps short streams whole.
  */
-export async function replayScenario(broker?: Brick.SocketBroker) {
+export async function replayScenario(broker?: SocketBroker) {
   const exactTrim = !broker;
   // Unique rooms: another suite replays on the same Redis at the same time.
   const id = crypto.randomUUID();
   const user = `user:${id}`;
   const service = Brick.Service("chat");
-  const live = service.socket({
+  const live = declareSocket(service, {
     name: "live",
     input: { crash: Schema.Null },
     output: { message: Schema.String },

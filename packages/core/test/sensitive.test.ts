@@ -15,6 +15,7 @@ import {
 } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import * as Brick from "../src";
+import { rawSocket, socket as declareSocket } from "../../sockets/src";
 import { postJson, track } from "./helpers";
 
 const TOKEN = "tok_live_4f9a8b7c6d5e";
@@ -1052,7 +1053,7 @@ it("names a cure that works when the output itself holds the mark", () => {
 it("refuses a mark in a socket's events, which would send it as it is", () => {
   const Secret = Schema.Struct({ token: Brick.Sensitive(Schema.String) });
   const socket = (input: object, output: object) => () =>
-    Brick.Service("live").socket({
+    declareSocket(Brick.Service("live"), {
       name: "feed",
       input,
       output,
@@ -1061,7 +1062,7 @@ it("refuses a mark in a socket's events, which would send it as it is", () => {
       ),
     } as any);
   expect(() =>
-    Brick.Service("raw").rawSocket({
+    rawSocket(Brick.Service("raw"), {
       name: "feed",
       schema: Secret,
       message: () => Effect.void,

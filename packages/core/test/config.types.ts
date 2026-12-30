@@ -6,6 +6,7 @@ import { s3 } from "../../files/src";
 import type { Equal } from "./type-assert";
 import { schedule } from "../../schedules/src";
 import { hmacSignature, stripeSignature } from "../../webhooks/src";
+import { redisBroker, socket } from "../../sockets/src";
 
 const same = <A, B>(_equal: Equal<A, B>) => {};
 
@@ -48,7 +49,7 @@ schedule(shop, {
   every: "1m",
   run: ({ ctx }) => Effect.log(ctx.config.port),
 });
-shop.socket({
+socket(shop, {
   name: "live",
   input: {},
   output: {},
@@ -74,7 +75,7 @@ Brick.Database("a", { sqlite: Config.String("FILE"), tables: {} });
 // @ts-expect-error an address is text
 Brick.Database("b", { postgres: Config.Port("PORT"), tables: {} });
 Brick.redis({ url: Config.Redacted("REDIS_URL") });
-Brick.redisBroker({ url: Config.String("REDIS_URL") });
+redisBroker({ url: Config.String("REDIS_URL") });
 s3({ bucket: "b", secretAccessKey: Config.Redacted("KEY") });
 stripeSignature({
   secret: [Config.Redacted("NEW"), Config.String("OLD"), "plain"],

@@ -1,9 +1,23 @@
 import type { Effect } from "effect";
-import type { AnySchema } from "./action";
-import type { SocketEventArgs } from "./client/socket-types";
-import type { ErrorClasses } from "./errors";
-import type { AnyGuarded } from "./guard";
-import type { AnyHandled } from "./handler";
+import type { AnySchema } from "@brickkit/core";
+import type {
+  AnyGuarded,
+  AnyHandled,
+  ErrorClasses,
+  SocketEventArgs,
+  SocketSchema,
+  SocketBroker,
+  SocketBrokerMessage,
+  SocketDelivered,
+  SocketReplay,
+} from "@brickkit/core/part";
+
+export type {
+  SocketBroker,
+  SocketBrokerMessage,
+  SocketDelivered,
+  SocketReplay,
+};
 
 /** The events of one direction of a socket, each with the Schema of its payload. Payloads travel as JSON. */
 export type SocketSchemas = Record<string, AnySchema>;
@@ -46,14 +60,7 @@ export interface BrickSocketSender<Events> extends Pick<
   readonly rooms: ReadonlySet<string>;
 }
 
-export interface SocketReplay {
-  /** Emits kept per room. */
-  keep: number;
-  /** How long a room's history lasts without new emits. */
-  maxAgeMs: number;
-}
-
-/** The declaration of `service.socket`. Every callback returns an Effect, or is a generator that yields them, and may need the services of the app's `layer`. */
+/** The declaration of `socket()`. Every callback returns an Effect, or is a generator that yields them, and may need the services of the app's `layer`. */
 export interface SocketConfig<
   I extends SocketSchemas,
   O extends SocketSchemas,
@@ -128,7 +135,7 @@ export interface SocketConfig<
   }) => AnyHandled<void>;
 }
 
-/** Returned by `service.socket()`. Emits and kicks reach every process through the app's broker. */
+/** Returned by `socket()`. Emits and kicks reach every process through the app's broker. */
 export interface BrickSocketHandle<Output> {
   readonly name: string;
   /** Validates and serializes once, then sends to every connection in the rooms. At most once, unacknowledged. An invalid room or payload is a defect. */
@@ -142,54 +149,6 @@ export interface BrickSocketHandle<Output> {
     options?: { also?: string; reason?: string },
   ): Effect.Effect<void>;
 }
-
-export type SocketBrokerMessage =
-  /** `seq` is set by the broker for sockets with replay: `<number>-<number>`, rising per room. */
-  | { type: "emit"; topic: string; frame: string; seq?: string }
-  | { type: "kick"; topic: string; also?: string; reason?: string };
-
-/** Carries emits and kicks between processes. Topics are `<service>.<socket>:<room>`; they are part of the wire, so a broker written for 0.16 fits. */
-export interface SocketBroker {
-  /**
-   * Sends to every subscriber of `message.topic`, in every process, this one
-   * included. With `replay`, also keeps the emit and gives it a `seq`. An `emit`
-   * waits for a promise it returns, so emits made one after the other arrive so.
-   */
-  publish(
-    message: SocketBrokerMessage,
-    replay?: SocketReplay,
-  ): void | Promise<void>;
-  /** The current position of a room, below every later `seq`. Needed for replay. */
-  head?(topic: string): string | Promise<string>;
-  /** Kept emits after `since`, or undefined when the history no longer covers it. Needed for replay. */
-  history?(
-    topic: string,
-    since: string,
-    replay: SocketReplay,
-  ):
-    | SocketBrokerMessage[]
-    | undefined
-    | Promise<SocketBrokerMessage[] | undefined>;
-  /**
-   * Called once per local holder of a topic; returns its unsubscribe. With
-   * `replay`, a broker that lost messages, such as over a dropped connection,
-   * delivers them late but in order, or a `gap` when it no longer has them:
-   * `seq` is the room's position after it, and the clients fetch their state again.
-   */
-  subscribe(
-    topic: string,
-    deliver: (message: SocketDelivered) => void,
-    replay?: SocketReplay,
-  ): () => void;
-  /** Resolves once messages for a topic just subscribed reach this process. */
-  ready?(topic: string): Promise<void>;
-  close?(): void | Promise<void>;
-}
-
-/** What a broker hands to its subscribers. */
-export type SocketDelivered =
-  | SocketBrokerMessage
-  | { type: "gap"; topic: string; seq: string };
 
 /** What the server knows of one connection's wire. */
 export interface SocketWire {
@@ -222,16 +181,6 @@ export interface SocketSession {
     code: number,
     reason: string,
   ): Effect.Effect<void, unknown, any>;
-}
-
-/** What the app records about a socket. */
-export interface SocketSchema {
-  readonly name: string;
-  readonly path?: string | undefined;
-  readonly description?: string | undefined;
-  readonly input: readonly string[];
-  readonly output: readonly string[];
-  readonly hasAuthorize: boolean;
 }
 
 export interface RegisteredSocket {

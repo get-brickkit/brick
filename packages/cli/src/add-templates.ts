@@ -262,10 +262,11 @@ export const ${names.id}Live = ${names.id}.toLayer(({ id }) =>
   socket: (
     names: Names,
     service: Owner,
-  ) => `import { Effect, Schema } from "effect";
+  ) => `import { socket } from "@brickkit/sockets";
+import { Effect, Schema } from "effect";
 import { ${service.id} } from "${service.from}";
 
-export const ${names.id} = ${service.id}.socket({
+export const ${names.id} = socket(${service.id}, {
   name: "${names.id}",
   input: { ping: Schema.Null },
   output: { pong: Schema.Null },

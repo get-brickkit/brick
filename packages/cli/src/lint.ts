@@ -446,7 +446,9 @@ function definedAs({ kind, name }: Need): RegExp[] {
     case "rawSocket":
     case "broker":
       return [
-        new RegExp(`\\.(?:socket|rawSocket)\\(\\s*\\{\\s*${property.source}`),
+        new RegExp(
+          `\\b(?:socket|rawSocket)\\(\\s*[\\w$.]+\\s*,\\s*\\{\\s*${property.source}`,
+        ),
         property,
       ];
     case "workflow":

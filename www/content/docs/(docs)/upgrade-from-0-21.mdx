@@ -1,6 +1,6 @@
 ---
 title: Upgrade from 0.21
-description: Move an app from Brick 0.21 to the release after it, where schedules, durable workflows, file storage and webhooks are packages of their own, with a codemod and a table of the old and new calls.
+description: Move an app from Brick 0.21 to the release after it, where schedules, durable workflows, file storage, webhooks and sockets are packages of their own, with a codemod and a table of the old and new calls.
 snippets: checked
 ---
 
@@ -162,7 +162,7 @@ SyntaxError: Export named 'workflowEngine' not found in module '...'
 The last one comes from a named import. An executable build refuses `brick:workflows`:
 
 ```text
-Brick build: build.trim names "brick:workflows", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:sockets, brick:telemetry. Workflows are a package of their own, and an app without it carries none of them: take the name out.
+Brick build: build.trim names "brick:workflows", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:telemetry. Workflows are a package of their own, and an app without it carries none of them: take the name out.
 ```
 
 `brick add workflow` now needs the package too. It refuses until your `package.json` lists `@brickkit/workflows`.
@@ -320,7 +320,7 @@ SyntaxError: Export named 's3' not found in module '...'
 The last one comes from a named import. An executable build refuses `brick:files`:
 
 ```text
-Brick build: build.trim names "brick:files", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:sockets, brick:telemetry. Files are a package of their own, and an app without it carries none of them: take the name out.
+Brick build: build.trim names "brick:files", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:telemetry. Files are a package of their own, and an app without it carries none of them: take the name out.
 ```
 
 ### What stays
@@ -389,7 +389,7 @@ SyntaxError: Export named 'stripeSignature' not found in module '...'
 The last one comes from a named import. An executable build refuses `brick:webhooks`:
 
 ```text
-Brick build: build.trim names "brick:webhooks", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:sockets, brick:telemetry. Webhooks are a package of their own, and an app without it carries none of them: take the name out.
+Brick build: build.trim names "brick:webhooks", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:telemetry. Webhooks are a package of their own, and an app without it carries none of them: take the name out.
 ```
 
 `brick add webhook` now needs the package too. It refuses until your `package.json` lists `@brickkit/webhooks`.
@@ -400,4 +400,91 @@ There is no migration to run. These stay as they were:
 - The routes, with `path` and `absolutePath`, so there is nothing to change at your provider.
 - The statuses, the answers and the OpenAPI document.
 - The keys that remember handled events, so a delivery that was handled before the upgrade is not run again, for as long as `replay.ttlMs` says. Keep the names of the service and the webhook, which are part of the key.
+- What the dashboard shows of them.
+
+## Sockets are in `@brickkit/sockets`
+
+Do you have no sockets? Then there is nothing to do here, unless your `brick.config.ts` names `brick:sockets`, which the last row of the table is about. If you have a socket or a raw socket, or your app calls `Brick.localBroker` or `Brick.redisBroker`:
+
+```sh
+bun add @brickkit/core @brickkit/sockets
+```
+
+Browsers and generated clients stay as they are. The client stays in `@brickkit/core/client`, and the protocol, the close codes, the paths and the contract that Brick generates do not change. A front end needs no change and no new package.
+
+| 0.21                                                                                         | Now                                               |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `service.socket({ ... })`                                                                    | `socket(service, { ... })`                        |
+| `service.rawSocket({ ... })`                                                                 | `rawSocket(service, { ... })`                     |
+| `Brick.localBroker()`                                                                        | `localBroker()`                                   |
+| `Brick.redisBroker(...)`                                                                     | `redisBroker(...)`                                |
+| `Brick.SocketDenied`                                                                         | `SocketDenied`                                    |
+| the types `Brick.SocketConfig` and more                                                      | the same names, imported from `@brickkit/sockets` |
+| `service.listSockets()`                                                                      | gone: `app.definition.sockets` lists them         |
+| `service.listRawSockets()`                                                                   | gone: `app.rawSockets().routes` lists them        |
+| `socketsOf(app)` of `@brickkit/core/host`, for an app with a `sockets` setting and no socket | `undefined`                                       |
+| the type `Brick.RegisteredSocket`                                                            | gone                                              |
+| `build.trim.remove: ["brick:sockets"]`                                                       | gone: take the name out                           |
+
+All the new names are imported from `@brickkit/sockets`. The other types are `BrickSocketHandle`, `BrickSocketSender`, `SocketBroker`, `SocketBrokerMessage`, `SocketEmitArgs`, `SocketEmitOptions`, `SocketEventArgs`, `SocketPayloads`, `SocketReplay`, `SocketSchema`, `SocketSchemas`, `RedisBrokerOptions`, `RawSocket`, `RawSocketConfig`, `RawSocketFrame`, `RawSocketHandle`, `RawSocketMessage` and `RawSocketPhase`. `Brick.SocketsOptions` and `Brick.RawSocketStats` stay in `@brickkit/core`.
+
+```ts
+import * as Brick from "@brickkit/core";
+import { rawSocket, redisBroker, socket } from "@brickkit/sockets";
+import { Effect, Schema } from "effect";
+
+const chat = Brick.Service("chat");
+
+export const live = socket(chat, {
+  name: "live",
+  public: true,
+  input: { say: Schema.String },
+  output: { said: Schema.String },
+  join: ({ room }) => Effect.succeed(room === "lobby"),
+  handlers: {
+    say: ({ input, socket }) => socket.emit("lobby", "said", input),
+  },
+});
+
+export const media = rawSocket(chat, {
+  name: "media",
+  public: true,
+  message: ({ data }) => Effect.log(data),
+});
+
+export default Brick.App({
+  services: [chat],
+  sockets: { broker: redisBroker(), secret: process.env.SOCKET_SECRET },
+});
+```
+
+An old call to `service.socket` or `service.rawSocket` stops the app, and names the new one:
+
+```text
+Service "chat": `service.socket` is gone. Install @brickkit/sockets (`bun add @brickkit/sockets`), and declare it with `socket(service, { name, input, output, handlers })`.
+Service "devices": `service.rawSocket` is gone. Install @brickkit/sockets (`bun add @brickkit/sockets`), and declare it with `rawSocket(service, { name, message })`.
+```
+
+The brokers are not in `@brickkit/core` any more. An app that still uses one mostly fails as soon as it loads, with a line such as one of these:
+
+```text
+TypeError: Brick.localBroker is not a function
+TypeError: Brick.redisBroker is not a function
+SyntaxError: Export named 'redisBroker' not found in module '...'
+```
+
+The last one comes from a named import. An executable build refuses `brick:sockets`:
+
+```text
+Brick build: build.trim names "brick:sockets", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:telemetry. Sockets are a package of their own, and an app without it carries none of them: take the name out.
+```
+
+`brick add socket` now needs the package too. It refuses until your `package.json` lists `@brickkit/sockets`.
+
+These stay as they were:
+
+- The options of a socket and of a raw socket, and what their callbacks receive.
+- `Brick.App({ sockets: { broker, secret } })`, `drainTimeoutMs`, `app.drain()` and `app.rawSockets()`.
+- The `brick.v1` protocol with its control frames, the close codes, and the statuses of a refused upgrade.
+- The routes, and the generated client.
 - What the dashboard shows of them.

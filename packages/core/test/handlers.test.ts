@@ -5,6 +5,7 @@ import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 import { closed, openSocket, run, start, waitFor } from "./socket-helpers";
 import { hmacSignature, webhook } from "../../webhooks/src";
+import { socket } from "../../sockets/src";
 
 class Mailer extends Context.Service<Mailer, { sent: string[] }>()(
   "test/HandlersMailer",
@@ -386,7 +387,7 @@ describe("sockets", () => {
     const service = Brick.Service("chat", { middleware: [Authenticated] });
     const events: string[] = [];
     const log = (event: string) => Effect.sync(() => void events.push(event));
-    const live = service.socket({
+    const live = socket(service, {
       name: "live",
       input: { say: Schema.String },
       output: { message: Schema.String },

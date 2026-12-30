@@ -9,6 +9,7 @@ import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { get, postJson, track } from "./helpers";
 import { waitFor } from "./socket-helpers";
 import { schedule, scheduleTable } from "../../schedules/src";
+import { socket } from "../../sockets/src";
 
 class Labeller extends Context.Service<Labeller, { label: string }>()(
   "test/define-plugin/Labeller",
@@ -559,7 +560,7 @@ describe("app part and lifecycle", () => {
         ),
     });
     const service = Brick.Service("chat");
-    service.socket({
+    socket(service, {
       name: "live",
       input: {},
       output: {},
@@ -610,7 +611,7 @@ describe("app part and lifecycle", () => {
   it("stops the plugins even when a socket dispose fails", async () => {
     const calls: string[] = [];
     const service = Brick.Service("chat");
-    service.socket({
+    socket(service, {
       name: "live",
       input: {},
       output: {},

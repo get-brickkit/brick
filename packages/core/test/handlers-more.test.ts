@@ -8,6 +8,7 @@ import { makeSchedule } from "../../schedules/src/schedule";
 import { json } from "./crud-helpers";
 import { get, postJson, track } from "./helpers";
 import { openSocket } from "./socket-helpers";
+import { rawSocket } from "../../sockets/src";
 
 beforeEach(() => Brick.spanStore.clear());
 
@@ -429,7 +430,7 @@ describe("raw sockets", () => {
   it("runs generator callbacks", async () => {
     const service = Brick.Service("calls");
     const events: string[] = [];
-    service.rawSocket({
+    rawSocket(service, {
       name: "feed",
       guard: function* () {
         yield* Effect.void;

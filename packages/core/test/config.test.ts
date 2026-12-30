@@ -34,6 +34,7 @@ import {
   twilioSignature,
   webhook,
 } from "../../webhooks/src";
+import { redisBroker } from "../../sockets/src";
 
 const quiet = { requestLogging: false, docs: false } as const;
 const env = (values: Record<string, string>) =>
@@ -263,7 +264,7 @@ describe("the check at start", () => {
         })(),
       ],
       sockets: {
-        broker: Brick.redisBroker({ url: Config.Redacted("BROKER_URL") }),
+        broker: redisBroker({ url: Config.Redacted("BROKER_URL") }),
       },
       layer: env({ PORT: "eighty", HMAC_2: "set" }),
     });
@@ -707,7 +708,7 @@ it("keeps a broker without its address in this process, and says so", async () =
       ...quiet,
       services: [],
       sockets: {
-        broker: Brick.redisBroker({ url: Config.Redacted("NO_BROKER") }),
+        broker: redisBroker({ url: Config.Redacted("NO_BROKER") }),
       },
     }),
   );

@@ -278,7 +278,6 @@ if (use === "worker") {
 }
 const database = Brick.Database("late", { sqlite: ":memory:", tables: {} });
 const late = Brick.Service("late", { database });
-if (use === "sockets") late.rawSocket({ name: "echo", public: true, message: () => Effect.void });
 if (use === "plugins") late.use(Brick.ServicePlugin({ name: "empty", setup: () => ({}) }));
 const app = Brick.App({ services: [late], docs: false, telemetry: use === "telemetry" });
 if (use) {
@@ -288,7 +287,7 @@ if (use) {
 export default app;
 `;
   await Bun.write(join(dir, "app.ts"), app);
-  const parts = ["plugins", "sockets", "telemetry"];
+  const parts = ["plugins", "telemetry"];
   // An app's plugin works on the app's files, and not on the bundle that is made of them.
   const plugin = `{ name: "app", setup(build) { build.onLoad({ filter: /server\\.js$/ }, () => { throw new Error("loaded the bundle"); }); } }`;
   const kept = await build(`bundle: true, plugins: [${plugin}]`);
@@ -351,6 +350,9 @@ export default Brick.App({ services: [], telemetry: true });
   );
   expect(await refused(`trim: { remove: ["brick:workflows"] }`)).toContain(
     "Workflows are a package of their own",
+  );
+  expect(await refused(`trim: { remove: ["brick:sockets"] }`)).toContain(
+    "Sockets are a package of their own",
   );
   expect(await refused(`trim: { allow: ["brick:files"] }`)).toContain(
     "Brick keeps every part that build.trim.remove does not name",

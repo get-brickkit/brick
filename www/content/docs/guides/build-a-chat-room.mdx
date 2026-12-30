@@ -10,10 +10,17 @@ You need a Brick app. The [quickstart](/docs/quickstart) sets one up. Sockets ne
 
 ## Declare the socket
 
-`service.socket` takes the events the client sends in `input` and the events the server sends in `output`, each with a Schema. Every input event needs a handler.
+Sockets are in a package of their own. Add it, with the same version as your other `@brickkit` packages:
+
+```sh
+bun add @brickkit/core @brickkit/sockets
+```
+
+`socket(service, { ... })` takes the events the client sends in `input` and the events the server sends in `output`, each with a Schema. Every input event needs a handler.
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
+import { socket } from "@brickkit/sockets";
 import { Effect, Schema } from "effect";
 
 const chat = Brick.Service("chat");
@@ -24,7 +31,7 @@ const Message = Schema.Struct({
   text: Schema.String,
 });
 
-chat.socket({
+socket(chat, {
   name: "live",
   public: true,
   input: { say: Message },
@@ -46,7 +53,7 @@ The socket serves `GET /api/chat/live`. Its options do the following:
 
 - `join` decides each room a client asks to join. This one allows any room name that starts with `room:`. Without `join`, Brick refuses every join.
 - `socket.rooms` holds the rooms this connection joined. The handler refuses a message to any other room, so a client cannot post to a room it did not join. The connection stays open, and the client receives the error.
-- `socket.emit` sends an event to every connection in the room, the sender included. It reaches the other processes too when you set a shared broker, such as `sockets: { broker: redisBroker() }` on `Brick.App()`.
+- `socket.emit` sends an event to every connection in the room, the sender included. It reaches the other processes too when you set a shared broker, such as `sockets: { broker: redisBroker() }` on `Brick.App()`, with `redisBroker` of `@brickkit/sockets`.
 - `public: true` lets anyone connect. To know who is talking, remove it and give the service an auth middleware. Then `join` and the handlers can read the actor with `yield* Actor`. [Authentication](/docs/authentication) shows the middleware.
 
 ## Write a client

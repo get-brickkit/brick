@@ -14,6 +14,7 @@ import {
 import { RunDetail, RunPage } from "../dashboard/workflows";
 import { exportedApp, isBrickApp, requireBrickApp } from "../src/app-guard";
 import { generateClientContract } from "../src/client-contract";
+import { socket } from "@brickkit/sockets";
 import { jsonToSocketSchema } from "../src/effect-schema";
 import { Activity, Workflow, workflowEngine } from "@brickkit/workflows";
 import {
@@ -156,7 +157,7 @@ describe("the client contract of an app", () => {
       next: Schema.optional(Schema.suspend(() => Node)),
     });
     const chat = Brick.Service("chat");
-    chat.socket({
+    socket(chat, {
       name: "live",
       input: { say: Schema.String },
       output: { node: Node },

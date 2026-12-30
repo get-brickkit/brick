@@ -413,10 +413,12 @@ shipments.listener({
 
 ### socket-schemas
 
-A socket's `input` and `output` event names do not start with `$`, which the socket protocol keeps for control frames.
+The socket rules read `socket()` imported from `@brickkit/sockets`. A socket's `input` and `output` event names do not start with `$`, which the socket protocol keeps for control frames.
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
-chat.socket({
+import { socket } from "@brickkit/sockets";
+
+socket(chat, {
   name: "live",
   // Flagged: Socket input event "$ping" starts with $, which is reserved for control messages.
   input: { $ping: Schema.String },
@@ -496,10 +498,10 @@ A socket declares `join`, so it decides which rooms a connection enters. It also
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Socket declares no guard or join; add them (or give the service middleware).
-chat.socket({ name: "live", input: { say: Schema.String } /* ... */ });
+socket(chat, { name: "live", input: { say: Schema.String } /* ... */ });
 
 // Correct, when the chat service has middleware:
-chat.socket({ name: "live", join: joinRoom /* ... */ });
+socket(chat, { name: "live", join: joinRoom /* ... */ });
 ```
 
 ### no-wildcard-origins
@@ -508,10 +510,10 @@ chat.socket({ name: "live", join: joinRoom /* ... */ });
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: "*" in allowedOrigins lets any site in; list the origins.
-chat.socket({ name: "live", allowedOrigins: ["*"] /* ... */ });
+socket(chat, { name: "live", allowedOrigins: ["*"] /* ... */ });
 
 // Correct:
-chat.socket({
+socket(chat, {
   name: "live",
   allowedOrigins: ["https://app.example.com"] /* ... */,
 });

@@ -737,6 +737,15 @@ export function planAdd(
       break;
     }
     case "socket":
+      if (!dependsOn(project.root, "@brickkit/sockets"))
+        throw new ConfigError(
+          "Brick: sockets are in a package of their own, and the package.json of this app does not list it. Install it with `bun add @brickkit/sockets`, then run `brick add` again.",
+        );
+      unshadowed([def.id], ["socket"]);
+      if (["socket", "Effect", "Schema"].includes(service.id))
+        throw new ConfigError(
+          `Brick: the service constant "${service.id}" has the name of an import that a socket needs. Rename the constant, then run \`brick add\` again.`,
+        );
       write(file, templates.socket(def, here));
       break;
     case "tool":

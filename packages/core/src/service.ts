@@ -27,6 +27,7 @@ import {
 import { ACTION_CORE } from "./action-core";
 import { checkRecord, readRecord, type ConfigRecord } from "./config";
 import { useFeature } from "./features";
+import { SOCKET_CORE } from "./socket-core";
 import { refuseIgnored, rejectRemoved } from "./guard";
 import type { DatabaseHandle, DatabaseService } from "./db";
 import { carryClientRequest, type RateLimits } from "./rate-limit";
@@ -44,21 +45,6 @@ import type { EventListener } from "./events/types";
 import type { Reveal } from "./sensitive";
 import type { KeyValueStorage } from "./storage";
 import type { FilesIn } from "./file-driver";
-import { defineServiceSocket } from "./socket";
-import {
-  defineRawSocket,
-  type RawSocketConfig,
-  type RawSocketHandle,
-  type RawSocketMessage,
-  type RegisteredRawSocket,
-} from "./raw-socket";
-import type {
-  BrickSocketHandle,
-  RegisteredSocket,
-  SocketConfig,
-  SocketPayloads,
-  SocketSchemas,
-} from "./socket-types";
 import { installPlugin, type ServicePlugin } from "./plugin";
 import {
   makeResource,
@@ -68,7 +54,7 @@ import {
   type ResourceIdentity,
   type ResourceTypeOptions,
 } from "./resource";
-import type { Declarable, PartKind } from "./part";
+import type { PartKind } from "./part";
 import { setInternals } from "./service-internals";
 import { makeTool, type AnyTool, type Tool, type ToolOptions } from "./tool";
 
@@ -370,40 +356,6 @@ export interface Service<
   getAction(name: string): AnyAction | undefined;
   listActions(): AnyAction[];
   /**
-   * Declare a WebSocket on the service, served at `/api/<service>/<socket>`
-   * by `app.listen`. Its events are typed by Schemas, its handlers return Effects.
-   * The result sends to rooms: `yield* live.emit("doc:1", "message", payload)`.
-   */
-  socket<
-    const I extends SocketSchemas,
-    const O extends SocketSchemas,
-    const TErrors extends ErrorClasses = readonly [],
-  >(
-    config: SocketConfig<I, O, TCtx, TErrors>,
-  ): BrickSocketHandle<SocketPayloads<O>>;
-  listSockets(): RegisteredSocket[];
-  /**
-   * Declare a route for a third party's WebSocket client, such as a telephony
-   * media stream: a plain upgrade without `brick.v1`, with frames exactly as
-   * sent. Served at `/api/<service>/<name>` by `app.listen`, and shown only by
-   * `app.rawSockets()`. `ctx` is resolved once at the upgrade. Callbacks return
-   * Effects, `schema` is an Effect Schema.
-   */
-  rawSocket<
-    const S extends AnySchema | undefined = undefined,
-    Parsed = never,
-    State = {},
-  >(
-    config: RawSocketConfig<
-      TCtx,
-      State,
-      RawSocketMessage<S, Parsed>,
-      S,
-      Parsed
-    >,
-  ): RawSocketHandle;
-  listRawSockets(): RegisteredRawSocket[];
-  /**
    * Declare a tool: an action that AI agents call through MCP. It takes what
    * `action` takes, plus `title`, `annotations` and `http`. Its `input` is an
    * object schema, since MCP passes arguments by name. It is not an HTTP route
@@ -561,8 +513,6 @@ export function Service<
   FilesOf<TUses>
 > {
   const actions = new Map<string, AnyAction>();
-  const sockets = new Map<string, RegisteredSocket>();
-  const rawSockets = new Map<string, RegisteredRawSocket>();
   const tools = new Map<string, AnyTool>();
   const resources = new Map<string, AnyResource>();
   const listeners = new Map<string, EventListener>();
@@ -652,7 +602,7 @@ export function Service<
   const attach = <
     T extends {
       readonly name: string;
-      readonly run: (given: any) => Effect.Effect<void, unknown, any>;
+      readonly run?: (given: any) => Effect.Effect<void, unknown, any>;
     },
   >(
     label: string,
@@ -667,29 +617,17 @@ export function Service<
       made.name,
       site,
     );
+    const { run } = made;
     const part = Object.freeze({
       ...made,
-      run: (given: object) =>
-        Effect.flatMap(databaseAndConfig, (ctx) => made.run({ ...given, ctx })),
+      ...(run && {
+        run: (given: object) =>
+          Effect.flatMap(databaseAndConfig, (ctx) => run({ ...given, ctx })),
+      }),
     });
     parts.set(part.name, part);
     touch();
     return part;
-  };
-  /** Checks a socket's config, and returns what builds its `ctx`. */
-  const admitSocket = (
-    kind: "socket" | "rawSocket",
-    config: { name: string; public?: boolean },
-  ) => {
-    // A raw and a Brick socket share one name and one route namespace.
-    if (sockets.has(config.name) || rawSockets.has(config.name))
-      throw new DuplicateNameError(
-        `Brick: duplicate socket "${config.name}" in service "${name}"`,
-      );
-    refuseIgnored(kind, `Service "${name}" socket '${config.name}'`, config);
-    // A public socket skips the middleware, so it opens with no actor and its guard decides.
-    const resolve = config.public ? resolveContext : resolveRequest;
-    return (request: Request) => resolve({ request });
   };
   const service = {
     name,
@@ -725,33 +663,17 @@ export function Service<
     },
     getAction: (actionName: string) => actions.get(actionName),
     listActions: () => [...actions.values()],
-    socket(config: SocketConfig<any, any, any, any>) {
-      useFeature("sockets");
-      const socket =
-        typeof BRICK_WITHOUT_SOCKETS !== "undefined"
-          ? (undefined as never)
-          : defineServiceSocket(
-              name,
-              config,
-              admitSocket("socket", config),
-              !config.public && middleware.length > 0,
-            );
-      sockets.set(config.name, socket);
-      touch();
-      return socket.handle;
+    // Not in the types: an app that still calls them learns where they went.
+    socket: () => {
+      throw new Error(
+        `Service "${name}": \`service.socket\` is gone. Install @brickkit/sockets (\`bun add @brickkit/sockets\`), and declare it with \`socket(service, { name, input, output, handlers })\`.`,
+      );
     },
-    listSockets: () => [...sockets.values()],
-    rawSocket(config: RawSocketConfig<any, any, any, any, any>) {
-      useFeature("sockets");
-      const socket: RegisteredRawSocket =
-        typeof BRICK_WITHOUT_SOCKETS !== "undefined"
-          ? (undefined as never)
-          : defineRawSocket(name, config, admitSocket("rawSocket", config));
-      rawSockets.set(config.name, socket);
-      touch();
-      return socket.handle;
+    rawSocket: () => {
+      throw new Error(
+        `Service "${name}": \`service.rawSocket\` is gone. Install @brickkit/sockets (\`bun add @brickkit/sockets\`), and declare it with \`rawSocket(service, { name, message })\`.`,
+      );
     },
-    listRawSockets: () => [...rawSockets.values()],
     tool(config: any) {
       refuseMade("tool", config);
       const tool = makeTool(service, config);
@@ -787,22 +709,39 @@ export function Service<
     resolveContext,
     resolveRequest,
   };
+  const declaredOf = (kind: PartKind<any>) => {
+    let of = declarations.get(kind.name);
+    if (!of)
+      declarations.set(
+        kind.name,
+        (of = { kind, parts: new Map(), sites: new Map() }),
+      );
+    return of;
+  };
   setInternals(service, {
     declareAction: (make, site) => keep(make(service, ACTION_CORE), site),
     addEvents(refs) {
       events = Object.freeze({ ...events, ...refs });
     },
     declare(kind, made, site) {
-      let of = declarations.get(kind.name);
-      if (!of)
-        declarations.set(
-          kind.name,
-          (of = {
-            kind: kind as unknown as PartKind<Declarable>,
-            parts: new Map(),
-            sites: new Map(),
-          }),
+      const of = declaredOf(kind);
+      return attach(
+        kind.name,
+        of.parts,
+        of.sites,
+        { ...made, service: name },
+        site,
+      );
+    },
+    declareSocket(kind, socketName, make, site) {
+      const of = declaredOf(kind);
+      // A raw and a Brick socket share one name and one route namespace.
+      if (of.parts.has(socketName))
+        throw new DuplicateNameError(
+          `Brick: duplicate socket "${socketName}" in service "${name}"`,
         );
+      const host = { name, middleware, resolveContext, resolveRequest };
+      const made = make(host, SOCKET_CORE);
       return attach(
         kind.name,
         of.parts,
@@ -827,8 +766,6 @@ export function Service<
       );
       const maps = [
         actions,
-        sockets,
-        rawSockets,
         tools,
         resources,
         listeners,

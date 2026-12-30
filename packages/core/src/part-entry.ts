@@ -1,5 +1,5 @@
 // `@brickkit/core/part`: what Brick's own packages build on. It can change in any release, and apps do not use it.
-export { declareAction, declareOn } from "./service-internals";
+export { declareAction, declareOn, declareSocket } from "./service-internals";
 export type { ActionCore } from "./action-core";
 export type { ActionHost, AnyActionConfig, InputOf, Stage } from "./action";
 export type { UsesCheck } from "./app-requirements";
@@ -71,3 +71,50 @@ export { inlineType, mediaType } from "./file-driver";
 export type { FileDriver, FilesIn, HostedFiles } from "./file-driver";
 export { USED_PART } from "./part";
 export type { PartRoute, UsedPart } from "./part";
+export type { SocketCore } from "./socket-core";
+export { AppBroker, LOCAL_BROKER, REDIS_BROKER } from "./socket-host";
+export type {
+  RawSocketStats,
+  RedisMark,
+  SocketBroker,
+  SocketBrokerMessage,
+  SocketDelivered,
+  SocketReplay,
+  SocketRunner,
+  SocketSchema,
+  SocketsOptions,
+} from "./socket-host";
+export {
+  SOCKET_BUFFER_BYTES,
+  SOCKET_BUFFER_MESSAGES,
+  SOCKET_CLOSE,
+  SOCKET_CONTROL,
+  SOCKET_MAX_BYTES,
+  SOCKET_PROTOCOL,
+  SOCKET_REASON_BYTES,
+  SOCKET_REFUSED_PROTOCOL,
+  SOCKET_SIGNATURE_LENGTH,
+  SOCKET_TOKEN_PROTOCOL,
+  byteLength,
+  compareSocketSeq,
+  encodeFrame,
+  isControlEvent,
+  isSocketEnvelope,
+  isSocketRoom,
+  isSocketSeq,
+  replayFrame,
+  replayHeadroom,
+  signSeq,
+  splitSeq,
+} from "./client/protocol";
+export type { SocketEventArgs } from "./client/socket-types";
+export { ATTR, SPAN } from "./client/telemetry-names";
+export type { SocketSpan } from "./telemetry";
+export type { TellFailure } from "./failures";
+export type { ErrorClasses } from "./errors";
+export type { AnyGuarded } from "./guard";
+export type { ConfigProblem, Setting } from "./config";
+export type { RedisClient } from "./storage";
+export { omittingUndefined } from "./omit-undefined";
+export { withoutThrownText } from "./validation-issues";
+export { kebabCase } from "./routes";

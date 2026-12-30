@@ -1,18 +1,19 @@
-import { Effect } from "effect";
 import {
+  compareSocketSeq,
   holdConfigs,
   readSetting,
-  type ConfigProblem,
+  REDIS_BROKER,
+  type RedisMark,
+  type RedisClient,
   type Setting,
-} from "./config";
-import { compareSocketSeq } from "./client/protocol";
+} from "@brickkit/core/part";
+import { Effect } from "effect";
 import type {
   SocketBroker,
   SocketBrokerMessage,
   SocketDelivered,
   SocketReplay,
 } from "./socket-types";
-import type { RedisClient } from "./storage";
 
 export interface RedisBrokerOptions {
   /** The address, or a `Config` of it, checked when the app starts. Defaults to `REDIS_URL`, then `redis://localhost:6379`. */
@@ -20,11 +21,6 @@ export interface RedisBrokerOptions {
   /** Emits held while Redis is unreachable; older ones are dropped. Default 1000. */
   queue?: number;
 }
-
-/** Tells a broker the address its `Config` holds, once an app that uses it runs. */
-const settle = new WeakMap<SocketBroker, Effect.Effect<void, ConfigProblem>>();
-export const settleBroker = (broker: SocketBroker) =>
-  settle.get(broker) ?? Effect.void;
 
 /** A topic that this process holds. */
 interface Room {
@@ -152,12 +148,6 @@ export function connection(
     },
   };
 }
-
-const onRedis = new WeakSet<SocketBroker>();
-
-/** Whether `redisBroker()` made `broker`. */
-export const isRedisBroker = (broker: SocketBroker): boolean =>
-  onRedis.has(broker);
 
 /**
  * Fans socket emits and kicks out across processes through Redis pub/sub, one
@@ -369,11 +359,15 @@ export function redisBroker(options: RedisBrokerOptions = {}): SocketBroker {
       subscriber.close();
     },
   };
-  if (typeof address === "object")
-    settle.set(
-      holdConfigs(broker, [url]),
-      Effect.map(readSetting(url!), known.resolve),
-    );
-  onRedis.add(broker);
+  if (typeof address === "object") holdConfigs(broker, [url]);
+  Object.defineProperty(broker, REDIS_BROKER, {
+    value: {
+      broker,
+      settle:
+        typeof address === "object"
+          ? Effect.map(readSetting(url!), known.resolve)
+          : Effect.void,
+    } satisfies RedisMark,
+  });
   return broker;
 }

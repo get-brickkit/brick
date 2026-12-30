@@ -10,7 +10,7 @@ import {
   type AppNeeds,
   type AppOptions,
 } from "./server";
-import type { SocketMount } from "./socket-server";
+import type { SocketBroker, SocketMount } from "./socket-host";
 
 export { Execution } from "./events/execution";
 export { RecordingHooks } from "./events/recording-hooks";
@@ -102,13 +102,16 @@ export interface HostSockets {
   open(socket: HostSocket): void | Promise<void>;
   message(socket: HostSocket, value: string | Uint8Array): void;
   close(socket: HostSocket, code: number, reason: string): void;
+  /** The broker of the app, which its connections listen to. */
+  readonly broker: SocketBroker;
 }
 
-/** The sockets of the app that runs: `socketsOf(running.app)`. `undefined` when it has none. */
+/** The sockets of the app that runs: `socketsOf(running.app)`. `undefined` when it declares none, also with a `sockets` setting. */
 export const socketsOf = (app: App<any, any>): HostSockets | undefined => {
   const mount: SocketMount | undefined = hostingOf(app).sockets;
   return (
     mount && {
+      broker: mount.broker,
       matches: mount.matches,
       upgrade: (request, server) => mount.upgrade(request, server as never),
       open: (socket) => mount.websocket.open!(socket as never),
@@ -119,3 +122,9 @@ export const socketsOf = (app: App<any, any>): HostSockets | undefined => {
     }
   );
 };
+export type {
+  SocketBroker,
+  SocketBrokerMessage,
+  SocketDelivered,
+  SocketReplay,
+} from "./socket-host";

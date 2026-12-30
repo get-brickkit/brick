@@ -8,6 +8,7 @@ import { TestApp } from "@brickkit/core/testing";
 import { pgTable, text as pgText } from "drizzle-orm/pg-core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
+import { rawSocket, socket } from "@brickkit/sockets";
 
 export class Actor extends Context.Service<Actor, { id: string }>()(
   "app/Actor",
@@ -121,7 +122,7 @@ export const crud = Brick.crud(service, {
   },
   hooks: { beforeCreate: () => Effect.void },
 });
-export const live = service.socket({
+export const live = socket(service, {
   name: "live",
   input: { say: Schema.String },
   output: { said: Schema.String },
@@ -131,7 +132,7 @@ export const live = service.socket({
     },
   },
 });
-export const raw = service.rawSocket({
+export const raw = rawSocket(service, {
   name: "raw",
   message: () => Effect.void,
 });

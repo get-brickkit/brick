@@ -109,6 +109,15 @@ describe("brick add on the app brick new writes", () => {
             JSON.stringify(manifest, null, 2),
           );
         }
+        if (kind === "socket") {
+          await refuses(root, "bun add @brickkit/sockets", kind, name, options);
+          const manifest = JSON.parse(read(root, "package.json"));
+          manifest.dependencies["@brickkit/sockets"] = "*";
+          await Bun.write(
+            join(root, "package.json"),
+            JSON.stringify(manifest, null, 2),
+          );
+        }
         if (kind === "workflow") {
           await refuses(
             root,

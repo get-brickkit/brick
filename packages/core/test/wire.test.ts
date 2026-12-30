@@ -38,6 +38,7 @@ import {
   undefinedValues,
 } from "./wire-shared";
 import { hmacSignature, webhook } from "../../webhooks/src";
+import { rawSocket, socket } from "../../sockets/src";
 
 class Shipped extends Schema.TaggedError<Shipped>()(
   "Shipped",
@@ -500,7 +501,7 @@ describe("raw sockets, against 0.16", () => {
         }),
       ],
     });
-    effect.rawSocket({
+    rawSocket(effect, {
       name: "feed",
       maxConnections: 1,
       guard: function* () {
@@ -510,17 +511,17 @@ describe("raw sockets, against 0.16", () => {
       },
       message: ({ data, socket }) => Effect.asVoid(socket.send(`echo ${data}`)),
     });
-    effect.rawSocket({
+    rawSocket(effect, {
       name: "typed",
       schema: Schema.Struct({ n: Schema.Number }),
       message: ({ data, socket }) => Effect.asVoid(socket.send(`n ${data.n}`)),
     });
-    effect.rawSocket({
+    rawSocket(effect, {
       name: "small",
       maxPayloadBytes: 10,
       message: () => Effect.void,
     });
-    effect.rawSocket({
+    rawSocket(effect, {
       name: "gated",
       preAuth: {
         timeoutMs: 150,
@@ -707,7 +708,7 @@ describe("socket handler failures, against 0.16", () => {
     Brick.resetGlobalRegistry();
     const down = () => new Down({ message: "Down" });
     const effect = Brick.Service("chat");
-    effect.socket({
+    socket(effect, {
       name: "live",
       input: { say: Schema.String },
       output: { message: Schema.String },

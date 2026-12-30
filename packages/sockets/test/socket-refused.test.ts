@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { Context, Effect, Schema } from "effect";
-import * as Brick from "../src";
-import { BrickSocketError, createBrickClient } from "../src/client";
-import { chatContract, start, upgradeStatus, waitFor } from "./socket-helpers";
+import * as Brick from "../../core/src";
+import { BrickSocketError, createBrickClient } from "../../core/src/client";
+import {
+  chatContract,
+  start,
+  upgradeStatus,
+  waitFor,
+} from "../../core/test/socket-helpers";
+import { localBroker, socket } from "../src";
 
 class Actor extends Context.Service<Actor, { id: string }>()(
   "test/refused/Actor",
@@ -48,7 +54,7 @@ function serve(options: { allowedOrigins?: string[] } = {}) {
     ["Bearer busy", () => Effect.fail(new Busy({ message: "x" }))],
     ["Bearer broken", () => Effect.die(new Error("broken"))],
   ]);
-  const inner = Brick.localBroker();
+  const inner = localBroker();
   const service = Brick.Service("chat", {
     middleware: [
       Brick.Middleware({
@@ -69,7 +75,7 @@ function serve(options: { allowedOrigins?: string[] } = {}) {
   });
   const note = (callback: string) => () =>
     Effect.sync(() => ran.push(callback));
-  service.socket({
+  socket(service, {
     name: "live",
     ...options,
     input: { say: Schema.String },

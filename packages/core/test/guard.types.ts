@@ -2,6 +2,10 @@
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
+import {
+  rawSocket as declareRaw,
+  socket as declareSocket,
+} from "../../sockets/src";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -107,13 +111,13 @@ Brick.crud(service, {
   // @ts-expect-error a guard succeeds with nothing
   access: { guard: () => Effect.succeed(false) },
 });
-service.socket({
+declareSocket(service, {
   ...socket,
   name: "socket",
   // @ts-expect-error a guard succeeds with nothing
   guard: () => Effect.succeed(false),
 });
-service.rawSocket({
+declareRaw(service, {
   ...rawSocket,
   name: "raw-socket",
   // @ts-expect-error a guard succeeds with nothing
@@ -155,18 +159,16 @@ Brick.crud(service, {
     },
   },
 });
-service.socket({ ...socket, name: "socket-ok", guard: generator });
-service.socket({ ...socket, name: "socket-fails", guard: () => fails });
-service.rawSocket({ ...rawSocket, name: "raw-ok", guard: branch });
+declareSocket(service, { ...socket, name: "socket-ok", guard: generator });
+declareSocket(service, { ...socket, name: "socket-fails", guard: () => fails });
+declareRaw(service, { ...rawSocket, name: "raw-ok", guard: branch });
 
 // A guard may delegate to another, in whichever form that one returns.
 type CrudGuard = NonNullable<Brick.CrudAccess["guard"]>;
 type SocketGuard = NonNullable<
-  Parameters<typeof service.socket<{}, {}>>[0]["guard"]
+  Parameters<typeof declareSocket<any, {}, {}>>[1]["guard"]
 >;
-type RawSocketGuard = NonNullable<
-  Parameters<typeof service.rawSocket>[0]["guard"]
->;
+type RawSocketGuard = NonNullable<Parameters<typeof declareRaw>[1]["guard"]>;
 declare const crudGuard: CrudGuard;
 declare const socketGuard: SocketGuard;
 declare const rawSocketGuard: RawSocketGuard;
