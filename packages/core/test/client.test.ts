@@ -200,6 +200,149 @@ describe("createBrickClient", () => {
     expect(calls).toHaveLength(2);
   });
 
+  describe("a path parameter stays in its segment", () => {
+    const service = Brick.Service("items");
+    for (const [name, method, path] of [
+      ["one", "GET", "/:id"],
+      ["archiveOne", "POST", "/:id/archive"],
+      ["dotted", "POST", "/.:id/dotted"],
+    ] as const)
+      service.action({
+        name,
+        method,
+        path,
+        input: Schema.Struct({ id: Schema.String }),
+        execute: ({ input }) => Effect.succeed({ [name]: input.id }),
+      });
+    const setup = () => {
+      const app = track(
+        Brick.App({ services: [service], docs: false, requestLogging: false }),
+      );
+      const server = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: app.fetch,
+      });
+      let sent = 0;
+      const api = createBrickClient<any>({
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        contract: {
+          items: Object.fromEntries(
+            app
+              .clientContract()
+              .actions.map(({ service, name, method, path }) => [
+                name,
+                route(service, name, method, path),
+              ]),
+          ),
+        },
+        fetch: (input, init) => {
+          sent++;
+          return fetch(input, init);
+        },
+      });
+      return {
+        items: api.items,
+        sent: () => sent,
+        [Symbol.asyncDispose]: () => server.stop(true),
+      };
+    };
+
+    it("and reaches the server as it was", async () => {
+      await using client = setup();
+      for (const id of [
+        "%2e%2e",
+        ".%2E",
+        "...",
+        "../..",
+        "..\\",
+        "/",
+        "\\",
+        "a/b?c#d;e",
+        "\0",
+        " ",
+        "é😀",
+        ":id",
+        "a".repeat(100),
+      ]) {
+        expect(await client.items.one({ id })).toEqual({ one: id });
+        expect(await client.items.archiveOne({ id })).toEqual({
+          archiveOne: id,
+        });
+      }
+      // With the text before it, this one is no `..` segment.
+      expect(await client.items.dotted({ id: ".." })).toEqual({ dotted: ".." });
+    });
+
+    it("or rejects before the request, when no URL can hold it", async () => {
+      await using client = setup();
+      for (const id of [".", "..", [".."], "\ud800", "a\udc00"])
+        for (const name of ["one", "archiveOne"])
+          await expect(client.items[name]({ id })).rejects.toThrow(
+            "Path parameter 'id' cannot be",
+          );
+      await expect(client.items.dotted({ id: "." })).rejects.toThrow(
+        "Path parameter 'id' cannot be",
+      );
+      for (const id of ["", [], null, undefined])
+        await expect(client.items.archiveOne({ id })).rejects.toThrow(
+          "Missing path parameter 'id'",
+        );
+      expect(client.sent()).toBe(0);
+    });
+
+    it("as the names of a call without a contract do", async () => {
+      const { fetchImpl, calls } = mockFetch(() => json("ok"));
+      const api = createBrickClient<any>({
+        baseUrl: "http://localhost:4000",
+        fetch: fetchImpl,
+      });
+      for (const call of [
+        api[".."].list,
+        api[""].list,
+        api.page[".."],
+        api.page[""],
+        api.page[""][""],
+      ])
+        await expect(call()).rejects.toThrow("A name cannot be");
+      expect(calls).toHaveLength(0);
+      await api.page.rowActions.markDone();
+      expect(calls[0]!.url).toBe(
+        "http://localhost:4000/api/page/row-actions.mark-done",
+      );
+    });
+  });
+
+  it("sends one value for a header, the call's wins, in any letter case", async () => {
+    const { fetchImpl, calls } = mockFetch(() => json("ok"));
+    const api = createBrickClient<any>({
+      baseUrl: "http://localhost:4000",
+      headers: {
+        authorization: "Bearer app",
+        Accept: "application/vnd.app+json",
+        "Content-Type": "text/plain",
+        "X-Team": "a",
+      },
+      fetch: fetchImpl,
+    });
+    const headers = { Authorization: "Bearer call", "x-team": "b" };
+    await api.page.create({ title: "x" }, { headers });
+    await api.page.create({ file: new Blob(["x"]) }, { headers });
+    const [sent, form] = calls.map(({ init }) =>
+      Object.fromEntries(new Headers(init.headers)),
+    );
+    const merged = {
+      accept: "application/vnd.app+json",
+      authorization: "Bearer call",
+      "x-team": "b",
+    };
+    expect(sent).toEqual({ ...merged, "content-type": "application/json" });
+    // `fetch` sets the type of a form, with its boundary.
+    expect(form).toEqual(merged);
+    // A `fetch` of the app's own reads the names as they were given.
+    expect(calls[0]!.init.headers).toHaveProperty("Authorization");
+  });
+
   it("posts to /<prefix>/<service>/<action> in kebab case without a contract", async () => {
     const { fetchImpl, calls } = mockFetch(() => json({ ok: true }));
     const api = createBrickClient<any>({
