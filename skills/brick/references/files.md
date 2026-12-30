@@ -94,7 +94,8 @@ export const importVideo = (team: string, source: Response) =>
 - `putStream(stream, { maxBytes, contentType, id })` takes an Effect `Stream<Uint8Array, E>`. `maxBytes` is required.
 - It uploads to S3 in parts of 8 MiB, and streams to disk locally, so memory stays bounded.
 - It fails with the stream's own `E`, or with `StorageError` past `maxBytes`.
-- When the stream fails or the fiber is interrupted, no partial file stays, and the old file at the id does.
+- When the stream fails or the fiber is interrupted, no partial file stays, and the old file at the id does. With S3, the new file can be there only when S3 already had the whole upload. An interrupted `put` stops in the same way, but R2 on Cloudflare finishes a `put`, or a `putStream` of less than 8 MiB, whose write to R2 has begun.
+- The effect ends once the upload is given up. Calls to S3 are sent again up to three times when the network fails or S3 answers 429 or 5xx, but a `get` is not.
 - To stream an upload, set `streamBody: true` on the raw endpoint and pass `request.body`. Without it, Brick reads the whole body into memory before the handler runs. An action always does.
 - `request.body` is `null` when the client sent no body. Answer 400 then.
 - A `StorageError` answers 500, also past `maxBytes`. To answer another status, catch it in the handler.
@@ -103,7 +104,7 @@ export const importVideo = (team: string, source: Response) =>
 
 - `s3()` reads the credentials that you leave out from `S3_*` or `AWS_*` environment variables. `endpoint` points it at R2, B2 or MinIO.
 - `virtualHostedStyle: true` puts the bucket in the host, for a store that needs it. The endpoint then names the bucket.
-- Files work the same on Node 22 or later, when a Node server mounts the app with `app.fetch`: see `hosting.md`.
+- Files work the same on Node 22 or later, through the same S3 client, when a Node server mounts the app with `app.fetch`: see `hosting.md`. Tested with MinIO, not with AWS S3 itself.
 
 ## Local files
 

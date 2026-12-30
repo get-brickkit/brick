@@ -50,10 +50,9 @@ describe.skipIf(!node)("file storage on Node", () => {
         method: "PUT",
         path: "/crm-uploads/files/acme%2520corp/docs/a%20b%2Bc%20%E6%97%A5%E6%9C%AC.txt",
       });
-      // The whole body, then the stream that failed after its first part, and the one over maxBytes.
+      // The whole body and a large file, then the stream that failed after its first part, and the one over maxBytes.
       expect(s3.uploads).toMatchObject({
-        started: 3,
-        completed: 1,
+        completed: 2,
         aborted: 2,
         open: new Set(),
       });

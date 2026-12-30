@@ -2,19 +2,19 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   authorization,
-  fetchS3Client,
+  s3Client,
   presignedQuery,
+  S3_PART_SIZE as PART,
   type S3Settings,
 } from "../src/s3-client";
 import { fakeS3 } from "./fake-s3";
 
-const PART = 5 * 1024 * 1024;
 const keys = { bucket: "crm", accessKeyId: "AK", secretAccessKey: "SK" };
 const serve = (fetch: (request: Request) => Response | Promise<Response>) => {
   const server = Bun.serve({ port: 0, fetch });
   return {
     [Symbol.dispose]: () => void server.stop(true),
-    client: fetchS3Client({
+    client: s3Client({
       ...keys,
       endpoint: `http://localhost:${server.port}`,
     }),
@@ -27,8 +27,8 @@ const code = (call: Promise<unknown>) =>
   );
 /** `parts` parts and one byte, as the body of a streamed write. */
 const bodyOf = (parts: number) =>
-  new Response(new Blob([new Uint8Array(parts * PART + 1).fill(7)]).stream());
-const streamed = { type: "a/b", partSize: PART, queueSize: 3 };
+  new Blob([new Uint8Array(parts * PART + 1).fill(7)]).stream();
+const streamed = { type: "a/b" };
 
 // The examples of "Authenticating Requests (AWS Signature Version 4)" in the Amazon S3 API reference.
 describe("the signer, against AWS's published examples", () => {
@@ -108,7 +108,7 @@ describe("the links, against Bun's own client", () => {
     const asked = { method: "GET", expiresIn: 90, ...options } as const;
     for (;;) {
       const bun = new Bun.S3Client(all).presign(key, asked);
-      const ours = fetchS3Client(all).presign(key, asked);
+      const ours = s3Client(all).presign(key, asked);
       if (date(bun) === date(ours)) return { bun, ours };
     }
   };
@@ -131,6 +131,9 @@ describe("the links, against Bun's own client", () => {
       { endpoint: "https://x.example.com/storage/v1/s3/" },
       { virtualHostedStyle: true, region: "eu-west-1" },
       { virtualHostedStyle: true, endpoint: "https://crm.s3.example.com" },
+      { bucket: "crm/" },
+      { bucket: "/crm", endpoint: "http://localhost:9000" },
+      { bucket: "crm/sub/" },
     ] satisfies Partial<S3Settings>[]) {
       const { bun, ours } = both(settings, "files/acme/k");
       expect(ours).toBe(bun);
@@ -154,12 +157,12 @@ describe("the links, against Bun's own client", () => {
 
   it("reads the environment variables that Bun reads, S3_ before AWS_", async () => {
     const script = `
-      import { fetchS3Client } from ${JSON.stringify(new URL("../src/s3-client.ts", import.meta.url).pathname)};
+      import { s3Client } from ${JSON.stringify(new URL("../src/s3-client.ts", import.meta.url).pathname)};
       const date = (url) => new URL(url).searchParams.get("X-Amz-Date");
       const options = { method: "GET", expiresIn: 60 };
       for (;;) {
         const bun = new Bun.S3Client({ bucket: "b" }).presign("k", options);
-        const ours = fetchS3Client({ bucket: "b" }).presign("k", options);
+        const ours = s3Client({ bucket: "b" }).presign("k", options);
         if (date(bun) !== date(ours)) continue;
         console.log(JSON.stringify([bun, ours]));
         break;
@@ -180,6 +183,10 @@ describe("the links, against Bun's own client", () => {
     for (const [env, host] of [
       [aws, "aws.example.com"],
       [{ ...aws, ...s3 }, "s3.example.com"],
+      // An empty one counts: it leaves the AWS_ one out.
+      [{ ...aws, S3_SESSION_TOKEN: "" }, "aws.example.com"],
+      [{ ...aws, S3_REGION: "" }, "aws.example.com"],
+      [{ ...aws, S3_ENDPOINT: "" }, "s3.aws-region.amazonaws.com"],
     ] as const) {
       const ran = Bun.spawnSync([process.execPath, "-e", script], {
         env: { PATH: process.env.PATH, ...env },
@@ -195,7 +202,7 @@ describe("the requests", () => {
   it("sends signed calls, with a session token and any key", async () => {
     const fake = fakeS3();
     try {
-      const client = fetchS3Client({
+      const client = s3Client({
         ...keys,
         endpoint: fake.endpoint,
         sessionToken: "a/b+c==",
@@ -209,7 +216,7 @@ describe("the requests", () => {
         await client.delete(key);
         expect(await code(client.stat(key))).toBe("NotFound");
       }
-      const wrong = fetchS3Client({
+      const wrong = s3Client({
         ...keys,
         endpoint: fake.endpoint,
         secretAccessKey: "other",
@@ -222,14 +229,19 @@ describe("the requests", () => {
     }
   });
 
-  it("uploads a stream in parts, at most queueSize at once, in order", async () => {
+  it("uploads a stream in parts, at most three at once, in order, also when one is sent again", async () => {
     const fake = fakeS3(undefined, undefined, 50);
+    let first = 0;
+    fake.fault = (call) =>
+      call === "PUT part 1" && ++first === 1
+        ? new Response(null, { status: 503 })
+        : undefined;
     try {
-      const client = fetchS3Client({ ...keys, endpoint: fake.endpoint });
+      const client = s3Client({ ...keys, endpoint: fake.endpoint });
       const bytes = new Uint8Array(6 * PART + 3).map((_, i) => i % 251);
       const size = await client.write(
         "k",
-        new Response(new Blob([bytes]).stream()),
+        new Blob([bytes]).stream(),
         streamed,
       );
       expect(size).toBe(bytes.length);
@@ -266,19 +278,116 @@ describe("the requests", () => {
     expect(calls).toBe(1);
   });
 
-  it("does not send a call again when S3 never answered it", async () => {
-    // What Node's fetch throws after 5 minutes.
-    const fetched = spyOn(globalThis, "fetch").mockRejectedValue(
-      Object.assign(new TypeError("fetch failed"), {
+  it.each([
+    [
+      "Node",
+      new TypeError("fetch failed", {
         cause: { code: "UND_ERR_HEADERS_TIMEOUT" },
       }),
-    );
+    ],
+    ["Bun", new DOMException("The operation timed out.", "TimeoutError")],
+  ])(
+    "does not send a call again when S3 never answered it, as fetch says after 5 minutes on %s",
+    async (_, error) => {
+      const fetched = spyOn(globalThis, "fetch").mockRejectedValue(error);
+      try {
+        const client = s3Client({ ...keys, endpoint: "http://localhost" });
+        expect(await code(client.delete("k"))).toBe("Timeout");
+        expect(fetched).toHaveBeenCalledTimes(1);
+      } finally {
+        fetched.mockRestore();
+      }
+    },
+  );
+
+  it("sends a call again, with the whole body, when its answer breaks or the body stalled", async () => {
+    const fake = fakeS3();
     try {
-      const client = fetchS3Client({ ...keys, endpoint: "http://localhost" });
-      expect(await code(client.delete("k"))).toBe("UND_ERR_HEADERS_TIMEOUT");
-      expect(fetched).toHaveBeenCalledTimes(1);
+      const client = s3Client({ ...keys, endpoint: fake.endpoint });
+      let calls = 0;
+      fake.fault = () =>
+        ++calls === 1
+          ? "lost"
+          : calls === 2
+            ? new Response("<Error><Code>RequestTimeout</Code></Error>", {
+                status: 400,
+              })
+            : undefined;
+      await client.write("k", new Blob(["hey"]), { type: "a/b" });
+      expect(calls).toBe(3);
+      expect(Buffer.from(fake.objects.get("/crm/k")!.body).toString()).toBe(
+        "hey",
+      );
     } finally {
-      fetched.mockRestore();
+      fake.server.stop(true);
+    }
+  });
+
+  it("does not send a call again once it was interrupted", async () => {
+    const stop = new AbortController();
+    let calls = 0;
+    using s3 = serve(() => {
+      calls++;
+      // While the client waits before the next try.
+      setTimeout(() => stop.abort(new Error("interrupted")), 20);
+      return new Response(null, { status: 503 });
+    });
+    const write = s3.client.write("k", new Blob(["x"]), {
+      type: "a/b",
+      signal: stop.signal,
+    });
+    await expect(write).rejects.toThrow("interrupted");
+    expect(calls).toBe(1);
+  });
+
+  it("knows its file when the answer to completing the upload is lost, and no other file", async () => {
+    const fake = fakeS3();
+    try {
+      const client = s3Client({ ...keys, endpoint: fake.endpoint });
+      let completes = 0;
+      fake.fault = (call) =>
+        call === "POST complete" && ++completes === 1 ? "lost" : undefined;
+      expect(await client.write("k", bodyOf(2), streamed)).toBe(2 * PART + 1);
+      expect(completes).toBe(2);
+      completes = 0;
+      fake.fault = (call) => {
+        if (call !== "POST complete") return undefined;
+        // The store gave the upload up, and holds the file from before.
+        fake.uploads.open.clear();
+        return undefined;
+      };
+      const other = new Blob([new Uint8Array(PART)]).stream();
+      expect(await code(client.write("k", other, streamed))).toBe(
+        "NoSuchUpload",
+      );
+      // The same bytes, stored with another type.
+      expect(
+        await code(client.write("k", bodyOf(2), { type: "text/html" })),
+      ).toBe("NoSuchUpload");
+    } finally {
+      fake.server.stop(true);
+    }
+  });
+
+  it("sends a Blob in one request up to 100 MiB, and a larger one in parts", async () => {
+    const fake = fakeS3();
+    try {
+      const client = s3Client({ ...keys, endpoint: fake.endpoint });
+      const mib = new Uint8Array(1024 * 1024);
+      const blob = (count: number) =>
+        new Blob(Array.from({ length: count }, (_, i) => mib.fill(i).slice()));
+      await client.write("k", blob(100), streamed);
+      expect(fake.calls).toEqual(["PUT"]);
+      const large = blob(101);
+      expect(await client.write("k", large, streamed)).toBe(large.size);
+      expect(fake.uploads).toMatchObject({ completed: 1, maxInFlight: 3 });
+      expect(
+        Buffer.from(fake.objects.get("/crm/k")!.body).equals(
+          Buffer.from(await large.arrayBuffer()),
+        ),
+      ).toBe(true);
+    } finally {
+      fake.server.stop(true);
     }
   });
 
@@ -300,16 +409,18 @@ describe("the requests", () => {
           ? new Response(answer)
           : new Response(null, { headers: { etag: '"x"' } });
       });
-      expect(
-        await code(
-          s3.client.write("k", bodyOf(1), {
-            ...streamed,
-            queueSize: 1, // Parts sent at once arrive in any order.
-            retry: 0,
-          }),
-        ),
-      ).toBe(failure);
-      expect(calls).toEqual(["POST", "PUT 1", "PUT 2", "POST", "DELETE"]);
+      expect(await code(s3.client.write("k", bodyOf(1), streamed))).toBe(
+        failure,
+      );
+      // An error in a 200 is one that S3 asks to try again.
+      const completes = failure === "InternalError" ? 4 : 1;
+      expect(calls[0]).toBe("POST");
+      // Parts sent at once arrive in any order.
+      expect(calls.slice(1, 3).sort()).toEqual(["PUT 1", "PUT 2"]);
+      expect(calls.slice(3)).toEqual([
+        ...Array(completes).fill("POST"),
+        "DELETE",
+      ]);
     },
   );
 
@@ -327,10 +438,7 @@ describe("the requests", () => {
       pull: (controller) => controller.enqueue(new Uint8Array(PART)),
       cancel: () => cancelled.resolve(),
     });
-    const write = s3.client.write("k", new Response(endless), {
-      ...streamed,
-      queueSize: 1,
-    });
+    const write = s3.client.write("k", endless, streamed);
     expect(await code(write)).toBe("HTTP_403");
     await cancelled.promise;
   });
@@ -356,7 +464,19 @@ describe("the requests", () => {
     expect(aborted).toBe(true);
   });
 
-  it("never sends the credentials to a redirect's host, or puts them in an error", async () => {
+  it("fails at once when a part fails while the stream waits", async () => {
+    using s3 = serve((request) =>
+      request.method === "POST"
+        ? new Response("<UploadId>u</UploadId>")
+        : new Response(null, { status: 403 }),
+    );
+    const stuck = new ReadableStream({
+      start: (controller) => controller.enqueue(new Uint8Array(PART)),
+    });
+    expect(await code(s3.client.write("k", stuck, streamed))).toBe("HTTP_403");
+  });
+
+  it("takes a redirect as an error, and names a wrong setting without its value", async () => {
     let reached = false;
     using other = serve(() => {
       reached = true;
@@ -364,8 +484,10 @@ describe("the requests", () => {
     });
     const target = other.client.presign("k", { method: "GET", expiresIn: 9 });
     using s3 = serve(() => Response.redirect(target, 307));
-    const error = await s3.client.delete("k").catch((error) => error);
-    expect(error.code).toBe("HTTP_307");
+    const error = await s3.client.delete("k").catch((error: unknown) => error);
+    expect(error).toMatchObject({ code: "HTTP_307" });
+    const answer = await s3.client.get("k", AbortSignal.timeout(5000));
+    expect(answer.status).toBe(307);
     expect(reached).toBe(false);
 
     for (const settings of [
@@ -381,7 +503,7 @@ describe("the requests", () => {
       for (const name of Object.keys(env))
         if (/^(S3|AWS)_/.test(name)) delete process.env[name];
       try {
-        expect(() => fetchS3Client(settings)).toThrow(/^s3\(\): (?!.*s3cret)/);
+        expect(() => s3Client(settings)).toThrow(/^s3\(\): (?!.*s3cret)/);
       } finally {
         Object.assign(process.env, env);
       }

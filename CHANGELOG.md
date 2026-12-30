@@ -232,6 +232,16 @@ Make one client for each request and never share it, because it carries the user
 
 [React without a framework](https://www.brickkit.dev/docs/client/react-without-a-framework) shows streaming, errors, state in the page and emails. The guides for TanStack Start use it too, and no longer need `APP_URL`. ([#476](https://github.com/get-brickkit/brick/pull/476) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 📮 An upload that you gave up does not replace your file
+
+On Bun, an upload to S3 that you gave up could still replace the file at that id. This happened when a `putStream` was interrupted, by a timeout or by a client that left, after the stream had been read to its end: the effect ended with the interruption, and the new file was there. Against an S3 that did not answer, the effect did not end at all. Bun's own S3 client does not stop when it is told to. Node was not affected.
+
+`@brickkit/files` now has one S3 client for Bun and Node, and it stops. The old file stays, and the effect ends after the upload is given up, so Brick aborts a failed upload before you hear of it. `put` stops in the same way. R2 on Cloudflare cannot stop a `put` that it has begun, nor can a driver of your own that does nothing with the new `signal`: there an interrupted `put` now waits until the write is done, and the new file is stored. One case is left, and it is S3's: when S3 already had the whole upload, the new file can be there. [Files and storage](https://www.brickkit.dev/docs/files-and-storage#the-last-moment-of-an-upload-to-s3) has the details.
+
+More works on Bun now: a long `download` name, and a key of 1,024 bytes. On both, `get` fails for a bucket that does not exist, where it said that there was no such file, and reads files when the clock of your server is up to 15 minutes slow. When S3 stored a large upload and its answer got lost, you no longer hear that it failed. A file on disk that gets longer or shorter while `put` sends it is an error, and the old file stays. Your settings, variables, files and links work as before, but for the list under "Before you upgrade".
+
+Uploads to S3 need more memory on Bun, as Bun's client copied less. One stream of 300 MB takes the app to 156 MB at its peak, from 104. Six uploads of about 100 MB at once take it to between 440 and 690 MB, from about 250. The times are about the same. On Node 24, 1,000 small streams, 20 at a time, peak at 305 MB instead of 670. We tested it on MinIO, and not on AWS S3 itself. ([#477](https://github.com/get-brickkit/brick/pull/477) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
 **If your app has a schedule, a workflow, a webhook or a socket, keeps files, or has a `telemetry` option,** move to the new packages:
@@ -254,6 +264,17 @@ Make one client for each request and never share it, because it carries the user
 If only an endpoint or a background loop uses some files, put them in the `uses` of a service too.
 
 There is no migration to run. `brick add schedule`, `brick add workflow`, `brick add webhook` and `brick add socket` now need their package in your `package.json`. If `build.trim.remove` in your `brick.config.ts` names `brick:workflows`, `brick:files`, `brick:webhooks` or `brick:sockets`, take the name out, or a build of an executable stops.
+
+**If your app keeps files in S3,** there is nothing to move. Look here if one of these is yours:
+
+- On Bun, a text or JSON file is now stored with the type that `put` returns, such as `text/plain`. Bun's client added `;charset=utf-8`. This matters only when something else reads your bucket.
+- On Bun, the `S3_*` and `AWS_*` variables are now read at the first call, and not when the process starts. Do not delete them from `process.env` before that.
+- On Bun, an `endpoint` with a scheme other than `http://` or `https://` is now an error.
+- On Bun, a space or a line break in `region`, `accessKeyId` or `sessionToken` is now an error that names the setting. Trim the value, such as `S3_REGION`.
+- On Bun, a `put` of a file on disk fails when the file gets longer or shorter meanwhile, such as a log that your app still writes to. Copy it first.
+- On Bun, the code in the message of a `StorageError` can be another one, such as `ECONNREFUSED` for `ConnectionRefused` and `HTTP_403` for `UnknownError`. This matters only when something reads that text.
+- On Node, an `S3_*` variable that is set but empty now counts, as on Bun: the `AWS_*` one is not used in its place. Unset it to use that.
+- On Node, a backslash in `prefix` now counts as `/`, and `s3://` in front of it is left out, as on Bun. Files that Node stored with such a prefix are under the old key: move them.
 
 **If your app runs on Vercel** and `brick build` named no host for it, such as one mounted through `app.fetch`, it now warns once at the start when it has listeners or schedules. Run a worker with `BRICK_ROLE=worker` on its database, and set `BRICK_ROLE=api` on Vercel. `brick lint` needs no change until you set `host`.
 

@@ -1,14 +1,25 @@
-import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  describe,
+  expect,
+  it,
+  setSystemTime,
+  spyOn,
+} from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import * as fsPromises from "node:fs/promises";
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,14 +37,11 @@ import {
 import { TestClock } from "effect/testing";
 import * as Brick from "../../core/src";
 import { LOCAL_FILES_ROUTE, s3, type S3StorageOptions } from "../src";
-import {
-  S3_PART_SIZE,
-  localFilesRoute,
-  signFileLink,
-} from "../src/file-storage";
+import { localFilesRoute, signFileLink } from "../src/file-storage";
 import { type Storage, storage } from "./storage";
 import { TestApp } from "../../core/src/testing";
 import { waitFor } from "../../core/test/events-helpers";
+import { S3_PART_SIZE } from "../src/s3-client";
 import { fakeS3 as startFakeS3 } from "./fake-s3";
 import { get, postJson, track } from "../../core/test/helpers";
 
@@ -790,7 +798,7 @@ describe("the s3 driver, against a local stand-in", () => {
     const stored = await run(
       acme.put(new File(["%PDF"], "a.pdf", { type: "application/pdf" })),
     );
-    // Bun encodes the key, so the tenant's own `%20` is `%2520` on the wire.
+    // The key is encoded, so the tenant's own `%20` is `%2520` on the wire.
     const key = `/crm-uploads/files/acme%2520corp/${stored.id}`;
     expect(fake.requests).toEqual([{ method: "PUT", path: key }]);
     const blob = await run(acme.get(stored.id));
@@ -898,8 +906,186 @@ describe("the s3 driver, against a local stand-in", () => {
   });
 
   it("refuses a prefix that leaves the bucket's folder", () => {
-    for (const prefix of ["/files/", "../", "a/./b/", "a/../"])
+    for (const prefix of ["/files/", "../", "a/./b/", "a/../", "a\\..\\b/"])
       expect(() => s3({ prefix })).toThrow("prefix must not");
+  });
+
+  it("reads a prefix with backslashes or s3:// as Bun's client does", async () => {
+    for (const bucket of ["b", Config.succeed("b")])
+      for (const prefix of ["a\\b/", "\\a\\b\\", "s3://a/b/", "S3://a/b/"]) {
+        const files = storage(
+          s3({ bucket, prefix, accessKeyId: "AK", secretAccessKey: "SK" }),
+        );
+        const link = await run(files.in("acme", { ids: "key" }).url("k"));
+        expect(new URL(link).pathname).toBe("/b/a/b/acme/k");
+      }
+  });
+
+  it("stores the type that put returns, and reads one that was stored with a charset", async () => {
+    const fake = fakeS3();
+    const acme = s3Files(fake).in("acme", { ids: "key" });
+    const path = "/crm-uploads/files/acme/k";
+    for (const contentType of ["text/plain", "application/json"]) {
+      const stored = await run(
+        acme.put(new Blob(["hey"], { type: contentType }), { id: "k" }),
+      );
+      expect(stored.contentType).toBe(contentType);
+      expect(fake.objects.get(path)!.type).toBe(contentType);
+    }
+    fake.objects.set(path, {
+      body: new TextEncoder().encode("é").buffer,
+      type: "text/plain;charset=utf-8",
+    });
+    const read = await run(acme.get("k"));
+    expect(read?.type).toBe("text/plain;charset=utf-8");
+    expect(await read?.text()).toBe("é");
+    const link = new URL(await run(acme.url("k", { disposition: "inline" })));
+    expect(link.searchParams.get("response-content-type")).toBe("text/plain");
+  });
+
+  it("takes a download name of any length, and a key of 1024 bytes", async () => {
+    const fake = fakeS3();
+    const acme = s3Files(fake).in("acme", { ids: "key" });
+    const id = "k".repeat(1024 - "files/acme/".length);
+    await run(acme.put(new Blob(["hey"]), { id }));
+    const link = await run(acme.url(id, { download: "é".repeat(300) }));
+    expect(await (await fetch(link)).text()).toBe("hey");
+    expect(await (await run(acme.get(id)))?.text()).toBe("hey");
+    await run(acme.delete(id));
+    expect(await run(acme.get(id))).toBeUndefined();
+    expect(
+      await failure(acme.put(new Blob(["x"]), { id: `${id}k` })),
+    ).toContain("not a valid file id");
+  });
+
+  it("answers undefined only for a file that is not there, and deletes one that is not there", async () => {
+    const fake = fakeS3();
+    const acme = s3Files(fake).in("acme");
+    const missing = (code: string) => () =>
+      new Response(`<Error><Code>${code}</Code></Error>`, { status: 404 });
+    const id = crypto.randomUUID();
+    fake.fault = missing("NoSuchBucket");
+    expect(await failure(acme.get(id))).toContain(
+      "S3 failed reading a file (NoSuchBucket)",
+    );
+    expect(await failure(acme.delete(id))).toContain("(NoSuchBucket)");
+    // As Google's store answers a delete.
+    fake.fault = missing("NoSuchKey");
+    expect(await run(acme.get(id))).toBeUndefined();
+    await run(acme.delete(id));
+  });
+
+  it("reads a file when the clock of the host is 10 minutes slow", async () => {
+    const fake = fakeS3();
+    const acme = s3Files(fake).in("acme");
+    try {
+      setSystemTime(Date.now() - 10 * 60_000);
+      const { id } = await run(acme.put(new Blob(["hey"])));
+      expect(await (await run(acme.get(id)))?.text()).toBe("hey");
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  describe("a file on disk", () => {
+    const path = join(root, "source.bin");
+    const write = (mib: number, fill: number, to = path) =>
+      writeFileSync(to, new Uint8Array(mib * MiB + 5).fill(fill));
+    const setUp = async () => {
+      const fake = fakeS3();
+      const acme = s3Files(fake).in("acme", { ids: "key" });
+      await run(acme.put(new Blob(["old"]), { id: "k" }));
+      const stored = () =>
+        Buffer.from(fake.objects.get("/crm-uploads/files/acme/k")!.body);
+      return { fake, acme, stored };
+    };
+
+    it.each([
+      ["cut", 40, () => truncateSync(path, 20 * MiB)],
+      ["cut", 104, () => truncateSync(path, 20 * MiB)],
+      ["grown", 40, () => appendFileSync(path, "more")],
+    ])(
+      "keeps the old file when it is %s while its %d MiB are sent",
+      async (_, mib, change) => {
+        const { fake, acme, stored } = await setUp();
+        write(mib, 1);
+        fake.fault = (call) => {
+          if (call === "POST begin") change();
+          return undefined;
+        };
+        expect(await failure(acme.put(Bun.file(path), { id: "k" }))).toContain(
+          "S3 failed writing a file (FileChanged)",
+        );
+        expect(stored().toString()).toBe("old");
+        expect(fake.uploads).toMatchObject({ completed: 0, aborted: 1 });
+      },
+    );
+
+    it.each([40, 104])(
+      "stores one file whole when another takes its place while its %d MiB are sent",
+      async (mib) => {
+        const { fake, acme, stored } = await setUp();
+        write(mib, 1);
+        fake.fault = (call) => {
+          if (call !== "POST begin") return undefined;
+          write(mib, 2, `${path}.new`);
+          renameSync(`${path}.new`, path);
+          return undefined;
+        };
+        const { size } = await run(acme.put(Bun.file(path), { id: "k" }));
+        expect(size).toBe(mib * MiB + 5);
+        expect(stored().equals(Buffer.alloc(size, 1))).toBe(true);
+      },
+    );
+
+    it("says the size that it stored, also when the file changed since its size was read", async () => {
+      const { acme, stored } = await setUp();
+      const local = localFiles().in("acme");
+      for (const text of ["short", "a longer text"]) {
+        writeFileSync(path, "a text");
+        const file = Bun.file(path);
+        expect(file.size).toBe(6);
+        writeFileSync(path, text);
+        const put = await run(acme.put(file, { id: "k" }));
+        expect(put.size).toBe(text.length);
+        expect(stored().toString()).toBe(text);
+        expect((await run(local.put(file))).size).toBe(text.length);
+      }
+    });
+
+    it("stores a slice of it, and fails for one that is missing without its path", async () => {
+      const { acme, stored } = await setUp();
+      writeFileSync(path, "0123456789");
+      const slice = Bun.file(path).slice(2, 5);
+      expect((await run(acme.put(slice, { id: "k" }))).size).toBe(3);
+      expect(stored().toString()).toBe("234");
+      const missing = Bun.file(join(root, "missing.bin"));
+      expect(await failure(acme.put(missing, { id: "k" }))).toBe(
+        "File storage: S3 failed writing a file (ENOENT)",
+      );
+    });
+
+    it.each([3, 20 * MiB])("copies %d bytes from a bucket", async (size) => {
+      const { fake, acme, stored } = await setUp();
+      const bytes = new Uint8Array(size).fill(7);
+      fake.objects.set("/other/source", { body: bytes.buffer, type: "a/b" });
+      const source = new Bun.S3Client({
+        bucket: "other",
+        endpoint: fake.endpoint,
+        accessKeyId: "AK",
+        secretAccessKey: "SK",
+      }).file("source");
+      expect((await run(acme.put(source, { id: "k" }))).size).toBe(size);
+      expect(stored().equals(bytes)).toBe(true);
+    });
+  });
+
+  it("fails get when the answer breaks in the middle", async () => {
+    const fake = fakeS3();
+    const acme = s3Files(fake).in("acme");
+    const { id } = await run(acme.put(new Blob(["hey"])));
+    fake.fault = () => "lost";
+    expect(await failure(acme.get(id))).toContain("S3 failed reading a file");
   });
 });
 
@@ -1429,7 +1615,6 @@ describe("streaming writes", () => {
     expect(
       await failure(acme.putStream(stream, { maxBytes: BIG, id: "big" })),
     ).toContain("S3 failed writing a file");
-    await waitFor(() => fake.uploads.open.size === 0);
     expect(fake.uploads).toMatchObject({ completed: 0, aborted: 1 });
     expect(await run(acme.get("big"))).toBeUndefined();
   });
@@ -1446,8 +1631,8 @@ describe("streaming writes", () => {
       Effect.flip(acme.putStream(failing, { maxBytes: BIG, id: "cut" })),
     );
     expect(error).toBeInstanceOf(Boom);
-    // Bun's client starts and aborts the upload on its own time: either may come after the effect has ended.
-    await waitFor(() => fake.uploads.aborted === 1);
+    // Aborted before the effect ended, so a process that ends now leaves no upload.
+    expect(fake.uploads.aborted).toBe(1);
     expect(fake.uploads.open.size).toBe(0);
     expect(await run(acme.get("cut"))).toBeUndefined();
     // The failure came before the first part went out: nothing was left.
@@ -1476,8 +1661,7 @@ describe("streaming writes", () => {
     );
     await waitFor(() => fake.uploads.parts.length >= 1);
     await Effect.runPromise(Fiber.interrupt(fiber));
-    // The S3 client sends the abort as it gives up: nothing is left open, and nothing was completed.
-    await waitFor(() => fake.uploads.open.size === 0);
+    expect(fake.uploads.open.size).toBe(0);
     expect(fake.uploads).toMatchObject({ completed: 0, aborted: 1 });
     expect(await (await run(acme.get("stuck")))?.text()).toBe("old");
     expect(fake.deleted).toEqual([]);
@@ -1498,7 +1682,6 @@ describe("streaming writes", () => {
         ),
       ),
     ).toBe("boom");
-    await waitFor(() => fake.uploads.aborted === 1);
     expect(fake.uploads).toMatchObject({
       started: 1,
       completed: 0,
@@ -1507,6 +1690,80 @@ describe("streaming writes", () => {
     expect(await (await run(acme.get("k")))?.text()).toBe("old");
     expect(fake.deleted).toEqual([]);
   });
+
+  it.each([
+    ["put", "PUT", 0],
+    ["putStream", "PUT", 0],
+    ["putStream", "PUT part 1", 2],
+    ["putStream", "POST complete", 2],
+  ] as const)(
+    "ends an interrupted %s while S3 is silent about %s, and the old file stays",
+    async (method, slow, parts) => {
+      const fake = fakeS3();
+      const acme = s3Files(fake).in("acme", { ids: "key" });
+      await run(acme.put(new Blob(["old"]), { id: "k" }));
+      const before = fake.calls.length;
+      fake.fault = (call) => (call === slow ? "silent" : undefined);
+      const { stream } = body(parts * S3_PART_SIZE + 3);
+      const write =
+        method === "put"
+          ? acme.put(new Blob(["new"]), { id: "k" })
+          : acme.putStream(stream, { maxBytes: BIG, id: "k" });
+      const fiber = Effect.runFork(write);
+      await waitFor(() => fake.waiting === 1);
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      expect(fake.uploads.open.size).toBe(0);
+      // It hung up, so S3 never gets to the work.
+      await waitFor(() => fake.gone === 1);
+      expect(await (await run(acme.get("k")))?.text()).toBe("old");
+      expect(fake.calls.slice(before).filter((call) => call === slow)).toEqual([
+        slow,
+      ]);
+    },
+  );
+
+  it("aborts an upload that S3 began after the caller was interrupted", async () => {
+    const fake = fakeS3();
+    const answer = Promise.withResolvers<void>();
+    fake.fault = (call) => (call === "POST begin" ? answer.promise : undefined);
+    const files = s3Files(fake).in("acme");
+    const { stream } = body(S3_PART_SIZE + 3);
+    const fiber = Effect.runFork(files.putStream(stream, { maxBytes: BIG }));
+    await waitFor(() => fake.calls.includes("POST begin"));
+    const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
+    answer.resolve();
+    await interrupted;
+    expect(fake.uploads).toMatchObject({ started: 1, aborted: 1 });
+    expect(fake.uploads.open.size).toBe(0);
+  });
+
+  it.each(["POST begin", "DELETE abort"])(
+    "gives up after 30 seconds when S3 is silent about %s",
+    async (silent) => {
+      const fake = fakeS3();
+      fake.fault = (call) =>
+        call === silent
+          ? "silent"
+          : call === "PUT part 1"
+            ? new Response(null, { status: 403 })
+            : undefined;
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const limit = spyOn(AbortSignal, "timeout").mockImplementation(() =>
+        timeout(100),
+      );
+      try {
+        const { stream } = body(S3_PART_SIZE + 3);
+        expect(
+          await failure(
+            s3Files(fake).in("acme").putStream(stream, { maxBytes: BIG }),
+          ),
+        ).toContain("S3 failed writing a file");
+        expect(limit).toHaveBeenCalledWith(30_000);
+      } finally {
+        limit.mockRestore();
+      }
+    },
+  );
 
   it("does not let an interrupted attempt touch a retry on the same id", async () => {
     const fake = fakeS3(undefined, undefined, 150);
@@ -1528,9 +1785,9 @@ describe("streaming writes", () => {
       }),
     );
     expect(retried.size).toBe(100);
-    // The first attempt's abort comes after the retry has stored its file, and leaves it alone.
-    await waitFor(() => fake.uploads.open.size === 0);
-    await Bun.sleep(300);
+    expect(fake.uploads.open.size).toBe(0);
+    // The parts of the first attempt that S3 was still working on.
+    await waitFor(() => fake.uploads.inFlight === 0);
     expect((await run(acme.get("same")))?.size).toBe(100);
     expect(fake.uploads.completed).toBe(0);
     expect(fake.deleted).toEqual([]);
@@ -1560,8 +1817,7 @@ describe("streaming writes", () => {
       _tag: "StorageError",
       message: expect.stringContaining("longer than maxBytes"),
     });
-    await waitFor(() => fake.uploads.aborted === 1);
-    expect(fake.uploads.completed).toBe(0);
+    expect(fake.uploads).toMatchObject({ completed: 0, aborted: 1 });
     expect(await (await run(acme.get("k")))?.text()).toBe("old");
     // A body of exactly maxBytes is stored.
     const exact = await run(
@@ -1677,6 +1933,27 @@ describe("streaming writes", () => {
     );
     expect(empty.size).toBe(0);
     expect((await run(acme.get("empty")))?.size).toBe(0);
+  });
+
+  it("keeps the old file on disk when a put is interrupted", async () => {
+    const acme = localFiles().in("acme", { ids: "key" });
+    await run(acme.put(new Blob(["old"]), { id: "k" }));
+    const reading = Promise.withResolvers<void>();
+    const file = Object.assign(new Blob(["new"]), {
+      stream: () =>
+        new ReadableStream({
+          pull: () => {
+            reading.resolve();
+            return new Promise(() => {});
+          },
+        }),
+    });
+    const fiber = Effect.runFork(acme.put(file, { id: "k" }));
+    await reading.promise;
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    expect(await (await run(acme.get("k")))?.text()).toBe("old");
+    const folder = join(root, `store-${dirs}`, "files", digest("acme"));
+    expect(readdirSync(folder).sort()).toEqual(["k", "k.type"]);
   });
 
   it("leaves no draft on disk when the effect is interrupted", async () => {

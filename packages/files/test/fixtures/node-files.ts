@@ -2,7 +2,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { openAsBlob } from "node:fs";
+import { truncate, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { Effect, Fiber, Schema, Stream } from "effect";
 import * as Brick from "../../../core/src";
@@ -62,6 +65,22 @@ for (const driver of [s3(endpoint), localS3({ local: dir })]) {
 
   await run(files.delete(id));
   assert.equal(await run(files.get(id)), undefined);
+}
+
+{
+  // Node refuses a file on disk that changed since it was opened.
+  const files = storage(s3(endpoint)).in("acme", { ids: "key" });
+  const path = join(dir!, "../source.bin");
+  for (const mib of [1, 101]) {
+    await writeFile(path, new Uint8Array(mib * MiB).fill(mib));
+    const file = await openAsBlob(path);
+    assert.equal((await run(files.put(file, { id: "disk" }))).size, mib * MiB);
+    await truncate(path, 5);
+    await flip(files.put(file, { id: "disk" }));
+    const kept = await (await run(files.get("disk")))!.arrayBuffer();
+    assert.equal(digest(kept), digest(new Uint8Array(mib * MiB).fill(mib)));
+  }
+  await run(files.delete("disk"));
 }
 
 {
