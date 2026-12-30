@@ -59,7 +59,7 @@ export default defineConfig({ host: "vercel" });
 
 `brick lint` and `brick build --host vercel` then say what would not run there and what to do: schedules, listeners, workflows, sockets, a SQLite file, a rate limit in `memory()`. `brick add` adds a note to a new schedule, workflow, listener or socket. An error stops the build. When a worker with `BRICK_ROLE=worker` runs on the same database, `background: "elsewhere"` says so, and a built app with listeners or schedules takes the role `api`. An app on a server that stays up hears nothing new. [What a host has to give](https://www.brickkit.dev/docs/hosts) has the list.
 
-A `KeyValueDriver` of your own can set `shared: false` when each process has its own values, as `memory()` now does.
+A `KeyValueDriver` of your own can set `shared: false` when each process has its own values, as `memory()` now does. ([#465](https://github.com/get-brickkit/brick/pull/465) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### Before you upgrade
 
