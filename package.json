@@ -24,7 +24,7 @@
     "drizzle-orm": "1.0.0-rc.6",
     "effect": "4.2.1",
     "lucide": "^1.94.0",
-    "oxfmt": "^0.83.0",
+    "oxfmt": "^0.84.0",
     "oxlint": "^1.98.0",
     "shiki": "^4.6.1",
     "tailwindcss": "^4.3.5",
