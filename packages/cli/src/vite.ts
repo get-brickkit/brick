@@ -246,9 +246,13 @@ export function brickClient(options: BrickClientPluginOptions): Plugin {
       })();
       await buildGeneration;
     },
-    resolveId(id) {
+    resolveId(id, _importer, options) {
       if (id !== virtualId && id !== reporterId) return;
-      if (this.environment.config.consumer === "client") {
+      // The dependency scan reads imports before TanStack Start removes its server parts.
+      if (
+        this.environment.config.consumer === "client" &&
+        !("scan" in options && options.scan)
+      ) {
         throw new Error(
           "Brick: virtual:brick-app is server-only; never import the backend app in the browser.",
         );

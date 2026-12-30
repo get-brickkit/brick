@@ -1,6 +1,6 @@
 # The typed client
 
-Docs: `https://www.brickkit.dev/docs/client.md`, `/docs/client/generate-the-contract.md`, `/docs/client/calls-and-errors.md`, `/docs/client/tanstack-query.md`
+Docs: `https://www.brickkit.dev/docs/client.md`, `/docs/client/generate-the-contract.md`, `/docs/client/calls-and-errors.md`, `/docs/client/tanstack-query.md`, `/docs/client/react-without-a-framework.md`
 
 `brick gen client src/app.ts` writes `_brick/contract.ts`, with types and routes only:
 
@@ -56,6 +56,41 @@ try {
 - `headers` may be a function that runs before each call. It does not reach sockets. A header of one call replaces the client's, in any letter case.
 - A call rejects before it is sent when a path parameter is missing, is empty, or cannot be one segment of a URL.
 - The client does not retry.
+
+## A page rendered in the app's own process
+
+`createRequestClient` calls `app.fetch` without the network, as the user of the page's request:
+
+```ts
+import * as Brick from "@brickkit/core";
+import {
+  createRequestClient,
+  type BrickClientAction,
+} from "@brickkit/core/client";
+
+declare const app: Brick.App;
+declare const contract: {
+  users: { me: BrickClientAction<{}, { name: string }> };
+};
+
+export async function page(request: Request): Promise<Response> {
+  const headers = new Headers();
+  const api = createRequestClient({
+    app,
+    request,
+    contract,
+    onSetCookie: (value) => headers.append("set-cookie", value),
+  });
+  return Response.json(await api.users.me({}), { headers });
+}
+```
+
+- Make one for each request, inside the function that answers it. Never share one: it carries the user.
+- `forward` replaces the headers that go along: `cookie`, `authorization`, `traceparent`. A header that the call sets wins.
+- The call has no client address, so `rateLimit` with `per: "ip"` does not count it. Give the page's endpoint its own limit. It has no `Origin` either: a page that changes data takes `POST` only, and compares `Origin` with the configured public origin.
+- It does not follow redirects: an action that answers a 302 rejects with `BrickTransportError`.
+- An abort of the page's request rejects open calls with `AbortError`. `connect()` of a socket throws: connect in the browser.
+- In TanStack Start, put it in the `.server()` part of `createIsomorphicFn()`, with `getRequest()`.
 
 ## Errors
 

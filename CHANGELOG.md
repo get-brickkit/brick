@@ -217,6 +217,21 @@ One fix came along. In 0.21, an export without a name for your service made ever
 
 A small app without the package, with one action, bundled with `Bun.build` and minified, went from 558 to 510 KB with this change. As an executable on macOS, it is 48.8 MB without the package and 54.5 MB with it. The exporter does not work on Cloudflare Workers yet. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#telemetry-is-in-brickkittelemetry) has the details. ([#473](https://github.com/get-brickkit/brick/pull/473) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🏡 Your page stops phoning its own house
+
+A React page that renders on the same server as your actions called them over HTTP, like ringing your own doorbell to ask what is in the fridge. The server had to know its own address for that. Now the call stays in the process:
+
+```tsx
+const api = createRequestClient({ app, request, contract });
+const orders = await api.orders.list();
+```
+
+The call has the user of the page's request, with your middleware and the same errors as everywhere else. When the browser leaves, open calls end. `onSetCookie` gets the cookies that an action sets, and `forward` says which headers go along: `cookie`, `authorization` and `traceparent` by default. It comes from `@brickkit/core/client` and works on Bun and Node. A page for the browser that does not use it does not carry it.
+
+Make one client for each request and never share it, because it carries the user. A call in the process has no client address, so a `rateLimit` with `per: "ip"` does not count it.
+
+[React without a framework](https://www.brickkit.dev/docs/client/react-without-a-framework) shows streaming, errors, state in the page and emails. The guides for TanStack Start use it too, and no longer need `APP_URL`. ([#476](https://github.com/get-brickkit/brick/pull/476) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
 **If your app has a schedule, a workflow, a webhook or a socket, keeps files, or has a `telemetry` option,** move to the new packages:
