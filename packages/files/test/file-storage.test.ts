@@ -24,27 +24,29 @@ import {
   Stream,
 } from "effect";
 import { TestClock } from "effect/testing";
-import * as Brick from "../src";
+import * as Brick from "../../core/src";
+import { LOCAL_FILES_ROUTE, s3, type S3StorageOptions } from "../src";
 import {
   S3_PART_SIZE,
   localFilesRoute,
   signFileLink,
 } from "../src/file-storage";
-import { TestApp } from "../src/testing";
-import { waitFor } from "./events-helpers";
+import { type Storage, storage } from "./storage";
+import { TestApp } from "../../core/src/testing";
+import { waitFor } from "../../core/test/events-helpers";
 import { fakeS3 as startFakeS3 } from "./fake-s3";
-import { get, postJson, track } from "./helpers";
+import { get, postJson, track } from "../../core/test/helpers";
 
 const root = mkdtempSync(join(tmpdir(), "brick-files-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 let dirs = 0;
 const localFiles = () =>
-  Brick.Storage({
-    driver: Brick.s3({
+  storage(
+    s3({
       prefix: "files/",
       local: join(root, `store-${++dirs}`),
     }),
-  });
+  );
 
 const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
@@ -52,7 +54,7 @@ const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 const failure = (effect: Effect.Effect<unknown, { message: string }>) =>
   Effect.runPromise(Effect.flip(effect)).then((error) => error.message);
 
-class Files extends Context.Service<Files, Brick.FileStorage>()(
+class Files extends Context.Service<Files, Storage>()(
   "test/file-storage/Files",
 ) {}
 
@@ -71,7 +73,7 @@ const Signed = Brick.Middleware({
 function crm(name = "crm") {
   const service = Brick.Service(name, { middleware: [Signed] });
   const mine = <A, E>(
-    use: (files: ReturnType<Brick.FileStorage["in"]>) => Effect.Effect<A, E>,
+    use: (files: ReturnType<Storage["in"]>) => Effect.Effect<A, E>,
   ) =>
     Effect.gen(function* () {
       const storage = yield* Files;
@@ -128,13 +130,16 @@ function crm(name = "crm") {
   return service;
 }
 
+/** A service that does nothing but use the files, so that the app serves their signed links. */
+const using = (files: Storage) =>
+  Brick.Service("using", { uses: [files.named] });
+
 /** The CRM over `files`, which the app serves signed links for. */
-const serve = (files: Brick.FileStorage, served = true) =>
+const serve = (files: Storage, served = true) =>
   track(
     Brick.App({
-      services: [crm()],
+      services: [crm(), ...(served ? [using(files)] : [])],
       layer: Layer.succeed(Files, files),
-      ...(served && { files: [files] }),
       requestLogging: false,
       docs: false,
     }),
@@ -164,7 +169,7 @@ describe("file storage", () => {
 
     const link = (await (await json(app, "/api/crm/link", { id })).json())
       .url as string;
-    expect(link).toStartWith(`${Brick.LOCAL_FILES_ROUTE}?token=`);
+    expect(link).toStartWith(`${LOCAL_FILES_ROUTE}?token=`);
     const served = await open(app, link);
     expect(served.status).toBe(200);
     expect(await served.text()).toBe("hello");
@@ -233,7 +238,7 @@ describe("file storage", () => {
     );
     expect(
       await run(acme.url(id, { expiresInMs: 7 * 24 * 3600_000 })),
-    ).toContain(Brick.LOCAL_FILES_ROUTE);
+    ).toContain(LOCAL_FILES_ROUTE);
   });
 
   it("never reaches another tenant's file", async () => {
@@ -307,7 +312,7 @@ describe("file storage", () => {
 
   it("makes a local link absolute only on publicUrl, never on the request's Host or X-Forwarded-*", async () => {
     const linkFor = async (
-      files: Brick.FileStorage,
+      files: Storage,
       url: string,
       headers: Record<string, string> = {},
     ) => {
@@ -321,7 +326,7 @@ describe("file storage", () => {
       );
       return (await response.json()).url as string;
     };
-    const path = `${Brick.LOCAL_FILES_ROUTE}?token=`;
+    const path = `${LOCAL_FILES_ROUTE}?token=`;
     expect(
       await linkFor(localFiles(), "http://evil.test/api/crm/link"),
     ).toStartWith(path);
@@ -331,20 +336,20 @@ describe("file storage", () => {
         "x-forwarded-proto": "javascript",
       }),
     ).toStartWith(path);
-    const configured = Brick.Storage({
-      driver: Brick.s3({
+    const configured = storage(
+      s3({
         prefix: "files/",
         local: join(root, `store-${++dirs}`),
         publicUrl: "https://files.example.com/ignored/path",
       }),
-    });
+    );
     expect(
       await linkFor(configured, "http://evil.test/api/crm/link", {
         "x-forwarded-host": "evil.test",
       }),
     ).toStartWith(`https://files.example.com${path}`);
     for (const publicUrl of ["javascript:alert(1)", "files.example.com", ""])
-      expect(() => Brick.s3({ local: root, publicUrl })).toThrow(
+      expect(() => s3({ local: root, publicUrl })).toThrow(
         "publicUrl must be an http or https URL",
       );
   });
@@ -352,9 +357,10 @@ describe("file storage", () => {
   it("keeps local links working after a restart", async () => {
     const dir = join(root, `store-${++dirs}`);
     const script = `
-      import * as Brick from ${JSON.stringify(join(import.meta.dir, "../src"))};
+      import { s3 } from ${JSON.stringify(join(import.meta.dir, "../src"))};
+      import { storage } from ${JSON.stringify(join(import.meta.dir, "storage"))};
       import { Effect } from "effect";
-      const files = Brick.Storage({ driver: Brick.s3({ prefix: "files/", local: ${JSON.stringify(dir)} }) });
+      const files = storage(s3({ prefix: "files/", local: ${JSON.stringify(dir)} }));
       const acme = files.in("acme");
       await Effect.runPromise(acme.put(new Blob(["before"])).pipe(Effect.flatMap(({ id }) => acme.url(id)), Effect.map(console.log)));
     `;
@@ -363,9 +369,7 @@ describe("file storage", () => {
     });
     expect(before.exitCode).toBe(0);
     const link = before.stdout.toString().trim();
-    const files = Brick.Storage({
-      driver: Brick.s3({ prefix: "files/", local: dir }),
-    });
+    const files = storage(s3({ prefix: "files/", local: dir }));
     const served = await open(serve(files), link);
     expect(served.status).toBe(200);
     expect(await served.text()).toBe("before");
@@ -383,7 +387,7 @@ describe("file storage", () => {
 });
 
 describe("file storage served by the app", () => {
-  it("serves /_brick/files only for the storages given in Brick.App({ files })", async () => {
+  it("serves /_brick/files only for the files in the `uses` of a service", async () => {
     const mine = serve(localFiles());
     const { id } = (await (
       await json(mine, "/api/crm/attach", { text: "mine" })
@@ -391,7 +395,7 @@ describe("file storage served by the app", () => {
     const link = (await (await json(mine, "/api/crm/link", { id })).json())
       .url as string;
     expect((await open(mine, link)).status).toBe(200);
-    // An app given no storage has no such route, one given another storage does not know this one's folder, and a storage only provided as a service is not served.
+    // An app given no storage has no such route, one that uses other files does not know this one's folder, and a storage only provided as a service is not served.
     const theirs = track(
       Brick.App({ services: [Brick.Service("plain")], requestLogging: false }),
     );
@@ -400,10 +404,18 @@ describe("file storage served by the app", () => {
     expect((await open(serve(localFiles()), link)).status).toBe(403);
   });
 
-  it("refuses a storage that Brick.App({ files }) cannot serve", () => {
+  it("says where the files of the old options go", () => {
+    const old = localFiles().named;
+    for (const make of [
+      () => Brick.App({ services: [], files: [old] } as never),
+      () => Brick.Service("old", { files: [old] } as never),
+    ])
+      expect(make).toThrow(
+        "`files` is gone: list what `files(name)` of @brickkit/files returns in the `uses` of a service",
+      );
     expect(() =>
-      Brick.App({ services: [], files: [{ kind: "file" } as never] }),
-    ).toThrow("Brick.App({ files }) takes file storages");
+      Brick.Storage({ driver: s3({ local: root }) } as never),
+    ).toThrow("files(name, { driver: s3() }), in the `uses` of a service");
   });
 });
 
@@ -437,7 +449,7 @@ describe("the local files route", () => {
         yield* TestClock.adjust("2 seconds");
         return { fresh, nearly, expired: yield* open() };
       }).pipe(
-        Effect.provide(TestApp.layer({ services: [crm()], files: [files] })),
+        Effect.provide(TestApp.layer({ services: [crm(), using(files)] })),
       ),
     );
     expect(statuses).toEqual({ fresh: 200, nearly: 200, expired: 403 });
@@ -450,7 +462,7 @@ describe("the local files route", () => {
     const key = `files/${digest("acme")}/${id}`;
     const d = digest(dir);
     const route = (token: string) =>
-      open(served, `${Brick.LOCAL_FILES_ROUTE}?token=${token}`);
+      open(served, `${LOCAL_FILES_ROUTE}?token=${token}`);
     const signed = (expiresAt: number) =>
       signFileLink(dir, {
         dirDigest: d,
@@ -507,7 +519,7 @@ describe("the local files route", () => {
     try {
       const response = await open(
         served,
-        `${Brick.LOCAL_FILES_ROUTE}?token=${payload}.${forged}`,
+        `${LOCAL_FILES_ROUTE}?token=${payload}.${forged}`,
       );
       expect(response.status).toBe(500);
     } finally {
@@ -591,7 +603,7 @@ describe("the local files route", () => {
     ).toString("base64url");
     const response = await open(
       served,
-      `${Brick.LOCAL_FILES_ROUTE}?token=${payload}.AAAA`,
+      `${LOCAL_FILES_ROUTE}?token=${payload}.AAAA`,
     );
     expect(response.status).toBe(403);
     expect(readdirSync(dir)).toEqual([]);
@@ -613,7 +625,7 @@ describe("the local files route", () => {
     ).split(".");
     const response = await open(
       served,
-      `${Brick.LOCAL_FILES_ROUTE}?token=${payload}.${tampered(mac!)}`,
+      `${LOCAL_FILES_ROUTE}?token=${payload}.${tampered(mac!)}`,
     );
     expect(response.status).toBe(403);
   });
@@ -627,7 +639,7 @@ describe("the local files route", () => {
       disposition: "attachment",
     });
     const response = await localFilesRoute(new Set([dir]))(
-      new Request(`http://localhost${Brick.LOCAL_FILES_ROUTE}?token=${token}`),
+      new Request(`http://localhost${LOCAL_FILES_ROUTE}?token=${token}`),
     );
     expect(response.status).toBe(404);
   });
@@ -638,7 +650,7 @@ describe("the local files route", () => {
     writeFileSync(outside, "backup");
     writeFileSync(`${outside}.type`, "text/plain");
     await run(
-      Brick.Storage({ driver: Brick.s3({ local: dir }) })
+      storage(s3({ local: dir }))
         .in("acme")
         .put(new Blob(["x"])),
     );
@@ -657,7 +669,7 @@ describe("the local files route", () => {
       });
       const response = await open(
         served,
-        `${Brick.LOCAL_FILES_ROUTE}?token=${token}`,
+        `${LOCAL_FILES_ROUTE}?token=${token}`,
       );
       expect(response.status).toBe(404);
     }
@@ -741,8 +753,8 @@ describe("the s3 driver, against a local stand-in", () => {
   it("connects and reads a Config only on a call, from the app it runs in", async () => {
     const fake = fakeS3();
     let reads = 0;
-    const files = Brick.Storage({
-      driver: Brick.s3({
+    const files = storage(
+      s3({
         bucket: Config.String("S3_TEST_BUCKET"),
         endpoint: fake.endpoint,
         accessKeyId: "AK",
@@ -750,7 +762,7 @@ describe("the s3 driver, against a local stand-in", () => {
           Config.map((secret) => (reads++, secret)),
         ),
       }),
-    });
+    );
     expect(fake.requests).toHaveLength(0);
     expect(reads).toBe(0);
     const get = files.in("acme").get(crypto.randomUUID());
@@ -840,7 +852,7 @@ describe("the s3 driver, against a local stand-in", () => {
         accessKeyId: "AK",
         secretAccessKey: "SK",
       };
-      const files = Brick.Storage({ driver: Brick.s3(options) });
+      const files = storage(s3(options));
       expect(
         await failure(files.in("crm-backups").get(crypto.randomUUID())),
       ).toContain("s3(): no bucket");
@@ -848,7 +860,7 @@ describe("the s3 driver, against a local stand-in", () => {
         await failure(files.in("acme").url(crypto.randomUUID())),
       ).toContain("s3(): no bucket");
       process.env.S3_BUCKET = "from-env";
-      const fromEnv = Brick.Storage({ driver: Brick.s3(options) });
+      const fromEnv = storage(s3(options));
       expect(
         new URL(await run(fromEnv.in("acme").url(crypto.randomUUID())))
           .pathname,
@@ -862,17 +874,17 @@ describe("the s3 driver, against a local stand-in", () => {
 
   it("puts the bucket in the host with virtualHostedStyle, also when a Config sets the rest", async () => {
     for (const bucket of ["crm", Config.succeed("crm")]) {
-      const link = async (options: Brick.S3StorageOptions) =>
+      const link = async (options: S3StorageOptions) =>
         run(
-          Brick.Storage({
-            driver: Brick.s3({
+          storage(
+            s3({
               bucket,
               accessKeyId: "AK",
               secretAccessKey: "SK",
               virtualHostedStyle: true,
               ...options,
             }),
-          })
+          )
             .in("acme", { ids: "key" })
             .url("k"),
         );
@@ -887,7 +899,7 @@ describe("the s3 driver, against a local stand-in", () => {
 
   it("refuses a prefix that leaves the bucket's folder", () => {
     for (const prefix of ["/files/", "../", "a/./b/", "a/../"])
-      expect(() => Brick.s3({ prefix })).toThrow("prefix must not");
+      expect(() => s3({ prefix })).toThrow("prefix must not");
   });
 });
 
@@ -909,8 +921,8 @@ function body(total: number, chunk = MiB) {
   return { stream: Stream.fromIterable(chunks), hash };
 }
 const s3Files = (fake: { endpoint: string }) =>
-  Brick.Storage({
-    driver: Brick.s3({
+  storage(
+    s3({
       bucket: "crm-uploads",
       prefix: "files/",
       endpoint: fake.endpoint,
@@ -918,7 +930,7 @@ const s3Files = (fake: { endpoint: string }) =>
       accessKeyId: "AK",
       secretAccessKey: "SK",
     }),
-  });
+  );
 
 describe("inline links", () => {
   it("presigns an S3 link with the expiry and disposition asked, attachment by default", async () => {
@@ -1716,11 +1728,11 @@ describe("streaming writes", () => {
   });
 
   it("fails putStream on a driver that cannot stream", async () => {
-    const driver = { ...Brick.s3({ local: join(root, "nostream") }) };
+    const driver = { ...s3({ local: join(root, "nostream") }) };
     delete driver.writeStream;
     expect(
       await failure(
-        (Brick.Storage({ driver }) as Brick.FileStorage)
+        (storage(driver) as Storage)
           .in("acme")
           .putStream(Stream.empty, { maxBytes: BIG }),
       ),

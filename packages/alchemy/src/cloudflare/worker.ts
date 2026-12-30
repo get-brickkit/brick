@@ -4,6 +4,7 @@ import * as Brick from "@brickkit/core";
 import {
   checkConfigs,
   drainDue,
+  type FilesIn,
   fireSchedule,
   needsOf,
   nextDueAt,
@@ -37,12 +38,11 @@ type Bucket = Effect.Effect<Cloudflare.R2.Bucket, any, any>;
 
 type DatabaseNames<TNeeds> =
   TNeeds extends Brick.PostgresClient<infer Name> ? Name : never;
-type FileNames<TNeeds> =
-  TNeeds extends Brick.FilesIn<infer Name> ? Name : never;
+type FileNames<TNeeds> = TNeeds extends FilesIn<infer Name> ? Name : never;
 /** What the app's `uses` name, less what this package provides. */
 type Services<TNeeds> = Exclude<
   TNeeds,
-  Brick.PostgresClient<any> | Brick.FilesIn<any> | WorkflowEngine.WorkflowEngine
+  Brick.PostgresClient<any> | FilesIn<any> | WorkflowEngine.WorkflowEngine
 >;
 
 type LayerPart<TNeeds, TOut> = [Services<TNeeds>] extends [never]
@@ -74,7 +74,7 @@ export type WorkerProps<TNeeds, TOut = never> = {
   readonly main: string;
   /** From `Brick.App()`. */
   readonly app: Brick.App<any, TNeeds>;
-  /** Buckets you already have, by the name given to `Brick.Files`. The others are created. */
+  /** Buckets you already have, by the name given to `files` of `@brickkit/files`. The others are created. */
   readonly files?: { readonly [Name in FileNames<TNeeds>]?: Bucket };
   /**
    * How long after an event is recorded the queue looks for it again, in case the
@@ -141,7 +141,7 @@ const CLAIM_MS = 60_000;
 /**
  * A Cloudflare Worker that runs a Brick app, with what the app uses and nothing
  * else: a Queue for listeners and retries, a Cron Trigger per schedule, an R2
- * bucket per `Brick.Files`, and Durable Objects for storage, sockets and workflows. Each
+ * bucket per `files(name)` without a driver, and Durable Objects for storage, sockets and workflows. Each
  * `config` of the app becomes a secret of the Worker, read at deploy from the environment.
  *
  * @param id - Names the Worker in your Alchemy stack, and starts the names of what it creates.
@@ -216,12 +216,13 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
       );
     }
     const drivers: Layer.Layer<never>[] = [];
-    for (const { name, Driver } of needs.files) {
+    for (const files of needs.files) {
+      const { name } = files;
       const bucket = yield* (
         givenBuckets[name] ?? Cloudflare.R2.Bucket(`${id}-${name}`)
       );
       drivers.push(
-        Layer.succeed(Driver)(yield* r2Driver(bucket, context)) as never,
+        Layer.succeed(files)(yield* r2Driver(bucket, context)) as never,
       );
     }
     const storage =

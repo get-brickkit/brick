@@ -7,6 +7,7 @@
 // from another file. A second run changes nothing. A call that may be meant and
 // that it is not certain of stays as it is, and is printed as `file:line reason`.
 // A `workflow: true` of a listener or a schedule becomes `run: durable(run)`.
+// `Brick.Files` becomes `files`, and the `files` of a service goes into its `uses`.
 // It does not follow every way to reach a service, such as a member of an object:
 // the type checker finds those, so run it after. It adds each package to the
 // package.json that lists @brickkit/core. It does not format.
@@ -56,9 +57,36 @@ const MOVED: Record<
     types: ["WorkflowEngineOptions"],
     methods: [],
   },
+  "@brickkit/files": {
+    // `Brick.Files` is `files` as a value, and `Files` as a type.
+    values: ["s3", "LOCAL_FILES_ROUTE"],
+    types: [
+      "Files",
+      "FileDriver",
+      "FileIdOptions",
+      "ScopedFiles",
+      "StoredFile",
+      "S3StorageOptions",
+      "FilesIn",
+      "NamedFiles",
+    ],
+    methods: [],
+  },
 };
 
 const CORE = "@brickkit/core";
+const FILES = "@brickkit/files";
+
+/** The functions that the codemod follows through names: what core called each, and its package now. */
+const MAKERS = {
+  service: { core: "Service" },
+  files: { core: "Files", now: [FILES, "files"] },
+  s3: { core: "s3", now: [FILES, "s3"] },
+} as const;
+type Made = keyof typeof MAKERS;
+
+const HANDLE =
+  "write files(name, { driver }) of @brickkit/files, list it in the `uses` of a service, and take it out of your `layer`";
 
 /** What nothing replaces one for one: only printed. */
 const GONE = {
@@ -66,6 +94,20 @@ const GONE = {
     [
       "listSchedules",
       "`listSchedules` is gone: `app.events.schedules.list()` lists the schedules of an app",
+    ],
+  ]),
+  types: new Map([
+    [
+      "FileStorage",
+      `\`FileStorage\` is gone, a storage of files has a name now: ${HANDLE}`,
+    ],
+    [
+      "StorageDriver",
+      "`StorageDriver` is gone: use `KeyValueDriver`, or `FileDriver` of @brickkit/files",
+    ],
+    [
+      "StorageOf",
+      "`StorageOf` is gone: `Brick.Storage` returns a `KeyValueStorage`",
     ],
   ]),
   host: new Map([
@@ -375,6 +417,7 @@ export function codemod(sources: readonly Source[]): CodemodResult {
   };
 
   const exported = (
+    kind: Made,
     unit: Unit,
     name: string,
     seen: Set<ts.Node | string>,
@@ -385,12 +428,13 @@ export function codemod(sources: readonly Source[]): CodemodResult {
     seen.add(asked);
     for (const statement of unit.ast.statements) {
       if (ts.isExportAssignment(statement) && name === "default")
-        return isService(unit, statement.expression, seen);
+        return isMade(kind, unit, statement.expression, seen);
       if (ts.isVariableStatement(statement)) {
         const node = statement.declarationList.declarations.find(
           (entry) => ts.isIdentifier(entry.name) && entry.name.text === name,
         );
-        if (node?.initializer) return isService(unit, node.initializer, seen);
+        if (node?.initializer)
+          return isMade(kind, unit, node.initializer, seen);
       }
       if (!ts.isExportDeclaration(statement)) continue;
       const { exportClause } = statement;
@@ -402,16 +446,18 @@ export function codemod(sources: readonly Source[]): CodemodResult {
         );
         if (!element) continue;
         const from = element.propertyName ?? element.name;
-        if (specifier) return !!target && exported(target, from.text, seen);
-        return ts.isIdentifier(from) && isService(unit, from, seen);
+        if (specifier)
+          return !!target && exported(kind, target, from.text, seen);
+        return ts.isIdentifier(from) && isMade(kind, unit, from, seen);
       }
-      if (target && exported(target, name, seen)) return true;
+      if (target && exported(kind, target, name, seen)) return true;
     }
     return undefined;
   };
 
-  /** Whether an expression is certainly a Brick service. */
-  const isService = (
+  /** Whether an expression is certainly what `kind` makes. */
+  const isMade = (
+    kind: Made,
     unit: Unit,
     expression: ts.Expression,
     seen = new Set<ts.Node | string>(),
@@ -419,10 +465,21 @@ export function codemod(sources: readonly Source[]): CodemodResult {
     const node = unwrap(expression);
     if (seen.has(node)) return false;
     seen.add(node);
-    if (ts.isCallExpression(node))
-      return isCoreExport(unit, node.expression, "Service");
+    if (ts.isConditionalExpression(node))
+      return [node.whenTrue, node.whenFalse].every((branch) =>
+        isMade(kind, unit, branch, new Set(seen)),
+      );
+    if (ts.isCallExpression(node)) {
+      const maker: { core: string; now?: readonly [string, string] } =
+        MAKERS[kind];
+      return (
+        isCoreExport(unit, node.expression, maker.core) ||
+        (!!maker.now && isImportOf(node.expression, ...maker.now))
+      );
+    }
     // `context.service` of a plugin's setup.
     if (ts.isPropertyAccessExpression(node)) {
+      if (kind !== "service") return false;
       if (node.name.text !== "service" || !ts.isIdentifier(node.expression))
         return false;
       const bound = declarationOf(node.expression);
@@ -438,13 +495,14 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       );
       for (const other of earlier.reverse()) {
         const name = declared(other.ast).find((id) => id.text === node.text);
-        if (name) return isService(other, name, seen);
+        if (name) return isMade(kind, other, name, seen);
       }
       return false;
     }
     if (ts.isVariableDeclaration(bound))
-      return !!bound.initializer && isService(unit, bound.initializer, seen);
+      return !!bound.initializer && isMade(kind, unit, bound.initializer, seen);
     if (ts.isBindingElement(bound)) {
+      if (kind !== "service") return false;
       const key = bound.propertyName ?? bound.name;
       if (!ts.isIdentifier(key) || key.text !== "service") return false;
       const holder = bound.parent.parent;
@@ -463,10 +521,13 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       const name = ts.isImportClause(bound)
         ? "default"
         : (bound.propertyName ?? bound.name).text;
-      return !!target && !!exported(target, name, seen);
+      return !!target && !!exported(kind, target, name, seen);
     }
     return false;
   };
+
+  const isService = (unit: Unit, expression: ts.Expression) =>
+    isMade("service", unit, expression);
 
   /**
    * Whether a value may be a Brick service, or the config of one, that the
@@ -804,18 +865,115 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       return undefined;
     };
 
+    // ---- Files
+
+    const option = (object: ts.ObjectLiteralExpression, name: string) =>
+      object.properties.find((entry) => nameOf(entry) === name);
+
+    const listOf = (entry: ts.ObjectLiteralElementLike) => {
+      const value = ts.isPropertyAssignment(entry) && unwrap(entry.initializer);
+      return value && ts.isArrayLiteralExpression(value) ? value : undefined;
+    };
+
+    /** Moves `files` of a service into its `uses`, or says why it cannot. */
+    const intoUses = (
+      options: ts.ObjectLiteralExpression,
+      property: ts.ObjectLiteralElementLike,
+    ): string | undefined => {
+      if (options.properties.some(ts.isSpreadAssignment))
+        return "a spread here may have a `uses` of its own";
+      const uses = option(options, "uses");
+      if (!uses) {
+        if (ts.isPropertyAssignment(property))
+          edit(property.name.getStart(ast), property.name.getEnd(), "uses");
+        else if (ts.isShorthandPropertyAssignment(property))
+          edit(property.getStart(ast), property.getEnd(), "uses: files");
+        else return "it is not written as a value";
+        return undefined;
+      }
+      const from = listOf(property);
+      const to = listOf(uses);
+      if (
+        !from ||
+        !to ||
+        !from.elements.every(ts.isIdentifier) ||
+        /\/[/*]/.test(from.getText(ast))
+      )
+        return "`uses` and `files` are not two lists of names";
+      const names = from.elements.map((e) => e.getText(ast)).join(", ");
+      const last = to.elements.at(-1);
+      const end = last?.getEnd() ?? to.getStart(ast) + 1;
+      if (names) edit(end, end, last ? `, ${names}` : names);
+      remove(property);
+      return undefined;
+    };
+
+    const filesOptions = (node: ts.CallExpression) => {
+      const [first, second] = node.arguments;
+      const is = (name: string) => isCoreExport(unit, node.expression, name);
+      const config = is("Service") ? second : first;
+      if (!config) return;
+      const options = unwrap(config);
+      if (!ts.isObjectLiteralExpression(options)) return;
+      if (is("Storage")) {
+        const driver = option(options, "driver");
+        const value =
+          driver && ts.isPropertyAssignment(driver)
+            ? driver.initializer
+            : driver && ts.isShorthandPropertyAssignment(driver)
+              ? driver.name
+              : undefined;
+        if (value && isMade("s3", unit, value))
+          leave(
+            unit,
+            node,
+            'a storage of files has a name now, which only you can choose: write files("name", { driver: s3(...) }) of @brickkit/files, list it in the `uses` of a service, and take it out of your `layer`',
+          );
+        return;
+      }
+      const property = option(options, "files");
+      if (!property) return;
+      if (is("App"))
+        leave(
+          unit,
+          property,
+          `\`files\` of Brick.App is gone, it finds them in the \`uses\` of its services: ${HANDLE}`,
+        );
+      if (!is("Service")) return;
+      const why = intoUses(options, property);
+      if (why)
+        leave(
+          unit,
+          property,
+          `\`files\` of a service is gone: move its entries into \`uses\` by hand, ${why}`,
+        );
+      else count("files of a service moved into uses");
+    };
+
     walk(ast, (node) => {
       // `build.trim.remove` of a brick.config.ts.
       if (
         ts.isStringLiteral(node) &&
-        node.text === "brick:workflows" &&
+        (node.text === "brick:workflows" || node.text === "brick:files") &&
         ts.isArrayLiteralExpression(node.parent)
       )
         leave(
           unit,
           node,
-          "the build refuses `brick:workflows`: remove it, an app without @brickkit/workflows has none of it",
+          `the build refuses \`${node.text}\`: remove it, an app without @brickkit/${node.text.slice("brick:".length)} has none of it`,
         );
+
+      // `receipts.Driver`: the files are the key of their driver now.
+      if (
+        ts.isPropertyAccessExpression(node) &&
+        node.name.text === "Driver" &&
+        isMade("files", unit, node.expression)
+      ) {
+        edit(node.expression.getEnd(), node.getEnd(), "");
+        count("Driver keys made the files");
+      }
+
+      if (ts.isCallExpression(node)) filesOptions(node);
 
       const made = madeBy(node);
       if (made) {
@@ -914,15 +1072,27 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       )
         spaces.set(bindings, { uses: 0, moved: 0 });
     }
+    /** Whether a qualified name is the value of a `typeof`. */
+    const ofTypeof = (node: ts.Node): boolean =>
+      ts.isQualifiedName(node.parent)
+        ? ofTypeof(node.parent)
+        : ts.isTypeQueryNode(node.parent);
     const member = (node: ts.Node, object: ts.Node, name: ts.Node) => {
-      const imported = (name as ts.Identifier).text;
+      let imported = (name as ts.Identifier).text;
       const pkg = packageOf(imported, "export");
       if (!ts.isIdentifier(object)) return;
       const bound = declarationOf(object);
       const space = bound && spaces.get(bound);
       // A block of docs without its import.
       if (!space && !(unit.page && !bound && object.text === "Brick")) return;
+      const gone = GONE.types.get(imported);
+      if (gone) leave(unit, node, gone);
       if (!pkg) return;
+      if (
+        imported === "Files" &&
+        (ts.isPropertyAccessExpression(node) || ofTypeof(node))
+      )
+        imported = "files";
       const local = localFor(pkg, imported, isType(pkg, imported));
       if (!local)
         return leave(
@@ -973,6 +1143,36 @@ export function codemod(sources: readonly Source[]): CodemodResult {
     /** The statements that are removed whole, where the new imports can go. */
     const removed: ts.ImportDeclaration[] = [];
 
+    /** The import of core's `Files`, a value and a type, as `files` and the type `Files`. */
+    const importFiles = (element: ts.ImportSpecifier) => {
+      const uses = identifiers.filter(
+        (id) => id.parent !== element && declarationOf(id) === element,
+      );
+      const values = uses.filter((id) => !ts.isTypeReferenceNode(id.parent));
+      const local = element.name.text;
+      const type = { imported: "Files", local, typeOnly: true };
+      if (!values.length) return want(FILES, type);
+      // An alias keeps the name the file gave it.
+      if (element.propertyName)
+        return want(FILES, { imported: "files", local, typeOnly: false });
+      if (values.length < uses.length) want(FILES, type);
+      const next = localFor(FILES, "files", false);
+      if (!next)
+        return leave(
+          unit,
+          element,
+          '`files` is the name of something else here: import it from "@brickkit/files" under another name',
+        );
+      for (const id of values)
+        if (ts.isExportSpecifier(id.parent))
+          leave(
+            unit,
+            id,
+            "`Files` is `files` now: export it, and change the files that import it from here",
+          );
+        else edit(id.getStart(ast), id.getEnd(), next);
+    };
+
     for (const node of imports) {
       if (specifierOf(node) !== CORE || !node.importClause) continue;
       const clause = node.importClause;
@@ -985,6 +1185,12 @@ export function codemod(sources: readonly Source[]): CodemodResult {
         continue;
       }
       if (!bindings || !ts.isNamedImports(bindings)) continue;
+      for (const element of bindings.elements) {
+        const gone = GONE.types.get(
+          (element.propertyName ?? element.name).text,
+        );
+        if (gone) leave(unit, element, gone);
+      }
       const moving = bindings.elements.filter((element) =>
         packageOf((element.propertyName ?? element.name).text, "export"),
       );
@@ -1001,11 +1207,14 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       }
       for (const element of moving) {
         const imported = (element.propertyName ?? element.name).text;
-        want(packageOf(imported, "export")!, {
-          imported,
-          local: element.name.text,
-          typeOnly: clause.isTypeOnly || element.isTypeOnly,
-        });
+        const typeOnly = clause.isTypeOnly || element.isTypeOnly;
+        if (imported === "Files" && !typeOnly) importFiles(element);
+        else
+          want(packageOf(imported, "export")!, {
+            imported,
+            local: element.name.text,
+            typeOnly,
+          });
         count("names taken from their new package");
       }
       const staying = bindings.elements.filter(
@@ -1043,9 +1252,19 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       if (!ts.isExportDeclaration(node) || specifierOf(node) !== CORE) continue;
       const { exportClause } = node;
       if (!exportClause || !ts.isNamedExports(exportClause)) continue;
-      const moving = exportClause.elements.filter((element) =>
-        packageOf((element.propertyName ?? element.name).text, "export"),
-      );
+      const moving = exportClause.elements.filter((element) => {
+        const name = (element.propertyName ?? element.name).text;
+        const gone = GONE.types.get(name);
+        if (gone) leave(unit, element, gone);
+        if (name !== "Files" || node.isTypeOnly || element.isTypeOnly)
+          return !!packageOf(name, "export");
+        leave(
+          unit,
+          element,
+          '`Files` is now `files` and the type `Files` of "@brickkit/files": write this re-export by hand',
+        );
+        return false;
+      });
       if (!moving.length) continue;
       if (/\/[/*]/.test(exportClause.getText(ast))) {
         // The rewrite below would drop the comments.

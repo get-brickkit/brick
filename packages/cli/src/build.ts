@@ -120,15 +120,13 @@ const dashboardInside = (wanted: boolean): BunPlugin => ({
 });
 
 /** The parts of Brick that `build.trim.remove` can name, each as `brick:<name>`. */
-const PARTS = [
-  "files",
-  "openapi",
-  "plugins",
-  "sockets",
-  "telemetry",
-  "webhooks",
-];
+const PARTS = ["openapi", "plugins", "sockets", "telemetry", "webhooks"];
 const BRICK_NAME = "brick:";
+/** What was a part once, by the name `build.trim.remove` had for it. */
+const PACKAGED: Record<string, string> = {
+  files: "Files",
+  workflows: "Workflows",
+};
 
 /**
  * Defines `BRICK_WITHOUT_<PART>` for each part of Brick that `trim.remove`
@@ -150,7 +148,7 @@ function brickParts({ allow = [], remove = [] }: CompileTrim) {
   const unknown = without.find((part) => !PARTS.includes(part));
   if (unknown !== undefined)
     throw new ConfigError(
-      `Brick build: build.trim names "${BRICK_NAME}${unknown}", which is no part of Brick. The parts are ${PARTS.map((part) => BRICK_NAME + part).join(", ")}.${unknown === "workflows" ? " Workflows are a package of their own, and an app without it carries none of them: take the name out." : ""}`,
+      `Brick build: build.trim names "${BRICK_NAME}${unknown}", which is no part of Brick. The parts are ${PARTS.map((part) => BRICK_NAME + part).join(", ")}.${unknown in PACKAGED ? ` ${PACKAGED[unknown]} are a package of their own, and an app without it carries none of them: take the name out.` : ""}`,
     );
   // The set of `@brickkit/core`'s features.ts. An older core has none.
   const used = (globalThis as Record<symbol, unknown>)[

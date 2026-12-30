@@ -235,14 +235,18 @@ export const app = Brick.App({
 
 ## Store a file
 
+Files come from their own package: `bun add @brickkit/files`.
+
 ```ts
 import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 // ---cut---
-const receipts = Brick.Files("receipts", {
-  driver: Brick.s3({ local: "./uploads" }),
+import { files, s3 } from "@brickkit/files";
+
+const receipts = files("receipts", {
+  driver: s3({ local: "./uploads" }),
 });
-const orders = Brick.Service("orders", { files: [receipts] });
+const orders = Brick.Service("orders", { uses: [receipts] });
 
 orders.action({
   name: "saveReceipt",

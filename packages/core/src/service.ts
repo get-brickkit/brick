@@ -42,7 +42,7 @@ import type { EventListener } from "./events/types";
 import type { Reveal } from "./sensitive";
 import { createWebhook, isWebhook, type WebhookConfig } from "./webhook";
 import type { KeyValueStorage } from "./storage";
-import type { AnyFiles, Files, FilesIn } from "./files";
+import type { FilesIn } from "./file-driver";
 import { defineServiceSocket } from "./socket";
 import {
   defineRawSocket,
@@ -97,25 +97,25 @@ type EventPayload<TOn> = [TOn] extends [
   : unknown;
 
 type AnyKey = Context.Key<any, any>;
-/** The identifiers of the listed service classes; `any` without a list. */
+/** The identifiers of what `uses` lists, service classes and files; `any` without a list. */
 type UsedBy<TUses extends readonly AnyKey[]> = Context.Service.Identifier<
   TUses[number]
 >;
 
-/** The keys of the listed files' drivers. */
-type FilesOf<TFiles extends readonly AnyFiles[]> =
-  TFiles[number] extends infer F
-    ? F extends Files<infer Name, any>
-      ? FilesIn<Name>
-      : never
-    : never;
-/** What the listed files need of the host: the drivers of those without one. */
-type HostedOf<TFiles extends readonly AnyFiles[]> =
-  TFiles[number] extends infer F
-    ? F extends { readonly "~host"?: infer H }
-      ? Exclude<H, undefined>
-      : never
-    : never;
+/** The keys of the drivers of the files in `uses`; none without a list. */
+type FilesOf<TUses extends readonly AnyKey[]> = TUses[number] extends infer K
+  ? K extends Context.Key<infer I, any>
+    ? 0 extends 1 & I
+      ? never
+      : Extract<I, FilesIn<any>>
+    : never
+  : never;
+/** What the used files need of the host: the drivers of those without one. */
+type HostedOf<TUses extends readonly AnyKey[]> = TUses[number] extends infer K
+  ? K extends { readonly "~host"?: infer H }
+    ? Exclude<H, undefined>
+    : never
+  : never;
 
 export interface ServiceOptions<
   TDb,
@@ -124,7 +124,6 @@ export interface ServiceOptions<
   TUses = readonly AnyKey[],
   TClient = never,
   TConfig = {},
-  TFiles = readonly AnyFiles[],
 > {
   /** From `Brick.Database`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any, TClient>;
@@ -150,7 +149,7 @@ export interface ServiceOptions<
    * error that names it, and `Brick.App({ services, layer })` checks that the layer
    * provides the listed ones. An app without a `layer` leaves them to its host: see `Brick.layer`. The database, what the middleware provides and
    * Brick's own services are not listed. Without `uses`, actions and webhooks
-   * are not checked, and listeners and schedules may need nothing.
+   * are checked for files only, and listeners and schedules may need nothing.
    */
   readonly uses?: TUses;
   /**
@@ -163,12 +162,6 @@ export interface ServiceOptions<
    * that is missing or wrong.
    */
   readonly config?: TConfig;
-  /**
-   * The files that the service's parts use, from `Brick.Files`:
-   * `files: [receipts]`. An action, a webhook, a listener or a schedule that uses
-   * others is a type error that names them.
-   */
-  readonly files?: TFiles;
 }
 
 /** The options of an action that sit beside what `ActionConfig` declares. */
@@ -211,8 +204,6 @@ export interface Service<
   readonly config: ConfigRecord;
   /** The services its parts call, from `uses`. */
   readonly uses: readonly AnyKey[];
-  /** The files its parts use, from `files`. */
-  readonly files: readonly AnyFiles[];
   /** Its own key-value storage, if it has one; else the app's serves it. */
   readonly storage: KeyValueStorage | undefined;
   /** What runs before each of its calls, in order. */
@@ -594,7 +585,6 @@ export function Service<
   const TUses extends readonly AnyKey[] = readonly AnyKey[],
   TClient = never,
   TConfig extends ConfigRecord = {},
-  const TFiles extends readonly AnyFiles[] = readonly [],
 >(
   name: TName,
   options: ServiceOptions<
@@ -603,8 +593,7 @@ export function Service<
     TEvents,
     TUses,
     TClient,
-    TConfig,
-    TFiles
+    TConfig
   > = {},
 ): Service<
   TName,
@@ -613,8 +602,8 @@ export function Service<
   TEvents,
   TMiddleware,
   UsedBy<TUses>,
-  TClient | HostedOf<TFiles>,
-  FilesOf<TFiles>
+  TClient | HostedOf<TUses>,
+  FilesOf<TUses>
 > {
   const actions = new Map<string, AnyAction>();
   const sockets = new Map<string, RegisteredSocket>();
@@ -627,7 +616,7 @@ export function Service<
     { kind: PartKind; parts: Map<string, any>; sites: typeof sites }
   >();
   const resolved = new WeakSet<object>();
-  rejectRemoved(`Service "${name}"`, options, ["context", "identity"]);
+  rejectRemoved(`Service "${name}"`, options, ["context", "identity", "files"]);
   refuseIgnored("service", `Service "${name}"`, options);
   // Its layer may need the host's client: `~client` says so, and nothing in a service builds it.
   const database = options.database as DatabaseHandle<TDb, any> | undefined;
@@ -752,7 +741,6 @@ export function Service<
     database,
     config,
     uses: options.uses ?? [],
-    files: options.files ?? [],
     storage: options.storage,
     middleware,
     hasContext: middleware.length > 0,

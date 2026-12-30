@@ -10,11 +10,8 @@ class Mailer extends Context.Service<
   { send: (to: string) => Effect.Effect<void> }
 >()("types/Mailer") {}
 
-const receipts = Brick.Files("receipts");
-const invoices = Brick.Files("invoices");
 const orders = Brick.Service("orders", {
   events: { cancelled: Schema.Struct({ id: Schema.String }) },
-  files: [receipts],
   uses: [WorkflowEngine.WorkflowEngine],
 });
 const step = Activity.make({ name: "step", execute: Effect.void });
@@ -94,27 +91,13 @@ orders.listener({
 const counted = (run: WorkflowScheduleRun) => Effect.log(run.slot);
 schedule(orders, { name: "elsewhere", every: "1h", run: durable(counted) });
 
-// `uses` and `files` hold through it.
+// `uses` holds through it.
 orders.listener({
   name: "unlisted",
   on: orders.events.cancelled,
   // @ts-expect-error Mailer is not in `uses`
   run: durable(() => send),
 });
-orders.listener({
-  name: "files",
-  on: orders.events.cancelled,
-  run: durable(() => receipts.in("a").delete("b")),
-});
-schedule(orders, {
-  name: "other-files",
-  every: "1h",
-  // @ts-expect-error `invoices` is not in `files`
-  run: durable(function* () {
-    yield* invoices.in("a").delete("b");
-  }),
-});
-
 // A durable listener takes no limits of a delivery.
 orders.listener({
   name: "concurrency",

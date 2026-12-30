@@ -99,19 +99,3 @@ schedule(plain, {
     yield* Mailer;
   },
 });
-
-// ── files ──────────────────────────────────────────────────────────────
-const receipts = Brick.Files("receipts");
-const invoices = Brick.Files("invoices");
-const filing = Brick.Service("filing", { files: [receipts] });
-schedule(filing, {
-  name: "listed",
-  every: "1h",
-  run: () => receipts.in("a").delete("b"),
-});
-schedule(filing, {
-  name: "unlisted",
-  every: "1h",
-  // @ts-expect-error `invoices` is not in `files`
-  run: () => invoices.in("a").delete("b"),
-});

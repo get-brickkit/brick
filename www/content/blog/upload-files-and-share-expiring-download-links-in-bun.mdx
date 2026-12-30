@@ -50,16 +50,22 @@ export const filesDir = Config.String("FILES_DIR").pipe(
 
 ## Add the file storage
 
-`Brick.Files` names a place for files, and the `s3()` driver says where that is. With `local`, it writes to a folder instead of S3, with the same checks.
+Files are kept by a package of their own:
+
+```sh
+bun add @brickkit/core @brickkit/files
+```
+
+`files` of `@brickkit/files` names a place for files, and the `s3()` driver says where that is. With `local`, it writes to a folder instead of S3, with the same checks.
 
 ```ts title="src/files.ts"
-import * as Brick from "@brickkit/core";
+import { files, s3 } from "@brickkit/files";
 import { Effect } from "effect";
 import { filesDir } from "./secrets";
 
-export const files = Brick.Files("documents", {
+export const uploads = files("documents", {
   // The driver is picked as the module loads, so read the folder there.
-  driver: Brick.s3({ local: Effect.runSync(filesDir) }),
+  driver: s3({ local: Effect.runSync(filesDir) }),
 });
 ```
 
@@ -151,17 +157,17 @@ export const apiKey = Brick.Middleware({
 ```ts title="src/services/documents/documents.service.ts"
 import * as Brick from "@brickkit/core";
 import { apiKey } from "./api-key";
-import { files } from "../../files";
+import { uploads } from "../../files";
 import { database } from "./database";
 
 export const documentsService = Brick.Service("documents", {
   database,
   middleware: [apiKey],
-  files: [files],
+  uses: [uploads],
 });
 ```
 
-Every action of the service now runs the middleware, and reads the caller with `yield* Caller`. `files` lists the files its actions use. An action that uses others doesn't compile.
+Every action of the service now runs the middleware, and reads the caller with `yield* Caller`. `uses` lists the files its actions use. An action that uses other files doesn't compile.
 
 ## Validate the upload
 
@@ -170,7 +176,7 @@ Every action of the service now runs the middleware, and reads the caller with `
 ```ts title="src/services/documents/actions/upload.action.ts"
 import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
-import { files } from "../../../files";
+import { uploads } from "../../../files";
 import { Caller } from "../api-key";
 import { documentsService } from "../documents.service";
 import { documents } from "../tables/documents.table";
@@ -191,7 +197,7 @@ export const upload = documentsService.action({
   output: Schema.Struct({ id: Schema.String, size: Schema.Number }),
   execute: function* ({ input, ctx }) {
     const { ownerId } = yield* Caller;
-    const stored = yield* files.in(ownerId).put(input.file);
+    const stored = yield* uploads.in(ownerId).put(input.file);
     yield* ctx.db.insert(documents).values({
       id: stored.id,
       ownerId,
@@ -216,7 +222,7 @@ A file's type is the one the client sent for it, not one read from the bytes. A 
 import * as Brick from "@brickkit/core";
 import { and, eq } from "drizzle-orm";
 import { Clock, Schema } from "effect";
-import { files } from "../../../files";
+import { uploads } from "../../../files";
 import { Caller } from "../api-key";
 import { documentsService } from "../documents.service";
 import { documents } from "../tables/documents.table";
@@ -246,7 +252,7 @@ export const shareLink = documentsService.action({
     if (!document)
       return yield* new Brick.NotFound({ message: "No such document" });
     const expiresInMs = input.minutes * 60_000;
-    const url = yield* files
+    const url = yield* uploads
       .in(ownerId)
       .url(document.id, { expiresInMs, download: document.name });
     const now = yield* Clock.currentTimeMillis;
@@ -438,17 +444,15 @@ export const s3Bucket = Config.String("S3_BUCKET").pipe(Config.withDefault(""));
 ```
 
 ```ts title="src/files.ts"
-import * as Brick from "@brickkit/core";
+import { files, s3 } from "@brickkit/files";
 import { Effect } from "effect";
 import { filesDir, s3Bucket } from "./secrets";
 
 // The driver is picked as the module loads, so read the bucket there.
 const bucket = Effect.runSync(s3Bucket);
 
-export const files = Brick.Files("documents", {
-  driver: bucket
-    ? Brick.s3({ bucket })
-    : Brick.s3({ local: Effect.runSync(filesDir) }),
+export const uploads = files("documents", {
+  driver: bucket ? s3({ bucket }) : s3({ local: Effect.runSync(filesDir) }),
 });
 ```
 

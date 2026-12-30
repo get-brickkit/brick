@@ -19,6 +19,7 @@
       "@brickkit/core/host": ["./packages/core/src/host.ts"],
       "@brickkit/core/testing": ["./packages/core/src/testing.ts"],
       "@brickkit/core/part": ["./packages/core/src/part-entry.ts"],
+      "@brickkit/files": ["./packages/files/src"],
       "@brickkit/schedules": ["./packages/schedules/src"],
       "@brickkit/workflows": ["./packages/workflows/src"],
       "@brickkit/cli": ["./packages/cli/src"],

@@ -117,7 +117,7 @@
     "packages/core/test/events-workflows.test.ts": 3690,
     "packages/core/test/events.postgres.test.ts": 1328,
     "packages/core/test/events.test.ts": 1557,
-    "packages/core/test/file-storage.test.ts": 764,
+    "packages/files/test/file-storage.test.ts": 764,
     "packages/core/test/handlers-more.test.ts": 517,
     "packages/core/test/handlers.test.ts": 1223,
     "packages/core/test/indexes.test.ts": 157,

@@ -26,4 +26,6 @@ regexes = [
   '''^hunter2-SECRET-9f3a$''',
   # The test queue key of a package that was deleted.
   '''^PFZaRa4dQzhgPdrVUNW-sHdEMFov59egd9dqo6Td2no$''',
+  # Signs the link of packages/files/test/fixtures/stored-by-0.21.json, and was made for that test.
+  '''^Cx23UPQbbzo/5VwgFAKNgJB/EB0UA676tlT9kgB2edg=$''',
 ]

@@ -52,6 +52,8 @@ const REMOVED = {
     "`secrets` is gone: a plugin lists Effect Config values in `config`, a service in its own `config`, and an app sets values with a ConfigProvider in its `layer`",
   schedules:
     "`schedules` is gone: declare each one on its service, `schedule(service, { name, cron, run })` of @brickkit/schedules, and give Brick.App the service",
+  files:
+    "`files` is gone: list what `files(name)` of @brickkit/files returns in the `uses` of a service whose handlers use it, and Brick.App finds it there (`bun add @brickkit/files`)",
   identity:
     "`identity` is gone from the service: declare it on the middleware, `Brick.Middleware({ provides, resolve, identity })`",
 };

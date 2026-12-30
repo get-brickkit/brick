@@ -67,6 +67,7 @@
         "@alchemy.run/cloudflare": "catalog:",
         "@alchemy.run/sql": "2.0.0-beta.88",
         "@brickkit/core": "workspace:*",
+        "@brickkit/files": "workspace:*",
         "@brickkit/schedules": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/platform-bun": "4.2.1",
@@ -105,6 +106,7 @@
       },
       "devDependencies": {
         "@brickkit/core": "workspace:*",
+        "@brickkit/files": "workspace:*",
         "@brickkit/schedules": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/ui": "catalog:",
@@ -177,6 +179,25 @@
         "@effect/sql-sqlite-bun",
         "@tanstack/query-core",
       ],
+    },
+    "packages/files": {
+      "name": "@brickkit/files",
+      "version": "0.21.0",
+      "devDependencies": {
+        "@brickkit/core": "workspace:*",
+        "@brickkit/schedules": "workspace:*",
+        "@brickkit/workflows": "workspace:*",
+        "@effect/sql-sqlite-bun": "catalog:",
+        "@types/bun": "catalog:",
+        "drizzle-orm": "catalog:",
+        "effect": "catalog:",
+        "tsdown": "catalog:",
+        "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "@brickkit/core": "^0.21.0",
+        "effect": "^4.2.1",
+      },
     },
     "packages/schedules": {
       "name": "@brickkit/schedules",
@@ -261,6 +282,7 @@
         "@brickkit/alchemy": "workspace:*",
         "@brickkit/cli": "workspace:*",
         "@brickkit/core": "workspace:*",
+        "@brickkit/files": "workspace:*",
         "@brickkit/schedules": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/sql-pg": "catalog:",
@@ -419,6 +441,8 @@
     "@brickkit/cli": ["@brickkit/cli@workspace:packages/cli"],
 
     "@brickkit/core": ["@brickkit/core@workspace:packages/core"],
+
+    "@brickkit/files": ["@brickkit/files@workspace:packages/files"],
 
     "@brickkit/schedules": ["@brickkit/schedules@workspace:packages/schedules"],
 

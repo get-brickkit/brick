@@ -1,6 +1,6 @@
 ---
 title: Upgrade from 0.21
-description: Move an app from Brick 0.21 to the release after it, where schedules and durable workflows are packages of their own, with a codemod and a table of the old and new calls.
+description: Move an app from Brick 0.21 to the release after it, where schedules, durable workflows and file storage are packages of their own, with a codemod and a table of the old and new calls.
 snippets: checked
 ---
 
@@ -162,7 +162,7 @@ SyntaxError: Export named 'workflowEngine' not found in module '...'
 The last one comes from a named import. `brick build` refuses `brick:workflows`:
 
 ```text
-Brick build: build.trim names "brick:workflows", which is no part of Brick. The parts are brick:files, brick:openapi, brick:plugins, brick:sockets, brick:telemetry, brick:webhooks. Workflows are a package of their own, and an app without it carries none of them: take the name out.
+Brick build: build.trim names "brick:workflows", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:sockets, brick:telemetry, brick:webhooks. Workflows are a package of their own, and an app without it carries none of them: take the name out.
 ```
 
 `brick add workflow` now needs the package too. It refuses until your `package.json` lists `@brickkit/workflows`.
@@ -172,3 +172,165 @@ A run that 0.21 left open finishes after the upgrade. Keep the `name` of its lis
 - The `brick_workflow_state` table, its columns and its rows. There is no migration to run.
 - The workflow names, such as `BrickListener/<name>` and `BrickSchedule/<name>`, and their idempotency keys.
 - `app.workflowRuns()` and the Workflows view of the dashboard.
+
+## Files are in `@brickkit/files`
+
+Do you keep no files? Then there is nothing to do here, unless your `brick.config.ts` names `brick:files`, which the last row of the table is about. `UploadedFile`, `UploadedFiles` and `static` stay in `@brickkit/core`, so an app that only reads uploads needs nothing new. If your app uses `Brick.Files` or `Brick.s3`:
+
+```sh
+bun add @brickkit/core @brickkit/files
+```
+
+| 0.21                                                      | Now                                             |
+| --------------------------------------------------------- | ----------------------------------------------- |
+| `Brick.Files(name, options)`                              | `files(name, options)`                          |
+| `Brick.s3(...)`                                           | `s3(...)`                                       |
+| `Brick.Service(name, { files: [receipts] })`              | `Brick.Service(name, { uses: [receipts] })`     |
+| `Brick.Storage({ driver: s3() })`                         | `files(name, { driver: s3() })`                 |
+| `Brick.App({ files: [storage] })`                         | gone: the app finds the files in `uses`         |
+| `receipts.Driver`                                         | `receipts`                                      |
+| the types `Brick.FileDriver`, `Brick.StoredFile` and more | the same names, imported from `@brickkit/files` |
+| `Brick.LOCAL_FILES_ROUTE`                                 | `LOCAL_FILES_ROUTE`                             |
+| the types `Brick.FileStorage` and `Brick.StorageOf`       | gone: `files(name)` returns `Files<name>`       |
+| the type `Brick.StorageDriver`                            | gone: `Brick.KeyValueDriver`, or `FileDriver`   |
+| `build.trim.remove: ["brick:files"]`                      | gone: take the name out                         |
+
+All the new names are imported from `@brickkit/files`. The other types are `FileIdOptions`, `FilesIn`, `NamedFiles`, `S3StorageOptions` and `ScopedFiles`. `Brick.Storage` now takes key-value drivers only, such as `redis()` and `memory()`.
+
+```ts
+import * as Brick from "@brickkit/core";
+import { files, s3 } from "@brickkit/files";
+import { Schema } from "effect";
+
+const receipts = files("receipts", {
+  driver: s3({ bucket: "acme-uploads" }),
+});
+const orders = Brick.Service("orders", { uses: [receipts] });
+
+orders.action({
+  name: "attach",
+  input: Schema.Struct({ file: Brick.UploadedFile({ maxSize: 1e6 }) }),
+  execute: function* ({ input }) {
+    yield* receipts.in("acme").put(input.file);
+  },
+});
+
+export default Brick.App({ services: [orders] });
+```
+
+The codemod renames `Brick.Files` and `Brick.s3`, fixes the imports and `receipts.Driver`, and moves the `files` of a service into its `uses`. It prints what it leaves to you, such as a `Brick.Storage` of files and the `files` of `Brick.App`.
+
+### A storage without a name gets one
+
+`Brick.Storage({ driver: Brick.s3() })` made a handle without a name, which you provided as a service of your own:
+
+```ts nocheck="the code of 0.21"
+class Uploads extends Context.Service<Uploads, Brick.FileStorage>()(
+  "app/Uploads",
+) {}
+const storage = Brick.Storage({
+  driver: Brick.s3({ prefix: "files/", local: "./data" }),
+});
+const documents = Brick.Service("documents", { uses: [Uploads] });
+
+export const attach = documents.action({
+  name: "attach",
+  input: Schema.Struct({ file: Brick.UploadedFile({ maxSize: 1e6 }) }),
+  execute: function* ({ input }) {
+    yield* (yield* Uploads).in("acme").put(input.file);
+  },
+});
+
+export default Brick.App({
+  services: [documents],
+  files: [storage],
+  layer: Layer.succeed(Uploads)(storage),
+});
+```
+
+Give it a name. The service lists it, the handler uses it directly, and the `layer` and `files` entries go:
+
+```ts
+import * as Brick from "@brickkit/core";
+import { files, s3 } from "@brickkit/files";
+import { Schema } from "effect";
+
+const uploads = files("uploads", {
+  driver: s3({ prefix: "files/", local: "./data" }),
+});
+const documents = Brick.Service("documents", { uses: [uploads] });
+
+export const attach = documents.action({
+  name: "attach",
+  input: Schema.Struct({ file: Brick.UploadedFile({ maxSize: 1e6 }) }),
+  execute: function* ({ input }) {
+    yield* uploads.in("acme").put(input.file);
+  },
+});
+
+export default Brick.App({ services: [documents] });
+```
+
+Choose any name. It is no part of a key in the bucket or of a path in the local folder, so `uploads` finds the files that the storage without a name stored. Keep the same `bucket`, `prefix` and `local`.
+
+The old handle worked anywhere. The new one takes its driver from the app, as `Brick.Files` did. In a script beside the app, provide it yourself, and give a helper the type `NamedFiles`:
+
+```ts
+import { files, type FilesIn, type NamedFiles, s3 } from "@brickkit/files";
+import { Effect } from "effect";
+
+const driver = s3({ prefix: "files/", local: "./data" });
+const uploads = files("uploads", { driver });
+
+const seed = (store: NamedFiles<FilesIn<"uploads">>) =>
+  store.put(new Blob(["hello"], { type: "text/plain" }));
+
+await Effect.runPromise(
+  Effect.provideService(seed(uploads.in("acme")), uploads, driver),
+);
+```
+
+### Files that only an endpoint or a loop uses
+
+A raw endpoint or a background loop can use files that no action uses. Put them in the `uses` of a service of the app all the same, such as `Brick.Service("media", { uses: [videos] })`. Without that, the app has no driver for them and serves no links for them. The compiler does not check an endpoint.
+
+### What an old app is told
+
+An old `files` option is a type error, and it stops the app:
+
+```text
+Service "orders": `files` is gone: list what `files(name)` of @brickkit/files returns in the `uses` of a service whose handlers use it, and Brick.App finds it there (`bun add @brickkit/files`).
+Brick.App(): `files` is gone: list what `files(name)` of @brickkit/files returns in the `uses` of a service whose handlers use it, and Brick.App finds it there (`bun add @brickkit/files`).
+```
+
+A `Brick.Storage` that is given a file driver stops it too:
+
+```text
+Brick.Storage takes a key-value driver, such as redis() or memory(). Files are kept by @brickkit/files (`bun add @brickkit/files`): files(name, { driver: s3() }), in the `uses` of a service.
+```
+
+`Brick.Files` and `Brick.s3` are not there any more. An app that still calls one fails as soon as it loads, mostly with a line such as one of these:
+
+```text
+TypeError: Brick.Files is not a function
+TypeError: Brick.s3 is not a function
+SyntaxError: Export named 's3' not found in module '...'
+```
+
+The last one comes from a named import. `brick build` refuses `brick:files`:
+
+```text
+Brick build: build.trim names "brick:files", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:sockets, brick:telemetry, brick:webhooks. Files are a package of their own, and an app without it carries none of them: take the name out.
+```
+
+### What stays
+
+There are no files to move and no migration to run. These stay as they were:
+
+- The keys in the bucket and the layout of a local folder, so a file that 0.21 stored is found.
+- The key that signs local links, in `.brick-link-key`. A link that 0.21 signed opens until it expires.
+- The address `/_brick/files`, with its headers, statuses and bodies.
+- `in(tenant)` and its methods, and the options of `s3()`.
+- `UploadedFile`, `UploadedFiles`, `static` and `StorageError`, in `@brickkit/core`.
+
+Keep the `name` of each `Brick.Files`: a host names what it creates for the files after it.

@@ -16,13 +16,18 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { Clock, Config, Effect, Stream } from "effect";
-import { abortable, releasedLate } from "./byte-stream";
-import { NotFound } from "./errors";
-import { holdConfigs, configsOf, readSetting, type Setting } from "./config";
+import { Channel, Clock, Config, Effect, Scope, Stream } from "effect";
+import { NotFound, type Setting, StorageError } from "@brickkit/core";
+import {
+  abortable,
+  type FileDriver,
+  holdConfigs,
+  inlineType,
+  mediaType,
+  readSetting,
+  turnEnd,
+} from "@brickkit/core/part";
 import { fetchS3Client, type S3Client, type S3Settings } from "./s3-client";
-import { StorageError } from "./storage-errors";
-import { useFeature } from "./features";
 
 /** What `put` returns: the id to keep, and what was stored. */
 export interface StoredFile {
@@ -85,52 +90,6 @@ export interface ScopedFiles {
   get(id: string): Effect.Effect<Blob | undefined, StorageError>;
   /** Removes the file; does nothing when this tenant has none with that id. */
   delete(id: string): Effect.Effect<void, StorageError>;
-}
-
-/**
- * The handle of a file storage. Files are kept per tenant: name the tenant with
- * `in(tenant)`. Provide the handle from the app's `layer` as a service, and
- * pass it to `Brick.App({ files })` to have the app serve its local links.
- */
-export interface FileStorage {
-  readonly kind: "file";
-  /** The files of one tenant. */
-  in(tenant: string, options?: FileIdOptions): ScopedFiles;
-}
-
-/** A driver for file storage, such as `s3()`. It sees full keys; the handle builds them. */
-export interface FileDriver {
-  readonly kind: "file";
-  /** Put in front of every key. */
-  readonly prefix: string;
-  /** The directory files are written under, in local mode. */
-  readonly local?: string;
-  /** Throws when the driver cannot work as configured; `Brick.App()` calls it at startup. */
-  check?(): void;
-  write(key: string, file: Blob, contentType: string): Promise<void>;
-  /**
-   * Writes the chunks without holding them all, and returns their byte count. Takes the chunks as they come, so
-   * memory stays bounded. Stops, and leaves no partial file and any file at `key` as it was, when `signal` aborts or
-   * `chunks` throws (it rethrows what `chunks` threw). Optional: a driver without it cannot stream.
-   */
-  writeStream?(
-    key: string,
-    chunks: AsyncIterable<Uint8Array>,
-    contentType: string,
-    signal?: AbortSignal,
-  ): Promise<number>;
-  read(key: string): Promise<Blob | undefined>;
-  remove(key: string): Promise<void>;
-  /**
-   * A signed GET for the key, served with `contentDisposition`. When that is inline, the driver makes the link
-   * inline only for a type `inlineType` allows. `now` is the Effect `Clock` in milliseconds, which a local driver dates the link from.
-   */
-  sign(
-    key: string,
-    expiresInMs: number,
-    contentDisposition: string,
-    now?: number,
-  ): Promise<string>;
 }
 
 /**
@@ -229,26 +188,21 @@ class SourceFailure {
   constructor(readonly cause: unknown) {}
 }
 
-const MEDIA_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
-/** Images but SVG, PDF, plain text, audio and video: nothing a browser runs as a page. */
-const INLINE_SAFE =
-  /^(image\/(png|jpeg|gif|webp|avif)|application\/pdf|text\/plain|(audio|video)\/[a-z0-9][a-z0-9!#$&^_.-]*)$/;
-
-/**
- * The media type of a Content-Type value, in lowercase and without parameters, or `undefined` when it is not one
- * `type/subtype`. A value with a comma is refused: a browser takes the last type of a list.
- */
-function mediaType(value: string): string | undefined {
-  if (value.includes(",")) return undefined;
-  const type = value.split(";", 1)[0]!.trim().toLowerCase();
-  return MEDIA_TYPE.test(type) ? type : undefined;
-}
-
-/** The type of `value` when a browser may show a file of it inline, and `undefined` when it must download it. */
-export function inlineType(value: string): string | undefined {
-  const type = mediaType(value);
-  return type && INLINE_SAFE.test(type) ? type : undefined;
-}
+/** The stream, whose resources are released only after `turnEnd`, however it ends: it may read a request's body. */
+const releasedLate = <A, E, R>(
+  stream: Stream.Stream<A, E, R>,
+): Stream.Stream<A, E, R> =>
+  Stream.fromChannel(
+    Channel.fromTransform((_, scope) =>
+      Effect.gen(function* () {
+        const inner = yield* Scope.make();
+        yield* Scope.addFinalizerExit(scope, (exit) =>
+          Effect.andThen(Effect.promise(turnEnd), Scope.close(inner, exit)),
+        );
+        return yield* Channel.toPullScoped(Stream.toChannel(stream), inner);
+      }),
+    ),
+  );
 
 /** What the stored type of a file is made of: trimmed, lowercase as a Blob keeps it, and `application/octet-stream` for a value that is not one type. */
 const normalType = (given: string) =>
@@ -258,7 +212,12 @@ const normalType = (given: string) =>
     : "application/octet-stream";
 
 /** The driver to call for each driver that a `Config` sets up: made once its settings are read, one per set of values. */
-const resolved = new WeakMap<object, Effect.Effect<FileDriver>>();
+// One for all copies of this package: the files of one may use the driver that another made.
+const CONFIGURED = Symbol.for("brickkit.core.files.configured");
+const resolved: WeakMap<object, Effect.Effect<FileDriver>> = (
+  globalThis as any
+)[CONFIGURED] ?? new WeakMap();
+(globalThis as any)[CONFIGURED] = resolved;
 const settled = (driver: FileDriver) =>
   resolved.get(driver) ?? Effect.succeed(driver);
 
@@ -438,12 +397,6 @@ export function scoped(
   });
 }
 
-/** The driver behind each handle `fileStorage` made. Global, so a second copy of this package finds them. */
-const DRIVERS = Symbol.for("brickkit.core.storage.files");
-const drivers: WeakMap<object, FileDriver> =
-  (globalThis as any)[DRIVERS] ?? new WeakMap();
-(globalThis as any)[DRIVERS] = drivers;
-
 /** How `in(tenant, options)` names files. Throws for a tenant or an option that is not valid. */
 export function idsOf(tenant: string, options?: FileIdOptions): "uuid" | "key" {
   tenantKey(tenant);
@@ -453,58 +406,6 @@ export function idsOf(tenant: string, options?: FileIdOptions): "uuid" | "key" {
       `File storage: ids must be "uuid" or "key", got ${JSON.stringify(ids)}`,
     );
   return ids;
-}
-
-/** Notes the driver of a handle, for `localFileDirs` and the config check at start. */
-export function holdDriver<T extends object>(handle: T, driver: FileDriver): T {
-  drivers.set(handle, driver);
-  return holdConfigs(handle, configsOf(driver));
-}
-
-export const fileStorage = (driver: FileDriver): FileStorage => {
-  useFeature("files");
-  return typeof BRICK_WITHOUT_FILES !== "undefined"
-    ? (undefined as never)
-    : holdDriver(
-        Object.freeze({
-          kind: "file",
-          in: (tenant: string, options?: FileIdOptions) =>
-            scoped(driver, tenant, idsOf(tenant, options)),
-        }),
-        driver,
-      );
-};
-
-/** The directory that `storage` writes to, when it is a local one. */
-export const localDirOf = (storage: object): string | undefined =>
-  drivers.get(storage)?.local;
-
-const warned = new WeakSet<FileDriver>();
-
-/**
- * The directories the app serves signed links from: those of the file storages
- * it was given (`Brick.App({ files })`), and no others. Checks each driver, and
- * warns once about a local one in production.
- */
-export function localFileDirs(storages: readonly object[]): Set<string> {
-  const dirs = new Set<string>();
-  for (const storage of storages) {
-    const driver = drivers.get(storage);
-    if (!driver)
-      throw new Error(
-        "Brick.App({ files }) takes file storages made with Brick.Storage({ driver: s3() })",
-      );
-    driver.check?.();
-    if (!driver.local) continue;
-    dirs.add(driver.local);
-    if (process.env.NODE_ENV === "production" && !warned.has(driver)) {
-      warned.add(driver);
-      console.warn(
-        `[Brick-TS] A file storage stores files in the local directory ${driver.local} while NODE_ENV is production. Set local only for development and tests.`,
-      );
-    }
-  }
-  return dirs;
 }
 
 /**

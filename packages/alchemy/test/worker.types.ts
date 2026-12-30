@@ -1,6 +1,7 @@
 // Compile-time checks for `Worker`: `bun run typecheck` fails when one regresses.
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Brick from "@brickkit/core";
+import { files } from "@brickkit/files";
 import { Context, Effect, Layer } from "effect";
 import { WorkflowEngine } from "effect/workflow";
 import * as BrickCloudflare from "../src/cloudflare";
@@ -16,11 +17,10 @@ const BillingLive = Layer.succeed(Billing)({ id: "b" });
 
 const shopDb = Brick.Database("shop", { engine: "postgres", tables: {} });
 const ledgerDb = Brick.Database("ledger", { engine: "postgres", tables: {} });
-const receipts = Brick.Files("receipts");
+const receipts = files("receipts");
 const orders = Brick.Service("orders", {
   database: shopDb,
-  uses: [Mailer, Billing],
-  files: [receipts],
+  uses: [Mailer, Billing, receipts],
 });
 const billing = Brick.Service("billing", { database: ledgerDb });
 const app = Brick.App({ services: [orders, billing] });

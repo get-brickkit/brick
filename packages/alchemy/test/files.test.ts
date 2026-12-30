@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Files } from "@brickkit/core";
+import { files as named } from "@brickkit/files";
 import { Effect, Stream } from "effect";
 import { r2Files, type R2 } from "../src/cloudflare/files";
 
@@ -58,12 +58,12 @@ function bucket(failPart?: number) {
       return "https://signed";
     },
   );
-  const files = Files("test", { driver }).in("acme", { ids: "key" });
+  const files = named("test", { driver }).in("acme", { ids: "key" });
   const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
     Effect.runPromise(
       Effect.provideService(
         effect as Effect.Effect<A, E>,
-        Files("test").Driver,
+        named("test"),
         driver,
       ),
     );

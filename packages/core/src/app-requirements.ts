@@ -4,7 +4,7 @@ import type { AnyAction } from "./action";
 import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
 import type { Events } from "./events/hub";
-import type { FilesIn } from "./files";
+import type { FilesIn } from "./file-driver";
 import type { Run } from "./handler";
 import type { AnyMiddleware, Needed, Provided, Via, ViaOf } from "./middleware";
 import type { ProcessRole } from "./role";
@@ -149,15 +149,13 @@ type UnlistedFiles<R, TFiles> =
  * that is not known, checks nothing.
  */
 export type UsesCheck<R, TListed, TFiles = any> = [
-  Unlisted<R, TListed>,
+  Unlisted<R, TListed> | UnlistedFiles<R, TFiles>,
 ] extends [never]
-  ? [UnlistedFiles<R, TFiles>] extends [never]
-    ? unknown
-    : {
-        readonly "add this to the service's `files`": UnlistedFiles<R, TFiles>;
-      }
+  ? unknown
   : {
-      readonly "add this to the service's `uses`": Unlisted<R, TListed>;
+      readonly "add this to the service's `uses`":
+        | Unlisted<R, TListed>
+        | UnlistedFiles<R, TFiles>;
     };
 
 /** `UsesCheck` for the `run` of a listener or a schedule, where no `uses` lists nothing. */

@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Exit, Layer, Stream } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
-import * as Brick from "../src";
-import { waitFor } from "./events-helpers";
-import { Signed, track } from "./helpers";
+import * as Brick from "../../core/src";
+import { files, s3 } from "../src";
+import { waitFor } from "../../core/test/events-helpers";
+import { Signed, track } from "../../core/test/helpers";
 
 const CHUNK = 64 * 1024;
 
@@ -14,14 +15,14 @@ const CHUNK = 64 * 1024;
 function uploads(options: Partial<Brick.EndpointDefinition> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "brick-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  const files = Brick.Files("uploads", { driver: Brick.s3({ local: dir }) });
+  const uploaded = files("uploads", { driver: s3({ local: dir }) });
   const seen = {
     body: "unset" as unknown,
     received: 0,
     exit: undefined as Exit.Exit<unknown, unknown> | undefined,
   };
   const app = Brick.App({
-    services: [Brick.Service("uploads", { files: [files] })],
+    services: [Brick.Service("uploads", { uses: [uploaded] })],
     requestLogging: false,
     endpoints: [
       {
@@ -38,7 +39,7 @@ function uploads(options: Partial<Brick.EndpointDefinition> = {}) {
               Effect.sync(() => void (seen.received += chunk.byteLength)),
             ),
           );
-          return files
+          return uploaded
             .in("acme")
             .putStream(stream, { maxBytes: 100 * CHUNK })
             .pipe(

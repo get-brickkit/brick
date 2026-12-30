@@ -292,8 +292,8 @@ export function createEvents(
         "Add outboxTable() to a database's tables so its writes can record events.",
     );
 
-  const parts = (options.parts ?? []).map((part) =>
-    part.bind({ databases: handles }),
+  const parts = (options.parts ?? []).flatMap((part) =>
+    part.bind ? [part.bind({ databases: handles })] : [],
   );
 
   const matching = (name: string) =>

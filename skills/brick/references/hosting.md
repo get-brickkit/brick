@@ -103,7 +103,7 @@ export default BrickCloudflare.Worker("Shop", {
 });
 ```
 
-- Leave the places out of the app: `Brick.Database("shop", { engine: "postgres", tables })` without a URL, `Brick.Files("receipts")` without a driver, and no `storage`.
+- Leave the places out of the app: `Brick.Database("shop", { engine: "postgres", tables })` without a URL, `files("receipts")` of `@brickkit/files` without a driver, and no `storage`.
 - Pass a `Cloudflare.Hyperdrive.Connection` per database. Each needs `caching: { disabled: true }`, because the default serves reads up to a minute old.
 - The services in `uses` go in the Worker's `layer`.
 - `placement` runs the Worker beside a database in one region.

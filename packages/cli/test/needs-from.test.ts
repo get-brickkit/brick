@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { files, s3 } from "@brickkit/files";
 import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 import { check, needsFrom, roleFor, type Need } from "../src/host-check";
@@ -12,10 +13,10 @@ it("asks a loaded app what it uses", async () => {
     sqlite: "./jobs.db",
     tables: { schedules: scheduleTable("sqlite") },
   });
-  const uploads = Brick.Files("uploads", {
-    driver: Brick.s3({ local: "./uploads" }),
+  const uploads = files("uploads", {
+    driver: s3({ local: "./uploads" }),
   });
-  const jobs = Brick.Service("jobs", { database, files: [uploads] });
+  const jobs = Brick.Service("jobs", { database, uses: [uploads] });
   const run = () => Effect.void;
   schedule(jobs, { name: "often", every: "10s", run });
   schedule(jobs, { name: "seconds", cron: "*/10 * * * * *", run });

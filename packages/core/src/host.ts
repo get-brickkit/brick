@@ -17,7 +17,8 @@ export { RecordingHooks } from "./events/recording-hooks";
 export { useDecoders, type InstallDecoder } from "./compiled-schema";
 export { checkConfigs, configNames } from "./config";
 export { abortable, parts } from "./byte-stream";
-export { inlineType } from "./file-storage";
+export { inlineType } from "./file-driver";
+export type { FileDriver, FilesIn, HostedFiles } from "./file-driver";
 export type { AppNeeds };
 
 /** The workflow of a durable listener or schedule of `needsOf(app)`, without its run: a host that declares each one before the app runs registers it by this. */

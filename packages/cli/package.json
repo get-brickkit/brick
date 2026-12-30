@@ -94,6 +94,7 @@
   },
   "devDependencies": {
     "@brickkit/core": "workspace:*",
+    "@brickkit/files": "workspace:*",
     "@brickkit/schedules": "workspace:*",
     "@brickkit/workflows": "workspace:*",
     "@effect/ui": "catalog:",

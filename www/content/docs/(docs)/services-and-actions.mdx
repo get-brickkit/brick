@@ -32,7 +32,7 @@ export const getBook = library.action({
 
 ## A service owns its data
 
-`Brick.Service(name, options)` takes seven options, all optional:
+`Brick.Service(name, options)` takes six options, all optional:
 
 | Option       | What it does                                                                                                        |
 | ------------ | ------------------------------------------------------------------------------------------------------------------- |
@@ -40,9 +40,8 @@ export const getBook = library.action({
 | `middleware` | What runs before each action, in order: usually the one that resolves the caller.                                   |
 | `events`     | The event catalog: a payload schema per event name, used as `service.events.<name>`.                                |
 | `storage`    | Where the service's rate limits and webhook replay keep their counts, instead of the app's storage.                 |
-| `uses`       | The Effect services that the service calls, for the compiler to check.                                              |
+| `uses`       | The Effect services that the service calls, and the files its handlers use.                                         |
 | `config`     | The Effect `Config` values the service reads as `ctx.config`. See [Configuration](/docs/configuration-and-secrets). |
-| `files`      | The files its handlers store and read, from `Brick.Files`. See [Files and storage](/docs/files-and-storage).        |
 
 The name is the first segment of every route, and it names the service in traces, the dashboard, and the client: `api.library.getBook()`.
 
@@ -95,7 +94,7 @@ The app makes the second check again when it starts. An app whose layer does not
 
 Do not list the database, the services that the middleware provides, or [the ones Brick provides](/docs/layers-and-dependencies#the-compiler-can-check-the-layer). Tools, sockets, and CRUD callbacks are not checked.
 
-Without `uses`, Brick does not check the service's actions and webhooks. It always checks listeners and schedules: without `uses`, they can read no service from the layer.
+Without `uses`, Brick checks the service's actions and webhooks for files only. It always checks listeners and schedules: without `uses`, they can read no service from the layer.
 
 ## An action declares its whole contract
 
