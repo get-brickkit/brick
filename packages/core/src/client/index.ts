@@ -223,6 +223,9 @@ interface ResolvedClientOptions {
   fetch: NonNullable<BrickClientOptions["fetch"]>;
   signal?: AbortSignal;
   timeoutMs?: number;
+  connect: typeof connectSocket;
+  /** Sees each answer. What it throws is the call's error as it is. */
+  answered?: (response: Response) => void;
 }
 
 function normalizeBaseUrl(baseUrl: string): string {
@@ -446,6 +449,8 @@ async function dispatch(
     );
   }
 
+  resolved.answered?.(response);
+
   let parsed: unknown;
   const text = await response.text();
   if (response.headers.get("content-type")?.includes("text/plain")) {
@@ -485,7 +490,7 @@ function createNamespace(
         return undefined;
       if (prop === "connect" && node?.kind === "socket") {
         return (options?: BrickSocketConnectOptions) =>
-          connectSocket(resolved.baseUrl, node, {
+          resolved.connect(resolved.baseUrl, node, {
             ...options,
             signal: options?.signal ?? resolved.signal,
             timeoutMs: options?.timeoutMs ?? resolved.timeoutMs,
@@ -567,6 +572,141 @@ export function createBrickClient<TApp extends Record<string, any>>(
     fetch: fetchImpl,
     signal: options.signal,
     timeoutMs: options.timeoutMs,
+    connect: connectSocket,
+  };
+  return createNamespace(resolved, [], options.contract);
+}
+
+/** What `createRequestClient` takes. */
+export interface RequestClientOptions<T extends Record<string, unknown>> {
+  /** The app to call: what `Brick.App()` returns, or anything with its `fetch`. */
+  readonly app: { readonly fetch: (request: Request) => Promise<Response> };
+  /** The request that the page answers. Its user makes the calls, and its abort ends them. */
+  readonly request: Request;
+  /** The generated contract. */
+  readonly contract: T;
+  /**
+   * The headers of `request` that go on with each call. The list replaces the
+   * default: `cookie`, `authorization` and `traceparent`. A header that a call
+   * sets itself wins.
+   */
+  readonly forward?: readonly string[];
+  /** Gets each `Set-Cookie` of an answer, errors included, to put on the page's response. */
+  readonly onSetCookie?: (value: string) => void;
+}
+
+/** Who the user is, and the trace that the page is part of. */
+const FORWARDED = ["cookie", "authorization", "traceparent"];
+
+/** `work`, or `reason()` once `signal` aborts: an app may finish a call that nobody waits for. */
+async function unlessAborted<A>(
+  signal: AbortSignal,
+  reason: () => unknown,
+  work: () => Promise<A>,
+): Promise<A> {
+  if (signal.aborted) throw reason();
+  const aborted = Promise.withResolvers<never>();
+  const abort = () => aborted.reject(reason());
+  signal.addEventListener("abort", abort);
+  try {
+    return await Promise.race([work(), aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+/** The body as text. An abort cancels its source, which `response.text()` would read to the end. */
+async function readText(
+  { body }: Response,
+  signal: AbortSignal,
+): Promise<string> {
+  if (!body) return "";
+  const reader = body.getReader();
+  const cancel = () => void reader.cancel().catch(() => {});
+  if (signal.aborted) cancel();
+  signal.addEventListener("abort", cancel);
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      // Bun sends a stream of strings too.
+      text +=
+        typeof value === "string"
+          ? value
+          : decoder.decode(value, { stream: true });
+    }
+  } catch (cause) {
+    // The cause is the app's own, so its text stays out of the message, as over the network.
+    throw new Error("the body of the answer broke off", { cause });
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+/**
+ * The typed client for a page that renders in the app's own process. Its calls
+ * go to `app.fetch` and not over the network, as the user of `request`.
+ *
+ * Make one for each request, in the code that answers it. A client that two
+ * requests share gives one user the data of another.
+ *
+ * ```ts
+ * const api = createRequestClient({ app, request, contract });
+ * const orders = await api.orders.list({});
+ * ```
+ *
+ * It rejects as {@link createBrickClient} does. A call has no client address, so
+ * a `rateLimit` with `per: "ip"` does not count it, and sockets do not connect.
+ */
+export function createRequestClient<T extends Record<string, unknown>>(
+  options: RequestClientOptions<T>,
+): BrickClient<T> {
+  const { app, request, onSetCookie } = options;
+  // Read now, as a call may come after the page's answer.
+  const left = request.signal;
+  const carried = (options.forward ?? FORWARDED).map(
+    (name) => [name, request.headers.get(name)] as const,
+  );
+  const resolved: ResolvedClientOptions = {
+    baseUrl: new URL(request.url).origin,
+    prefix: DEFAULT_PREFIX,
+    fetch: async (url, init) => {
+      const headers = new Headers(init?.headers);
+      for (const [name, value] of carried)
+        if (value !== null && !headers.has(name)) headers.set(name, value);
+      const signal = init?.signal ? AbortSignal.any([left, init.signal]) : left;
+      // A server may give the page's abort a reason of its own, such as the error of the socket.
+      const reason = () =>
+        left.aborted && signal.reason === left.reason
+          ? new DOMException("The page's request was aborted.", "AbortError")
+          : signal.reason;
+      return unlessAborted(signal, reason, async () => {
+        const response = await app.fetch(
+          new Request(url, { ...init, headers, signal }),
+        );
+        // A 204 may have no body, not even an empty one.
+        const answer = new Response(
+          (await readText(response, signal)) || null,
+          response,
+        );
+        // Node gives a text a type of its own.
+        if (!response.headers.has("content-type"))
+          answer.headers.delete("content-type");
+        return answer;
+      });
+    },
+    answered: (response) => {
+      if (onSetCookie)
+        for (const cookie of response.headers.getSetCookie())
+          onSetCookie(cookie);
+    },
+    connect: () => {
+      throw new Error(
+        "[Brick-TS client] A client of `createRequestClient` opens no sockets: the page is sent once. Connect in the browser, with `createBrickClient`.",
+      );
+    },
   };
   return createNamespace(resolved, [], options.contract);
 }

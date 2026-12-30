@@ -4,7 +4,7 @@ description: Serve a Brick app from a TanStack Start server route and call it fr
 snippets: checked
 ---
 
-Serve a Brick app under `/api` of a TanStack Start app, so one Vite dev server and one deploy run both. Then call its actions from a page with `createBrickClient`.
+Serve a Brick app under `/api` of a TanStack Start app, so one Vite dev server and one deploy run both. Then call its actions from a page with the typed client.
 
 You need a TanStack Start app on Vite. [TanStack Start's guide to building a project from scratch](https://tanstack.com/start/latest/docs/framework/react/build-from-scratch) sets one up. Add Brick to it:
 
@@ -122,30 +122,40 @@ The plugin also serves the dashboard at port 9400 during `vite dev`. Pass `dashb
 
 ## Call the actions from a page
 
-`createBrickClient` from `@brickkit/core/client` takes the contract and a base URL. In the browser, the base URL is the page's origin. During server rendering, there is no page, so the client calls the server by the URL in `APP_URL`.
+A loader runs on the server for the first page and in the browser after that. In the browser, `createBrickClient` calls the page's origin. On the server, Brick runs in the same process, so `createRequestClient` calls it there, as the user of the page's request:
 
 ```ts title="src/lib/client.ts" nocheck="imports files the Vite plugins generate: the contract or the route tree"
-import { createBrickClient } from "@brickkit/core/client";
-import { contract, type AppContract } from "../../_brick/contract";
+import { createBrickClient, createRequestClient } from "@brickkit/core/client";
+import { createIsomorphicFn } from "@tanstack/react-start";
+import { appendResponseHeader, getRequest } from "@tanstack/react-start/server";
+import { contract } from "../../_brick/contract";
+import app from "../server/brick";
 
-export const api = createBrickClient<AppContract>({
-  baseUrl:
-    typeof window === "undefined"
-      ? (process.env.APP_URL ?? "http://localhost:3000")
-      : window.location.origin,
-  contract,
-});
+export const getApi = createIsomorphicFn()
+  .server(() =>
+    createRequestClient({
+      app,
+      request: getRequest(),
+      contract,
+      onSetCookie: (value) => appendResponseHeader("set-cookie", value),
+    }),
+  )
+  .client(() =>
+    createBrickClient({ baseUrl: window.location.origin, contract }),
+  );
 ```
 
-The route loads the list in its loader, which runs on the server for the first page and in the browser after that. The form calls `api.todo.add` and then reloads the route's data with `router.invalidate()`.
+Start takes the `.server` part and its imports out of the browser's bundle, so the app stays on the server. Call `getApi()` where you use it, never at the top of a module: on the server, each request needs a client of its own. [A client belongs to one request](/docs/client/react-without-a-framework#a-client-belongs-to-one-request) says which headers go along, and that such a call has no client address for a rate limit.
+
+The route loads the list in its loader. The form calls `getApi().todo.add` and then reloads the route's data with `router.invalidate()`.
 
 ```tsx title="src/routes/index.tsx" nocheck="imports files the Vite plugins generate: the contract or the route tree"
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { useState } from "react";
-import { api } from "../lib/client";
+import { getApi } from "../lib/client";
 
 export const Route = createFileRoute("/")({
-  loader: () => api.todo.list({}),
+  loader: () => getApi().todo.list({}),
   component: Todos,
 });
 
@@ -158,7 +168,7 @@ function Todos() {
       <form
         onSubmit={async (event) => {
           event.preventDefault();
-          await api.todo.add({ title });
+          await getApi().todo.add({ title });
           setTitle("");
           await router.invalidate();
         }}
@@ -179,7 +189,7 @@ function Todos() {
 }
 ```
 
-`api.todo.list({})` returns `Promise<{ id: number; title: string; done: boolean }[]>`, the action's output type. A failed call rejects with an error that carries the wire `code` and `status`. [Calls and errors](/docs/client/calls-and-errors) lists them.
+`getApi().todo.list({})` returns `Promise<{ id: number; title: string; done: boolean }[]>`, the action's output type. A failed call rejects with an error that carries the wire `code` and `status`. [Calls and errors](/docs/client/calls-and-errors) lists them.
 
 ## Know what needs Bun
 
@@ -197,7 +207,7 @@ To use the first three in the mounted app, run the server on Bun: `bunx --bun vi
 ## Run it
 
 ```sh
-APP_URL=http://localhost:3000 vite dev
+vite dev
 ```
 
 Open `http://localhost:3000`. The list that the server rendered shows `Buy milk`. Type a title and press **Add**. The browser sends `POST /api/todo/add`, then `GET /api/todo/list`, and the new todo appears. Brick logs both requests in the Vite terminal:
