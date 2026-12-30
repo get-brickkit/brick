@@ -1,10 +1,22 @@
 ---
 title: Upgrade from 0.21
-description: Move an app from Brick 0.21 to the release after it, where schedules, durable workflows, file storage, webhooks and sockets are packages of their own, with a codemod and a table of the old and new calls.
+description: Move an app from Brick 0.21 to the release after it, where schedules, durable workflows, file storage, webhooks, sockets and the export of traces are packages of their own, with a codemod and a table of the old and new calls.
 snippets: checked
 ---
 
-Parts of Brick that not every app needs are moving out of `@brickkit/core`, into packages of their own. There are no aliases for the old calls. The routes, the JSON and the framework's tables do not change, so your clients and your data stay as they are.
+Parts of Brick that not every app needs have moved out of `@brickkit/core`, into packages of their own. There are no aliases for the old calls. The routes, the JSON and the framework's tables do not change, so your clients and your data stay as they are. One case changes two response headers: an app with `telemetry: true` that has no `dashboard` and [sends its traces nowhere](#what-to-do-with-true-and-false).
+
+## What your app needs
+
+| Your app has                         | Add the package       | Read                                                                  |
+| ------------------------------------ | --------------------- | --------------------------------------------------------------------- |
+| a schedule                           | `@brickkit/schedules` | [Schedules](#schedules-are-in-brickkitschedules)                      |
+| a durable workflow                   | `@brickkit/workflows` | [Workflows](#workflows-are-in-brickkitworkflows)                      |
+| `Brick.Files` or `Brick.s3`          | `@brickkit/files`     | [Files](#files-are-in-brickkitfiles)                                  |
+| a webhook                            | `@brickkit/webhooks`  | [Webhooks](#webhooks-are-in-brickkitwebhooks)                         |
+| a socket, a raw socket or a broker   | `@brickkit/sockets`   | [Sockets](#sockets-are-in-brickkitsockets)                            |
+| `telemetry: { otlp }` in `Brick.App` | `@brickkit/telemetry` | [Telemetry](#telemetry-is-in-brickkittelemetry)                       |
+| `telemetry: true`, `false` or `{}`   | none                  | [What to do with `true` and `false`](#what-to-do-with-true-and-false) |
 
 ## Update the packages
 
@@ -488,3 +500,69 @@ These stay as they were:
 - The `brick.v1` protocol with its control frames, the close codes, and the statuses of a refused upgrade.
 - The routes, and the generated client.
 - What the dashboard shows of them.
+
+## Telemetry is in `@brickkit/telemetry`
+
+Do you have no `telemetry` option in `Brick.App`? Then there is nothing to do here: `brick dev` and the dashboard show requests, SQL and logs as before. If you have `telemetry: { otlp }`:
+
+```sh
+bun add @brickkit/core @brickkit/telemetry
+```
+
+| 0.21                                              | Now                                         |
+| ------------------------------------------------- | ------------------------------------------- |
+| `Brick.App({ telemetry: { otlp } })`              | `Brick.App({ use: [telemetry({ otlp })] })` |
+| `telemetry: true`, or `telemetry: {}`             | gone: take it out                           |
+| `telemetry: false`                                | gone: take it out                           |
+| the types `Brick.TelemetryOptions`, `OtlpOptions` | the same names, from `@brickkit/telemetry`  |
+
+`use` is new. It is the list of what packages add to an app by themselves. `otlp` is now required: `telemetry()` without it is a type error and throws, as nothing would read the spans.
+
+```ts
+import * as Brick from "@brickkit/core";
+import { telemetry } from "@brickkit/telemetry";
+
+export default Brick.App({
+  services: [],
+  use: [telemetry({ otlp: { url: "http://localhost:4318/v1/traces" } })],
+});
+```
+
+`telemetry({ otlp: true })` reads the `OTEL_*` variables, as `telemetry: { otlp: true }` did. If you turned the option on with a condition, keep the condition around the part: `use: process.env.OTEL_URL ? [telemetry({ otlp: true })] : []`.
+
+The exporter does not work on Cloudflare Workers yet: a Worker may be frozen before a batch is sent.
+
+The codemod moves a `telemetry: { otlp }` that is written out in the options into `use`, and imports `telemetry`. It takes `true`, `false` and `{}` out. Where it cannot tell that `otlp` is there, or what the options end up as, it prints the line and leaves it to you.
+
+### What to do with `true` and `false`
+
+Take them out. No package is needed.
+
+`true`, as `{}`, recorded spans in memory, for a dashboard or for code of yours that reads `Brick.spanStore`. A `dashboard` in `Brick.App` records them by itself, and so does `brick dev`. In an app with a `dashboard`, nothing changes.
+
+Without a `dashboard` and without the package, the app no longer records spans outside `brick dev` and the Vite plugin, and `Brick.spanStore` stays empty. Two response headers differ then. There is no `traceparent`, and an `x-trace-id` that Brick makes starts with `tr_`, where it was the id of the trace. An `x-trace-id` or `x-request-id` that the caller sends comes back as before. `yield* Brick.Telemetry` finds no service there. If the app also has `unrecordedSpans: false`, `Effect.currentSpan` fails in its handlers.
+
+`false` had an effect only under `brick dev` and the Vite plugin. While their dashboard is on, spans are always recorded there now, so it shows your requests.
+
+### What an old app is told
+
+The `telemetry` option is a type error, and it stops the app, whatever its value, `false` too:
+
+```text
+Brick: telemetry moved to a package. Run bun add @brickkit/telemetry, and write use: [telemetry({ otlp })]. Without `otlp`, take the option out.
+```
+
+An executable build still takes `brick:telemetry` in `build.trim.remove`, which leaves the recorder out. It stops the build of an app that uses `telemetry()`, as it did for an app with the option.
+
+### A service without a name
+
+In 0.21, an app that exported its spans without a name in `resource.serviceName` or in the `OTEL_*` variables answered every request with 500. Now it answers, and the exporter sends `unknown_service`.
+
+### What stays
+
+- `x-trace-id` and `x-request-id`, and `traceparent` in and out, of an app that exports its spans or has a `dashboard`.
+- The names and attributes of the spans, and what the exporter sends.
+- The `OTEL_*` variables, the batches, and the last batch when the app stops.
+- `unrecordedSpans`.
+- What `brick dev` and the dashboard show. They need no package.
+- A `Tracer` that your `layer` provides.

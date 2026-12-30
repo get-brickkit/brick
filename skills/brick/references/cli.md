@@ -47,7 +47,7 @@ export default defineConfig({
 
 ## Run and build
 
-- `brick dev src/app.ts` serves the app on port 4000 and the dashboard on port 9400. `telemetry` is on by default there, and `telemetry: false` turns it off. `Brick.App({ unrecordedSpans: false })` saves CPU for each request to an action (endpoints keep their spans): no spans while neither `telemetry` nor a `Tracer` in the app's `layer` or host records them, and `Effect.currentSpan` then fails in a handler.
+- `brick dev src/app.ts` serves the app on port 4000 and the dashboard on port 9400. The app records spans there with no option and no package. `Brick.App({ unrecordedSpans: false })` saves CPU for each request to an action (endpoints keep their spans): no spans while there is no `telemetry()` in `use`, no `dashboard` and no `Tracer` in the app's `layer` or host, and `Effect.currentSpan` then fails in a handler.
 - `brick start` runs in production. `brick start --role worker` serves no HTTP: see `background.md`.
 - The CLI loads the default export of `Brick.App(...)`, or the export named `app`. The entry must not call `listen()`.
 - `app.listen(port)` and `app.stop()` run the app without the CLI. `app.start()` only builds the layer.

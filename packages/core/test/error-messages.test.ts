@@ -1,5 +1,5 @@
 /* oxlint-disable require-yield -- a handler that forgets its yield* is what one test is about */
-import { expect, it, spyOn } from "bun:test";
+import { expect, it, spyOn, onTestFinished } from "bun:test";
 import { SQL } from "bun";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
@@ -17,6 +17,7 @@ import { asFailure } from "../src/errors";
 import { prettyCause, shownError } from "../src/validation-issues";
 import { OUTBOX_DDL, waitFor } from "./events-helpers";
 import { postJson, sqliteFile, track } from "./helpers";
+import { recordSpans } from "./record-spans";
 
 /** Calls the action that `config` makes, and gives its answer, what the server logged and what its spans recorded. */
 async function callOf(config: object) {
@@ -25,9 +26,8 @@ async function callOf(config: object) {
   const service = Brick.Service("shop");
   // `any`: TypeScript refuses these mistakes, and a cast or a JavaScript file does not.
   service.action({ name: "sell", public: true, ...config } as any);
-  const app = track(
-    Brick.App({ services: [service], requestLogging: false, telemetry: true }),
-  );
+  onTestFinished(recordSpans());
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
   const lines: string[] = [];
   const log = spyOn(console, "error").mockImplementation((...args) => {
     lines.push(args.map((arg) => Bun.inspect(arg)).join(" "));

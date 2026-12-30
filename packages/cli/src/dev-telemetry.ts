@@ -157,8 +157,8 @@ export function captureConsole(): Restore {
 }
 
 /**
- * Tracing in the dev worker, so the spans of an app with `telemetry` on (the
- * default here) reach the supervisor and join callers' traces.
+ * Tracing in the dev worker, where every app records spans, so they reach the
+ * supervisor and join callers' traces.
  * Acquire it before the app entry is imported.
  */
 export const workerTelemetry = tracing((records) => {

@@ -10,6 +10,7 @@
 // `service.webhook({...})` becomes `webhook(service, {...})`, as a schedule does,
 // and so do `service.socket({...})` and `service.rawSocket({...})`.
 // `Brick.Files` becomes `files`, and the `files` of a service goes into its `uses`.
+// `telemetry: { otlp }` of `Brick.App` becomes `telemetry({ otlp })` in its `use`.
 // It does not follow every way to reach a service, such as a member of an object:
 // the type checker finds those, so run it after. It adds each package to the
 // package.json that lists @brickkit/core. It does not format.
@@ -133,10 +134,17 @@ const MOVED: Record<
       rawSocket: (keys) => keys.includes("name") && keys.includes("message"),
     },
   },
+  "@brickkit/telemetry": {
+    // `telemetry` is new: core had only the option, and these types of it.
+    values: [],
+    types: ["TelemetryOptions", "OtlpOptions"],
+    methods: {},
+  },
 };
 
 const CORE = "@brickkit/core";
 const FILES = "@brickkit/files";
+const TELEMETRY = "@brickkit/telemetry";
 
 /** The functions that the codemod follows through names: what core called each, and its package now. */
 const MAKERS = {
@@ -148,6 +156,10 @@ type Made = keyof typeof MAKERS;
 
 const HANDLE =
   "write files(name, { driver }) of @brickkit/files, list it in the `uses` of a service, and take it out of your `layer`";
+
+const AS_PART = `write use: [telemetry({ otlp })] of ${TELEMETRY}`;
+const RECORDED =
+  "is removed: it recorded spans in memory, and a dashboard and `brick dev` record them by themselves";
 
 /** What nothing replaces one for one: only printed. */
 const GONE = {
@@ -632,9 +644,11 @@ export function codemod(sources: readonly Source[]): CodemodResult {
     return false;
   };
 
-  /** Whether a config that the codemod does not rewrite may hold `workflow`. */
+  /** Whether a config that the codemod does not rewrite may hold `key`. A `workflow: false` does not count, and `unread` is the answer for what it cannot read. */
   const mayHold = (
     expression: ts.Expression,
+    key: "workflow" | "telemetry" | "use",
+    unread = true,
     seen = new Set<ts.Node>(),
   ): boolean => {
     const node = unwrap(expression);
@@ -643,31 +657,36 @@ export function codemod(sources: readonly Source[]): CodemodResult {
     if (ts.isObjectLiteralExpression(node))
       return node.properties.some((entry) =>
         ts.isSpreadAssignment(entry)
-          ? mayHold(entry.expression, seen)
-          : nameOf(entry) === "workflow" &&
+          ? mayHold(entry.expression, key, unread, seen)
+          : nameOf(entry) === key &&
             !(
+              key === "workflow" &&
               ts.isPropertyAssignment(entry) &&
               entry.initializer.kind === ts.SyntaxKind.FalseKeyword
             ),
       );
     if (ts.isConditionalExpression(node))
-      return mayHold(node.whenTrue, seen) || mayHold(node.whenFalse, seen);
+      return (
+        mayHold(node.whenTrue, key, unread, seen) ||
+        mayHold(node.whenFalse, key, unread, seen)
+      );
     if (ts.isBinaryExpression(node))
       return (
-        mayHold(node.right, seen) ||
+        mayHold(node.right, key, unread, seen) ||
         (node.operatorToken.kind !== ts.SyntaxKind.AmpersandAmpersandToken &&
-          mayHold(node.left, seen))
+          mayHold(node.left, key, unread, seen))
       );
     if (ts.isIdentifier(node)) {
       if (node.text === "undefined") return false;
       const bound = declarationOf(node);
       return bound && ts.isVariableDeclaration(bound) && bound.initializer
-        ? mayHold(bound.initializer, seen)
-        : true;
+        ? mayHold(bound.initializer, key, unread, seen)
+        : unread;
     }
-    return !(
-      node.kind === ts.SyntaxKind.FalseKeyword ||
-      node.kind === ts.SyntaxKind.NullKeyword
+    return (
+      unread &&
+      node.kind !== ts.SyntaxKind.FalseKeyword &&
+      node.kind !== ts.SyntaxKind.NullKeyword
     );
   };
 
@@ -752,7 +771,8 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       while (
         ts.isIdentifier(node) ||
         ts.isBindingElement(node) ||
-        ts.isBindingPattern(node)
+        ts.isObjectBindingPattern(node) ||
+        ts.isArrayBindingPattern(node)
       )
         node = node.parent;
       if (!ts.isParameter(node)) return true;
@@ -969,6 +989,12 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       return value && ts.isArrayLiteralExpression(value) ? value : undefined;
     };
 
+    const append = (list: ts.ArrayLiteralExpression, text: string) => {
+      const last = list.elements.at(-1);
+      const end = last?.getEnd() ?? list.getStart(ast) + 1;
+      edit(end, end, last ? `, ${text}` : text);
+    };
+
     /** Moves `files` of a service into its `uses`, or says why it cannot. */
     const intoUses = (
       options: ts.ObjectLiteralExpression,
@@ -995,9 +1021,7 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       )
         return "`uses` and `files` are not two lists of names";
       const names = from.elements.map((e) => e.getText(ast)).join(", ");
-      const last = to.elements.at(-1);
-      const end = last?.getEnd() ?? to.getStart(ast) + 1;
-      if (names) edit(end, end, last ? `, ${names}` : names);
+      if (names) append(to, names);
       remove(property);
       return undefined;
     };
@@ -1080,7 +1104,11 @@ export function codemod(sources: readonly Source[]): CodemodResult {
         const written =
           ts.isObjectLiteralExpression(config) &&
           config.properties.some((entry) => nameOf(entry) === "workflow");
-        if (!written && isService(unit, made.service) && mayHold(config))
+        if (
+          !written &&
+          isService(unit, made.service) &&
+          mayHold(config, "workflow")
+        )
           leave(
             unit,
             made.config,
@@ -1231,6 +1259,148 @@ export function codemod(sources: readonly Source[]): CodemodResult {
         edit(literal.getStart(ast), literal.getEnd(), `${mark}${pkg}${mark}`);
         count("names taken from their new package");
       }
+    });
+
+    // ---- telemetry of Brick.App
+
+    /** Whether `otlp` is certainly there: `telemetry()` throws without it. */
+    const isSet = (expression: ts.Expression): boolean => {
+      const node = unwrap(expression);
+      if (ts.isObjectLiteralExpression(node)) return true;
+      if (!ts.isIdentifier(node))
+        return node.kind === ts.SyntaxKind.TrueKeyword;
+      const bound = declarationOf(node);
+      return (
+        !!bound &&
+        ts.isVariableDeclaration(bound) &&
+        !!(ts.getCombinedNodeFlags(bound) & ts.NodeFlags.Const) &&
+        !!bound.initializer &&
+        isSet(bound.initializer)
+      );
+    };
+
+    /** The text of `node` with its edits made, which are taken off the list: for a move. */
+    const textOf = (node: ts.Node) => {
+      const [start, end] = [node.getStart(ast), node.getEnd()];
+      const inside = unit.edits.filter((e) => e.start >= start && e.end <= end);
+      unit.edits = unit.edits.filter((e) => !inside.includes(e));
+      let text = "";
+      let at = start;
+      for (const e of inside.sort((a, b) => a.start - b.start)) {
+        text += unit.text.slice(at, e.start) + e.text;
+        at = e.end;
+      }
+      return text + unit.text.slice(at, end);
+    };
+
+    const intoUse = (call: ts.CallExpression) => {
+      const config = call.arguments[0];
+      if (!config) return;
+      const options = unwrap(config);
+      const literal = ts.isObjectLiteralExpression(options)
+        ? options
+        : undefined;
+      const property = literal && option(literal, "telemetry");
+      // Beside a `telemetry`, any spread that cannot be read is in the way.
+      // Without one, only a `telemetry` that can be seen is worth a line.
+      const hidden = literal
+        ? literal.properties.some(
+            (entry) =>
+              ts.isSpreadAssignment(entry) &&
+              (property
+                ? mayHold(entry.expression, "telemetry") ||
+                  mayHold(entry.expression, "use")
+                : mayHold(entry.expression, "telemetry", false)),
+          )
+        : mayHold(options, "telemetry", false);
+      if (hidden)
+        return leave(
+          unit,
+          property ?? config,
+          `cannot tell what \`telemetry\` and \`use\` of these options end up as: if they have a \`telemetry\` with an \`otlp\`, ${AS_PART}, and remove it in any case`,
+        );
+      if (!property) return;
+      const by = (why: string) =>
+        leave(
+          unit,
+          property,
+          `\`telemetry\` of Brick.App is gone: ${AS_PART}, ${why}`,
+        );
+      if (!ts.isPropertyAssignment(property))
+        return by("it is not written as a value here");
+      const value = unwrap(property.initializer);
+      const note =
+        value.kind === ts.SyntaxKind.FalseKeyword
+          ? "`telemetry: false` is removed: there is nothing to turn off, except under `brick dev`, where spans are always recorded now"
+          : value.kind === ts.SyntaxKind.TrueKeyword
+            ? `\`telemetry: true\` ${RECORDED}`
+            : value.getText(ast).replace(/\s/g, "") === "{}"
+              ? `\`telemetry: {}\` ${RECORDED}`
+              : undefined;
+      if (note) {
+        // Takes back the edits inside it.
+        textOf(property);
+        remove(property);
+        return leave(unit, property, note);
+      }
+      const [otlp, more] = ts.isObjectLiteralExpression(value)
+        ? value.properties
+        : [];
+      const set =
+        otlp && !more && nameOf(otlp) === "otlp"
+          ? ts.isPropertyAssignment(otlp)
+            ? otlp.initializer
+            : ts.isShorthandPropertyAssignment(otlp)
+              ? otlp.name
+              : undefined
+          : undefined;
+      if (!set || !isSet(set))
+        return by(
+          "with an `otlp` that is certainly there, as it throws without one",
+        );
+      const uses = option(literal, "use");
+      const list = uses && listOf(uses);
+      if (uses && !list) return by("`use` is not written as a list here");
+      const local = localFor(TELEMETRY, "telemetry", false, call);
+      if (!local) return by("`telemetry` is the name of something else here");
+      const { name, initializer } = property;
+      if (list) {
+        append(list, `${local}(${textOf(initializer)})`);
+        remove(property);
+      } else {
+        const start = initializer.getStart(ast);
+        edit(name.getStart(ast), name.getEnd(), "use");
+        edit(start, start, `[${local}(`);
+        edit(initializer.getEnd(), initializer.getEnd(), ")]");
+      }
+      count("telemetry options made a part in use");
+    };
+
+    // After the names inside the option have moved, as its text may move too.
+    walk(ast, (node) => {
+      if (
+        ts.isCallExpression(node) &&
+        isCoreExport(unit, node.expression, "App")
+      )
+        intoUse(node);
+      // Options of an app that are written apart from the call.
+      if (!ts.isObjectLiteralExpression(node)) return;
+      const property = option(node, "telemetry");
+      let call = node.parent;
+      while (ts.isExpression(call) && unwrap(call) === node) call = call.parent;
+      if (
+        property &&
+        option(node, "services") &&
+        !(
+          ts.isCallExpression(call) &&
+          isCoreExport(unit, call.expression, "App")
+        )
+      )
+        leave(
+          unit,
+          property,
+          `cannot tell whether these are options of Brick.App: if they are, its \`telemetry\` is gone, and with an \`otlp\` you ${AS_PART}`,
+        );
     });
 
     // ---- Imports and re-exports
@@ -1576,7 +1746,7 @@ if (import.meta.main) {
   for (const { path, line, reason } of left)
     console.log(`${at(path)}:${line} ${reason}`);
   console.log(
-    `\n${changed.size} files changed. ${left.length} places left to you.`,
+    `\n${changed.size} files changed. ${left.length} places printed above: read each one.`,
   );
   for (const [what, times] of Object.entries(converted))
     console.log(`  ${times} ${what}`);
@@ -1587,11 +1757,11 @@ if (import.meta.main) {
     )
   )
     console.log(
-      `Your versions come from a catalog: add the package to it, beside ${CORE}.`,
+      `Your versions come from a catalog: add the new packages to it, beside ${CORE}.`,
     );
   if (changed.size)
     console.log(
-      `Check that your package.json lists the packages you now import (${Object.keys(MOVED).join(", ")}), and run \`bun install\`.`,
+      "Check that your package.json lists each @brickkit package you now import, and run `bun install`.",
     );
   console.log("Then run your formatter and `tsc`, which finds what is left.");
 }

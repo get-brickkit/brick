@@ -32,6 +32,7 @@ it("lets a project emit declarations for all it makes with @brickkit/core", () =
         "files",
         "schedules",
         "sockets",
+        "telemetry",
         "webhooks",
         "workflows",
       ])

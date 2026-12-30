@@ -4,7 +4,7 @@ description: How log lines and traces follow each request, where they show up, a
 snippets: checked
 ---
 
-Log with Effect's own functions, and Brick ties each line to the request that wrote it. With `telemetry: true`, Brick also records a trace of every request: the action, each SQL statement and each outbound `fetch`, with their timing.
+Log with Effect's own functions, and Brick ties each line to the request that wrote it. Brick can also record a trace of every request: the action, each SQL statement and each outbound `fetch`, with their timing. `brick dev` does that with no option, and `@brickkit/telemetry` sends the traces to your own backend.
 
 ```ts
 import * as Brick from "@brickkit/core";
@@ -23,7 +23,7 @@ billing.action({
   },
 });
 
-export default Brick.App({ services: [billing], telemetry: true });
+export default Brick.App({ services: [billing] });
 ```
 
 ## A log line carries its request
@@ -37,7 +37,7 @@ export default Brick.App({ services: [billing], telemetry: true });
 }
 ```
 
-The ids are the same ones the response sends in its `x-request-id` and `x-trace-id` headers. A user who reports a failed request can send you the header, and you find every line it wrote.
+The ids are the same ones the response sends in its `x-request-id` and `x-trace-id` headers. While the app records spans, as under `brick dev`, a `traceId` that Brick makes is the id of the trace. Otherwise it starts with `tr_`. A `x-trace-id` that the caller sends is kept either way. A user who reports a failed request can send you the header, and you find every line it wrote.
 
 `ctx` has no logger, and `console.log` loses the ids. A logger that your own `layer` provides with `Logger.layer([...])` replaces Brick's, for your lines and for the failures that Brick logs in requests, listeners, schedules, workflows, background loops and sockets. They then no longer go to the console. What a `background()` beside it in the same `layer` logs itself stays on the console: give it your logger with `Layer.provide`. To keep Brick's logger beside yours, add `{ mergeWithExisting: true }`. When your logger throws on a failure that Brick logs, Brick prints that line on the console and goes on. When it throws on a line of your own, the code that logged it fails. In a call that returns `Sensitive` fields, the secrets in each log line are replaced with `[REDACTED]`, whichever logger is installed.
 
@@ -53,7 +53,7 @@ POST /api/billing/refund → 200 (4ms)
 
 ## A trace shows where the time went
 
-`telemetry: true` records a span for each step of a request. If `refund` wrote to the database and called Stripe, a call would record spans like these:
+While the app records spans, each step of a request is one. If `refund` wrote to the database and called Stripe, a call would record spans like these:
 
 ```text
 POST /api/billing/refund                the HTTP request
@@ -65,7 +65,13 @@ POST /api/billing/refund                the HTTP request
 
 Listeners, schedules, and background loops get root spans of their own: `listener <name>`, `schedule <name>`, and `background <name>`. A listener runs after the request that emitted the event, so its span starts a new trace, and its log lines carry no `requestId` or `traceId`. The span's `brick.listener`, `brick.listener.event`, and `brick.listener.attempt` attributes name the listener, the event, and the try. When a delivery fails, the terminal prints `[Brick] Listener '<name>' failed (attempt <n>)` with the cause once, as it does for a schedule run.
 
-Brick records nothing until you turn telemetry on, so an app without it does no tracing work. `brick dev` and the Vite plugin turn it on by default, because their dashboard reads the spans; `telemetry: false` keeps it off there too. The production `dashboard` option also turns it on.
+Brick records spans only when something reads them:
+
+- `brick dev` and the Vite plugin, whose dashboard shows them.
+- The production [`dashboard`](/docs/dashboard/production-dashboard) option of `Brick.App`.
+- `telemetry()` of `@brickkit/telemetry` in `use`, which [sends them to a backend](#otlp-sends-traces-to-your-own-backend).
+
+An app with none of these does no work to record them.
 
 ## The dashboard reads the traces
 
@@ -86,20 +92,36 @@ A declared failure with a 4xx status, such as `NotFound`, is an answer and not a
 
 ## OTLP sends traces to your own backend
 
-`telemetry: { otlp }` also exports the spans over OTLP/HTTP, as JSON, to any OpenTelemetry backend such as Honeycomb, Grafana Tempo or Jaeger:
+The exporter is a package of its own. Install it, with the same version as your other `@brickkit` packages:
+
+```sh
+bun add @brickkit/core @brickkit/telemetry
+```
+
+`telemetry({ otlp })` in `use` records spans and sends them over OTLP/HTTP, as JSON, to any OpenTelemetry backend such as Honeycomb, Grafana Tempo or Jaeger:
 
 ```ts
 import * as Brick from "@brickkit/core";
-// ---cut---
+import { telemetry } from "@brickkit/telemetry";
+
 export default Brick.App({
-  telemetry: {
-    otlp: {
-      url: "http://localhost:4318/v1/traces",
-      headers: { "x-api-key": "..." },
-      resource: { serviceName: "billing-api" },
-    },
-  },
+  services: [],
+  use: [
+    telemetry({
+      otlp: {
+        url: "http://localhost:4318/v1/traces",
+        headers: { "x-api-key": "..." },
+        resource: { serviceName: "billing-api" },
+      },
+    }),
+  ],
 });
 ```
 
-`otlp: true` reads the standard variables instead: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `OTEL_SERVICE_NAME`. It exports only when `OTEL_TRACES_EXPORTER=otlp`, an endpoint and a service name are all set. Brick exports spans only, not logs or metrics.
+The name of the service is `resource.serviceName`, or `OTEL_SERVICE_NAME`, or `service.name` in `OTEL_RESOURCE_ATTRIBUTES`. Without any of them it is `unknown_service`.
+
+`telemetry({ otlp: true })` reads the standard variables instead: `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME` and `OTEL_SDK_DISABLED`. It sends only when `OTEL_TRACES_EXPORTER=otlp` and an endpoint are set. Brick exports spans only, not logs or metrics. The spans of outbound `fetch` calls stay in `brick dev` and the dashboard: they are not sent.
+
+Spans are sent in batches in the background, every 5 seconds by default, and what is left is sent when the app stops.
+
+The exporter does not work on Cloudflare Workers yet: a Worker may be frozen before a batch is sent.

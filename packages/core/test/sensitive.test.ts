@@ -17,6 +17,7 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 import * as Brick from "../src";
 import { rawSocket, socket as declareSocket } from "../../sockets/src";
 import { postJson, track } from "./helpers";
+import { recordSpans } from "./record-spans";
 
 const TOKEN = "tok_live_4f9a8b7c6d5e";
 
@@ -691,12 +692,12 @@ it.each(places)(
       } as any,
     });
     expect(api.name).toBe("go");
+    onTestFinished(recordSpans());
     const app = track(
       Brick.App({
         services: [service],
         requestLogging: false,
         docs: false,
-        telemetry: true,
       }),
     );
     Brick.spanStore.clear();
@@ -1235,12 +1236,12 @@ it("hides a secret that a URL escapes in any way, in the span of a request too, 
       });
     },
   });
+  onTestFinished(recordSpans());
   const app = track(
     Brick.App({
       services: [service],
       requestLogging: false,
       docs: false,
-      telemetry: true,
     }),
   );
   Brick.spanStore.clear();

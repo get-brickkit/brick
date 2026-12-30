@@ -54,7 +54,6 @@ const [port, token] = (process.env.EFFECT_DASHBOARD ?? "").split(":");
 export default Brick.App({
   services: [hello],
   requestLogging: false,
-  telemetry: true,
   ...(port && {
     dashboard: { port: Number(port), auth: { token }, mcp: true },
   }),

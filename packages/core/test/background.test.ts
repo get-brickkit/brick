@@ -1,4 +1,4 @@
-import { describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it, spyOn, onTestFinished } from "bun:test";
 import {
   Cause,
   Clock,
@@ -15,6 +15,7 @@ import { TestClock } from "effect/testing";
 import * as Brick from "../src";
 import { waitFor } from "./events-helpers";
 import { track } from "./helpers";
+import { recordSpans } from "./record-spans";
 
 /** The error lines a `Logger` caught: the message and the pretty-printed cause. */
 const catchLogs = () => {
@@ -334,11 +335,11 @@ describe("background in an app", () => {
   it("is a root span with the run's logs, and logs a failure with its cause", async () => {
     Brick.spanStore.clear();
     const errors = spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(recordSpans());
     const app = track(
       Brick.App({
         services: [],
         requestLogging: false,
-        telemetry: true,
         layer: Brick.background(
           "traced",
           Effect.fail(new Error("upstream said no")),
@@ -404,11 +405,11 @@ describe("background in an app", () => {
         return base.span(options);
       },
     } as Tracer.Tracer);
+    onTestFinished(recordSpans());
     const app = track(
       Brick.App({
         services: [],
         requestLogging: false,
-        telemetry: true,
         layer: Layer.succeed(Tracer.Tracer)(custom),
       }),
     );

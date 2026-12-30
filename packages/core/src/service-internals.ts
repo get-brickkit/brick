@@ -3,6 +3,8 @@ import type { ActionCore } from "./action-core";
 import { definitionSite } from "./definition-site";
 import type { EventRef } from "./events/catalog";
 import {
+  APP_PART,
+  type AppPart,
   type Declarable,
   type Declared,
   type PartKind,
@@ -135,8 +137,42 @@ export function declareSocket<T extends Declarable>(
 export const usedPartOf = (value: unknown): UsedPart | undefined =>
   (value as { readonly [USED_PART]?: UsedPart })[USED_PART];
 
-/** The parts of what the services declared and of what they use, one for each kind. */
-export function partsOf(services: readonly AnyService[]) {
+/** What `value` is, for the error of a `use` that holds no part. */
+function shown(value: unknown): string {
+  if (typeof value === "function")
+    return value.name ? `the function ${value.name}` : "a function";
+  if (Array.isArray(value)) return "an array";
+  if (typeof value !== "object" || value === null)
+    return JSON.stringify(value) ?? String(value);
+  const { name } = value as { name?: unknown };
+  if (typeof name === "string") return `the object "${name}"`;
+  const keys = Object.keys(value);
+  return keys.length ? `an object with ${keys.join(", ")}` : "an empty object";
+}
+
+/** The parts that the app lists in `use`, which must be parts. */
+export function listedParts(use: unknown): readonly AppPart[] {
+  const refuse = (what: string, value: unknown) => {
+    throw new Error(
+      `Brick: ${what} in Brick.App() is ${shown(value)}, and no part. \`use\` is a list of what a package returns, such as telemetry({ otlp }) of @brickkit/telemetry. A plugin goes in \`plugins\`, and a service in \`services\`.`,
+    );
+  };
+  if (use === undefined) return [];
+  if (!Array.isArray(use)) refuse("`use`", use);
+  for (const [index, part] of (use as unknown[]).entries())
+    if ((part as AppPart | null | undefined)?.[APP_PART] !== true)
+      refuse(`use[${index}]`, part);
+  return use as AppPart[];
+}
+
+/**
+ * The parts of an app: of what its services declared and of what they use, one
+ * for each kind, then those that it lists in `use` (see `listedParts`).
+ */
+export function partsOf(
+  services: readonly AnyService[],
+  listed: readonly AppPart[] = [],
+) {
   const kinds = new Map<
     string,
     { kind: PartKind; declared: Declared<Declarable>[] }
@@ -162,5 +198,6 @@ export function partsOf(services: readonly AnyService[]) {
   return [
     ...[...kinds.values()].map(({ kind, declared }) => kind.part(declared)),
     ...[...used.values()].map(({ kind, values }) => kind.part([...values])),
+    ...listed,
   ];
 }

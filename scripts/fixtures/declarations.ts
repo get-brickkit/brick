@@ -9,6 +9,7 @@ import { pgTable, text as pgText } from "drizzle-orm/pg-core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import { rawSocket, socket } from "@brickkit/sockets";
+import { telemetry } from "@brickkit/telemetry";
 
 export class Actor extends Context.Service<Actor, { id: string }>()(
   "app/Actor",
@@ -194,10 +195,12 @@ export const poller = Brick.background("poll", Effect.void, {
 });
 export const engine = workflowEngine(postgres);
 export const durably = durable((input: { id: string }) => Effect.log(input.id));
+export const traces = telemetry({ otlp: true });
 export const app = Brick.App({
   services: [plain, service],
   actions: [rename],
   layer: MailerLive,
+  use: [traces],
   storage,
 });
 export const waiting = Brick.App({ services: [service] });

@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1169,3 +1172,240 @@ export const live = a.socket({ name: "live" });
 `);
   expect(text).toContain("export const live = brickSocket(a, {");
 });
+
+test("moves `telemetry: { otlp }` of Brick.App into its `use`, as it is written", () => {
+  const { text, left } = one(`import * as Brick from "@brickkit/core";
+
+export default Brick.App({
+  services: [],
+  // Where the traces go.
+  telemetry: {
+    // The collector.
+    otlp: { url: "http://localhost:4318/v1/traces" }, // dev
+  },
+});
+`);
+  expect(left).toEqual([]);
+  expect(text).toBe(`import * as Brick from "@brickkit/core";
+import { telemetry } from "@brickkit/telemetry";
+
+export default Brick.App({
+  services: [],
+  // Where the traces go.
+  use: [telemetry({
+    // The collector.
+    otlp: { url: "http://localhost:4318/v1/traces" }, // dev
+  })],
+});
+`);
+});
+
+test("joins the `use` that is a list, with the names inside already moved", () => {
+  const { text, left } =
+    one(`import { App, type OtlpOptions } from "@brickkit/core";
+import * as Brick from "@brickkit/core";
+const otlp: OtlpOptions = { url: "u" };
+const telemetry = 1;
+export const a = App({ services: [], use: [sentry()], telemetry: { otlp } });
+export const b = App({
+  services: [],
+  telemetry: { otlp: true } as Brick.TelemetryOptions,
+  use: [],
+});
+`);
+  expect(left).toEqual([]);
+  expect(text).toContain(
+    `import { type TelemetryOptions, telemetry as brickTelemetry, type OtlpOptions } from "@brickkit/telemetry";`,
+  );
+  expect(text).toContain(
+    "export const a = App({ services: [], use: [sentry(), brickTelemetry({ otlp })] });",
+  );
+  expect(text).toContain(
+    "  use: [brickTelemetry({ otlp: true } as TelemetryOptions)],\n});",
+  );
+});
+
+test("removes a `telemetry` that records for nobody, and says what that means", () => {
+  const { text, left } = one(`import * as Brick from "@brickkit/core";
+export const a = Brick.App({ services: [], telemetry: true });
+export const b = Brick.App({ services: [], telemetry: false });
+export const c = Brick.App({ services: [], telemetry: {} });
+export const config = { build: { trim: { remove: ["brick:telemetry"] } } };
+`);
+  expect(places(left)).toEqual(["app.ts:2", "app.ts:3", "app.ts:4"]);
+  expect(left[0]).toContain("record them by themselves");
+  expect(left[1]).toContain("except under `brick dev`");
+  expect(text).not.toContain("telemetry:");
+  expect(text).not.toContain("@brickkit/telemetry");
+  expect(text).toContain(`remove: ["brick:telemetry"]`);
+});
+
+test("reads a `telemetry` behind a cast, in it and around the options", () => {
+  const { text, left } = one(`import * as Brick from "@brickkit/core";
+export const a = Brick.App({ services: [], telemetry: {} as Brick.TelemetryOptions, prefix: "/x" });
+export const b = Brick.App(({ services: [], telemetry: { otlp: true } } satisfies Brick.AppOptions));
+`);
+  expect(places(left)).toEqual(["app.ts:2"]);
+  expect(text).toContain('App({ services: [], prefix: "/x" })');
+  expect(text).toContain("use: [telemetry({ otlp: true })]");
+});
+
+test("prints a `telemetry` that it cannot move", () => {
+  const source = `import * as Brick from "@brickkit/core";
+import { base, options, traces, on } from "./not-given";
+let later = { url: "u" };
+Brick.App({ services: [], telemetry: traces });
+Brick.App({ services: [], telemetry });
+Brick.App({ services: [], telemetry: on ? { otlp: true } : false });
+Brick.App({ services: [], telemetry: { otlp: on ? { url: "u" } : undefined } });
+Brick.App({ services: [], telemetry: { otlp: options.otlp } });
+Brick.App({ services: [], telemetry: { otlp: later } });
+Brick.App({ services: [], telemetry: { ...base } });
+Brick.App({ services: [], telemetry: { otlp: true }, ...base });
+Brick.App({ services: [], telemetry: { otlp: true }, use: base.use });
+const own = { telemetry: true };
+Brick.App({ services: [], ...own });
+export const apart = { services: [], telemetry: { otlp: true } };
+createApp({ telemetry: true });
+Brick.App(options);
+`;
+  const { text, left } = one(source);
+  expect(places(left)).toEqual(
+    [4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15].map((line) => `app.ts:${line}`),
+  );
+  expect(text).toBe(source);
+});
+
+/** An app of 0.21 with something of each package, over several files. */
+const APP = {
+  "db.ts": `import * as Brick from "@brickkit/core";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const notes = sqliteTable("notes", { id: text("id").primaryKey() });
+export const database = Brick.Database("notes", {
+  sqlite: ":memory:",
+  tables: {
+    notes,
+    outbox: Brick.outboxTable("sqlite"),
+    schedules: Brick.scheduleTable("sqlite"),
+  },
+});
+`,
+  "notes.service.ts": `import * as Brick from "@brickkit/core";
+import { Effect, Schema } from "effect";
+import { database } from "./db";
+
+export const receipts = Brick.Files("receipts", {
+  driver: Brick.s3({ local: "./data" }),
+});
+export const notes = Brick.Service("notes", {
+  database,
+  uses: [Brick.WorkflowEngine.WorkflowEngine],
+  files: [receipts],
+  events: { made: Schema.Struct({ id: Schema.String }) },
+});
+export const clean = notes.schedule({
+  name: "clean",
+  every: "1h",
+  run: () => receipts.in("a").delete("b"),
+});
+export const welcome = notes.listener({
+  name: "welcome",
+  on: notes.events.made,
+  workflow: true,
+  run: function* ({ payload }) {
+    yield* Brick.DurableClock.sleep({ name: "wait", duration: "1 hour" });
+    yield* Effect.log(payload.id);
+  },
+});
+export const hook = notes.webhook({
+  name: "hook",
+  input: Schema.Struct({}),
+  verify: Brick.hmacSignature({ secret: "s", header: "x-signature" }),
+  execute: () => Effect.succeed({ ok: true }),
+});
+`,
+  "live.ts": `import * as Brick from "@brickkit/core";
+import { Effect, Schema } from "effect";
+import { notes } from "./notes.service";
+
+export const live = notes.socket({
+  name: "live",
+  input: { say: Schema.String },
+  output: { said: Schema.String },
+  handlers: {
+    *say({ input, socket }) {
+      yield* socket.emit("room", "said", input);
+    },
+  },
+});
+export const raw = notes.rawSocket({ name: "raw", message: () => Effect.void });
+export const broker: Brick.SocketBroker = Brick.localBroker();
+`,
+  "app.ts": `import * as Brick from "@brickkit/core";
+import { database } from "./db";
+import "./live";
+import { notes } from "./notes.service";
+
+const traces: Brick.OtlpOptions = { url: "http://localhost:4318/v1/traces" };
+
+export default Brick.App({
+  services: [notes],
+  layer: Brick.workflowEngine(database),
+  telemetry: { otlp: traces },
+});
+`,
+};
+
+test("moves an app of all six packages into one that typechecks", () => {
+  const root = join(import.meta.dir, "..");
+  if (!existsSync(join(root, "packages/core/dist/index.d.ts")))
+    throw new Error("Build the packages first: bun run build");
+  const { files, left } = run(APP);
+  expect(left).toEqual([]);
+  // The temporary folder of macOS is behind a symlink, which tsc does not like.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "brick-codemod-app-")));
+  try {
+    const link = (name: string, to: string) => {
+      const at = join(dir, "node_modules", name);
+      mkdirSync(dirname(at), { recursive: true });
+      symlinkSync(join(root, "packages", to), at);
+    };
+    for (const name of [
+      "core",
+      "files",
+      "schedules",
+      "sockets",
+      "telemetry",
+      "webhooks",
+      "workflows",
+    ])
+      link(`@brickkit/${name}`, name);
+    for (const name of ["effect", "drizzle-orm"])
+      link(name, `core/node_modules/${name}`);
+    for (const [name, text] of Object.entries(files))
+      writeFileSync(join(dir, name), text);
+    writeFileSync(
+      join(dir, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          target: "ESNext",
+          module: "ESNext",
+          moduleResolution: "bundler",
+          strict: true,
+          skipLibCheck: true,
+          types: [],
+          noEmit: true,
+        },
+        files: Object.keys(files),
+      }),
+    );
+    const tsc = Bun.spawnSync(
+      [join(root, "node_modules/.bin/tsc"), "-p", dir],
+      { cwd: dir, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(tsc.stdout.toString() + tsc.stderr.toString()).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 120_000);

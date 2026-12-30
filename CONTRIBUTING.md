@@ -20,6 +20,7 @@ A version that more than one package uses is in `catalog` in the root `package.j
 - `packages/files/` is `@brickkit/files`: `files()`, the `s3()` driver, the local driver and the route of its signed links. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
 - `packages/workflows/` is `@brickkit/workflows`: `durable()`, the database-backed workflow engine and the reader of its runs. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
 - `packages/sockets/` is `@brickkit/sockets`: `socket()`, `rawSocket()`, the server side of the `brick.v1` protocol and the brokers. The browser client and the protocol it shares stay in `@brickkit/core`. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
+- `packages/telemetry/` is `@brickkit/telemetry`: `telemetry()`, which sends spans over OTLP. The recorder of spans stays in `@brickkit/core`. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
 - `packages/webhooks/` is `@brickkit/webhooks`: `webhook()` and the signature verifiers. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
 - `packages/schedules/` is `@brickkit/schedules`: `schedule()`, the cron parser, the scheduler and its table. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
 - `packages/cli/` is `@brickkit/cli`, the `brick` binary. Details live in `packages/cli/README.md`.

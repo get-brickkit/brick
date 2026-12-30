@@ -1,4 +1,11 @@
-import { beforeEach, describe, expect, it, spyOn } from "bun:test";
+import {
+  beforeEach,
+  describe,
+  expect,
+  it,
+  spyOn,
+  onTestFinished,
+} from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
@@ -9,6 +16,7 @@ import { json } from "./crud-helpers";
 import { get, postJson, track } from "./helpers";
 import { openSocket } from "./socket-helpers";
 import { rawSocket } from "../../sockets/src";
+import { recordSpans } from "./record-spans";
 
 beforeEach(() => Brick.spanStore.clear());
 
@@ -140,13 +148,13 @@ describe("CRUD and resource actions", () => {
       },
       decide: () => ({ set: { status: "closed" } }),
     });
+    onTestFinished(recordSpans());
     const app = track(
       Brick.App({
         services: [service],
         layer: migrate,
         docs: false,
         requestLogging: false,
-        telemetry: true,
       }),
     );
     const call = async (

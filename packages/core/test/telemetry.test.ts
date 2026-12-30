@@ -1,10 +1,19 @@
-import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import {
+  afterAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  spyOn,
+  onTestFinished,
+} from "bun:test";
 import { createHmac } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { Effect, Logger, Schema } from "effect";
 import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 import { hmacSignature, webhook } from "../../webhooks/src";
+import { recordSpans } from "./record-spans";
 
 beforeEach(() => Brick.spanStore.clear());
 
@@ -14,7 +23,9 @@ const spanNamed = (name: string): Brick.FinishedSpan => {
   return span;
 };
 
-function buildApp(telemetry?: boolean) {
+/** An app over two services, with the recorder on when `record` says so. */
+function buildApp(record?: boolean) {
+  if (record) onTestFinished(recordSpans());
   const users = Brick.Service("users");
   const getUser = users.action({
     name: "getUser",
@@ -38,9 +49,7 @@ function buildApp(telemetry?: boolean) {
     execute: ({ input }) => getUser.run({ id: input.id }),
   });
 
-  return track(
-    Brick.App({ services: [users, orders], requestLogging: false, telemetry }),
-  );
+  return track(Brick.App({ services: [users, orders], requestLogging: false }));
 }
 
 describe("telemetry spans", () => {
@@ -83,14 +92,13 @@ describe("telemetry spans", () => {
     expect(names("end")).toContain("action users.getUser");
   });
 
-  it("traces by default while a CLI listens for spans, unless the app sets telemetry: false", async () => {
+  it("traces by default while a CLI listens for spans", async () => {
     const key = Symbol.for(Brick.GLOBAL_SYMBOL.spanListeners);
     const globals = globalThis as Record<symbol, unknown>;
     expect(buildApp().definition.telemetry).toBe(false);
     globals[key] = new Set([() => {}]);
     try {
       expect(buildApp().definition.telemetry).toBe(true);
-      expect(buildApp(false).definition.telemetry).toBe(false);
       await postJson(buildApp(), "/api/users/get-user", { id: "usr_42" });
     } finally {
       delete globals[key];
@@ -146,29 +154,23 @@ describe("telemetry spans", () => {
     expect(rpc.attributes["brick.service"]).toBe("users");
   });
 
-  it("records nothing unless the app opts in with telemetry: true", async () => {
+  it("records nothing unless something turns the recorder on", async () => {
     const omitted = buildApp();
-    const disabled = buildApp(false);
 
     expect(
       (await postJson(omitted, "/api/users/get-user", { id: "usr_42" })).status,
-    ).toBe(200);
-    expect(
-      (await postJson(disabled, "/api/users/get-user", { id: "usr_42" }))
-        .status,
     ).toBe(200);
     expect(Brick.spanStore.spans()).toHaveLength(0);
   });
 
   it("does not record rpc spans for calls made outside a traced request", async () => {
     const users = Brick.Service("users");
+    onTestFinished(recordSpans());
     const getUser = users.action({
       name: "getUser",
       execute: () => Effect.succeed({ id: "usr_42" }),
     });
-    track(
-      Brick.App({ services: [users], requestLogging: false, telemetry: true }),
-    );
+    track(Brick.App({ services: [users], requestLogging: false }));
 
     expect(await Effect.runPromise(getUser.run())).toEqual({ id: "usr_42" });
     expect(Brick.spanStore.spans()).toHaveLength(0);
@@ -252,9 +254,8 @@ describe("database spans", () => {
   });
 
   it("records sqlite statements as children of the action that ran them", async () => {
-    const app = track(
-      Brick.App({ services: [notes], requestLogging: false, telemetry: true }),
-    );
+    onTestFinished(recordSpans());
+    const app = track(Brick.App({ services: [notes], requestLogging: false }));
 
     expect((await postJson(app, "/api/notes/count", {})).status).toBe(200);
     const action = spanNamed("action notes.count");
@@ -305,9 +306,8 @@ describe("outbound fetch spans", () => {
       name: "search",
       execute: () => Effect.promise(call),
     });
-    return track(
-      Brick.App({ services: [crm], requestLogging: false, telemetry: true }),
-    );
+    onTestFinished(recordSpans());
+    return track(Brick.App({ services: [crm], requestLogging: false }));
   }
 
   it("records method, host, path and status under the action, without query or credentials", async () => {
@@ -350,6 +350,38 @@ describe("outbound fetch spans", () => {
     const call = spanNamed(`DELETE 127.0.0.1:${upstream.port}/missing`);
     expect(call.attributes["http.response.status_code"]).toBe(404);
     expect(call.status).toBe("error");
+  });
+
+  it("records the calls of a plugin that kept `fetch` at its setup", async () => {
+    // As in a fresh process, where no app has wrapped `fetch` yet.
+    const wrapped = globalThis.fetch;
+    globalThis.fetch = Bun.fetch as typeof fetch;
+    onTestFinished(() => void (globalThis.fetch = wrapped));
+    onTestFinished(recordSpans());
+    let kept: typeof fetch | undefined;
+    const keeper = Brick.Plugin({
+      name: "@acme/keeper",
+      app() {
+        kept = globalThis.fetch;
+      },
+    });
+    const crm = Brick.Service("crm");
+    crm.action({
+      name: "search",
+      execute: () =>
+        Effect.promise(async () => (await kept!(`${base}/kept`)).text()),
+    });
+    const app = track(
+      Brick.App({
+        services: [crm],
+        plugins: [keeper()],
+        requestLogging: false,
+      }),
+    );
+    await postJson(app, "/api/crm/search", {});
+    expect(spanNamed(`GET 127.0.0.1:${upstream.port}/kept`).kind).toBe(
+      "client",
+    );
   });
 
   it("records an aborted or failed fetch as an error and rethrows it", async () => {
@@ -418,9 +450,8 @@ describe("schedule runs", () => {
       name: "receive",
       execute: () => Brick.recordWebhook("stripe", "evt_1", "accepted"),
     });
-    const app = track(
-      Brick.App({ services: [hooks], requestLogging: false, telemetry: true }),
-    );
+    onTestFinished(recordSpans());
+    const app = track(Brick.App({ services: [hooks], requestLogging: false }));
     await postJson(app, "/api/hooks/receive", {});
     expect(spanNamed("action hooks.receive").attributes).toMatchObject({
       "brick.webhook": "stripe",
@@ -447,11 +478,11 @@ describe("webhook deliveries", () => {
       replay: false,
       execute: () => Effect.void,
     });
+    onTestFinished(recordSpans());
     return track(
       Brick.App({
         services: [service],
         requestLogging: false,
-        telemetry: true,
       }),
     );
   };
@@ -560,9 +591,8 @@ describe("the dashboard's feed", () => {
           yield* Effect.logWarning("careful");
         }),
     });
-    const app = track(
-      Brick.App({ services: [chatty], requestLogging: false, telemetry: true }),
-    );
+    onTestFinished(recordSpans());
+    const app = track(Brick.App({ services: [chatty], requestLogging: false }));
     (globalThis as Record<symbol, unknown>)[key] = true;
     try {
       await postJson(

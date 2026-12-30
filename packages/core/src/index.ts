@@ -351,12 +351,10 @@ export {
 } from "./dashboard-identity";
 export {
   type FinishedSpan,
-  type OtlpOptions,
   type SpanAttributes,
   type SpanEndRecord,
   type SpanEventRecord,
   type SpanStartRecord,
-  type TelemetryOptions,
   type TelemetryRecord,
   SpanStore,
   Telemetry,
@@ -367,6 +365,7 @@ export {
   traceScheduleRun,
 } from "./telemetry";
 export { ATTR, GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
+export type { AppPart } from "./part";
 export { ConfigProblem, type Setting } from "./config";
 export {
   type Counter,

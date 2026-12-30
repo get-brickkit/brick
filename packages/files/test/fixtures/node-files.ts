@@ -9,6 +9,7 @@ import * as Brick from "../../../core/src";
 import { hmacSignature, webhook } from "../../../webhooks/src";
 import { files, s3 as localS3 } from "../../src";
 import { storage } from "../storage";
+import { recordSpans } from "../../../core/test/record-spans";
 
 const [endpoint, slowEndpoint, failingEndpoint, dir] = process.argv.slice(2);
 assert.equal(typeof Bun, "undefined");
@@ -162,9 +163,9 @@ webhook(crm, {
   eventId: () => Effect.succeed("1"),
   execute: () => Effect.void,
 });
+recordSpans();
 const app = Brick.App({
   services: [crm],
-  telemetry: true,
   endpoints: [
     {
       method: "POST",

@@ -131,7 +131,6 @@ import {
   recordResponse,
   cliListeners,
   telemetryLayerOf,
-  type TelemetryOptions,
   traceparentOf,
   traceRequest,
 } from "./telemetry";
@@ -153,7 +152,14 @@ import {
 } from "./plugin";
 import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
 import { engineSqliteFiles, useFeature, wasUsed } from "./features";
-import { refuseIgnored, refuseIgnoredIn, rejectRemoved } from "./guard";
+import {
+  refuseIgnored,
+  refuseIgnoredIn,
+  refuseTelemetryOption,
+  rejectRemoved,
+  type TelemetryMoved,
+} from "./guard";
+import type { AppPart } from "./part";
 import { checkRecordAccess } from "./resource";
 import {
   isSqliteFile,
@@ -162,7 +168,7 @@ import {
 } from "./db";
 import type { EventListener } from "./events/types";
 import type { DeclaredSchedule } from "./schedule-control";
-import { partsOf, usedPartOf } from "./service-internals";
+import { listedParts, partsOf, usedPartOf } from "./service-internals";
 import type { HostedFiles } from "./file-driver";
 import type { PluginInstance } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
@@ -371,15 +377,20 @@ export interface AppOptions<
    */
   plugins?: readonly PluginInstance<any, any>[];
   /**
-   * Record a span for each request, action, outbound `fetch` and SQL
-   * statement. Default: on under `brick dev` and the Vite plugin, whose
-   * dashboard reads them, off otherwise. `false` turns it off there too.
+   * What packages add to the app by itself, such as `telemetry()` of
+   * `@brickkit/telemetry`, which exports its spans.
+   *
+   * @example
+   * use: [telemetry({ otlp: { url: "http://localhost:4318/v1/traces" } })]
    */
-  telemetry?: boolean | TelemetryOptions;
+  use?: readonly AppPart[];
+  /** Gone: `use: [telemetry({ otlp })]` of `@brickkit/telemetry`. */
+  telemetry?: TelemetryMoved;
   /**
    * `false`: a request to an action makes no spans while nothing records them,
-   * which costs it less CPU. With `telemetry`, or a `Tracer` in the app's
-   * `layer` or its host, they are made as always. Without them,
+   * which costs it less CPU. With `telemetry()` in `use`, a `dashboard`, or a
+   * `Tracer` in the app's `layer` or its host, they are made as always. While
+   * nothing records them,
    * `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides
    * hears nothing, and a logged error does not name the handlers it passed
    * through. Default `true`.
@@ -387,7 +398,7 @@ export interface AppOptions<
   unrecordedSpans?: boolean;
   /**
    * Monitoring dashboard for `brick start`, on a port of its own and behind
-   * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
+   * `auth`. Setting it records spans, which it shows. See `DashboardOptions`.
    */
   dashboard?: DashboardOptions;
 }
@@ -530,7 +541,7 @@ export interface App<ROut = any, TNeeds = never> {
     readonly sockets: readonly AppSocket[];
     readonly events?: EventsDefinition;
     readonly plugins: readonly InstalledPlugin[];
-    /** Whether spans are recorded: `telemetry`, or a `dashboard`. */
+    /** Whether spans are recorded: for a part with `spans`, a `dashboard`, or `brick dev`. */
     readonly telemetry: boolean;
     readonly dashboard: DashboardOptions | undefined;
   };
@@ -1043,6 +1054,7 @@ export function createApp(
     requestLogging = true,
   } = options;
   rejectRemoved("Brick.App()", options, ["secrets", "files"]);
+  refuseTelemetryOption(options);
   refuseIgnored("app", "Brick.App()", options);
   refuseIgnoredIn("pages", "Brick.App()", {
     static: options.static,
@@ -1058,18 +1070,26 @@ export function createApp(
     );
   const role = resolveRole(options.role);
   const dashboard = normalizeDashboard(options.dashboard);
-  // A dashboard shows what is traced, so having one, or a dev dashboard listening, means tracing.
-  const telemetry =
-    Boolean(options.telemetry ?? cliListeners()?.size) ||
-    dashboard !== undefined;
-  if (telemetry) {
-    useFeature("telemetry");
-    if (typeof BRICK_WITHOUT_TELEMETRY === "undefined") instrumentFetch();
-  }
   const cors = options.cors ? corsHook(options.cors) : undefined;
   const documentation = normalizeDocumentation(options.documentation);
   for (const service of services) checkRecordAccess(service);
   const described = describeRoutes(services, prefix);
+  const listed = listedParts(options.use);
+  const exporters = listed.flatMap((part) => (part.spans ? [part.spans] : []));
+  if (exporters.length > 1)
+    throw new Error(
+      "Brick: two parts in `use` export the spans of the app, and it has one exporter. Keep one of them.",
+    );
+  // A dashboard shows what is traced, so having one, or a dev dashboard listening, means tracing.
+  const telemetry =
+    exporters.length > 0 ||
+    Boolean(cliListeners()?.size) ||
+    dashboard !== undefined;
+  if (telemetry) {
+    useFeature("telemetry");
+    // Before the plugins: one may keep the `fetch` it finds.
+    if (typeof BRICK_WITHOUT_TELEMETRY === "undefined") instrumentFetch();
+  }
   if (options.plugins?.length) useFeature("plugins");
   const plugins: ReturnType<typeof setupAppPlugins> =
     typeof BRICK_WITHOUT_PLUGINS !== "undefined"
@@ -1079,7 +1099,7 @@ export function createApp(
           options.plugins ?? [],
         );
   // Made here: a part checks what the app declared, and may claim routes.
-  const parts = partsOf(services);
+  const parts = partsOf(services, listed);
 
   // Routes the app serves, by key; `true` marks a plugin's. Built-ins first, so nothing shadows them.
   const claimed = new Map<string, boolean>();
@@ -1310,13 +1330,7 @@ export function createApp(
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
     ...parts.flatMap((part) => (part.layer ? [part.layer] : [])),
     ...(typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry
-      ? [
-          telemetryLayerOf(
-            typeof options.telemetry === "object"
-              ? options.telemetry.otlp
-              : undefined,
-          ),
-        ]
+      ? [telemetryLayerOf(exporters[0])]
       : []),
   ];
   // A host's logs go where the host sends them.
@@ -1622,7 +1636,7 @@ export function createApp(
 
   /**
    * The route's response, with the trace ids echoed and the request logged.
-   * With `trace`, and `telemetry` on, the request is a span.
+   * With `trace`, and the recorder on, the request is a span.
    */
   const serve = <A>(
     respond: (

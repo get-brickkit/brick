@@ -1,9 +1,18 @@
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  spyOn,
+} from "bun:test";
 import { Effect, Schema } from "effect";
-import * as Brick from "../src";
-import { waitFor } from "./events-helpers";
-import { postJson } from "./helpers";
+import * as Brick from "../../core/src";
+import { waitFor } from "../../core/test/events-helpers";
+import { postJson } from "../../core/test/helpers";
+import { recordSpans } from "../../core/test/record-spans";
 import { rawSocket } from "../../sockets/src";
+import { telemetry, type TelemetryOptions } from "../src";
 
 type Span = {
   name: string;
@@ -21,7 +30,7 @@ afterEach(async () => {
 
 /** An OTLP/HTTP endpoint that keeps the spans it is sent. */
 function collector() {
-  const received: { headers: Headers; spans: Span[] }[] = [];
+  const received: { headers: Headers; service: unknown; spans: Span[] }[] = [];
   const server = Bun.serve({
     port: 0,
     async fetch(request) {
@@ -33,6 +42,9 @@ function collector() {
       };
       received.push({
         headers: request.headers,
+        service: body.resourceSpans[0]?.resource.attributes.find(
+          ({ key }) => key === "service.name",
+        )?.value,
         spans: body.resourceSpans.flatMap((resource) =>
           resource.scopeSpans.flatMap((scope) => scope.spans),
         ),
@@ -48,7 +60,8 @@ function collector() {
   };
 }
 
-function app(telemetry: boolean | Brick.TelemetryOptions) {
+/** An app with `telemetry(options)` in `use`, or without the package. */
+function app(options?: TelemetryOptions) {
   const users = Brick.Service("users");
   users.action({
     name: "getUser",
@@ -58,13 +71,37 @@ function app(telemetry: boolean | Brick.TelemetryOptions) {
   const instance = Brick.App({
     services: [users],
     requestLogging: false,
-    telemetry,
+    ...(options && { use: [telemetry(options)] }),
   });
   stops.push(() => instance.stop());
   return instance;
 }
 
 describe("telemetry over OTLP", () => {
+  it.each([
+    ["no name", {}, "unknown_service"],
+    ["OTEL_SERVICE_NAME", { OTEL_SERVICE_NAME: "from-env" }, "from-env"],
+    [
+      "OTEL_RESOURCE_ATTRIBUTES",
+      { OTEL_RESOURCE_ATTRIBUTES: "service.name=from-attributes" },
+      "from-attributes",
+    ],
+  ])("names the service with only a url and %s", async (_, given, name) => {
+    const sink = collector();
+    const {
+      OTEL_SERVICE_NAME: _name,
+      OTEL_RESOURCE_ATTRIBUTES: _attributes,
+      ...env
+    } = process.env;
+    // Effect reads the variables once per process.
+    const child = Bun.spawn(
+      [process.execPath, `${import.meta.dir}/fixtures/from-env.ts`],
+      { env: { ...env, ...given, ONLY_URL: sink.url }, stderr: "inherit" },
+    );
+    expect(await child.exited).toBe(0);
+    expect(sink.received[0]!.service).toEqual({ stringValue: name });
+  });
+
   it("exports the spans Brick records, under the same ids, to the endpoint", async () => {
     const sink = collector();
     const instance = app({
@@ -140,9 +177,57 @@ describe("telemetry over OTLP", () => {
     }
   });
 
-  it("is off unless asked for", async () => {
+  // In a process of its own: the variables are read once.
+  it("reads where to send from the OTEL_* variables", async () => {
+    const sink = collector();
+    const child = Bun.spawn(
+      [process.execPath, `${import.meta.dir}/fixtures/from-env.ts`],
+      {
+        env: {
+          ...process.env,
+          OTEL_TRACES_EXPORTER: "otlp",
+          OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: sink.url,
+          OTEL_EXPORTER_OTLP_HEADERS: "x-api-key=from-env",
+          OTEL_SERVICE_NAME: "orders-env",
+        },
+        stderr: "inherit",
+      },
+    );
+    expect(await child.exited).toBe(0);
+    expect(sink.spans().map((span) => span.name)).toContain(
+      "action users.getUser",
+    );
+    expect(sink.received[0]!.headers.get("x-api-key")).toBe("from-env");
+  });
+
+  it("reads the OTEL_* variables without a name for the service", async () => {
+    const sink = collector();
+    const {
+      OTEL_SERVICE_NAME: _name,
+      OTEL_RESOURCE_ATTRIBUTES: _attributes,
+      ...env
+    } = process.env;
+    const child = Bun.spawn(
+      [process.execPath, `${import.meta.dir}/fixtures/from-env.ts`],
+      {
+        env: {
+          ...env,
+          OTEL_TRACES_EXPORTER: "otlp",
+          OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: sink.url,
+        },
+        stderr: "inherit",
+      },
+    );
+    expect(await child.exited).toBe(0);
+    expect(sink.received[0]!.service).toEqual({
+      stringValue: "unknown_service",
+    });
+  });
+
+  it("is off without the package, also while spans are recorded", async () => {
     const fetched = spyOn(globalThis, "fetch");
-    const instance = app(true);
+    onTestFinished(recordSpans());
+    const instance = app();
     await postJson(instance, "/api/users/get-user", { id: "1" });
     // Stopping flushes whatever an exporter would hold.
     await instance.stop();
@@ -161,13 +246,15 @@ describe("raw socket spans over OTLP", () => {
     const instance = Brick.App({
       services: [calls],
       requestLogging: false,
-      telemetry: {
-        otlp: {
-          url: sink.url,
-          resource: { serviceName: "calls-api" },
-          exportInterval: "50 millis",
-        },
-      },
+      use: [
+        telemetry({
+          otlp: {
+            url: sink.url,
+            resource: { serviceName: "calls-api" },
+            exportInterval: "50 millis",
+          },
+        }),
+      ],
     });
     stops.push(() => instance.stop(true));
     const port = instance.listen(0).port;

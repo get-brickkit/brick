@@ -1,0 +1,56 @@
+{
+  "name": "@brickkit/telemetry",
+  "version": "0.21.0",
+  "description": "Traces for a Brick app: the spans of requests, actions and SQL, sent to an OpenTelemetry backend over OTLP",
+  "homepage": "https://brickkit.dev",
+  "keywords": [
+    "typescript",
+    "bun",
+    "effect",
+    "backend-framework",
+    "opentelemetry",
+    "otlp",
+    "tracing"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/get-brickkit/brick.git",
+    "directory": "packages/telemetry"
+  },
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit -p test/tsconfig.json",
+    "test": "bun test --timeout 30000",
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check ."
+  },
+  "peerDependencies": {
+    "@brickkit/core": "^0.21.0",
+    "effect": "^4.2.1"
+  },
+  "devDependencies": {
+    "@brickkit/core": "workspace:*",
+    "@effect/sql-sqlite-bun": "catalog:",
+    "@types/bun": "catalog:",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:",
+    "tsdown": "catalog:",
+    "typescript": "catalog:"
+  }
+}

@@ -75,6 +75,23 @@ export function rejectRemoved(
       throw new Error(`${owner}: ${REMOVED[key]}.`);
 }
 
+const TELEMETRY_MOVED =
+  "Brick: telemetry moved to a package. Run bun add @brickkit/telemetry, and write use: [telemetry({ otlp })]. Without `otlp`, take the option out.";
+
+/** The type of the old `telemetry` option: the compiler prints it, which says what to write. */
+export type TelemetryMoved = typeof TELEMETRY_MOVED;
+
+/**
+ * Refuses the `telemetry` option of an earlier version, `false` too: ignored,
+ * the app would run on without its traces.
+ *
+ * @throws When `config` has it.
+ */
+export function refuseTelemetryOption(config: object): void {
+  if ((config as { telemetry?: unknown }).telemetry !== undefined)
+    throw new Error(TELEMETRY_MOVED);
+}
+
 /**
  * Refuses `workflow: true`, which an earlier version took: ignored, `run` would
  * run without being durable.

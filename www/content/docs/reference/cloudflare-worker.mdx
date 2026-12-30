@@ -97,6 +97,7 @@ One object has limits:
 ## What it does not cover
 
 - The Brick dashboard, and its Workflows view.
+- Traces over OTLP. The exporter of `@brickkit/telemetry` does not work on Workers yet.
 - SQLite, and a Postgres database with a URL: the deploy stops and names the database.
 - `s3()`, `redis()` and `redisBroker()`. R2 and Durable Objects take their place.
 - `app.events` as Promises. Use the `Brick.Events` service in a handler: `Brick.Events.use((hub) => hub.scheduler!.trigger("daily-report"))`.

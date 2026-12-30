@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  spyOn,
+  onTestFinished,
+} from "bun:test";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../../core/src";
 import {
@@ -7,6 +15,7 @@ import {
   waitFor,
 } from "../../core/test/socket-helpers";
 import { RawSocketPhase, rawSocket, socket } from "../src";
+import { recordSpans } from "../../core/test/record-spans";
 
 afterEach(Brick.resetGlobalRegistry);
 
@@ -789,7 +798,8 @@ describe("raw socket telemetry", () => {
           }
         }),
     });
-    return start(service, { telemetry: true });
+    onTestFinished(recordSpans());
+    return start(service);
   }
 
   const finished = () =>
@@ -850,7 +860,8 @@ describe("raw socket telemetry", () => {
       name: "feed",
       message: () => Effect.die(new Error("boom")),
     });
-    const { url } = start(service, { telemetry: true });
+    onTestFinished(recordSpans());
+    const { url } = start(service);
     const ws = await open(`${url}/api/calls/feed`);
     const code = closed(ws);
     ws.send("x");
@@ -866,7 +877,8 @@ describe("raw socket telemetry", () => {
       guard: () => Effect.fail(new Brick.Forbidden({ message: "Refused" })),
       message: () => Effect.void,
     });
-    const { url } = start(service, { telemetry: true });
+    onTestFinished(recordSpans());
+    const { url } = start(service);
     expect((await upgrade(`${url}/api/calls/feed`)).status).toBe(403);
     await waitFor(() => finished() !== undefined);
     expect(finished()!.attributes["http.response.status_code"]).toBe(403);

@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli`, `@brickkit/alchemy`, `@brickkit/files`, `@brickkit/schedules`, `@brickkit/sockets`, `@brickkit/webhooks` and `@brickkit/workflows`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
+What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli`, `@brickkit/alchemy`, `@brickkit/files`, `@brickkit/schedules`, `@brickkit/sockets`, `@brickkit/telemetry`, `@brickkit/webhooks` and `@brickkit/workflows`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
 ## Unreleased
 
@@ -31,7 +31,7 @@ Effect makes a tracing span for each middleware and handler of a request, also w
 Brick.App({ services, unrecordedSpans: false });
 ```
 
-A route that reads one post then takes 31.4 µs of CPU instead of 34.1, and 30.8 instead of 32.9 in an executable. With `telemetry`, or a `Tracer` in the `layer` or the host of your app, you get every span as before. Without them, `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides hears nothing, and a logged error no longer names the handlers it passed through. That is why you choose it, and not we. ([#462](https://github.com/get-brickkit/brick/pull/462) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+A route that reads one post then takes 31.4 µs of CPU instead of 34.1, and 30.8 instead of 32.9 in an executable. With `telemetry()` of `@brickkit/telemetry`, a `dashboard`, or a `Tracer` in the `layer` or the host of your app, you get every span as before. Without them, `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides hears nothing, and a logged error no longer names the handlers it passed through. That is why you choose it, and not we. ([#462](https://github.com/get-brickkit/brick/pull/462) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 📟 Your error tracker hears about the crashes at night too
 
@@ -53,16 +53,7 @@ A logger in your `layer` now gets every failure that Brick logs while your app r
 
 Your compiled server took Bun features along that it could not reach, like a suitcase full of ski boots for a week at the beach. Bun keeps whatever it cannot rule out, and a few lines in Brick and Effect left it unsure. The build now writes them so that Bun can tell. Your app answers as before.
 
-You open the suitcase yourself, though: with the default settings, the file is as large as it was. With `build.bundle: true`, a small app went from 68.1 to 58.1 MB on Linux, where a bundle used to make the file larger, and from 53.9 to 51.2 MB on macOS. An app that does not use telemetry can leave it out. That now takes a small app from 61.7 to 56.5 MB on Linux and from 54.9 to 49.2 MB on macOS, without a bundle:
-
-```ts
-build: {
-  compile: true,
-  trim: { remove: ["brick:telemetry"] },
-},
-```
-
-With both, it is 52.9 MB on Linux and 45.3 MB on macOS. An app on Postgres gains only from the bundle: 70.1 to 62.5 MB on Linux. ([#464](https://github.com/get-brickkit/brick/pull/464) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+You open the suitcase yourself, though: with the default settings, the file is as large as it was. With `build.bundle: true`, this change alone took a small app from 68.1 to 58.1 MB on Linux, where a bundle used to make the file larger, and from 53.9 to 51.2 MB on macOS. An app on Postgres went from 70.1 to 62.5 MB on Linux. An app that exports no traces gets smaller without a setting: see the telescope below. ([#464](https://github.com/get-brickkit/brick/pull/464) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🧾 The build tells you what else can go
 
@@ -144,7 +135,7 @@ There is no alias. `Activity`, `Workflow`, `DurableClock`, `DurableDeferred`, `W
 
 ### 🗄️ And the files took their cabinet
 
-The other two moved out, so the file storage packed up too. `Brick.Files` and `Brick.s3` now live in `@brickkit/files`, and you install it when you keep files. A service lists them in `uses`, next to everything else its handlers use:
+Not every app keeps files, and every app carried the cabinet. `Brick.Files` and `Brick.s3` now live in `@brickkit/files`, and you install it when you keep files. A service lists them in `uses`, next to everything else its handlers use:
 
 ```ts
 // Before
@@ -162,7 +153,7 @@ There is no alias. `Brick.Storage` now takes key-value drivers only, so a `Brick
 
 ### 🪝 Webhooks got their own front door
 
-With the schedules, the workflows and the files gone, the webhooks looked around the empty flat and called a van. They now live in `@brickkit/webhooks`, and you install it when a provider calls your app. `service.webhook` becomes a function that takes the service, and the verifiers come with it:
+A stranger who rings at 4 in the morning with news about a payment deserves a door of their own. Webhooks now live in `@brickkit/webhooks`, and you install it when a provider calls your app. `service.webhook` becomes a function that takes the service, and the verifiers come with it:
 
 ```ts
 // Before
@@ -190,7 +181,7 @@ There is no alias. Routes, statuses, OpenAPI and the dashboard stay as they were
 
 ### 🔌 Sockets unplugged, politely
 
-The sockets were the last big box in the hall. They now live in `@brickkit/sockets`, and you install it when something holds a connection open. `service.socket` and `service.rawSocket` become functions that take the service:
+Most apps never keep a line open, so why carry the switchboard? Sockets now live in `@brickkit/sockets`, and you install it when something holds a connection open. `service.socket` and `service.rawSocket` become functions that take the service:
 
 ```ts
 // Before
@@ -206,9 +197,29 @@ Brick.App({ services, sockets: { broker: redisBroker() } });
 
 There is no alias. Your front end stays as it is: the client in `@brickkit/core/client`, the protocol, the close codes, the paths and the generated contract do not change. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#sockets-are-in-brickkitsockets) has each old and new call. ([#472](https://github.com/get-brickkit/brick/pull/472) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🔭 The telescope is sold separately
+
+Your app sent its traces nowhere, and still carried everything it takes to send them. The exporter over OTLP now lives in `@brickkit/telemetry`, and you install it when you have a backend to look into.
+
+```ts
+// Before
+Brick.App({ services, telemetry: { otlp: { url } } });
+
+// Now
+import { telemetry } from "@brickkit/telemetry";
+
+Brick.App({ services, use: [telemetry({ otlp: { url } })] });
+```
+
+There is no alias. The `telemetry` option stops your app, whatever its value, and names the package. `telemetry: true` and `telemetry: false` are gone too: take them out. `brick dev` and the dashboard record spans and show them without the package. An app that had `true`, no `dashboard` and no export now records none, so its answers carry no `traceparent`, and an `x-trace-id` that Brick makes starts with `tr_`. `Brick.spanStore` stays empty there, and with `unrecordedSpans: false` too, `Effect.currentSpan` fails in a handler. For an app that exports, the headers, the span names, what is sent and the `OTEL_*` variables do not change.
+
+One fix came along. In 0.21, an export without a name for your service made every request answer 500. Now it is sent as `unknown_service`.
+
+A small app without the package, with one action, bundled with `Bun.build` and minified, went from 558 to 510 KB with this change. As an executable on macOS, it is 48.8 MB without the package and 54.5 MB with it. The exporter does not work on Cloudflare Workers yet. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#telemetry-is-in-brickkittelemetry) has the details. ([#473](https://github.com/get-brickkit/brick/pull/473) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
-**If your app has a schedule, a workflow, a webhook or a socket, or keeps files,** move them to the new packages:
+**If your app has a schedule, a workflow, a webhook or a socket, keeps files, or has a `telemetry` option,** move to the new packages:
 
 1. Run `bun add @brickkit/core`, and add the package of each thing that your app has:
 
@@ -219,9 +230,11 @@ There is no alias. Your front end stays as it is: the client in `@brickkit/core/
    | files                    | `@brickkit/files`     |
    | a webhook                | `@brickkit/webhooks`  |
    | a socket or a raw socket | `@brickkit/sockets`   |
+   | `telemetry: { otlp }`    | `@brickkit/telemetry` |
 
 2. Run the codemod once, as [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#run-the-codemod) shows. It rewrites the calls and the imports, and prints what it leaves to you. Give each `Brick.Storage` of files a name by hand.
-3. Upgrade all `@brickkit` packages together, to the same version.
+3. Take `telemetry: true` and `telemetry: false` out, if the codemod did not. If something reads `traceparent` or the trace id of an app that had `true` and no `dashboard`, read [what changes](https://www.brickkit.dev/docs/upgrade-from-0-21#what-to-do-with-true-and-false) first.
+4. Upgrade all `@brickkit` packages together, to the same version.
 
 If only an endpoint or a background loop uses some files, put them in the `uses` of a service too.
 

@@ -113,6 +113,7 @@
         "@brickkit/files": "workspace:*",
         "@brickkit/schedules": "workspace:*",
         "@brickkit/sockets": "workspace:*",
+        "@brickkit/telemetry": "workspace:*",
         "@brickkit/webhooks": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/ui": "catalog:",
@@ -243,6 +244,23 @@
         "effect": "^4.2.1",
       },
     },
+    "packages/telemetry": {
+      "name": "@brickkit/telemetry",
+      "version": "0.21.0",
+      "devDependencies": {
+        "@brickkit/core": "workspace:*",
+        "@effect/sql-sqlite-bun": "catalog:",
+        "@types/bun": "catalog:",
+        "drizzle-orm": "catalog:",
+        "effect": "catalog:",
+        "tsdown": "catalog:",
+        "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "@brickkit/core": "^0.21.0",
+        "effect": "^4.2.1",
+      },
+    },
     "packages/webhooks": {
       "name": "@brickkit/webhooks",
       "version": "0.21.0",
@@ -327,6 +345,7 @@
         "@brickkit/files": "workspace:*",
         "@brickkit/schedules": "workspace:*",
         "@brickkit/sockets": "workspace:*",
+        "@brickkit/telemetry": "workspace:*",
         "@brickkit/webhooks": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/sql-pg": "catalog:",
@@ -491,6 +510,8 @@
     "@brickkit/schedules": ["@brickkit/schedules@workspace:packages/schedules"],
 
     "@brickkit/sockets": ["@brickkit/sockets@workspace:packages/sockets"],
+
+    "@brickkit/telemetry": ["@brickkit/telemetry@workspace:packages/telemetry"],
 
     "@brickkit/webhooks": ["@brickkit/webhooks@workspace:packages/webhooks"],
 
