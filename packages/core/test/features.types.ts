@@ -2,6 +2,7 @@
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { assert, type Equal } from "./type-assert";
+import { hmacSignature, webhook } from "../../webhooks/src";
 
 /** What a caller of `run` must provide. */
 type Requirement<
@@ -67,16 +68,16 @@ Brick.Plugin({
 
 const hook = {
   name: "hook",
-  verify: Brick.hmacSignature({ secret: "s", header: "x-signature" }),
+  verify: hmacSignature({ secret: "s", header: "x-signature" }),
   input: Schema.Struct({ id: Schema.String }),
   eventId: ({ input }: { input: { readonly id: string } }) =>
     Effect.succeed(input.id),
   execute: () => Effect.void,
 } as const;
-const remembered = service.webhook(hook);
+const remembered = webhook(service, hook);
 // A webhook remembers the events it handled in that storage too: nor is it part of the type.
 assert<Equal<Requirement<typeof remembered>, never>>();
-const everything = service.webhook({ ...hook, replay: false });
+const everything = webhook(service, { ...hook, replay: false });
 assert<Equal<Requirement<typeof everything>, never>>();
 
 const secret = Brick.Sensitive(Schema.String);

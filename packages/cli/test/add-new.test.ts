@@ -94,6 +94,21 @@ describe("brick add on the app brick new writes", () => {
             )}`,
           );
         }
+        if (kind === "webhook") {
+          await refuses(
+            root,
+            "bun add @brickkit/webhooks",
+            kind,
+            name,
+            options,
+          );
+          const manifest = JSON.parse(read(root, "package.json"));
+          manifest.dependencies["@brickkit/webhooks"] = "*";
+          await Bun.write(
+            join(root, "package.json"),
+            JSON.stringify(manifest, null, 2),
+          );
+        }
         if (kind === "workflow") {
           await refuses(
             root,

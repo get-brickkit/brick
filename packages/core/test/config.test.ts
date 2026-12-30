@@ -27,6 +27,13 @@ import { TestApp } from "../src/testing";
 import { get, track } from "./helpers";
 import { schedule, scheduleTable } from "../../schedules/src";
 import { workflowEngine } from "../../workflows/src";
+import {
+  hmacSignature,
+  standardWebhooks,
+  stripeSignature,
+  twilioSignature,
+  webhook,
+} from "../../webhooks/src";
 
 const quiet = { requestLogging: false, docs: false } as const;
 const env = (values: Record<string, string>) =>
@@ -96,7 +103,7 @@ describe("ctx.config", () => {
       every: "1h",
       run: ({ ctx }) => note("schedule", ctx),
     });
-    service.webhook({
+    webhook(service, {
       name: "hook",
       verify: () => Effect.succeed(true),
       replay: false,
@@ -207,18 +214,18 @@ describe("the check at start", () => {
       config: { a: Config.Redacted("SERVICE_A"), port: Config.Port("PORT") },
     });
     for (const [name, verify] of Object.entries({
-      hmac: Brick.hmacSignature({
+      hmac: hmacSignature({
         header: "x",
         secret: [Config.Redacted("HMAC_1"), Config.String("HMAC_2")],
       }),
-      standard: Brick.standardWebhooks({ secret: Config.Redacted("STANDARD") }),
-      stripe: Brick.stripeSignature({ secret: Config.Redacted("STRIPE") }),
-      twilio: Brick.twilioSignature({
+      standard: standardWebhooks({ secret: Config.Redacted("STANDARD") }),
+      stripe: stripeSignature({ secret: Config.Redacted("STRIPE") }),
+      twilio: twilioSignature({
         authToken: Config.Redacted("TWILIO"),
         url: "http://x",
       }),
     }))
-      hooks.webhook({
+      webhook(hooks, {
         name,
         verify,
         replay: false,

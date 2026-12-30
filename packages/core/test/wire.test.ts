@@ -37,6 +37,7 @@ import {
   undefinedPost,
   undefinedValues,
 } from "./wire-shared";
+import { hmacSignature, webhook } from "../../webhooks/src";
 
 class Shipped extends Schema.TaggedError<Shipped>()(
   "Shipped",
@@ -1624,9 +1625,9 @@ describe("a body over its limit, against 0.16", () => {
   async function ask(path: string, size: number, streamed: boolean) {
     Brick.resetGlobalRegistry();
     const effectHooks = Brick.Service("hooks");
-    effectHooks.webhook({
+    webhook(effectHooks, {
       name: "signed",
-      verify: Brick.hmacSignature({ secret: SECRET, header: "x-signature" }),
+      verify: hmacSignature({ secret: SECRET, header: "x-signature" }),
       input: Schema.Struct({ action: Schema.String }),
       maxBodyBytes: LIMIT,
       replay: false,

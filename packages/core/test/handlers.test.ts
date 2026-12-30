@@ -4,6 +4,7 @@ import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 import { closed, openSocket, run, start, waitFor } from "./socket-helpers";
+import { hmacSignature, webhook } from "../../webhooks/src";
 
 class Mailer extends Context.Service<Mailer, { sent: string[] }>()(
   "test/HandlersMailer",
@@ -284,7 +285,7 @@ describe("webhooks", () => {
   const SECRET = "whsec-handlers";
   const body = JSON.stringify({ action: "a" });
   const signature = `sha256=${createHmac("sha256", SECRET).update(body).digest("hex")}`;
-  const hmac = Brick.hmacSignature({
+  const hmac = hmacSignature({
     secret: SECRET,
     header: "x-hub-signature-256",
     prefix: "sha256=",
@@ -293,7 +294,7 @@ describe("webhooks", () => {
   function hooks(generator: boolean) {
     const service = Brick.Service("hooks");
     const seen: string[] = [];
-    service.webhook({
+    webhook(service, {
       name: "github",
       input: Schema.Struct({ action: Schema.String }),
       verify: generator

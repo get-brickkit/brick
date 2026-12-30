@@ -47,6 +47,12 @@ const NEEDS: Record<string, Set<string>> = {
 /** Options of Brick that hold a part of the app, and not a setting that Brick reads. */
 const PARTS = new Set(["layer", "services", "plugins", "middleware"]);
 
+/** Whether a call is of a function that a package of Brick beside core exports, such as `durable(run)` or `stripeSignature({ secret })`. */
+const ofPackage = (callee: Node) =>
+  ["files", "schedules", "webhooks", "workflows"].some((name) =>
+    coreName(callee, `@brickkit/${name}`),
+  );
+
 /** What may never run although the code around it does. */
 const MAYBE = new Set([
   "ConditionalExpression",
@@ -234,7 +240,7 @@ export const declaredConfig: Rule = defineRule(
                 runsWith(parent)?.type === "Program" &&
                 inApp(attached.ownerNode, seen)
               );
-            if (defined) {
+            if (defined || ofPackage(parent.callee)) {
               if (!ran && !PARTS.has(key ?? "")) return false;
             } else if (
               parent.callee.type === "MemberExpression" &&
@@ -269,9 +275,6 @@ export const declaredConfig: Rule = defineRule(
 
     /** Whether a call other than one of Brick needs its argument to succeed. */
     const calls = (call: Node, argument: Node, ran: boolean): boolean => {
-      // `run: durable(function* () { ... })`: the workflow runs the function it is given.
-      if (coreName(call.callee, "@brickkit/workflows") === "durable")
-        return true;
       const [module, name] = effectFunction(call) ?? [];
       // A client's layer, such as `PgClient.layerConfig({ url })`.
       if (!module)

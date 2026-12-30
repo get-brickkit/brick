@@ -40,7 +40,7 @@ export interface RouteIR {
   readonly path: string;
   readonly service: string;
   readonly action: string;
-  /** A `webhook` has a verified raw body; see `service.webhook`. */
+  /** A `webhook` has a verified raw body; see `webhook` of @brickkit/webhooks. */
   readonly kind: "action" | "webhook";
   /** The plugin that registered the action, if one did. */
   readonly plugin?: string;

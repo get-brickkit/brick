@@ -18,6 +18,7 @@
       "dependencies": {
         "@brickkit/cli": "workspace:*",
         "@brickkit/core": "workspace:*",
+        "@brickkit/webhooks": "workspace:*",
         "@effect/sql-sqlite-bun": "catalog:",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
@@ -69,6 +70,7 @@
         "@brickkit/core": "workspace:*",
         "@brickkit/files": "workspace:*",
         "@brickkit/schedules": "workspace:*",
+        "@brickkit/webhooks": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/platform-bun": "4.2.1",
         "@effect/platform-node": "4.2.1",
@@ -108,6 +110,7 @@
         "@brickkit/core": "workspace:*",
         "@brickkit/files": "workspace:*",
         "@brickkit/schedules": "workspace:*",
+        "@brickkit/webhooks": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/ui": "catalog:",
         "@effect/ui-kit": "catalog:",
@@ -186,6 +189,7 @@
       "devDependencies": {
         "@brickkit/core": "workspace:*",
         "@brickkit/schedules": "workspace:*",
+        "@brickkit/webhooks": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/sql-sqlite-bun": "catalog:",
         "@types/bun": "catalog:",
@@ -215,6 +219,23 @@
       "peerDependencies": {
         "@brickkit/core": "^0.21.0",
         "drizzle-orm": "1.0.0-rc.6",
+        "effect": "^4.2.1",
+      },
+    },
+    "packages/webhooks": {
+      "name": "@brickkit/webhooks",
+      "version": "0.21.0",
+      "devDependencies": {
+        "@brickkit/core": "workspace:*",
+        "@effect/sql-sqlite-bun": "catalog:",
+        "@types/bun": "catalog:",
+        "drizzle-orm": "catalog:",
+        "effect": "catalog:",
+        "tsdown": "catalog:",
+        "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "@brickkit/core": "^0.21.0",
         "effect": "^4.2.1",
       },
     },
@@ -284,6 +305,7 @@
         "@brickkit/core": "workspace:*",
         "@brickkit/files": "workspace:*",
         "@brickkit/schedules": "workspace:*",
+        "@brickkit/webhooks": "workspace:*",
         "@brickkit/workflows": "workspace:*",
         "@effect/sql-pg": "catalog:",
         "@effect/sql-sqlite-bun": "catalog:",
@@ -445,6 +467,8 @@
     "@brickkit/files": ["@brickkit/files@workspace:packages/files"],
 
     "@brickkit/schedules": ["@brickkit/schedules@workspace:packages/schedules"],
+
+    "@brickkit/webhooks": ["@brickkit/webhooks@workspace:packages/webhooks"],
 
     "@brickkit/workflows": ["@brickkit/workflows@workspace:packages/workflows"],
 

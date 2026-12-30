@@ -727,7 +727,7 @@ Pass listeners and schedules to `brick({ events: { listeners, schedules } })`, a
 
 ### Webhooks
 
-`service.webhook` keeps its steps, and `hmacSignature`, `standardWebhooks` and `twilioSignature` keep their options. `eventId` and `execute` return Effects. A webhook skips the service's middleware, so its `execute` cannot need `Actor`, and a `guard` on it is refused. The repeat check needs a `storage` on the service or the app.
+`service.webhook` keeps its steps, and `hmacSignature`, `standardWebhooks` and `twilioSignature` keep their options. `eventId` and `execute` return Effects. A webhook skips the service's middleware, so its `execute` cannot need `Actor`, and a `guard` on it is refused. The repeat check needs a `storage` on the service or the app. Webhooks moved again in the release after 0.21, to the package `@brickkit/webhooks`: see [Upgrade from 0.21](/docs/upgrade-from-0-21#webhooks-are-in-brickkitwebhooks).
 
 ```ts
 import {

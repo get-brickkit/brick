@@ -14,6 +14,7 @@ import {
   Stream,
 } from "effect";
 import { schedule, scheduleTable } from "@brickkit/schedules";
+import { webhook } from "@brickkit/webhooks";
 import {
   Activity,
   durable,
@@ -204,7 +205,7 @@ orders.action({
   rateLimit: { per: "ip", max: 3, windowMs: 5000 },
   execute: () => Effect.succeed("ok"),
 });
-orders.webhook({
+webhook(orders, {
   name: "paid",
   verify: () => Effect.succeed(true),
   input: Schema.Struct({ id: Schema.String }),

@@ -1,6 +1,6 @@
 ---
 title: Upgrade from 0.21
-description: Move an app from Brick 0.21 to the release after it, where schedules, durable workflows and file storage are packages of their own, with a codemod and a table of the old and new calls.
+description: Move an app from Brick 0.21 to the release after it, where schedules, durable workflows, file storage and webhooks are packages of their own, with a codemod and a table of the old and new calls.
 snippets: checked
 ---
 
@@ -159,10 +159,10 @@ TypeError: undefined is not an object (evaluating 'Brick.WorkflowEngine.Workflow
 SyntaxError: Export named 'workflowEngine' not found in module '...'
 ```
 
-The last one comes from a named import. `brick build` refuses `brick:workflows`:
+The last one comes from a named import. An executable build refuses `brick:workflows`:
 
 ```text
-Brick build: build.trim names "brick:workflows", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:sockets, brick:telemetry, brick:webhooks. Workflows are a package of their own, and an app without it carries none of them: take the name out.
+Brick build: build.trim names "brick:workflows", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:sockets, brick:telemetry. Workflows are a package of their own, and an app without it carries none of them: take the name out.
 ```
 
 `brick add workflow` now needs the package too. It refuses until your `package.json` lists `@brickkit/workflows`.
@@ -317,10 +317,10 @@ TypeError: Brick.s3 is not a function
 SyntaxError: Export named 's3' not found in module '...'
 ```
 
-The last one comes from a named import. `brick build` refuses `brick:files`:
+The last one comes from a named import. An executable build refuses `brick:files`:
 
 ```text
-Brick build: build.trim names "brick:files", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:sockets, brick:telemetry, brick:webhooks. Files are a package of their own, and an app without it carries none of them: take the name out.
+Brick build: build.trim names "brick:files", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:sockets, brick:telemetry. Files are a package of their own, and an app without it carries none of them: take the name out.
 ```
 
 ### What stays
@@ -334,3 +334,70 @@ There are no files to move and no migration to run. These stay as they were:
 - `UploadedFile`, `UploadedFiles`, `static` and `StorageError`, in `@brickkit/core`.
 
 Keep the `name` of each `Brick.Files`: a host names what it creates for the files after it.
+
+## Webhooks are in `@brickkit/webhooks`
+
+Do you have no webhooks? Then there is nothing to do here, unless your `brick.config.ts` names `brick:webhooks`, which the last row of the table is about. If you have one:
+
+```sh
+bun add @brickkit/core @brickkit/webhooks
+```
+
+| 0.21                                     | Now                                                |
+| ---------------------------------------- | -------------------------------------------------- |
+| `service.webhook({ ... })`               | `webhook(service, { ... })`                        |
+| `Brick.hmacSignature(...)`               | `hmacSignature(...)`                               |
+| `Brick.standardWebhooks(...)`            | `standardWebhooks(...)`                            |
+| `Brick.stripeSignature(...)`             | `stripeSignature(...)`                             |
+| `Brick.twilioSignature(...)`             | `twilioSignature(...)`                             |
+| the types `Brick.WebhookConfig` and more | the same names, imported from `@brickkit/webhooks` |
+| `build.trim.remove: ["brick:webhooks"]`  | gone: take the name out                            |
+
+All the new names are imported from `@brickkit/webhooks`. The other types are `WebhookRequest`, `WebhookVerifier`, `WebhookSecret`, `WebhookSecretLookup`, `HmacSignatureOptions`, `StandardWebhooksOptions`, `StripeSignatureOptions` and `TwilioSignatureOptions`. `Brick.isWebhook` stays in `@brickkit/core`.
+
+```ts
+import * as Brick from "@brickkit/core";
+import { stripeSignature, webhook } from "@brickkit/webhooks";
+import { Config, Effect, Schema } from "effect";
+
+const billing = Brick.Service("billing");
+
+export const stripe = webhook(billing, {
+  name: "stripe",
+  verify: stripeSignature({
+    secret: Config.Redacted("STRIPE_WEBHOOK_SECRET"),
+  }),
+  input: Schema.Struct({ id: Schema.String, type: Schema.String }),
+  eventId: ({ input }) => Effect.succeed(input.id),
+  execute: ({ input }) => Effect.log(input.type),
+});
+```
+
+An old call to `service.webhook` stops the app, and names the new one:
+
+```text
+Service "billing": `service.webhook` is gone. Install @brickkit/webhooks (`bun add @brickkit/webhooks`), and declare it with `webhook(service, { name, verify, input, execute })`.
+```
+
+The verifiers are not in `@brickkit/core` any more. An app that still uses one mostly fails as soon as it loads, with a line such as one of these:
+
+```text
+TypeError: Brick.stripeSignature is not a function
+SyntaxError: Export named 'stripeSignature' not found in module '...'
+```
+
+The last one comes from a named import. An executable build refuses `brick:webhooks`:
+
+```text
+Brick build: build.trim names "brick:webhooks", which is no part of Brick. The parts are brick:openapi, brick:plugins, brick:sockets, brick:telemetry. Webhooks are a package of their own, and an app without it carries none of them: take the name out.
+```
+
+`brick add webhook` now needs the package too. It refuses until your `package.json` lists `@brickkit/webhooks`.
+
+There is no migration to run. These stay as they were:
+
+- The options of a webhook, what `execute` receives, and the options of the verifiers.
+- The routes, with `path` and `absolutePath`, so there is nothing to change at your provider.
+- The statuses, the answers and the OpenAPI document.
+- The keys that remember handled events, so a delivery that was handled before the upgrade is not run again, for as long as `replay.ttlMs` says. Keep the names of the service and the webhook, which are part of the key.
+- What the dashboard shows of them.

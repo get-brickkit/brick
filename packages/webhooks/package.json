@@ -1,0 +1,57 @@
+{
+  "name": "@brickkit/webhooks",
+  "version": "0.21.0",
+  "description": "Webhooks for a Brick app: routes a provider calls, verified on the raw body and run once for each event",
+  "homepage": "https://brickkit.dev",
+  "keywords": [
+    "typescript",
+    "bun",
+    "effect",
+    "backend-framework",
+    "webhooks",
+    "hmac",
+    "stripe",
+    "standard-webhooks"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/get-brickkit/brick.git",
+    "directory": "packages/webhooks"
+  },
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit -p test/tsconfig.json",
+    "test": "bun test --timeout 30000",
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check ."
+  },
+  "peerDependencies": {
+    "@brickkit/core": "^0.21.0",
+    "effect": "^4.2.1"
+  },
+  "devDependencies": {
+    "@brickkit/core": "workspace:*",
+    "@effect/sql-sqlite-bun": "catalog:",
+    "@types/bun": "catalog:",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:",
+    "tsdown": "catalog:",
+    "typescript": "catalog:"
+  }
+}

@@ -1,6 +1,6 @@
 # Stripe billing webhooks
 
-A SaaS billing backend on `@brickkit/core`. Stripe tells the app when a subscription starts, changes or ends, and when a payment fails. The app verifies each delivery, runs it once, keeps the `subscriptions` in SQLite, and emails the customer when a payment fails. A signed-in customer reads their own subscription.
+A SaaS billing backend on `@brickkit/core` and `@brickkit/webhooks`. Stripe tells the app when a subscription starts, changes or ends, and when a payment fails. The app verifies each delivery, runs it once, keeps the `subscriptions` in SQLite, and emails the customer when a payment fails. A signed-in customer reads their own subscription.
 
 The code is the companion to [Verify Stripe webhooks](https://www.brickkit.dev/docs/guides/verify-stripe-webhooks).
 

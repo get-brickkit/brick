@@ -1,40 +1,44 @@
-import { refuseIgnored, refuseInherited } from "./guard";
-import type { ErrorCheck, ErrorClasses } from "./errors";
-import { Cause, Effect, Schema } from "effect";
+import type {
+  Action,
+  ActionConfigBase,
+  ActionParams,
+  AnyAction,
+  AnyMiddleware,
+  AnySchema,
+  AuditOptions,
+  CallContext,
+  ErrorCheck,
+  ErrorClasses,
+  Needed,
+  NoneOf,
+  Provided,
+  RateLimits,
+  Service,
+} from "@brickkit/core";
+import { ConfigProblem } from "@brickkit/core";
 import {
-  createAction,
-  invalid,
-  runStages,
-  stagesOf,
-  type ActionConfigBase,
+  type ActionCore,
   type ActionHost,
-  type ActionParams,
-  type AnyAction,
   type AnyActionConfig,
-  type AnySchema,
+  checkBodyLimit,
+  configsOf,
+  declareAction,
+  formObject,
+  handler,
+  type Handled,
+  holdConfigs,
   type InputOf,
+  isObjectSchema,
+  prettyCause,
+  refuseIgnored,
+  refuseInherited,
   type Stage,
-} from "./action";
-import { inCall, type CallContext } from "./context";
-import { handler, type Handled, type Yielded } from "./handler";
-import { checkBodyLimit, payloadTooLarge, readCapped } from "./body-limit";
-import {
-  BadRequest,
-  BrickError,
-  Conflict,
-  Unauthorized,
-  normalizeFailures,
-} from "./errors";
-import { requireStorage, storageKey } from "./storage";
-import { ConfigProblem, configsOf, holdConfigs } from "./config";
-import { formObject } from "./form";
-import { recordWebhook } from "./telemetry";
-import { SecretLookupFailed } from "./webhook-verifiers";
-import type { AuditOptions } from "./audit";
-import { isObjectSchema } from "./routes";
-import type { RateLimits } from "./rate-limit";
-import { prettyCause } from "./validation-issues";
-import { failureLog, logLineOf } from "./failures";
+  type Supplied,
+  type UsesCheck,
+  type Yielded,
+} from "@brickkit/core/part";
+import { Cause, Effect, Schema } from "effect";
+import { isLookupFailure } from "./verifiers";
 
 /** What a verifier sees of a delivery. */
 export interface WebhookRequest {
@@ -69,7 +73,7 @@ export type WebhookVerifierInput<R = never, Y extends Yielded = never> =
     ) => Generator<Y, boolean | { eventId: string | number }, never>) &
       Pick<WebhookVerifier, "suppliesEventId" | "signsBody">);
 
-/** What `service.webhook` takes. */
+/** What `webhook` takes. */
 export interface WebhookConfig<
   TInput extends AnySchema,
   TErrors extends ErrorClasses,
@@ -135,11 +139,6 @@ export interface WebhookConfig<
   ) => Handled<A, E, R, G> & ErrorCheck<E | Effect.Error<G>, TErrors>;
 }
 
-/** Whether an action was declared with `service.webhook`. */
-export function isWebhook(action: object): boolean {
-  return (action as { webhook?: unknown }).webhook !== undefined;
-}
-
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_REPLAY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const IN_FLIGHT_CLAIM_MS = 5 * 60_000;
@@ -159,7 +158,12 @@ interface Delivery {
 }
 
 /** The payload of a delivery before its schema checks it, and how it arrived. */
-function payloadOf(name: string, request: Request, rawBody: Uint8Array) {
+function payloadOf(
+  name: string,
+  request: Request,
+  rawBody: Uint8Array,
+  invalid: ActionCore["invalid"],
+) {
   const text = new TextDecoder().decode(rawBody);
   const form =
     request.method === "GET"
@@ -244,17 +248,10 @@ function check(service: string, config: any, hasReplay: boolean): void {
     );
 }
 
-/**
- * Declare a webhook on a service: a route a provider calls. The delivery's raw
- * body is verified before anything else runs, then parsed and checked against
- * `input`, then claimed by its event id so a repeat is not run twice, then the
- * service's context, rate limits and `execute` run. Answers 401 for a refused
- * delivery, 413 over `maxBodyBytes`, 400 for a bad payload or no event id,
- * 409 while another delivery of the event is being handled, and 503 when the
- * storage cannot say.
- */
-export function createWebhook(
+/** Makes the action of a webhook, with the pipeline of the copy of core that made its service. */
+function createWebhook(
   host: ActionHost,
+  core: ActionCore,
   config: {
     name: string;
     method?: "POST" | "GET";
@@ -267,6 +264,25 @@ export function createWebhook(
     execute: AnyActionConfig["execute"];
   } & Pick<AnyActionConfig, "input" | "rateLimit" | "audit">,
 ): AnyAction {
+  const {
+    BadRequest,
+    BrickError,
+    Conflict,
+    Unauthorized,
+    createAction,
+    failureLog,
+    inCall,
+    invalid,
+    logLineOf,
+    normalizeFailures,
+    payloadTooLarge,
+    readCapped,
+    recordWebhook,
+    requireStorage,
+    runStages,
+    stagesOf,
+    storageKey,
+  } = core;
   const hasReplay = config.replay !== false;
   check(host.name, config, hasReplay);
   const {
@@ -305,7 +321,7 @@ export function createWebhook(
         // The app has no secret to check with: its mistake, not a bad signature.
         if (error instanceof ConfigProblem) return Effect.die(error);
         // A lookup that failed is not a bad signature: 503, so the provider retries.
-        const lookup = error instanceof SecretLookupFailed;
+        const lookup = isLookupFailure(error);
         return logLineOf(
           "warn",
           lookup
@@ -316,7 +332,7 @@ export function createWebhook(
             webhook: name,
             error: lookup
               ? error.kind
-              : (error?.constructor?.name ?? "unknown"),
+              : ((error as Error | undefined)?.constructor?.name ?? "unknown"),
           },
         ).pipe(
           Effect.andThen(
@@ -474,7 +490,7 @@ export function createWebhook(
       }
       delivery.eventId = given;
       delivery.outcome = "invalid";
-      const { input, wire } = yield* payloadOf(name, request, rawBody);
+      const { input, wire } = yield* payloadOf(name, request, rawBody, invalid);
       const result = yield* runStages(
         [
           ...beforeClaim,
@@ -534,4 +550,77 @@ export function createWebhook(
     deliver,
   } as AnyAction;
   return holdConfigs(webhook, configsOf(verifyConfig));
+}
+
+/**
+ * Declare a webhook on a service: a route a provider calls. It skips the
+ * service's middleware, as a public action does: `verify` is its check, and
+ * `execute` provides the system actor to any action it runs.
+ *
+ * The delivery's raw body is verified before anything else runs, then parsed
+ * and checked against `input`, then claimed by its event id so a repeat is
+ * answered `{ duplicate: true }` and not run twice, then the service's context,
+ * rate limits and `execute` run. Answers 401 for a refused delivery, 413 over
+ * `maxBodyBytes`, 400 for a bad payload or no event id, 409 while another
+ * delivery of the event is being handled, and 503 when the storage cannot say.
+ * Unless `replay` is `false`, the service's or the app's key-value storage
+ * remembers the event ids.
+ *
+ * @example
+ * export const push = webhook(hooks, {
+ *   name: "push",
+ *   verify: hmacSignature({ secret, header: "x-hub-signature-256", prefix: "sha256=" }),
+ *   eventId: ({ headers }) => Effect.succeed(headers.get("x-delivery") ?? undefined),
+ *   input: Schema.Struct({ action: Schema.String }),
+ *   execute: ({ input }) => Effect.log(input.action),
+ * });
+ */
+export function webhook<
+  TCtx,
+  TRequirement,
+  TMiddleware extends readonly AnyMiddleware[],
+  TUses,
+  TFiles,
+  TInput extends AnySchema,
+  const TErrors extends ErrorClasses = readonly [],
+  A = never,
+  E = never,
+  R = never,
+  G extends Yielded = never,
+  V = never,
+  VG extends Yielded = never,
+>(
+  service: Service<
+    string,
+    TCtx,
+    TRequirement,
+    any,
+    TMiddleware,
+    TUses,
+    any,
+    TFiles
+  >,
+  config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, G, V, VG> &
+    NoneOf<
+      R | V | Effect.Services<G> | Effect.Services<VG>,
+      Provided<TMiddleware>
+    > & {
+      readonly execute: UsesCheck<
+        R | V | Effect.Services<G> | Effect.Services<VG>,
+        TUses | Supplied<TMiddleware> | Needed<TMiddleware>,
+        TFiles
+      >;
+    },
+): Action<
+  TInput,
+  undefined,
+  TErrors,
+  A,
+  R | V | Effect.Services<G> | Effect.Services<VG> | TRequirement
+> {
+  return declareAction(
+    service,
+    { kind: "webhook", name: config?.name, url: import.meta.url },
+    (host, core) => createWebhook(host, core, config as any),
+  ) as any;
 }

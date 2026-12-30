@@ -278,7 +278,6 @@ if (use === "worker") {
 }
 const database = Brick.Database("late", { sqlite: ":memory:", tables: {} });
 const late = Brick.Service("late", { database });
-if (use === "webhooks") late.webhook({ name: "paid", verify: () => Effect.succeed(true), replay: false, input: Schema.Struct({}), execute: () => Effect.void });
 if (use === "sockets") late.rawSocket({ name: "echo", public: true, message: () => Effect.void });
 if (use === "plugins") late.use(Brick.ServicePlugin({ name: "empty", setup: () => ({}) }));
 const app = Brick.App({ services: [late], docs: false, telemetry: use === "telemetry" });
@@ -289,7 +288,7 @@ if (use) {
 export default app;
 `;
   await Bun.write(join(dir, "app.ts"), app);
-  const parts = ["plugins", "sockets", "telemetry", "webhooks"];
+  const parts = ["plugins", "sockets", "telemetry"];
   // An app's plugin works on the app's files, and not on the bundle that is made of them.
   const plugin = `{ name: "app", setup(build) { build.onLoad({ filter: /server\\.js$/ }, () => { throw new Error("loaded the bundle"); }); } }`;
   const kept = await build(`bundle: true, plugins: [${plugin}]`);
@@ -346,6 +345,9 @@ export default Brick.App({ services: [], telemetry: true });
   );
   expect(await refused(`trim: { remove: ["brick:files"] }`)).toContain(
     "Files are a package of their own",
+  );
+  expect(await refused(`trim: { remove: ["brick:webhooks"] }`)).toContain(
+    "Webhooks are a package of their own",
   );
   expect(await refused(`trim: { remove: ["brick:workflows"] }`)).toContain(
     "Workflows are a package of their own",

@@ -20,6 +20,7 @@ import { waitFor } from "./events-helpers";
 import { track } from "./helpers";
 import { schedule, scheduleTable } from "../../schedules/src";
 import { durable, workflowEngine } from "../../workflows/src";
+import { webhook } from "../../webhooks/src";
 
 const items = sqliteTable("items", { id: text("id").primaryKey() });
 let made = 0;
@@ -107,7 +108,7 @@ function crashing(
   declare("typed", () => Effect.succeed({}), {
     input: Schema.Struct({ id: Schema.String }),
   });
-  service.webhook({
+  webhook(service, {
     name: "hook",
     verify: () => Effect.succeed(true),
     replay: false,

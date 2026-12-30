@@ -7,6 +7,7 @@
 // from another file. A second run changes nothing. A call that may be meant and
 // that it is not certain of stays as it is, and is printed as `file:line reason`.
 // A `workflow: true` of a listener or a schedule becomes `run: durable(run)`.
+// `service.webhook({...})` becomes `webhook(service, {...})`, as a schedule does.
 // `Brick.Files` becomes `files`, and the `files` of a service goes into its `uses`.
 // It does not follow every way to reach a service, such as a member of an object:
 // the type checker finds those, so run it after. It adds each package to the
@@ -28,8 +29,12 @@ const MOVED: Record<
   {
     values: readonly string[];
     types: readonly string[];
-    /** The methods of a service that are now functions of the package, which take the service first. */
-    methods: readonly string[];
+    /**
+     * The methods of a service that are now functions of the package, which take
+     * the service first. Each says whether a config with these keys looks like
+     * its own, for a receiver that is not certainly a service.
+     */
+    methods: Record<string, (keys: string[]) => boolean>;
   }
 > = {
   "@brickkit/schedules": {
@@ -42,7 +47,11 @@ const MOVED: Record<
       "ScheduleTable",
       "CronExpression",
     ],
-    methods: ["schedule"],
+    methods: {
+      schedule: (keys) =>
+        keys.includes("run") &&
+        (keys.includes("cron") || keys.includes("every")),
+    },
   },
   "@brickkit/workflows": {
     values: [
@@ -55,7 +64,7 @@ const MOVED: Record<
       "WORKFLOW_TABLE",
     ],
     types: ["WorkflowEngineOptions"],
-    methods: [],
+    methods: {},
   },
   "@brickkit/files": {
     // `Brick.Files` is `files` as a value, and `Files` as a type.
@@ -70,7 +79,29 @@ const MOVED: Record<
       "FilesIn",
       "NamedFiles",
     ],
-    methods: [],
+    methods: {},
+  },
+  "@brickkit/webhooks": {
+    values: [
+      "hmacSignature",
+      "standardWebhooks",
+      "stripeSignature",
+      "twilioSignature",
+    ],
+    types: [
+      "WebhookConfig",
+      "WebhookRequest",
+      "WebhookVerifier",
+      "WebhookSecret",
+      "WebhookSecretLookup",
+      "HmacSignatureOptions",
+      "StandardWebhooksOptions",
+      "StripeSignatureOptions",
+      "TwilioSignatureOptions",
+    ],
+    methods: {
+      webhook: (keys) => keys.includes("verify") && keys.includes("execute"),
+    },
   },
 };
 
@@ -121,7 +152,7 @@ const GONE = {
 const packageOf = (name: string, kind: "export" | "method") =>
   Object.keys(MOVED).find((pkg) =>
     kind === "method"
-      ? MOVED[pkg]!.methods.includes(name)
+      ? Object.hasOwn(MOVED[pkg]!.methods, name)
       : MOVED[pkg]!.values.includes(name) || MOVED[pkg]!.types.includes(name),
   );
 const isType = (pkg: string, name: string) => MOVED[pkg]!.types.includes(name);
@@ -696,7 +727,7 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       return local;
     };
 
-    // ---- service.schedule(...)
+    // ---- service.schedule(...) and service.webhook(...)
 
     walk(ast, (node) => {
       if (ts.isImportSpecifier(node)) {
@@ -757,8 +788,7 @@ export function codemod(sources: readonly Source[]): CodemodResult {
         const looksLikeOurs = keys
           ? ts.isObjectLiteralExpression(config) &&
             (config.properties.some(ts.isSpreadAssignment) ||
-              (keys.includes("run") &&
-                (keys.includes("cron") || keys.includes("every"))))
+              MOVED[pkg]!.methods[method]!(keys))
           : open &&
             (ts.isIdentifier(config) ||
               ((ts.isPropertyAccessExpression(config) ||
@@ -954,7 +984,9 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       // `build.trim.remove` of a brick.config.ts.
       if (
         ts.isStringLiteral(node) &&
-        (node.text === "brick:workflows" || node.text === "brick:files") &&
+        ["brick:workflows", "brick:files", "brick:webhooks"].includes(
+          node.text,
+        ) &&
         ts.isArrayLiteralExpression(node.parent)
       )
         leave(

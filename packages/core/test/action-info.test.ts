@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { get, track } from "./helpers";
+import { hmacSignature, webhook } from "../../webhooks/src";
 
 describe("service.action", () => {
   it("refuses an action made already, whose service would not check it", () => {
@@ -172,9 +173,9 @@ describe("action access", () => {
 describe("isWebhook", () => {
   it("tells a webhook from an action", () => {
     const service = Brick.Service("hooks");
-    const hook = service.webhook({
+    const hook = webhook(service, {
       name: "push",
-      verify: Brick.hmacSignature({ secret: "s", header: "x-sig" }),
+      verify: hmacSignature({ secret: "s", header: "x-sig" }),
       input: Schema.Struct({ ok: Schema.Boolean }),
       replay: false,
       execute: () => Effect.succeed(undefined),

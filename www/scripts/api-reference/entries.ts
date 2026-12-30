@@ -77,6 +77,14 @@ export const ENTRY_POINTS: EntryPoint[] = [
       "Schedules: schedule, scheduleTable, cron expressions and intervals.",
   },
   {
+    slug: "webhooks",
+    specifier: "@brickkit/webhooks",
+    file: "packages/webhooks/src/index.ts",
+    tsconfig: "packages/webhooks/tsconfig.json",
+    description:
+      "Webhooks: webhook, and the verifiers for HMAC, Standard Webhooks, Stripe and Twilio signatures.",
+  },
+  {
     slug: "workflows",
     specifier: "@brickkit/workflows",
     file: "packages/workflows/src/index.ts",

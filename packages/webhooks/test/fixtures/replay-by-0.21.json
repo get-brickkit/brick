@@ -1,0 +1,7 @@
+{
+  "secret": "replay-secret",
+  "rows": {
+    "brick:storage:webhook:[\"hooks\",\"stripe\",\"evt_1\"]": "handled",
+    "brick:storage:webhook:[\"hooks\",\"stripe\",{\"sha256\":\"b73f6a6187d62e0611886173e641d5a5b1a64dc85044cab25c42fd9eb76f79e1\"}]": "handled"
+  }
+}

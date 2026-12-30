@@ -5,6 +5,7 @@ import * as Brick from "../src";
 import { s3 } from "../../files/src";
 import type { Equal } from "./type-assert";
 import { schedule } from "../../schedules/src";
+import { hmacSignature, stripeSignature } from "../../webhooks/src";
 
 const same = <A, B>(_equal: Equal<A, B>) => {};
 
@@ -75,10 +76,10 @@ Brick.Database("b", { postgres: Config.Port("PORT"), tables: {} });
 Brick.redis({ url: Config.Redacted("REDIS_URL") });
 Brick.redisBroker({ url: Config.String("REDIS_URL") });
 s3({ bucket: "b", secretAccessKey: Config.Redacted("KEY") });
-Brick.stripeSignature({
+stripeSignature({
   secret: [Config.Redacted("NEW"), Config.String("OLD"), "plain"],
 });
-Brick.hmacSignature({
+hmacSignature({
   header: "x",
   secret: () => Effect.succeed(Config.Redacted("TENANT")),
 });

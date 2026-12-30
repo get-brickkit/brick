@@ -150,7 +150,7 @@
     "packages/core/test/telemetry.test.ts": 201,
     "packages/core/test/testing.test.ts": 168,
     "packages/core/test/tool.test.ts": 124,
-    "packages/core/test/webhook.test.ts": 757,
+    "packages/webhooks/test/webhook.test.ts": 757,
     "packages/core/test/wire.test.ts": 1109,
     "packages/workflows/test/workflow-runs.test.ts": 3129,
     "packages/workflows/test/workflows.postgres.test.ts": 20622,

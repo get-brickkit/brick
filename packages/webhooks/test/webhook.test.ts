@@ -15,16 +15,24 @@ import {
   Redacted,
   Schema,
 } from "effect";
-import * as Brick from "../src";
-import { track } from "./helpers";
-import { waitFor } from "./socket-helpers";
+import * as Brick from "../../core/src";
+import { track } from "../../core/test/helpers";
+import { waitFor } from "../../core/test/socket-helpers";
+import {
+  hmacSignature,
+  standardWebhooks,
+  stripeSignature,
+  twilioSignature,
+  webhook,
+  type WebhookVerifier,
+} from "../src";
 
 afterEach(() => setSystemTime());
 
 const SECRET = "whsec-test-secret";
 const sign = (body: string, secret = SECRET) =>
   `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
-const github = Brick.hmacSignature({
+const github = hmacSignature({
   secret: SECRET,
   header: "x-hub-signature-256",
   prefix: "sha256=",
@@ -79,7 +87,7 @@ function integrations(
   service: Brick.AnyService = Brick.Service("integrations"),
 ) {
   const calls: { input: unknown; eventId: string | undefined }[] = [];
-  const webhook = service.webhook({
+  const hook = webhook(service, {
     name: "github",
     verify: github,
     eventId: delivery,
@@ -96,7 +104,7 @@ function integrations(
       }),
     ...config,
   });
-  return { service, webhook, calls };
+  return { service, webhook: hook, calls };
 }
 
 class Gone extends Schema.TaggedError<Gone>()(
@@ -175,7 +183,7 @@ describe("hmacSignature", () => {
 
   it("takes a base64 signature, another algorithm and an unprefixed header", async () => {
     const { service, calls } = integrations({
-      verify: Brick.hmacSignature({
+      verify: hmacSignature({
         secret: SECRET,
         header: "x-signature",
         algorithm: "sha512",
@@ -203,7 +211,7 @@ describe("hmacSignature", () => {
 
   it("accepts a rotated secret: any secret of the list, from strings or Redacted", async () => {
     const { service } = integrations({
-      verify: Brick.hmacSignature({
+      verify: hmacSignature({
         secret: ["old-secret", Redacted.make("new-secret")],
         header: "x-signature",
       }),
@@ -230,7 +238,7 @@ describe("hmacSignature", () => {
 
   it("reads a Config from the app's provider, and answers 500 and names it when it is missing", async () => {
     const { service } = integrations({
-      verify: Brick.hmacSignature({
+      verify: hmacSignature({
         secret: [Config.Redacted("WEBHOOK_TEST_SECRET"), "old-secret"],
         header: "x-signature",
       }),
@@ -271,7 +279,7 @@ describe("hmacSignature", () => {
   it("refuses everything when the secret is empty, never accepting an empty key", async () => {
     for (const secret of ["", "   ", []]) {
       const { service, calls } = integrations({
-        verify: Brick.hmacSignature({ secret, header: "x-signature" }),
+        verify: hmacSignature({ secret, header: "x-signature" }),
       });
       const app = serve(service);
       const log = spyOn(console, "warn").mockImplementation(() => {});
@@ -304,7 +312,7 @@ describe("hmacSignature", () => {
   });
 
   it("refuses a request that is not a POST, which has no body to sign", async () => {
-    const verify = Brick.hmacSignature({
+    const verify = hmacSignature({
       secret: SECRET,
       header: "x-signature",
     });
@@ -334,9 +342,9 @@ describe("stripeSignature", () => {
   function billing(options: { toleranceMs?: number; secret?: string[] } = {}) {
     const calls: unknown[] = [];
     const service = Brick.Service("billing");
-    service.webhook({
+    webhook(service, {
       name: "stripe",
-      verify: Brick.stripeSignature({
+      verify: stripeSignature({
         secret: options.secret ?? STRIPE_SECRET,
         ...(options.toleranceMs !== undefined && {
           toleranceMs: options.toleranceMs,
@@ -415,9 +423,9 @@ describe("stripeSignature", () => {
 
   it("refuses a toleranceMs that would turn the timestamp check off", () => {
     for (const toleranceMs of [NaN, Infinity, 0, -1])
-      expect(() =>
-        Brick.stripeSignature({ secret: "whsec_x", toleranceMs }),
-      ).toThrow("toleranceMs must be a finite number above 0");
+      expect(() => stripeSignature({ secret: "whsec_x", toleranceMs })).toThrow(
+        "toleranceMs must be a finite number above 0",
+      );
   });
 });
 
@@ -436,9 +444,9 @@ describe("standardWebhooks", () => {
   function payments(options: { toleranceMs?: number } = {}) {
     const calls: unknown[] = [];
     const service = Brick.Service("billing");
-    service.webhook({
+    webhook(service, {
       name: "payments",
-      verify: Brick.standardWebhooks({ secret: DOCS_SECRET, ...options }),
+      verify: standardWebhooks({ secret: DOCS_SECRET, ...options }),
       input: Schema.Struct({ test: Schema.Number }),
       execute: ({ input, eventId }) =>
         Effect.sync(() => {
@@ -518,16 +526,16 @@ describe("standardWebhooks", () => {
   it("refuses a toleranceMs that would turn the timestamp check off", () => {
     for (const toleranceMs of [NaN, Infinity, 0, -1])
       expect(() =>
-        Brick.standardWebhooks({ secret: DOCS_SECRET, toleranceMs }),
+        standardWebhooks({ secret: DOCS_SECRET, toleranceMs }),
       ).toThrow("toleranceMs must be a finite number above 0");
   });
 
   it("refuses a secret that is no key", async () => {
     setSystemTime(new Date(Number(TIMESTAMP) * 1000));
     const service = Brick.Service("billing");
-    service.webhook({
+    webhook(service, {
       name: "payments",
-      verify: Brick.standardWebhooks({ secret: "not base64 !" }),
+      verify: standardWebhooks({ secret: "not base64 !" }),
       input: Schema.Struct({ test: Schema.Number }),
       execute: () => Effect.void,
     });
@@ -549,9 +557,9 @@ describe("twilioSignature", () => {
   ) {
     const calls: unknown[] = [];
     const service = Brick.Service("telephony");
-    service.webhook({
+    webhook(service, {
       name: "voiceStatus",
-      verify: Brick.twilioSignature({ authToken: TOKEN, url }),
+      verify: twilioSignature({ authToken: TOKEN, url }),
       eventId: ({ input }) =>
         Effect.succeed(`${input.CallSid}:${input.Digits}`),
       input: Schema.Struct({
@@ -652,7 +660,7 @@ describe("twilioSignature", () => {
     const hash = createHash("sha256").update(json).digest("hex");
     const url = `https://example.com/hook?bodySHA256=${hash}`;
     const signature = createHmac("sha1", TOKEN).update(url).digest("base64");
-    const verify = Brick.twilioSignature({ authToken: TOKEN, url });
+    const verify = twilioSignature({ authToken: TOKEN, url });
     const check = (contentType: string | undefined, rawBody: string) =>
       Effect.runPromise(
         verify({
@@ -694,7 +702,7 @@ describe("a webhook with a rate limit that rejects", () => {
 describe("a GET webhook", () => {
   it("cannot take a verifier that signs the body, and says why", () => {
     expect(() =>
-      Brick.Service("hooks").webhook({
+      webhook(Brick.Service("hooks"), {
         name: "ping",
         method: "GET",
         verify: github,
@@ -710,10 +718,10 @@ describe("a GET webhook", () => {
     const signature = createHmac("sha1", "tok").update(url).digest("base64");
     const calls: unknown[] = [];
     const service = Brick.Service("hooks");
-    service.webhook({
+    webhook(service, {
       name: "ping",
       method: "GET",
-      verify: Brick.twilioSignature({ authToken: "tok", url }),
+      verify: twilioSignature({ authToken: "tok", url }),
       replay: false,
       input: Action,
       execute: ({ input }) =>
@@ -740,7 +748,7 @@ describe("a webhook's route", () => {
     for (const hookFirst of [true, false]) {
       const hooks = Brick.Service("hooks");
       const hook = () =>
-        hooks.webhook({
+        webhook(hooks, {
           name: "ping",
           path: "/ping",
           verify: github,
@@ -769,7 +777,7 @@ describe("a webhook's route", () => {
 
   it("is not replaced by an action of the same name", () => {
     const hooks = Brick.Service("hooks");
-    hooks.webhook({
+    webhook(hooks, {
       name: "ping",
       verify: github,
       replay: false,
@@ -783,7 +791,7 @@ describe("a webhook's route", () => {
 });
 
 describe("a custom verifier", () => {
-  const verifying = (verify: Brick.WebhookVerifier) => {
+  const verifying = (verify: WebhookVerifier) => {
     const { service, calls } = integrations({ verify, replay: false });
     return { app: serve(service), calls };
   };
@@ -1091,7 +1099,7 @@ describe("the payload", () => {
 
   it("redacts a Sensitive field of its input in its logs and its error response", async () => {
     const service = Brick.Service("integrations");
-    service.webhook({
+    webhook(service, {
       name: "github",
       verify: () => Effect.succeed(true),
       replay: false,
@@ -1364,7 +1372,7 @@ describe("replay: false", () => {
   it("runs every delivery, needs no storage and no event id", async () => {
     const calls: unknown[] = [];
     const service = Brick.Service("integrations");
-    service.webhook({
+    webhook(service, {
       name: "github",
       verify: github,
       replay: false,
@@ -1385,7 +1393,7 @@ describe("replay: false", () => {
 
 describe("startup errors", () => {
   const define = (config: Record<string, unknown>) => () =>
-    Brick.Service("integrations").webhook({
+    webhook(Brick.Service("integrations"), {
       name: "github",
       verify: github,
       input: Action,
@@ -1399,7 +1407,7 @@ describe("startup errors", () => {
 
   it("does not fail when the verifier supplies the id, or eventId is given, or replay is false", () => {
     expect(
-      define({ verify: Brick.standardWebhooks({ secret: "whsec_AAAA" }) }),
+      define({ verify: standardWebhooks({ secret: "whsec_AAAA" }) }),
     ).not.toThrow();
     expect(define({ eventId: delivery })).not.toThrow();
     expect(define({ replay: false })).not.toThrow();
@@ -1521,4 +1529,39 @@ describe("where a webhook is listed", () => {
       expect.objectContaining({ action: "github", kind: "webhook" }),
     ]);
   });
+});
+
+it("refuses, and does not log the text of, a verifier's own error that is called ConfigProblem", async () => {
+  class ConfigProblem extends Error {
+    override readonly name = "ConfigProblem";
+  }
+  const service = Brick.Service("orders");
+  webhook(service, {
+    name: "paid",
+    verify: () => Effect.fail(new ConfigProblem("token=SECRET123")),
+    replay: false,
+    input: Schema.Struct({}),
+    execute: () => Effect.void,
+  });
+  const app = track(
+    Brick.App({ services: [service], docs: false, requestLogging: false }),
+  );
+  const lines: unknown[] = [];
+  const keep = (...line: unknown[]) => void lines.push(line);
+  const spies = [
+    spyOn(console, "warn").mockImplementation(keep),
+    spyOn(console, "error").mockImplementation(keep),
+  ];
+  try {
+    const answer = await app.fetch("http://x/api/orders/paid", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(answer.status).toBe(401);
+    expect(Bun.inspect(lines, { depth: 8 })).not.toContain("SECRET123");
+    expect(lines).toHaveLength(1);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
 });

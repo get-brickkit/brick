@@ -2,9 +2,10 @@ import { expect, it } from "bun:test";
 import { createHmac } from "node:crypto";
 import { Clock, Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import * as Brick from "../src";
-import { TestApp } from "../src/testing";
-import { waitFor } from "./events-helpers";
+import * as Brick from "../../core/src";
+import { TestApp } from "../../core/src/testing";
+import { waitFor } from "../../core/test/events-helpers";
+import { standardWebhooks, stripeSignature, webhook } from "../src";
 
 const SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
 const BODY = '{"id":"evt_1"}';
@@ -13,16 +14,16 @@ const BODY = '{"id":"evt_1"}';
 const billing = () => {
   const service = Brick.Service("billing");
   const input = Schema.Struct({ id: Schema.String });
-  service.webhook({
+  webhook(service, {
     name: "stripe",
-    verify: Brick.stripeSignature({ secret: SECRET }),
+    verify: stripeSignature({ secret: SECRET }),
     input,
     eventId: ({ input }) => Effect.succeed(input.id),
     execute: () => Effect.void,
   });
-  service.webhook({
+  webhook(service, {
     name: "standard",
-    verify: Brick.standardWebhooks({ secret: SECRET }),
+    verify: standardWebhooks({ secret: SECRET }),
     input,
     execute: () => Effect.void,
   });
@@ -88,7 +89,7 @@ it("renews a delivery's marker only while it holds it, so a handled event stays 
   });
   const service = Brick.Service("billing");
   let runs = 0;
-  service.webhook({
+  webhook(service, {
     name: "slow",
     verify: () => Effect.succeed(true),
     input: Schema.Struct({ id: Schema.String }),

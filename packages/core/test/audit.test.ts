@@ -6,6 +6,7 @@ import { Context, Effect, Logger, Schema } from "effect";
 import * as Brick from "../src";
 import { isInlineAudit } from "../src/audit";
 import { AUDIT_DDL, postJson, sqliteFile, track } from "./helpers";
+import { hmacSignature, webhook } from "../../webhooks/src";
 
 const notes = sqliteTable("notes", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -679,9 +680,9 @@ describe("webhooks", () => {
       middleware: [Caller],
     });
     let fail = false;
-    hooks.webhook({
+    webhook(hooks, {
       name: "billing",
-      verify: Brick.hmacSignature({
+      verify: hmacSignature({
         secret: "test-only",
         header: "x-signature",
       }),
