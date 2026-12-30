@@ -3,7 +3,7 @@ import type { CompileTrim } from "./config";
 
 /** How code names a feature of Bun. */
 interface Naming {
-  /** `Bun.<name>`, or the name taken out of `Bun` or the module "bun". */
+  /** `Bun.<name>`, or the name taken out of `Bun` or the module "bun", as it stands in a pattern. */
   readonly bun?: readonly string[];
   /** Counts wherever it stands, as a global or a method does: `globalThis[name]` has its name in some text. */
   readonly patterns?: readonly string[];
@@ -24,7 +24,7 @@ const FEATURES: Readonly<Record<string, Naming>> = {
   temporal: { patterns: ["\\bTemporal\\b", "\\btoTemporalInstant\\b"] },
   color: { bun: ["color"] },
   "html-rewriter": { patterns: ["\\bHTMLRewriter\\b"] },
-  shell: { bun: ["$"] },
+  shell: { bun: ["\\$"] },
   // `http3: true` of `Bun.serve`, `protocol: "http3"` or `"h3"` of `fetch`, and `node:quic`.
   http3: {
     patterns: ["\\bhttp3\\b", "[\"'`]h3[\"'`]"],
@@ -57,11 +57,7 @@ const MATCHERS = Object.entries(FEATURES).map(([feature, naming]) => {
   const all = [
     ...patterns,
     ...modules.map((name) => `["'\`]${name}["'\`]`),
-    ...(bun.length
-      ? [
-          `${BUN}\\??\\.(?:${bun.map((name) => RegExp.escape(name)).join("|")})(?![\\w$])`,
-        ]
-      : []),
+    ...(bun.length ? [`${BUN}\\??\\.(?:${bun.join("|")})(?![\\w$])`] : []),
   ];
   return {
     feature,
