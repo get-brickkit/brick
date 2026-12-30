@@ -1015,14 +1015,18 @@ describe.each(runtimes)("conformance: $name", (runtime) => {
     const socket = open("u1");
     await socket.opened;
     const code = closed(socket.ws);
-    const idle = exchange(ports.live!, "", { ms: 10_000 });
+    // Linux hands Bun a connection with its first byte, so Bun cannot close one that sent none.
+    const idle =
+      runtime.node || process.platform !== "linux"
+        ? exchange(ports.live!, "", { ms: 10_000 })
+        : undefined;
     const half = exchange(ports.live!, "GET /_health HTTP/1.1\r\n", {
       ms: 10_000,
     });
     await Bun.sleep(100);
     server.child.kill("SIGTERM");
     expect(await code).toBe(1001);
-    expect((await idle).closed).toBe(true);
+    if (idle) expect((await idle).closed).toBe(true);
     expect((await half).closed).toBe(true);
     expect(await server.child.exited).toBe(0);
   }, 20_000);
