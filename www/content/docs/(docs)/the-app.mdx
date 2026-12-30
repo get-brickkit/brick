@@ -31,7 +31,6 @@ time.action({
 export default Brick.App({
   services: [time],
   layer: Layer.succeed(Clock)({ now: () => new Date() }),
-  telemetry: true,
 });
 ```
 
@@ -63,7 +62,7 @@ The options of `Brick.App()` fall into a few groups. Each has its own page:
 | `actions`                                              | The actions to check `layer` against at compile time.                                                           |
 | `events`                                               | How events are delivered. See [Events and listeners](/docs/events-and-listeners).                               |
 | `role`                                                 | Whether this process serves HTTP, runs background work, or both. See [Process roles](/docs/process-roles).      |
-| `telemetry`, `dashboard`, `requestLogging`             | What the app records. See [Logging and tracing](/docs/logging-and-tracing).                                     |
+| `use`, `dashboard`, `requestLogging`                   | What the app records. See [Logging and tracing](/docs/logging-and-tracing).                                     |
 | `prefix`, `cors`, `endpoints`, `onResponse`, `onError` | How the app answers HTTP. See [Routes and HTTP](/docs/routes-and-http).                                         |
 | `docs`, `title`, `version`, `description`              | The OpenAPI document and its pages. See [OpenAPI](/docs/openapi).                                               |
 | `storage`, `sockets`, `plugins`                        | Rate-limit storage, socket delivery, and plugins.                                                               |

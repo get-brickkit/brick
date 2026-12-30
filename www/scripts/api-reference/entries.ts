@@ -85,6 +85,14 @@ export const ENTRY_POINTS: EntryPoint[] = [
       "WebSockets: socket, rawSocket, SocketDenied, and the local and Redis brokers.",
   },
   {
+    slug: "telemetry",
+    specifier: "@brickkit/telemetry",
+    file: "packages/telemetry/src/index.ts",
+    tsconfig: "packages/telemetry/tsconfig.json",
+    description:
+      "Traces over OTLP: telemetry(), which records the spans of an app and sends them to an OpenTelemetry backend.",
+  },
+  {
     slug: "webhooks",
     specifier: "@brickkit/webhooks",
     file: "packages/webhooks/src/index.ts",

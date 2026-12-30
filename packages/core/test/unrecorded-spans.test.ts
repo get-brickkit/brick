@@ -10,6 +10,7 @@ import {
 } from "effect";
 import { HttpRouter } from "effect/http";
 import * as Brick from "../src";
+import { recordSpans } from "./record-spans";
 
 class Actor extends Context.Service<Actor, { id: string }>()("spans/Actor") {}
 const spanName = Effect.map(Effect.option(Effect.currentSpan), (span) =>
@@ -83,8 +84,10 @@ it("unrecordedSpans: false makes none while nothing records them", async () => {
   expect(await ask({ layer: off })).toEqual(names);
 });
 
-it("unrecordedSpans: false keeps them for telemetry and for the app's own tracer", async () => {
-  expect(await ask({ unrecordedSpans: false, telemetry: true })).toEqual(names);
+it("unrecordedSpans: false keeps them for a listener and for the app's own tracer", async () => {
+  const stop = recordSpans();
+  expect(await ask({ unrecordedSpans: false })).toEqual(names);
+  stop();
   const recorded: string[] = [];
   const layer = Layer.succeed(Tracer.Tracer)(
     Tracer.make({

@@ -1,9 +1,10 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, onTestFinished } from "bun:test";
 import { Cause, Context, Effect, Exit, Schema } from "effect";
 import * as Brick from "../src";
 import { createRpcEnvelope } from "../src/rpc";
 import { markAddressSource, clientAddress } from "../src/rate-limit";
 import { postJson, track } from "./helpers";
+import { recordSpans } from "./record-spans";
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
@@ -212,11 +213,11 @@ describe("useService", () => {
           cents: 1,
         }),
     });
+    onTestFinished(recordSpans());
     const app = track(
       Brick.App({
         services: [billing, orders],
         requestLogging: false,
-        telemetry: true,
       }),
     );
     const response = await postJson(app, "/api/orders/place", {});

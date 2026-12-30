@@ -267,6 +267,7 @@ it("a compiled app keeps the parts it turns on later, and leaves out those that 
   );
   // The build sees no USE, as it sees no variable that only production has.
   const app = `import * as Brick from "@brickkit/core";
+import { telemetry } from "@brickkit/telemetry";
 import { Effect, Layer, Schema } from "effect";
 const use = process.env.USE;
 // new Worker(new URL("./gone.ts", import.meta.url));
@@ -279,7 +280,7 @@ if (use === "worker") {
 const database = Brick.Database("late", { sqlite: ":memory:", tables: {} });
 const late = Brick.Service("late", { database });
 if (use === "plugins") late.use(Brick.ServicePlugin({ name: "empty", setup: () => ({}) }));
-const app = Brick.App({ services: [late], docs: false, telemetry: use === "telemetry" });
+const app = Brick.App({ services: [late], docs: false, use: use === "telemetry" ? [telemetry({ otlp: true })] : [] });
 if (use) {
   console.log("has", use);
   process.exit(0);
@@ -321,7 +322,8 @@ export default app;
 it("brick build --compile stops for a part it cannot leave out, an asset in a bundle, and a type error", async () => {
   const dir = await tempProject("compile-refused");
   const app = `import * as Brick from "@brickkit/core";
-export default Brick.App({ services: [], telemetry: true });
+import { telemetry } from "@brickkit/telemetry";
+export default Brick.App({ services: [], use: [telemetry({ otlp: true })] });
 `;
   const refused = async (config: string, code = app) => {
     await Bun.write(join(dir, "app.ts"), code);
@@ -452,7 +454,7 @@ main.action({
   output: Schema.Struct({ n: Schema.Int }),
   execute: ({ input }) => Effect.succeed({ n: input.n }),
 });
-const app = Brick.App({ services: [main], telemetry: true });
+const app = Brick.App({ services: [main] });
 export default app;
 if (process.env.USE) {
   const limited: number[] = [];

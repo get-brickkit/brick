@@ -4,7 +4,7 @@ Brick on [Effect](https://effect.website): services, actions, CRUD, events and t
 
 `@brickkit/core/client` is the typed browser client, and `@brickkit/core/tanstack-query` wraps it for TanStack Query. Both import nothing from the server.
 
-Webhooks are in `@brickkit/webhooks`, schedules in `@brickkit/schedules`, durable workflows in `@brickkit/workflows`, file storage in `@brickkit/files`, and WebSockets in `@brickkit/sockets`.
+Webhooks are in `@brickkit/webhooks`, schedules in `@brickkit/schedules`, durable workflows in `@brickkit/workflows`, file storage in `@brickkit/files`, WebSockets in `@brickkit/sockets`, and the export of traces in `@brickkit/telemetry`.
 
 ## Install
 

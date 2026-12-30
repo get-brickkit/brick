@@ -1,7 +1,8 @@
-import { expect, it, spyOn } from "bun:test";
+import { expect, it, spyOn, onTestFinished } from "bun:test";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
+import { recordSpans } from "./record-spans";
 
 interface User {
   id: string;
@@ -238,9 +239,8 @@ it("carries Effect.log from an action to the captured logs, and prints it with t
     name: "talk",
     execute: () => Effect.log("hello from the action"),
   });
-  const app = track(
-    Brick.App({ services: [service], requestLogging: false, telemetry: true }),
-  );
+  onTestFinished(recordSpans());
+  const app = track(Brick.App({ services: [service], requestLogging: false }));
   const headers = { "x-request-id": "req_log", "x-trace-id": "tr_log" };
   (globalThis as Record<symbol, unknown>)[key] = true;
   try {

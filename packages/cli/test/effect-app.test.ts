@@ -402,7 +402,7 @@ hello.action({
       ${JSON.stringify(greeting)} + input.name,
     ),
 });
-export default Brick.App({ services: [hello], requestLogging: false, telemetry: true });
+export default Brick.App({ services: [hello], requestLogging: false });
 `;
     await Bun.write(entry, source("hi "));
     const port = freePort();

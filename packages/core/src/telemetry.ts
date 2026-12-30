@@ -1,8 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { formatWithOptions } from "node:util";
-import { Cause, Context, Effect, Exit, Layer, Option, Tracer } from "effect";
-import { FetchHttpClient, Headers, HttpTraceContext } from "effect/http";
-import { OtlpSerialization, OtlpTracer } from "effect/observability";
+import {
+  Cause,
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  type Scope,
+  Tracer,
+} from "effect";
+import { Headers, HttpTraceContext } from "effect/http";
 import { Statement } from "effect/sql";
 import { codeOf, failureOfCause, statusOf } from "./errors";
 import { ATTR, type GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
@@ -162,11 +170,11 @@ const messageOf = (error: unknown) =>
 
 type SpanOptions = Parameters<Tracer.Tracer["span"]>[0];
 
-/** A span of the app's tracer: records what the dashboard reads when it starts and ends, and hands it to the OTLP tracer when there is one. */
+/** A span of the app's tracer: records what the dashboard reads when it starts and ends, and hands it to the exporter's tracer when there is one. */
 class BrickSpan extends Tracer.NativeSpan {
   readonly #sql: boolean;
   readonly #options: SpanOptions;
-  readonly #otlp: Tracer.Tracer | undefined;
+  readonly #exporter: Tracer.Tracer | undefined;
   /** Set while a call with secrets writes to the span, for the `fetch` spans that no tracer of the call makes. */
   redacting?: {
     text(value: string): string;
@@ -176,10 +184,10 @@ class BrickSpan extends Tracer.NativeSpan {
   #failure: { message: string } | undefined;
   #logs = 0;
 
-  constructor(options: SpanOptions, otlp?: Tracer.Tracer) {
+  constructor(options: SpanOptions, exporter?: Tracer.Tracer) {
     super(options);
     this.#options = options;
-    this.#otlp = otlp;
+    this.#exporter = exporter;
     this.#sql = options.name === SQL_SPAN;
     queueMicrotask(() => this.#begin());
   }
@@ -303,12 +311,12 @@ class BrickSpan extends Tracer.NativeSpan {
   }
 
   /**
-   * The OTLP tracer makes its span at the end, from this one's final state, and
-   * under its ids, so a trace the exporter sends has the shape the store has.
+   * The exporter's tracer makes its span at the end, from this one's final state,
+   * and under its ids, so a trace it sends has the shape the store has.
    */
   #export(endTime: bigint, exit: Exit.Exit<unknown, unknown>): void {
-    if (!this.#otlp) return;
-    const span = this.#otlp.span({ ...this.#options, name: this.name });
+    if (!this.#exporter) return;
+    const span = this.#exporter.span({ ...this.#options, name: this.name });
     // The exporter's span is its own class, with the same public fields.
     Object.assign(span, { _traceId: this.traceId, _spanId: this.spanId });
     for (const [key, value] of this.attributes) span.attribute(key, value);
@@ -325,15 +333,15 @@ class BrickSpan extends Tracer.NativeSpan {
 const running = new AsyncLocalStorage<BrickSpan>();
 
 /**
- * The tracer of an app with `telemetry`. A statement outside any span is not
- * recorded.
+ * The tracer of an app whose recorder is on. A statement outside any span is
+ * not recorded.
  */
-const makeBrickTracer = (otlp?: Tracer.Tracer): Tracer.Tracer =>
+const makeBrickTracer = (exporter?: Tracer.Tracer): Tracer.Tracer =>
   Tracer.make({
     span: (options) =>
       options.name === SQL_SPAN && Option.isNone(options.parent)
         ? new Tracer.NativeSpan(options)
-        : new BrickSpan(options, otlp),
+        : new BrickSpan(options, exporter),
     context: (primitive, fiber) => {
       const span = fiber.cache.span;
       return span instanceof BrickSpan
@@ -344,7 +352,7 @@ const makeBrickTracer = (otlp?: Tracer.Tracer): Tracer.Tracer =>
 
 const brickTracer: Tracer.Tracer = makeBrickTracer();
 
-/** Provided when the app has `telemetry`: what the stages check before they add a span. */
+/** Provided when the app records spans: what the stages check before they add one. */
 export class Telemetry extends Context.Service<Telemetry, SpanStore>()(
   "@brickkit/core/Telemetry",
 ) {}
@@ -359,68 +367,22 @@ export const telemetryLayer: Layer.Layer<Telemetry> = Layer.mergeAll(
   Layer.succeed(Statement.SpanNameGenerator)(() => SQL_SPAN),
 );
 
-/** Where `Brick.App({ telemetry: { otlp } })` sends spans, over OTLP/HTTP as JSON. */
-export interface OtlpOptions {
-  /** The traces endpoint, such as `http://localhost:4318/v1/traces`. */
-  url: string;
-  /** Request headers, such as an API key. */
-  headers?: Record<string, string>;
-  /** Names the service in the backend. */
-  resource?: {
-    serviceName?: string;
-    serviceVersion?: string;
-    attributes?: Record<string, unknown>;
-  };
-  /** How often a batch is sent, as a Duration (default `"5 seconds"`). */
-  exportInterval?: Parameters<typeof OtlpTracer.layer>[0]["exportInterval"];
-}
-
-/** The `telemetry` option's object form. */
-export interface TelemetryOptions {
-  /**
-   * Also export spans over OTLP/HTTP (JSON). An object names the endpoint; `true`
-   * reads the standard `OTEL_EXPORTER_OTLP_ENDPOINT` (or `_TRACES_ENDPOINT`),
-   * `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SDK_DISABLED`, and exports only when
-   * `OTEL_TRACES_EXPORTER=otlp`, an endpoint and `OTEL_SERVICE_NAME` are all
-   * set. Spans still go to Brick's store too.
-   */
-  otlp?: true | OtlpOptions;
-}
-
 /**
- * `telemetryLayer`, and the OTLP export when `otlp` asks for it. The exporter
- * sends batches in the background and flushes them when the app stops.
+ * `telemetryLayer`, and the exporter of the part that has `spans`: a tracer that
+ * gets each span of the app when it ends. It is made in the app's scope, so it
+ * stops with the app.
  */
 export const telemetryLayerOf = (
-  otlp?: TelemetryOptions["otlp"],
+  exporter?: Effect.Effect<Tracer.Tracer, never, Scope.Scope>,
 ): Layer.Layer<Telemetry> => {
-  if (!otlp) return telemetryLayer;
-  const exporter = (
-    otlp === true
-      ? OtlpTracer.layerFromConfig()
-      : OtlpTracer.layer({
-          url: otlp.url,
-          ...(otlp.headers && { headers: otlp.headers }),
-          ...(otlp.resource && { resource: otlp.resource }),
-          ...(otlp.exportInterval && { exportInterval: otlp.exportInterval }),
-        })
-  ).pipe(
-    Layer.provide(OtlpSerialization.layerJson),
-    Layer.provide(FetchHttpClient.layer),
-  );
+  if (!exporter) return telemetryLayer;
   return Layer.effectContext(
-    Effect.gen(function* () {
-      // The exporter's layer holds the OTLP tracer too, though it is typed as the flusher.
-      const built = yield* Layer.build(exporter);
-      const tracer = Context.getOption(built, Tracer.Tracer);
-      return Context.make(Telemetry, spanStore).pipe(
-        Context.add(
-          Tracer.Tracer,
-          makeBrickTracer(Option.getOrUndefined(tracer)),
-        ),
+    Effect.map(exporter, (tracer) =>
+      Context.make(Telemetry, spanStore).pipe(
+        Context.add(Tracer.Tracer, makeBrickTracer(tracer)),
         Context.add(Statement.SpanNameGenerator, () => SQL_SPAN),
-      );
-    }),
+      ),
+    ),
   );
 };
 
@@ -484,7 +446,7 @@ export function startSocketSpan(
   name: string,
   request: Request,
   attributes: SpanAttributes,
-  // The app's tracer, which exports over OTLP when the app asks for it.
+  // The app's tracer, which exports when a part has `spans`.
   tracer: Tracer.Tracer = brickTracer,
 ): SocketSpan {
   const parent = externalParent(request.headers.get("traceparent"));
@@ -527,7 +489,7 @@ export function startSocketSpan(
  * Wrap a raw route handler so each of its requests gets a server span in
  * Brick's span store (`spanStore`, which `brick dev` and the dashboard read).
  * For routes you serve yourself around `app.fetch`: they are outside actions
- * and endpoints, so `Brick.App({ telemetry })` does not reach them. The span
+ * and endpoints, so the recorder of the app does not reach them. The span
  * continues the caller's `traceparent`.
  *
  * @param route - The route as it should read in the trace, such as `/raw/:id`.
@@ -580,7 +542,8 @@ export function recordResponse(
 /**
  * Wrap a call of an action in a span. Over HTTP (`wire`) it is `action
  * <service>.<action>`. In-process it is `rpc <service>.<action>`, and only
- * inside a call that is already traced. Without `telemetry` it adds nothing.
+ * inside a call that is already traced. While the app records no spans, it
+ * adds nothing.
  */
 export function traceAction<A, E, R>(
   service: string,
@@ -674,6 +637,7 @@ export const recordWebhook = (
 /**
  * Count outbound requests made under a traced call as client spans, with the
  * method, host, path and status: never the query, credentials, headers or body.
+ * They go to the span store, and not to an exporter.
  * Calling it again does nothing.
  */
 export function instrumentFetch(): void {

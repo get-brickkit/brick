@@ -1,10 +1,11 @@
-import { describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it, spyOn, onTestFinished } from "bun:test";
 import { Effect, Layer, Context, Schema } from "effect";
 import { sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 import { socket } from "../../sockets/src";
+import { recordSpans } from "./record-spans";
 
 class Gone extends Schema.TaggedError<Gone>()(
   "Gone",
@@ -385,9 +386,8 @@ describe("app.endpoint()", () => {
   });
 
   it("traces an endpoint when telemetry is on", async () => {
-    const app = track(
-      Brick.App({ services: [], requestLogging: false, telemetry: true }),
-    );
+    onTestFinished(recordSpans());
+    const app = track(Brick.App({ services: [], requestLogging: false }));
     app.endpoint({
       method: "GET",
       path: "/traced",

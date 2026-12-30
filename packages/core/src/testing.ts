@@ -80,7 +80,7 @@ export class TestApp extends Context.Service<
    * It takes the options of `Brick.App`, `actions` included. It provides the
    * services Brick always provides (the databases and `ProcessRole`);
    * `Events`, `AppStorage` and `Telemetry` are in the
-   * context when their option is set, but not in the type: read the events as
+   * context when the app has them, but not in the type: read the events as
    * `events` of `TestApp`.
    *
    * @example

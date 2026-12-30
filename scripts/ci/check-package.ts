@@ -14,6 +14,7 @@ const FILES: Record<string, RegExp[]> = {
   "@brickkit/files": [DIST],
   "@brickkit/schedules": [DIST],
   "@brickkit/sockets": [DIST],
+  "@brickkit/telemetry": [DIST],
   "@brickkit/webhooks": [DIST],
   "@brickkit/workflows": [DIST],
   "@brickkit/cli": [
@@ -37,6 +38,7 @@ const NEEDS: Record<string, string[]> = {
   "@brickkit/files": ["dist/index.js"],
   "@brickkit/schedules": ["dist/index.js"],
   "@brickkit/sockets": ["dist/index.js"],
+  "@brickkit/telemetry": ["dist/index.js"],
   "@brickkit/webhooks": ["dist/index.js"],
   "@brickkit/workflows": ["dist/index.js"],
   "@brickkit/core": [

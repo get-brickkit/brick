@@ -1,4 +1,11 @@
-import { beforeEach, describe, expect, it, spyOn } from "bun:test";
+import {
+  beforeEach,
+  describe,
+  expect,
+  it,
+  spyOn,
+  onTestFinished,
+} from "bun:test";
 import { createHmac } from "node:crypto";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import * as Brick from "../../core/src";
@@ -11,6 +18,7 @@ import {
   webhook,
 } from "../src";
 import { socket } from "../../sockets/src";
+import { recordSpans } from "../../core/test/record-spans";
 
 beforeEach(() => Brick.spanStore.clear());
 
@@ -52,6 +60,7 @@ function quiet() {
 
 /** A webhook at `/hooks/:tenant` whose secret is the tenant's, read from a service. */
 function tenantApp(options: { telemetry?: boolean; lookups?: string[] } = {}) {
+  if (options.telemetry) onTestFinished(recordSpans());
   const seen: { rawBody: string }[] = [];
   const hooks = Brick.Service("hooks");
   webhook(hooks, {
@@ -79,7 +88,6 @@ function tenantApp(options: { telemetry?: boolean; lookups?: string[] } = {}) {
       services: [hooks],
       layer: tenants,
       requestLogging: false,
-      telemetry: options.telemetry,
     }),
   );
   const call = (tenant: string, signature: string | undefined, text = body) =>

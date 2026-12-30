@@ -1,5 +1,5 @@
 // The seam between an app and what a package of its own adds to it.
-import type { Context, Effect, Layer, Scope } from "effect";
+import type { Context, Effect, Layer, Scope, Tracer } from "effect";
 import type { AnyConfig } from "./config";
 import type { AnyDatabaseHandle } from "./db";
 import type { resolveDispatchOptions } from "./events/dispatcher";
@@ -13,11 +13,26 @@ import type { DeclaredSchedule, Scheduler } from "./schedule-control";
 import type { AppNeeds } from "./server";
 
 /**
- * What a package adds to an app, such as schedules or files.
+ * The mark of a part that an app lists in `use`: `part[APP_PART]` is `true`.
+ */
+export const APP_PART: unique symbol = Symbol.for(
+  "brickkit.core.app-part",
+) as never;
+
+/**
+ * What a package adds to an app, such as schedules or files. An app lists the
+ * ones it adds by itself in `use`, as `telemetry()` returns one.
  *
- * For Brick's own packages: it can change in any release.
+ * Its fields are for Brick's own packages: they can change in any release.
  */
 export interface AppPart {
+  /** Set on a part that an app lists in `use`. */
+  readonly [APP_PART]?: true;
+  /**
+   * Turns the recorder of spans on, and makes, in the app's scope, the tracer
+   * that gets each span when it ends. At most one part of an app has it.
+   */
+  readonly spans?: Effect.Effect<Tracer.Tracer, never, Scope.Scope>;
   /**
    * The part's work beside requests, which gives the app events. Checks what the
    * app declared, once, when the app is made. Throws what is wrong.
@@ -154,7 +169,7 @@ export interface PartWork {
   readonly failed: string;
   /** Where a failure is reported from. */
   readonly where: FailurePlace;
-  /** Puts the run in a span, when the app has telemetry. */
+  /** Puts the run in a span, when the app records spans. */
   readonly span?: (
     run: Effect.Effect<void, unknown>,
   ) => Effect.Effect<void, unknown>;

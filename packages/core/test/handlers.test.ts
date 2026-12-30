@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "bun:test";
+import { beforeEach, describe, expect, it, onTestFinished } from "bun:test";
 import { createHmac } from "node:crypto";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
@@ -6,6 +6,7 @@ import { get, postJson, track } from "./helpers";
 import { closed, openSocket, run, start, waitFor } from "./socket-helpers";
 import { hmacSignature, webhook } from "../../webhooks/src";
 import { socket } from "../../sockets/src";
+import { recordSpans } from "./record-spans";
 
 class Mailer extends Context.Service<Mailer, { sent: string[] }>()(
   "test/HandlersMailer",
@@ -48,16 +49,17 @@ beforeEach(() => {
 
 const Greeting = Schema.Struct({ greeting: Schema.String });
 
-/** An app over `service`, with telemetry on and the mailer in its layer. */
-const serve = (service: Brick.AnyService) =>
-  track(
+/** An app over `service`, with the recorder on and the mailer in its layer. */
+const serve = (service: Brick.AnyService) => {
+  onTestFinished(recordSpans());
+  return track(
     Brick.App({
       services: [service],
       layer,
-      telemetry: true,
       requestLogging: false,
     }),
   );
+};
 
 const spanNamed = (name: string) => {
   const span = Brick.spanStore.spans().find((item) => item.name === name);
@@ -325,13 +327,13 @@ describe("webhooks", () => {
               return { ok: true };
             }),
     });
+    onTestFinished(recordSpans());
     const app = track(
       Brick.App({
         services: [service],
         layer,
         storage: Brick.Storage({ driver: Brick.memory() }),
         requestLogging: false,
-        telemetry: true,
       }),
     );
     const post = (id: string, payload = body, sign = signature) =>

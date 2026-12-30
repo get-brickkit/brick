@@ -878,7 +878,7 @@ An `app` scope route sits under the prefix, so the endpoint is `POST /api/mcp`, 
 
 `defineSecret`, `resolveSecrets`, `overrideSecret`, and `brick({ secrets })` are unchanged, and a missing secret fails at startup.
 
-`telemetry: true` records spans from Effect's tracer into Brick's own store, which the dashboard reads. 0.16 handed spans to a global OpenTelemetry provider. In 0.17, `telemetry: { otlp: { url } }` sends every span over OTLP/HTTP, and `telemetry: { otlp: true }` reads the standard `OTEL_EXPORTER_OTLP_*` variables. Only spans are exported.
+`telemetry: true` records spans from Effect's tracer into Brick's own store, which the dashboard reads. 0.16 handed spans to a global OpenTelemetry provider. In 0.17, `telemetry: { otlp: { url } }` sends every span over OTLP/HTTP, and `telemetry: { otlp: true }` reads the standard `OTEL_EXPORTER_OTLP_*` variables. Only spans are exported. Since the release after 0.21, the exporter is in [`@brickkit/telemetry`](/docs/upgrade-from-0-21#telemetry-is-in-brickkittelemetry).
 
 The `dashboard` option, `ctx.dashboard`, and `dashboard: true` actions and tools work as before. A `dashboard: true` action still runs behind the service's middleware, so one that must not need your sign-in is also `public: true`. Dashboard extensions do not change, because the 0.16 dashboard already ran on Effect UI.
 

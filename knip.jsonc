@@ -37,6 +37,9 @@
     "packages/sockets": {
       "entry": ["test/*.types.ts"],
     },
+    "packages/telemetry": {
+      "entry": ["test/*.types.ts", "test/*.preload.ts", "test/fixtures/*.ts"],
+    },
     "packages/webhooks": {
       "entry": ["test/*.types.ts"],
     },

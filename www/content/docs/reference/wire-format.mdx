@@ -95,13 +95,13 @@ The [error catalog](/docs/reference/errors) lists each `name`, `code`, and statu
 
 ## Headers
 
-| Header         | Direction            | Value                                                                                                                                            |
-| -------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `x-request-id` | Request and response | The request's id. Brick uses the caller's value when it sends one, else makes `req_<uuid>`. The error body's `requestId` holds the same value.   |
-| `x-trace-id`   | Request and response | The trace's id. Brick uses the caller's value when it sends one, else the trace id of the request's span when telemetry is on, else `tr_<uuid>`. |
-| `traceparent`  | Request and response | A W3C trace context. Brick continues the caller's trace from it, and sends one back when telemetry records a span.                               |
-| `retry-after`  | Response             | Seconds to wait, on a 429 or 503 from a rate limit and on a 503 from a raw socket that is full or draining.                                      |
-| `content-type` | Response             | `application/json;charset=utf-8` for JSON answers.                                                                                               |
+| Header         | Direction            | Value                                                                                                                                                  |
+| -------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `x-request-id` | Request and response | The request's id. Brick uses the caller's value when it sends one, else makes `req_<uuid>`. The error body's `requestId` holds the same value.         |
+| `x-trace-id`   | Request and response | The trace's id. Brick uses the caller's value when it sends one, else the trace id of the request's span when the app records spans, else `tr_<uuid>`. |
+| `traceparent`  | Request and response | A W3C trace context. Brick continues the caller's trace from it, and sends one back when the app records spans.                                        |
+| `retry-after`  | Response             | Seconds to wait, on a 429 or 503 from a rate limit and on a 503 from a raw socket that is full or draining.                                            |
+| `content-type` | Response             | `application/json;charset=utf-8` for JSON answers.                                                                                                     |
 
 Every action response, success or error, carries `x-request-id` and `x-trace-id`. An `onError` replacement keeps them unless it sets its own. With `cors` set, responses to allowed origins also carry `access-control-allow-origin`, `access-control-expose-headers: Retry-After`, and `vary: Origin`.
 

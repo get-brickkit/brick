@@ -1,4 +1,4 @@
-import { expect, it, spyOn } from "bun:test";
+import { expect, it, spyOn, onTestFinished } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
   Cause,
@@ -22,6 +22,7 @@ import { schedule, scheduleTable } from "../../schedules/src";
 import { durable, workflowEngine } from "../../workflows/src";
 import { webhook } from "../../webhooks/src";
 import { rawSocket, socket } from "../../sockets/src";
+import { recordSpans } from "./record-spans";
 
 const items = sqliteTable("items", { id: text("id").primaryKey() });
 let made = 0;
@@ -714,12 +715,12 @@ it.each([true, false])(
     declare("unsendable", () =>
       Effect.fail(new Brick.Conflict({ message: "odd", details: { n: 1n } })),
     );
+    if (telemetry) onTestFinished(recordSpans());
     const app = track(
       Brick.App({
         services: [service],
         docs: false,
         requestLogging: false,
-        telemetry,
         layer: given.layer,
       }),
     );
@@ -1090,7 +1091,7 @@ it("keeps a failure on the span of its call when the app has a logger of its own
   globals[capture] = true;
   (globals[listeners] ??= new Set()).add(listen);
   try {
-    const { post } = crashing({ telemetry: true });
+    const { post } = crashing();
     await post("die");
     await waitFor(() => JSON.stringify(spans).includes("Unexpected action"));
     expect(

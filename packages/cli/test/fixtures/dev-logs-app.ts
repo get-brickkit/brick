@@ -133,7 +133,6 @@ schedule(notes, {
 });
 export default Brick.App({
   services: [notes],
-  telemetry: true,
   events: {
     dispatch: { intervalMs: 20, maxBackoffMs: 20 },
   },

@@ -104,7 +104,7 @@ const names: Spec = {
 /**
  * Project and tooling settings read by the `brick` CLI and its lint rules.
  * Paths are relative to the folder that holds `brick.config.ts`. Runtime
- * behaviour (prefix, docs, telemetry, events, sockets) stays in `Brick.App()`.
+ * behaviour (prefix, docs, use, events, sockets) stays in `Brick.App()`.
  */
 const BrickConfigSpec: Spec = {
   kind: "object",

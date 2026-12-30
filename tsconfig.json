@@ -22,6 +22,7 @@
       "@brickkit/files": ["./packages/files/src"],
       "@brickkit/schedules": ["./packages/schedules/src"],
       "@brickkit/sockets": ["./packages/sockets/src"],
+      "@brickkit/telemetry": ["./packages/telemetry/src"],
       "@brickkit/webhooks": ["./packages/webhooks/src"],
       "@brickkit/workflows": ["./packages/workflows/src"],
       "@brickkit/cli": ["./packages/cli/src"],
