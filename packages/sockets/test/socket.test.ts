@@ -1402,6 +1402,8 @@ it("gives a handler a stable socket id and the rooms of the connection, and call
 it("calls leave for a room whose join finished after the connection closed", async () => {
   const log: string[] = [];
   const present = new Set<string>();
+  const joining = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
   const service = Brick.Service("presence", { middleware: [AnyCaller] });
   declareSocket(service, {
     name: "live",
@@ -1409,7 +1411,10 @@ it("calls leave for a room whose join finished after the connection closed", asy
     output: { message: Schema.String },
     allowMissingOrigin: true,
     join: ({ room, socket }) =>
-      Effect.promise(() => Bun.sleep(100)).pipe(
+      Effect.promise(() => {
+        joining.resolve();
+        return closed.promise;
+      }).pipe(
         Effect.map(() => {
           present.add(socket.id);
           log.push(`join ${room}`);
@@ -1425,12 +1430,13 @@ it("calls leave for a room whose join finished after the connection closed", asy
       Effect.sync(() => {
         present.delete(socket.id);
         log.push(`close [${[...socket.rooms]}]`);
+        closed.resolve();
       }),
     handlers: { ping: () => Effect.void },
   });
   const ws = await open(startOne(service) + "/v2/presence/live");
   ws.send(JSON.stringify({ event: "$join", data: { room: "room:1" } }));
-  await Bun.sleep(20);
+  await joining.promise;
   ws.close();
   await waitFor(() => log.includes("leave room:1"));
   expect(log).toEqual(["close []", "join room:1", "leave room:1"]);

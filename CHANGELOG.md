@@ -242,6 +242,23 @@ More works on Bun now: a long `download` name, and a key of 1,024 bytes. On both
 
 Uploads to S3 need more memory on Bun, as Bun's client copied less. One stream of 300 MB takes the app to 156 MB at its peak, from 104. Six uploads of about 100 MB at once take it to between 440 and 690 MB, from about 250. The times are about the same. On Node 24, 1,000 small streams, 20 at a time, peak at 305 MB instead of 670. We tested it on MinIO, and not on AWS S3 itself. ([#477](https://github.com/get-brickkit/brick/pull/477) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🚪 Node can answer the door
+
+You wrote `app.listen(4000)`, started it with `node`, and got `Bun is not defined`. Now the same app serves on Node 22.19 or newer, with its sockets. Add one package:
+
+```sh
+npm install @effect/platform-node
+```
+
+```ts
+// The same file on Bun and on Node.
+app.listen(Number(process.env.PORT ?? 4000));
+```
+
+A host that takes a `node:http` server gets one from `createServer(app)` of `@brickkit/core/node`. On Bun, `listen` still uses `Bun.serve`. On Node an answer that is there at once goes out with its length and a stream goes out as it comes, and the few places where the two differ are on the docs page.
+
+What is not there yet: SQLite, `redis()`, `redisBroker()`, `static` and the `brick` command, so no `brick dev` or `brick build` on Node. Use Bun for those. A taken port is also reported later on Node: `app.start()` rejects and the process exits with code 1. [Serve on Node](https://www.brickkit.dev/docs/node) has the list. ([#478](https://github.com/get-brickkit/brick/pull/478) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
 **If your app has a schedule, a workflow, a webhook or a socket, keeps files, or has a `telemetry` option,** move to the new packages:

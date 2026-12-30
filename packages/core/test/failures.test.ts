@@ -1774,8 +1774,8 @@ it("reports no message that a handler sends to a client that left", async () => 
     ws.send(JSON.stringify({ event: "hit", data: null }));
     setTimeout(() => ws.close(), 20);
   };
-  await waitFor(() => sent > 0);
-  await Bun.sleep(30);
+  await waitFor(() => given.logged("Socket is closed").length > 0);
+  expect(sent).toBe(1);
   expect(given.logged("Socket is closed")).toHaveLength(1);
   expect(given.reports).toEqual([]);
 });

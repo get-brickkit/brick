@@ -10,13 +10,22 @@ Docs: `https://www.brickkit.dev/docs/guides/add-brick-to-an-effect-app.md`, `/do
 - Vercel keeps no files (SQLite, `s3({ local })`), and `memory()` counts per instance. Use Postgres, a bucket and `redis()`. Typed sockets need `redisBroker()` and a secret.
 - Never set `background: "elsewhere"` unless that worker runs.
 
+## Serve on Node
+
+Docs: `/docs/node.md`. Bun is the choice unless the app has to run on Node.
+
+- Node 22.19 or newer, and `bun add @effect/platform-node` (or `npm install`). `app.listen(port)` and `app.serve({ port })` then serve HTTP and sockets.
+- For a host that takes a `node:http` server: `createServer(app)` of `@brickkit/core/node`. It does not listen.
+- Still Bun only: SQLite, `redis()`, `redisBroker()`, `static` and every `brick` command. The `dashboard` needs `startProductionDashboard` there, and its Schedules and Workflows views need Bun. Brick does not build for Node: compile with `tsc` (`"type": "module"`, `"module": "nodenext"`, `"types": ["node"]`, `"skipLibCheck": true`, and `.js` on relative imports) and run it with `node --env-file=.env`, as Node reads no `.env` itself.
+- A taken port: `listen` returns, `app.start()` rejects and the process exits with code 1. A refused socket upgrade closes the connection. `createServer(app)` answers every request: a listener of your own has to start its answer before it returns.
+
 ## Mounted through `app.fetch`
 
 For TanStack Start, `Bun.serve` or another server that passes requests to `app.fetch`:
 
 - Nothing starts event delivery, schedules or a plugin's start hooks. Call `await app.start()` and `await app.events?.start()`, or run `brick worker` beside it. Otherwise Brick warns once, at the first request.
 - `app.fetch` does not serve sockets.
-- On a Node server (Vite, TanStack Start, Nitro), Postgres and `s3()` work. SQLite, `redis()`, `redisBroker()`, `static` and `app.listen()` need Bun.
+- On a Node server (Vite, TanStack Start, Nitro), Postgres and `s3()` work. SQLite, `redis()`, `redisBroker()` and `static` need Bun.
 
 ## Inside an Effect app
 

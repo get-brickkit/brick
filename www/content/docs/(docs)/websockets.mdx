@@ -214,7 +214,7 @@ export default Brick.App({
 });
 ```
 
-`redisBroker` reads `REDIS_URL` when you pass no `url`, then falls back to `redis://localhost:6379`. While Redis is unreachable, it holds up to 1000 emits (`queue`) and reconnects with a growing delay. A broker that you write yourself implements the `SocketBroker` interface. Topics are `<service>.<socket>:<room>`.
+`redisBroker` reads `REDIS_URL` when you pass no `url`, then falls back to `redis://localhost:6379`. While Redis is unreachable, it holds up to 1000 emits (`queue`) and reconnects with a growing delay. `redisBroker` needs Bun, and does [not work on Node yet](/docs/node). A broker that you write yourself implements the `SocketBroker` interface. Topics are `<service>.<socket>:<room>`.
 
 ## Sockets need a listening server
 

@@ -29,6 +29,10 @@ bun add -d @brickkit/cli@latest
 
 If your app uses `@brickkit/alchemy`, upgrade it too. Then add the new packages that your app needs, which each section below names.
 
+## Old and new processes can run together
+
+Processes on 0.21 and on this release may run at the same time on one database, so you can upgrade them one by one. This was tested on Postgres with events, schedules and workflow runs. It was not tested with SQLite. Sockets across an old and a new process were tested only on one Redis broker.
+
 ## Run the codemod
 
 The Brick repository has a script that rewrites the calls and the imports, and adds the new packages to your `package.json`. Commit your work first, then run it from the folder of your app:

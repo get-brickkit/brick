@@ -22,6 +22,14 @@
   },
   "type": "module",
   "license": "MIT",
+  "imports": {
+    "#brick-platform": {
+      "workerd": "./dist/platform/web.js",
+      "bun": "./dist/platform/bun.js",
+      "node": "./dist/platform/node.js",
+      "default": "./dist/platform/web.js"
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -46,6 +54,10 @@
     "./testing": {
       "types": "./dist/testing.d.ts",
       "import": "./dist/testing.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
     }
   },
   "files": [
@@ -64,6 +76,7 @@
     "format:check": "oxfmt --check ."
   },
   "peerDependencies": {
+    "@effect/platform-node": "^4.2.1",
     "@effect/sql-pg": "^4.2.1",
     "@effect/sql-sqlite-bun": "^4.2.1",
     "@tanstack/query-core": "^5.0.0",
@@ -71,6 +84,9 @@
     "effect": "^4.2.1"
   },
   "peerDependenciesMeta": {
+    "@effect/platform-node": {
+      "optional": true
+    },
     "@effect/sql-pg": {
       "optional": true
     },
@@ -83,6 +99,7 @@
   },
   "devDependencies": {
     "@effect/platform-bun": "4.2.1",
+    "@effect/platform-node": "catalog:",
     "@effect/sql-pg": "catalog:",
     "@effect/sql-sqlite-bun": "catalog:",
     "@tanstack/query-core": "catalog:",

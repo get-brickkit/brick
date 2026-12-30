@@ -234,7 +234,7 @@ S3 stores a file when it has the whole upload, and tells you after that. Nobody 
 
 Brick sends a call again when the network fails, or when S3 answers 429 or 5xx: up to three times, after 0.1, 0.2 and 0.4 seconds. It sends the same bytes, and reads your stream only once. `get` is not sent again. When S3 is silent, a call fails after 5 minutes at the latest, and `get` after 30 seconds without a byte. On Node, one request ends after 5 minutes even when it still moves. One request is a part of 8 MiB, or a whole `Blob` up to 100 MiB, so on a slow line give a large file to `putStream`.
 
-Bun refuses a request body over 128 MiB (413) before your code sees it, and `app.listen` keeps that default. To take larger bodies, serve the app with your own `Bun.serve` and raise `maxRequestBodySize`; this mounts the app as a plain `fetch` handler, so it does not start what `listen` starts (sockets, event delivery, schedules):
+Bun refuses a request body over 128 MiB (413) before your code sees it, and `app.listen` keeps that default, also [on Node](/docs/node). To take larger bodies, serve the app with your own `Bun.serve` and raise `maxRequestBodySize`; this mounts the app as a plain `fetch` handler, so it does not start what `listen` starts (sockets, event delivery, schedules):
 
 ```ts title="src/server.ts"
 import * as Brick from "@brickkit/core";
@@ -266,7 +266,7 @@ A signed link is a bearer credential until it expires, so do not log it. Brick's
 
 ## Files work on Node too
 
-An app that is [mounted in another server](/docs/guides/mount-brick-in-tanstack-start) can run on Node 22 or later, with no change to its file code. `s3()` calls S3 through `fetch` on Bun and on Node, with the same options, environment variables, keys and links. Local mode writes the same files. An app can move from one runtime to the other and keep its files.
+An app can run on Node, [served by Brick](/docs/node) or [mounted in another server](/docs/guides/mount-brick-in-tanstack-start), with no change to its file code. `s3()` calls S3 through `fetch` on Bun and on Node, with the same options, environment variables, keys and links. Local mode writes the same files. An app can move from one runtime to the other and keep its files.
 
 Brick is tested on both with [MinIO](https://min.io), and not with AWS S3 itself.
 

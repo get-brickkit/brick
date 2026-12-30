@@ -49,6 +49,8 @@ console.log(`listening on ${server.url}`);
 process.on("SIGTERM", () => void app.stop().then(() => process.exit(0)));
 ```
 
+`listen` uses `Bun.serve` on Bun and `node:http` on Node, where it [needs one more package](/docs/node).
+
 `app.fetch` is a plain `(request) => Promise<Response>` handler, so you can also mount the app in another server, such as `Bun.serve({ fetch: app.fetch })`. To run Brick inside an Effect app that has a router and services of its own, pass the app to `Brick.layer(app)`. An app without a `layer` leaves the services it uses to that Effect app, and cannot start by itself. See [Add Brick to an Effect app](/docs/guides/add-brick-to-an-effect-app).
 
 ## The options say what the app holds

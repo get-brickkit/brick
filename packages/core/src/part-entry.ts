@@ -59,6 +59,8 @@ export type { UsedPart } from "./part";
 export type { SocketCore } from "./socket-core";
 export { AppBroker, LOCAL_BROKER, REDIS_BROKER } from "./socket-host";
 export type {
+  HostSocket,
+  HostSocketServer,
   RawSocketStats,
   RedisMark,
   SocketBroker,

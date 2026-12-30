@@ -64,6 +64,12 @@ The suites open about 25 connections at once, so a Postgres with the default `ma
 
 `REDIS_URL` does the same for the Redis socket broker tests. CI sets both and fails a suite that would skip.
 
+`packages/core/test/conformance` runs one suite against a server process on Bun and on Node, over the built packages: run `bun run build` first. It takes the `node` on `PATH`, or those of `BRICK_NODES`, paths separated like `PATH`, and names the Node versions that it did not run. Node has to be 22.19 or newer. Its CRUD checks need `TEST_DATABASE_URL`, and create a database of their own. The `node` job of CI runs it on Node 22, 24 and 26.
+
+```sh
+BRICK_NODES=/path/to/node22/bin/node:/path/to/node26/bin/node bun test packages/core/test/conformance
+```
+
 `packages/cli/test/dashboard-browser.test.ts` opens the dev dashboard in Chrome or Chromium, and skips on a machine that has neither. `BUN_CHROME_PATH` names a browser that it does not find by itself.
 
 Format with `bun run format` from the package directory or the root. The check of the root reads only the files that Git tracks; the pre-commit hook checks a new file. Shared config lives in `.oxlintrc.json` and `.oxfmtrc.json`. Generated files and build output are excluded.

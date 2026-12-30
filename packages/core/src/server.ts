@@ -1,6 +1,12 @@
 import type { GLOBAL_SYMBOL } from "./client/telemetry-names";
 import { asRun, markedInRequest } from "./told";
 import { existsSync } from "node:fs";
+import { serve as platformServe } from "#brick-platform";
+import type {
+  PeerServer,
+  PlatformServer,
+  ServerHandlers,
+} from "./platform/types";
 import {
   Cause,
   ConfigProvider,
@@ -409,14 +415,9 @@ export interface ListeningServer {
   readonly url: URL;
 }
 
-/** What Bun passes to a server's `fetch` after the request. */
-interface BunServer {
-  requestIP(request: Request): { address: string } | null;
-}
-
 type Fetch = (
   input: Request | string | URL,
-  init?: RequestInit | BunServer,
+  init?: RequestInit | PeerServer,
 ) => Promise<Response>;
 
 /** What an app that needs nothing more can do by itself. One that does has no such method, and the compiler names what it needs. */
@@ -442,12 +443,19 @@ export interface App<ROut = any, TNeeds = never> {
   /** What this process does: the `role` option, or `BRICK_ROLE`. */
   readonly role: Role;
   /**
-   * Serve over HTTP with `Bun.serve`. Requests wait for the app to start (its
+   * Serve over HTTP, with `Bun.serve` on Bun and `node:http` on Node, which needs
+   * `@effect/platform-node`. Requests wait for the app to start (its
    * layer, then its plugins), and then event delivery and schedules start
    * where the role allows them, as `serve` does; if that fails, the failure is
    * logged and the server stops.
    *
-   * @throws In the `worker` role, which serves no HTTP: use `serve`.
+   * On Node a port that is taken, or a missing `@effect/platform-node`, is known
+   * only later: then `start()` rejects and the process exits with code 1.
+   *
+   * An app has one server: a second `listen` closes the first.
+   *
+   * @throws In the `worker` role, which serves no HTTP: use `serve`. Also once
+   * the app has stopped, and on Bun when the port is taken.
    */
   readonly listen: Standalone<TNeeds, (port: number) => ListeningServer>;
   /**
@@ -750,8 +758,9 @@ const toHttp = (answer: Answer) =>
  */
 const STREAM_IDLE_SECONDS = 60;
 
-const isBunServer = (value: unknown): value is BunServer =>
-  typeof (value as BunServer | undefined)?.requestIP === "function";
+/** What a server passes to `fetch` after the request. */
+const isPeerServer = (value: unknown): value is PeerServer =>
+  typeof (value as PeerServer | undefined)?.requestIP === "function";
 
 /** The body of a plugin endpoint's request: JSON, else text, read up to `limit` bytes. Read from a copy, so the handler's `request` stays unread. */
 const readBody = (web: Request, limit: number | undefined) =>
@@ -794,7 +803,8 @@ const answer = (
         set.headers,
         () =>
           new Response(
-            result === undefined
+            // Node refuses a body with these.
+            result === undefined || [204, 205, 304].includes(Number(set.status))
               ? null
               : typeof result === "string"
                 ? result
@@ -1016,6 +1026,10 @@ export interface HostedApp {
 export interface Hosting {
   readonly needs: AppNeeds;
   readonly sockets: SocketMount | undefined;
+  /** Serves the app with a server of the platform's, as `listen` does with its own. */
+  readonly open: (
+    make: (handlers: ServerHandlers) => PlatformServer,
+  ) => PlatformServer;
 }
 
 /** What an app uses that a platform has to give it. */
@@ -2643,8 +2657,8 @@ export function createApp(
         return withCarried(yield* replaced(request, failed));
       }
     });
-  /** The Bun server that `app.fetch` was given to, which knows where a request came from. */
-  let mountedOn: BunServer | undefined;
+  /** The server that `app.fetch` was given to, which knows where a request came from. */
+  let mountedOn: PeerServer | undefined;
   const peer = () => server ?? mountedOn;
   const source = { clientIp: options.clientIp, server: peer };
   // With nothing around the routes there is no Effect to run around them either.
@@ -2663,7 +2677,7 @@ export function createApp(
     return answerRoute(request);
   };
   const fetch: Fetch = async (input, init) => {
-    if (!isBunServer(init))
+    if (!isPeerServer(init))
       return respondTo(
         input instanceof Request && init === undefined
           ? input
@@ -2793,20 +2807,17 @@ export function createApp(
       );
     return runtime;
   };
-  let server:
-    | (ListeningServer & {
-        stop(force?: boolean): unknown;
-        requestIP(request: Request): { address: string } | null;
-        timeout(request: Request, seconds: number): void;
-      })
-    | undefined;
+  let server: PlatformServer | undefined;
   // Delivery and schedules start once; a failure is for the caller, who may try again.
   let eventsStarting: Promise<void> | undefined;
-  const startEvents = () =>
-    (eventsStarting ??= appEvents?.start().catch((error) => {
+  const startEvents = async () => {
+    // An app that stops before it was ready starts nothing.
+    if (stopping) return;
+    await (eventsStarting ??= appEvents?.start().catch((error) => {
       eventsStarting = undefined;
       throw error;
     }));
+  };
   let hostTold = false;
   /** Once: what a Vercel Function does not run, for an app that no build checked. It only guesses, so it only warns. */
   const tellHost = () => {
@@ -2862,6 +2873,9 @@ export function createApp(
       await runtime.context();
       // A call before the start built the layer without the check.
       if (checking) await runtime.runPromise(checkConfigs(configs()));
+      // `stop` has stopped the plugins, or will never see these.
+      if (stopping)
+        throw new Error("Brick: the app was stopped before it was ready.");
       await plugged.start();
       if (role === "worker") await startEvents();
     })().catch((error) => {
@@ -2886,57 +2900,74 @@ export function createApp(
     }
     return fetch(input, init);
   };
+  /** What `listen` and `createServer` do, each with its own server, which `make` builds. */
+  const openServer = (
+    make: (handlers: ServerHandlers) => PlatformServer,
+    port?: number,
+  ) => {
+    if (role === "worker")
+      throw new Error(
+        "Brick: the 'worker' role serves no HTTP, so listen() is not available: use serve() or start().",
+      );
+    if (stopping)
+      throw new Error("Brick: the app has stopped, so it cannot listen.");
+    refuseMissing(missing);
+    let ready = start();
+    let isReady = false;
+    const handle: ServerHandlers["fetch"] = (request, peer) =>
+      sockets?.matches(request)
+        ? sockets.upgrade(request, peer)
+        : respondTo(request);
+    void server?.stop(true);
+    try {
+      server = make({
+        sockets,
+        fetch: (request, peer) =>
+          isReady
+            ? handle(request, peer)
+            : ready.then(() => {
+                isReady = true;
+                return handle(request, peer);
+              }),
+      });
+    } catch (error) {
+      throw portTaken(error, port ?? "");
+    }
+    // A server that is not done at once tells here what Bun's throws above. It is part of the start.
+    const mine = server;
+    const bound = mine.listening?.catch((error) => {
+      // A later `listen` has replaced it.
+      if (server && server !== mine) return;
+      if (!stopping) process.exitCode = 1;
+      throw portTaken(error, port ?? "");
+    });
+    if (bound) ready = starting = Promise.all([ready, bound]).then(() => {});
+    const failed = (error: unknown) => {
+      // Stopped before it was ready: that is no failure.
+      if (stopping) return;
+      console.error(
+        `[Brick] The app failed to start: ${prettyCause(Cause.fail(error))}`,
+      );
+      app
+        .stop()
+        .catch((stopError) =>
+          console.error(
+            "[Brick] Stopping after a failed start failed:",
+            stopError,
+          ),
+        );
+    };
+    ready.then(startEvents, failed).catch(failed);
+    return server;
+  };
   const added: EndpointDefinition[] = [];
   const app: App<never> = {
     fetch: mounted,
     handle: mounted,
     role,
     start,
-    listen(port) {
-      if (role === "worker")
-        throw new Error(
-          "Brick: the 'worker' role serves no HTTP, so listen() is not available: use serve() or start().",
-        );
-      refuseMissing(missing);
-      const ready = start();
-      let isReady = false;
-      const handle = (request: Request, bun: Bun.Server<any>) =>
-        sockets?.matches(request)
-          ? sockets.upgrade(request, bun)
-          : respondTo(request);
-      void server?.stop(true);
-      try {
-        server = Bun.serve({
-          port,
-          fetch: (request, bun) =>
-            isReady
-              ? handle(request, bun)
-              : ready.then(() => {
-                  isReady = true;
-                  return handle(request, bun);
-                }),
-          websocket: (sockets?.websocket ?? {
-            message() {},
-          }) as Bun.WebSocketHandler<any>,
-        });
-      } catch (error) {
-        throw portTaken(error, port);
-      }
-      ready.then(startEvents).catch((error) => {
-        console.error(
-          `[Brick] The app failed to start: ${prettyCause(Cause.fail(error))}`,
-        );
-        app
-          .stop()
-          .catch((stopError) =>
-            console.error(
-              "[Brick] Stopping after a failed start failed:",
-              stopError,
-            ),
-          );
-      });
-      return server;
-    },
+    listen: (port) =>
+      openServer((handlers) => platformServe(handlers, { port }), port),
     // Shared: a second stop, such as the one a failed start runs in the background,
     // would otherwise stop the plugins and events on a runtime the first disposed.
     stop: (force) =>
@@ -2985,6 +3016,7 @@ export function createApp(
       await start();
       if (role !== "worker") {
         app.listen(port);
+        await start();
         await startEvents();
       }
       return app;
@@ -3128,6 +3160,7 @@ export function createApp(
           workflows: wasUsed("workflows"),
         },
         sockets,
+        open: openServer,
       };
     },
   });

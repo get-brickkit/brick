@@ -78,6 +78,8 @@ Brick loads only the driver of the engine in use, so install only that one. Dura
 
 The first argument is the database's name, and it is required. [`brick db`](/docs/cli/db) keeps the migrations in the folder of that name, such as `drizzle/accounts`. Two databases of one app cannot share a name. Several services can share one database: pass the same handle to each of them.
 
+SQLite needs Bun. Postgres also works [on Node](/docs/node).
+
 `sqlite` and `postgres` take a string or an Effect [`Config`](/docs/configuration-and-secrets), as here. The app then refuses to start when the variable is missing.
 
 ## Run on a Postgres client you already have

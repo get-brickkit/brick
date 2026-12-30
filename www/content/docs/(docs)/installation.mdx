@@ -4,7 +4,7 @@ description: The packages a Brick app needs, and which database driver to add.
 snippets: checked
 ---
 
-Brick runs on [Bun](https://bun.sh). An app needs `@brickkit/core`, [Effect](https://effect.website), Drizzle, and one database driver. The `brick` command comes from `@brickkit/cli`, which only development and builds need.
+Brick is made for [Bun](https://bun.sh), and an app can also [serve on Node](/docs/node). An app needs `@brickkit/core`, [Effect](https://effect.website), Drizzle, and one database driver. The `brick` command comes from `@brickkit/cli`, which only development and builds need.
 
 ```sh
 bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun

@@ -164,6 +164,7 @@
       "version": "0.21.0",
       "devDependencies": {
         "@effect/platform-bun": "4.2.1",
+        "@effect/platform-node": "catalog:",
         "@effect/sql-pg": "catalog:",
         "@effect/sql-sqlite-bun": "catalog:",
         "@tanstack/query-core": "catalog:",
@@ -176,6 +177,7 @@
         "vue": "^3.5.48",
       },
       "peerDependencies": {
+        "@effect/platform-node": "^4.2.1",
         "@effect/sql-pg": "^4.2.1",
         "@effect/sql-sqlite-bun": "^4.2.1",
         "@tanstack/query-core": "^5.0.0",
@@ -183,6 +185,7 @@
         "effect": "^4.2.1",
       },
       "optionalPeers": [
+        "@effect/platform-node",
         "@effect/sql-pg",
         "@effect/sql-sqlite-bun",
         "@tanstack/query-core",
@@ -396,6 +399,7 @@
   },
   "catalog": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@effect/platform-node": "4.2.1",
     "@effect/sql-pg": "4.2.1",
     "@effect/sql-sqlite-bun": "4.2.1",
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c",

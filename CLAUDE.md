@@ -15,7 +15,7 @@ Apps and typed clients written for 0.16 keep working, so the wire does not chang
 
 ## Rules for `packages/core`
 
-- **Runtime imports** come only from `effect`, `drizzle-orm` and Node/Bun builtins.
+- **Runtime imports** come only from `effect`, `drizzle-orm` and Node/Bun builtins, and `@effect/platform-node`, an optional peer that only `src/platform/node.ts` loads. `Bun` is named only in `src/platform/bun.ts`: `test/platform.test.ts` lists what is left.
 - **Global `Symbol.for` keys** use the `brickkit.core.*` namespace, and context keys the `@brickkit/core/*` one. 0.16 used other names (`brickkit.storage.files`, `brick.audit` and so on), so a new key must not reuse one with a different shape. The only keys shared on purpose are the CLI protocol keys in `GLOBAL_SYMBOL`: logs capture and record, dashboard key, events started. Keep those identical, and chain rather than overwrite a global function.
 - **Verify Effect APIs** against the d.ts in `packages/core/node_modules/effect` and its `ai-docs`; never write them from memory. Effect 4 differs from 3: `Context.Service`, `effect/Schema`, `effect/http`.
 - **Polling loops** use the unref clock and catch defects as well as failures, so one throw never stops them.

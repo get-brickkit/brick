@@ -14,6 +14,8 @@ bun add effect @effect/sql-sqlite-bun   # SQLite on Bun
 bun add effect @effect/sql-pg           # PostgreSQL
 ```
 
+`app.listen()` also serves on Node 22.19 or newer. Add `@effect/platform-node` for it. SQLite, `redis()`, `redisBroker()`, `static` and the `brick` command still need Bun: see [Serve on Node](https://www.brickkit.dev/docs/node).
+
 ## Example
 
 ```ts

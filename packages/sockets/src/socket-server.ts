@@ -18,6 +18,8 @@ import {
   replayFrame,
   signSeq,
   splitSeq,
+  type HostSocket,
+  type HostSocketServer,
   type SocketCore,
   type SocketRunner,
   type SocketsOptions,
@@ -40,7 +42,7 @@ import type {
 type Late = Exclude<SocketDelivered, { type: "kick" }>;
 
 interface Connection {
-  ws: Bun.ServerWebSocket<SocketData>;
+  ws: Ws;
   session: SocketSession;
   wire: SocketWire;
   tail: Promise<void>;
@@ -59,12 +61,15 @@ interface Connection {
   from: Map<string, string>;
 }
 
-/** What Bun keeps with a connection. `mounted` is the route that owns it, a Brick socket or a raw one. */
+/** A connection of the server, with what it keeps. */
+type Ws = HostSocket & { readonly data: SocketData };
+
+/** What the server keeps with a connection. `mounted` is the route that owns it, a Brick socket or a raw one. */
 interface SocketData {
   mounted: {
-    open(ws: any): void | Promise<void>;
-    message(ws: any, value: string | Buffer): void;
-    close(ws: any, code: number, reason: string): Promise<void>;
+    open(ws: HostSocket): void | Promise<void>;
+    message(ws: HostSocket, value: string | Buffer): void;
+    close(ws: HostSocket, code: number, reason: string): Promise<void>;
   };
   /** Absent on a refused connection. */
   session?: SocketSession;
@@ -78,7 +83,7 @@ interface SocketData {
  */
 function upgradeRefused(
   request: Request,
-  server: Bun.Server<SocketData>,
+  server: HostSocketServer,
   { status, code }: NonNullable<SocketDenied["refusal"]>,
 ): boolean {
   const [close, standard] =
@@ -92,14 +97,13 @@ function upgradeRefused(
   const options = {
     data: {
       mounted: {
-        open: (ws: Bun.ServerWebSocket) =>
-          ws.close(refusal.code, refusal.reason),
+        open: (ws: HostSocket) => ws.close(refusal.code, refusal.reason),
         message() {},
         async close() {},
       },
     },
     headers: { "Sec-WebSocket-Protocol": SOCKET_REFUSED_PROTOCOL },
-    // For a `HostSocketServer`; Bun does not read it.
+    // For a host that refuses in its own way; Bun and Node do not read it.
     refusal,
   };
   return server.upgrade(request, options);
@@ -140,9 +144,16 @@ export interface SocketServerMount {
   /** Upgrades the request, or answers why it can't be. Resolves to `undefined` once upgraded, as `Bun.serve` requires. */
   upgrade(
     request: Request,
-    server: Bun.Server<any>,
+    server: HostSocketServer,
   ): Promise<Response | undefined>;
-  readonly websocket: Bun.WebSocketHandler<SocketData>;
+  readonly websocket: {
+    readonly maxPayloadLength: number;
+    readonly backpressureLimit: number;
+    readonly closeOnBackpressureLimit: boolean;
+    open(ws: HostSocket): void | Promise<void>;
+    message(ws: HostSocket, value: string | Buffer): void;
+    close(ws: HostSocket, code: number, reason: string): void;
+  };
   dispose(): Promise<void>;
 }
 
@@ -221,7 +232,7 @@ export function mountSockets(options: {
   };
   for (const { definition } of sockets) definition.brokers.add(broker);
 
-  let server: Bun.Server<SocketData> | undefined;
+  let server: HostSocketServer | undefined;
   const closing = new Set<Promise<void>>();
   const mounted = sockets.map((socket) => ({
     path: socket.path,
@@ -245,22 +256,22 @@ export function mountSockets(options: {
   return {
     matches: (request) =>
       find(request) !== undefined || raw?.matches(request) === true,
-    async upgrade(request, bun) {
-      server = bun;
+    async upgrade(request, serving) {
+      server = serving;
       const brickSocket = find(request);
       return brickSocket
-        ? brickSocket.upgrade(request, bun)
-        : raw!.upgrade(request, bun);
+        ? brickSocket.upgrade(request, serving)
+        : raw!.upgrade(request, serving);
     },
     websocket: {
       // Bun has one limit for the server; each route enforces its own.
       maxPayloadLength: Math.max(SOCKET_MAX_BYTES, raw?.maxPayloadBytes ?? 0),
       backpressureLimit: SOCKET_BUFFER_BYTES,
       closeOnBackpressureLimit: true,
-      open: (ws) => ws.data.mounted.open(ws),
-      message: (ws, value) => ws.data.mounted.message(ws, value),
+      open: (ws) => (ws as Ws).data.mounted.open(ws),
+      message: (ws, value) => (ws as Ws).data.mounted.message(ws, value),
       close(ws, code, reason) {
-        const closed = ws.data.mounted.close(ws, code, reason);
+        const closed = (ws as Ws).data.mounted.close(ws, code, reason);
         closing.add(closed);
         void closed.finally(() => closing.delete(closed));
       },
@@ -278,15 +289,11 @@ export function mountSockets(options: {
 interface MountedSocket {
   upgrade(
     request: Request,
-    server: Bun.Server<SocketData>,
+    server: HostSocketServer,
   ): Promise<Response | undefined>;
-  open(ws: Bun.ServerWebSocket<SocketData>): Promise<void>;
-  message(ws: Bun.ServerWebSocket<SocketData>, value: string | Buffer): void;
-  close(
-    ws: Bun.ServerWebSocket<SocketData>,
-    code: number,
-    reason: string,
-  ): Promise<void>;
+  open(ws: Ws): Promise<void>;
+  message(ws: Ws, value: string | Buffer): void;
+  close(ws: Ws, code: number, reason: string): Promise<void>;
 }
 
 /** Each connection owns its queue and session. */
@@ -294,7 +301,7 @@ function mountSocket(
   { service, definition }: { service: string; definition: RegisteredSocket },
   broker: SocketBroker,
   run: SocketRunner,
-  getServer: () => Bun.Server<SocketData> | undefined,
+  getServer: () => HostSocketServer | undefined,
   sign: (topic: string, seq: string) => string,
   verify: (topic: string, signed: string) => string | undefined,
   tell: TellFailure,
@@ -314,11 +321,7 @@ function mountSocket(
     { connections: Set<Connection>; unsubscribe: () => void }
   >();
   const roomOf = (topic: string) => topic.slice(definition.topicPrefix.length);
-  const control = (
-    ws: Bun.ServerWebSocket<SocketData>,
-    event: string,
-    data: unknown,
-  ) => {
+  const control = (ws: Ws, event: string, data: unknown) => {
     if (ws.readyState === 1) ws.send(encodeFrame(event, data));
   };
   const attempt = async <A>(effect: Effect.Effect<A, unknown, any>) => {
@@ -547,7 +550,7 @@ function mountSocket(
       ...(seq !== undefined ? { seq } : {}),
     });
   };
-  const fail = (ws: Bun.ServerWebSocket<SocketData>, error: unknown) => {
+  const fail = (ws: Ws, error: unknown) => {
     const denied = isSocketDenied(failureOf(error));
     if (!denied) told(error);
     if (ws.readyState !== 1) return;
