@@ -1,24 +1,63 @@
-// The seam between the events of an app and work that a package of its own adds beside requests.
-import type { Context, Effect, Scope } from "effect";
+// The seam between an app and what a package of its own adds to it.
+import type { Context, Effect, Layer, Scope } from "effect";
+import type { AnyConfig } from "./config";
 import type { AnyDatabaseHandle } from "./db";
 import type { resolveDispatchOptions } from "./events/dispatcher";
 import type { EventsDefinition } from "./events/hub";
 import type { DurableWork } from "./durable";
 import type { FailurePlace } from "./failures";
 import type { DeclaredSchedule, Scheduler } from "./schedule-control";
+import type { AppNeeds } from "./server";
 
 /**
- * Work beside requests that a package adds to an app, such as schedules.
+ * What a package adds to an app, such as schedules or files.
  *
  * For Brick's own packages: it can change in any release.
  */
 export interface AppPart {
-  /** Checks what the app declared, once, when the app is made. Throws what is wrong. */
-  readonly bind: (app: {
+  /**
+   * The part's work beside requests, which gives the app events. Checks what the
+   * app declared, once, when the app is made. Throws what is wrong.
+   */
+  readonly bind?: (app: {
     readonly databases: readonly AnyDatabaseHandle[];
   }) => BoundPart;
   /** The schedules it runs, which a host reads in `needsOf(app)`. */
   readonly schedules?: readonly DeclaredSchedule[];
+  /** Routes the app serves for it. Claimed as Brick's own, so that no route of the app shadows one. */
+  readonly routes?: readonly PartRoute[];
+  /** What it provides to the app, such as the drivers that it was made with. */
+  readonly layer?: Layer.Layer<never>;
+  /** Every `Config` it reads, for the check at start. */
+  readonly configs?: readonly AnyConfig[];
+  /** What a host reads in `needsOf(app)`. */
+  readonly needs?: Partial<Pick<AppNeeds, "files" | "localFiles">>;
+}
+
+/** A route of a part. `handle` runs with the app's services and its clock. */
+export interface PartRoute {
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  readonly path: `/${string}`;
+  readonly handle: (request: Request) => Effect.Effect<Response>;
+}
+
+/**
+ * The mark of a value that brings a part to the app when a service lists it in
+ * `uses`: `value[USED_PART]` is a `UsedPart`.
+ */
+export const USED_PART: unique symbol = Symbol.for(
+  "brickkit.core.used-part",
+) as never;
+
+/**
+ * A kind of value that a service lists in `uses`, and that brings a part.
+ * Kinds with one `name` are one kind, so two copies of a package still make one
+ * part of the app.
+ */
+export interface UsedPart<T = any> {
+  readonly name: string;
+  /** The part of one app, of every value of the kind that its services list: at least one, each once. */
+  part(used: readonly T[]): AppPart;
 }
 
 /** A declaration, with the name of the service that has it. */

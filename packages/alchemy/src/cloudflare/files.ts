@@ -1,6 +1,10 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import type { FileDriver } from "@brickkit/core";
-import { abortable, inlineType, parts } from "@brickkit/core/host";
+import {
+  abortable,
+  type FileDriver,
+  inlineType,
+  parts,
+} from "@brickkit/core/host";
 import { type Context, Effect } from "effect";
 
 /** R2 takes parts of at least 5 MiB, all of one size but the last, and 10,000 of them. */

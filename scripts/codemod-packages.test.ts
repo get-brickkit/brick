@@ -671,6 +671,102 @@ export const t = Brick.scheduleTable("sqlite");
   );
 });
 
+test("moves files of a service into its uses, under a free name", () => {
+  const { text, left } = one(`import * as Brick from "@brickkit/core";
+
+// Receipts of an order.
+const files = Brick.Files("receipts", { driver: Brick.s3({ local: "x" }) });
+export const a = Brick.Service("a", { files: [files] });
+export const b = Brick.Service("b", { uses: [db], files: [files] });
+export const key = Layer.succeed(files.Driver)(Brick.s3({ local: "y" }));
+export type Kept = Brick.Files<"receipts"> | Brick.StoredFile;
+export type Made = ReturnType<typeof Brick.Files>;
+`);
+  expect(left).toEqual([]);
+  expect(text).toBe(`import * as Brick from "@brickkit/core";
+import { files as brickFiles, s3, type Files, type StoredFile } from "@brickkit/files";
+
+// Receipts of an order.
+const files = brickFiles("receipts", { driver: s3({ local: "x" }) });
+export const a = Brick.Service("a", { uses: [files] });
+export const b = Brick.Service("b", { uses: [db, files] });
+export const key = Layer.succeed(files)(s3({ local: "y" }));
+export type Kept = Files<"receipts"> | StoredFile;
+export type Made = ReturnType<typeof brickFiles>;
+`);
+});
+
+test("moves a named or aliased import of Files", () => {
+  const { files, left } = run({
+    "a.ts": `import { Files, Service } from "@brickkit/core";
+export const r = Files("r");
+export const keep = (of: Files<"r">) => of.in("t");
+export const s = Service("s", { files: [r] });
+`,
+    "b.ts": `import { Files as Place } from "@brickkit/core";
+import { r } from "./a";
+export const p = Place("p");
+export const keys = [p.Driver, r.Driver];
+`,
+  });
+  expect(left).toEqual([]);
+  expect(files["a.ts"]).toBe(`import { Service } from "@brickkit/core";
+import { type Files, files } from "@brickkit/files";
+export const r = files("r");
+export const keep = (of: Files<"r">) => of.in("t");
+export const s = Service("s", { uses: [r] });
+`);
+  expect(files["b.ts"]).toBe(`import { files as Place } from "@brickkit/files";
+import { r } from "./a";
+export const p = Place("p");
+export const keys = [p, r];
+`);
+});
+
+test("prints what only a person can move of the files", () => {
+  const { text, left } = one(`import * as Brick from "@brickkit/core";
+import { type FileStorage } from "@brickkit/core";
+export { Files } from "@brickkit/core";
+
+const driver = Brick.s3({ bucket: "b" });
+export const storage = Brick.Storage({ driver });
+export const cache = Brick.Storage({ driver: Brick.memory() });
+export const a = Brick.Service("a", { uses, files: [receipts] });
+export const b = Brick.Service("b", { ...rest, files: [receipts] });
+export const app = Brick.App({ files: [storage] });
+export const c: Brick.StorageOf<typeof driver> = storage;
+export const d: Brick.StorageDriver = driver;
+export const config = { trim: { remove: ["brick:files"] } };
+`);
+  expect(places(left)).toEqual(
+    [2, 3, 6, 8, 9, 10, 11, 12, 13].map((line) => `app.ts:${line}`),
+  );
+  expect(text).toContain("Brick.Storage({ driver });");
+});
+
+test("moves a listener, a schedule, a workflow and files of one file at once", () => {
+  const { text, left } = one(`import * as Brick from "@brickkit/core";
+
+export const receipts = Brick.Files("receipts");
+export const orders = Brick.Service("orders", { files: [receipts] });
+orders.listener({ name: "a", on: "x", workflow: true, run: function* () {} });
+orders.schedule({ name: "b", every: "1h", run: () => {} });
+export const c = Brick.Workflow.make({ name: "c" });
+`);
+  expect(left).toEqual([]);
+  expect(text).toBe(`import * as Brick from "@brickkit/core";
+import { schedule } from "@brickkit/schedules";
+import { durable, Workflow } from "@brickkit/workflows";
+import { files } from "@brickkit/files";
+
+export const receipts = files("receipts");
+export const orders = Brick.Service("orders", { uses: [receipts] });
+orders.listener({ name: "a", on: "x", run: durable(function* () {}) });
+schedule(orders, { name: "b", every: "1h", run: () => {} });
+export const c = Workflow.make({ name: "c" });
+`);
+});
+
 test("adds the package beside core in the nearest package.json that lists it", () => {
   const dir = mkdtempSync(join(tmpdir(), "brick-codemod-packages-"));
   try {
@@ -898,4 +994,22 @@ test("turns the three examples of 0.21 into those of today", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("prints a storage whose driver is chosen between two s3(), and an export of Files", () => {
+  const { left } = one(`import { Files, s3, Storage } from "@brickkit/core";
+export const storage = Storage({ driver: live ? s3() : s3({ local: "./data" }) });
+export const receipts = Files("receipts");
+export { Files };
+`);
+  expect(places(left)).toEqual(["app.ts:2", "app.ts:4"]);
+});
+
+test("leaves the files of a service whose options have a spread", () => {
+  const { left } = one(`import * as Brick from "@brickkit/core";
+import { r, Db, o } from "./parts";
+export const a = Brick.Service("a", { files: [r], uses: [Db], ...o });
+export const b = Brick.Service("b", { ...o, files: [r] });
+`);
+  expect(places(left)).toEqual(["app.ts:3", "app.ts:4"]);
 });

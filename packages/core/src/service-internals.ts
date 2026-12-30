@@ -1,6 +1,12 @@
 import { definitionSite } from "./definition-site";
 import type { EventRef } from "./events/catalog";
-import type { Declarable, Declared, PartKind } from "./part";
+import {
+  type Declarable,
+  type Declared,
+  type PartKind,
+  USED_PART,
+  type UsedPart,
+} from "./part";
 import type { AnyService } from "./service";
 
 /** What the plugin system needs of a service beyond its public API. */
@@ -67,7 +73,11 @@ export function declareOn<T extends Declarable>(
   return own.declare(kind, made, definitionSite(kind.url));
 }
 
-/** The parts that run what the services declared, one for each kind. */
+/** Whether a value in `uses` brings a part. */
+export const usedPartOf = (value: unknown): UsedPart | undefined =>
+  (value as { readonly [USED_PART]?: UsedPart })[USED_PART];
+
+/** The parts of what the services declared and of what they use, one for each kind. */
 export function partsOf(services: readonly AnyService[]) {
   const kinds = new Map<
     string,
@@ -82,5 +92,17 @@ export function partsOf(services: readonly AnyService[]) {
       if (found) found.declared.push(...declared);
       else kinds.set(kind.name, { kind, declared: [...declared] });
     }
-  return [...kinds.values()].map(({ kind, declared }) => kind.part(declared));
+  const used = new Map<string, { kind: UsedPart; values: Set<unknown> }>();
+  for (const service of services)
+    for (const value of service.uses) {
+      const kind = usedPartOf(value);
+      if (!kind) continue;
+      const found = used.get(kind.name);
+      if (found) found.values.add(value);
+      else used.set(kind.name, { kind, values: new Set([value]) });
+    }
+  return [
+    ...[...kinds.values()].map(({ kind, declared }) => kind.part(declared)),
+    ...[...used.values()].map(({ kind, values }) => kind.part([...values])),
+  ];
 }

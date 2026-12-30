@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { Clock, Context, Effect, Layer, Option } from "effect";
 import { configsOf, holdConfigs, readSetting, type Setting } from "./config";
-import { fileStorage, type FileDriver, type FileStorage } from "./file-storage";
 import { StorageError, StorageUnavailableError } from "./storage-errors";
 import { oneCopyHelp } from "./version";
 
@@ -80,9 +79,6 @@ export interface KeyValueDriver {
   ): Promise<boolean>;
 }
 
-/** Every kind of storage driver; `kind` decides the handle `Brick.Storage` returns. */
-export type StorageDriver = KeyValueDriver | FileDriver;
-
 /** The handle of a key-value storage. App keys live apart from Brick's own. */
 export interface KeyValueStorage extends KeyValueMethods {
   readonly kind: "key-value";
@@ -98,13 +94,6 @@ export interface FrameworkStorage extends KeyValueMethods {
     expected: string,
   ): Effect.Effect<boolean, StorageError | StorageUnavailableError>;
 }
-
-/** The handle `Brick.Storage` returns for a driver. */
-export type StorageOf<D extends StorageDriver> = D extends KeyValueDriver
-  ? KeyValueStorage
-  : D extends FileDriver
-    ? FileStorage
-    : never;
 
 const APP_PREFIX = "app:";
 const BRICK_PREFIX = "brick:storage:";
@@ -278,28 +267,27 @@ function side(given: KeyValueDriver, prefix: string) {
 }
 
 /**
- * Declare a storage. The driver decides its kind: `redis()` and `memory()` make
- * key-value storage, `s3()` file storage kept per tenant. Nothing connects until
- * the first call.
+ * Declare a key-value storage. Nothing connects until the first call. Files are
+ * kept by `@brickkit/files`.
  *
  * @param options - `driver`: `redis({ url })`, or `memory()` for tests and local
- * development; `s3({ bucket, prefix, local })` for files.
- * @returns The handle. Key-value: `get`, `put`, `putIfAbsent`, `increment`,
- * `delete` and `close`, each an Effect, and `layer`, which closes it with the
- * app. File: `in(tenant)`, which has `put`, `url`, `get` and `delete`.
+ * development.
+ * @returns The handle: `get`, `put`, `putIfAbsent`, `increment`, `delete` and
+ * `close`, each an Effect, and `layer`, which closes it with the app.
  * @example
  * export const cache = Brick.Storage({ driver: redis({ url: Config.Redacted("REDIS_URL") }) });
  * // in an action
  * yield* cache.put(`otp:${input.email}`, code, 5 * 60_000);
  */
-export function Storage<D extends StorageDriver>(options: {
-  driver: D;
-}): StorageOf<D> {
+export function Storage(options: { driver: KeyValueDriver }): KeyValueStorage {
   const driver = options?.driver;
-  if (driver?.kind === "file") return fileStorage(driver) as StorageOf<D>;
+  if ((driver as { kind?: unknown } | undefined)?.kind === "file")
+    throw new Error(
+      "Brick.Storage takes a key-value driver, such as redis() or memory(). Files are kept by @brickkit/files (`bun add @brickkit/files`): files(name, { driver: s3() }), in the `uses` of a service.",
+    );
   if (driver?.kind !== "key-value")
     throw new Error(
-      "Brick.Storage needs a driver, such as redis(), memory() or s3()",
+      "Brick.Storage needs a driver, such as redis() or memory()",
     );
   const handle = {
     ...side(driver, APP_PREFIX),
@@ -316,7 +304,7 @@ export function Storage<D extends StorageDriver>(options: {
         driver.compareAndDelete(BRICK_PREFIX + key, expected, now),
       ),
   });
-  return holdConfigs(handle, configsOf(driver)) as StorageOf<D>;
+  return holdConfigs(handle, configsOf(driver));
 }
 
 /** Options of the `redis()` storage driver. */

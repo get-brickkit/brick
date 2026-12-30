@@ -1,5 +1,6 @@
 // What an app or a library exports, one of each kind. `scripts/declarations.test.ts` emits its declarations.
 import * as Brick from "@brickkit/core";
+import { files as namedFiles } from "@brickkit/files";
 import { schedule, scheduleTable } from "@brickkit/schedules";
 import { durable, workflowEngine } from "@brickkit/workflows";
 import { TestApp } from "@brickkit/core/testing";
@@ -57,7 +58,7 @@ export const Authenticated = Brick.Middleware({
   resolve: () => Effect.succeed({ id: "u" }),
   identity: (actor) => ({ id: actor.id }),
 });
-export const files = Brick.Files("receipts");
+export const files = namedFiles("receipts");
 export const storage = Brick.Storage({ driver: Brick.memory() });
 export const events = Brick.Events;
 
@@ -65,8 +66,7 @@ export const plain = Brick.Service("plain", { database: postgres });
 export const service = Brick.Service("notes", {
   database,
   middleware: [Authenticated],
-  uses: [Mailer],
-  files: [files],
+  uses: [Mailer, files],
   events: { made: Schema.Struct({ id: Schema.String }) },
 });
 

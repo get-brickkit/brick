@@ -3,7 +3,6 @@ import { asRun, markedInRequest } from "./told";
 import { existsSync } from "node:fs";
 import {
   Cause,
-  Clock,
   ConfigProvider,
   Context,
   Effect,
@@ -101,13 +100,6 @@ import {
   isQuiet,
   toErrorResponse,
 } from "./errors";
-import {
-  LOCAL_FILES_ROUTE,
-  localFileDirs,
-  localDirOf,
-  localFilesRoute,
-  type FileStorage,
-} from "./file-storage";
 import { formObject } from "./form";
 import { brickLogger } from "./logger";
 import {
@@ -171,8 +163,8 @@ import {
 } from "./db";
 import type { EventListener } from "./events/types";
 import type { DeclaredSchedule } from "./schedule-control";
-import { partsOf } from "./service-internals";
-import type { AnyFiles, Files } from "./files";
+import { partsOf, usedPartOf } from "./service-internals";
+import type { HostedFiles } from "./file-driver";
 import type { PluginInstance } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
 import {
@@ -276,12 +268,6 @@ export interface AppOptions<
    * sets that. See `Role`.
    */
   role?: Role;
-  /**
-   * The file storages whose local directory (`s3({ local })`) the app serves
-   * signed links from, at `/_brick/files`. Only these are served. Provide each
-   * one to the callbacks as a service from `layer`.
-   */
-  files?: readonly FileStorage[];
   /** The route prefix of actions (default `/api`). */
   prefix?: string;
   /** `title`, `version` and `description` go in the OpenAPI document. */
@@ -893,7 +879,7 @@ export interface AppNeeds {
   /** Its databases without a URL. */
   readonly databases: readonly HostedDatabase<string, any>[];
   /** Its files without a driver. */
-  readonly files: readonly Files<string, any>[];
+  readonly files: readonly HostedFiles[];
   readonly listeners: readonly EventListener[];
   readonly schedules: readonly DeclaredSchedule[];
   /** Whether it has sockets, raw ones included. */
@@ -918,7 +904,7 @@ export interface AppNeeds {
   readonly redisStorage: boolean;
   /** Whether its typed sockets use `redisBroker()`. */
   readonly redisBroker: boolean;
-  /** Its file storages that write to a local directory. `name` is that of `Brick.Files`. */
+  /** Its files that are kept in a local directory. `name` is that of `files`. */
   readonly localFiles: readonly {
     readonly name?: string;
     readonly dir: string;
@@ -1056,7 +1042,7 @@ export function createApp(
     swaggerPath = "/swagger",
     requestLogging = true,
   } = options;
-  rejectRemoved("Brick.App()", options, ["secrets"]);
+  rejectRemoved("Brick.App()", options, ["secrets", "files"]);
   refuseIgnored("app", "Brick.App()", options);
   refuseIgnoredIn("pages", "Brick.App()", {
     static: options.static,
@@ -1092,23 +1078,9 @@ export function createApp(
           services.flatMap((service) => installedPlugins(service)),
           options.plugins ?? [],
         );
-  const files = new Map<string, AnyFiles>();
-  for (const service of services)
-    for (const named of service.files) {
-      const other = files.get(named.name);
-      if (other && other !== named)
-        throw new DuplicateNameError(
-          `Brick: two files are named "${named.name}". Give each Brick.Files(name) its own, or share one between the services.`,
-        );
-      files.set(named.name, named);
-    }
-  const placed = [...files.values()].filter(({ driver }) => driver);
-  if (options.files?.length) useFeature("files");
+  // Made here: a part checks what the app declared, and may claim routes.
+  const parts = partsOf(services);
   if (options.sockets) useFeature("sockets");
-  const localDirs =
-    typeof BRICK_WITHOUT_FILES !== "undefined"
-      ? new Set<string>()
-      : localFileDirs([...(options.files ?? []), ...placed]);
 
   // Routes the app serves, by key; `true` marks a plugin's. Built-ins first, so nothing shadows them.
   const claimed = new Map<string, boolean>();
@@ -1155,7 +1127,8 @@ export function createApp(
   if (docs)
     for (const path of [openApiPath, docsPath, swaggerPath]) builtIn(path);
   builtIn("/_brick/services");
-  if (localDirs.size) builtIn(LOCAL_FILES_ROUTE);
+  const partRoutes = parts.flatMap((part) => part.routes ?? []);
+  for (const { method, path } of partRoutes) claim(method, path);
 
   const serveFile = options.static && staticFiles(options.static, prefix);
   const endpointDefs: EndpointDefinition[] = [];
@@ -1316,13 +1289,9 @@ export function createApp(
     ]),
     ...Object.values(options.config ?? {}),
     ...plugins.configs,
-    ...[
-      ...handles.values(),
-      ...storages,
-      ...(options.files ?? []),
-      ...placed,
-      broker,
-    ].flatMap(configsOf),
+    ...[...handles.values(), ...storages].flatMap(configsOf),
+    ...parts.flatMap((part) => part.configs ?? []),
+    ...configsOf(broker),
   ];
   const infrastructure: Layer.Layer<never, any, never>[] = [
     Layer.succeed(ProcessRole)(role),
@@ -1334,7 +1303,7 @@ export function createApp(
     ),
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
-    ...placed.map(({ Driver, driver }) => Layer.succeed(Driver)(driver!)),
+    ...parts.flatMap((part) => (part.layer ? [part.layer] : [])),
     ...(typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry
       ? [
           telemetryLayerOf(
@@ -1375,6 +1344,8 @@ export function createApp(
           Layer.effectDiscard(checkAtStart).pipe(Layer.provideMerge(appConfig)),
         ),
       );
+  /** The files that the host or the app's `layer` has to place. */
+  const hostedFiles = parts.flatMap((part) => part.needs?.files ?? []);
   /** What the services say they need, and `context` does not have. */
   const missingFrom = (context: Context.Context<never>): string[] => {
     const has = (key: Context.Key<any, any>) =>
@@ -1382,7 +1353,8 @@ export function createApp(
     const users = new Map<string, string[]>();
     for (const service of services)
       for (const key of service.uses)
-        if (!OWN_SERVICES.includes(key.key) && !has(key))
+        // What brings a part, the part provides or names.
+        if (!usedPartOf(key) && !OWN_SERVICES.includes(key.key) && !has(key))
           users.set(key.key, [...(users.get(key.key) ?? []), service.name]);
     return [
       ...[...users].map(
@@ -1391,8 +1363,8 @@ export function createApp(
       ...hosted
         .filter((database) => !has(database.Client))
         .map(({ name }) => `the Postgres client of the database "${name}"`),
-      ...[...files.values()]
-        .filter(({ driver, Driver }) => !driver && !has(Driver))
+      ...hostedFiles
+        .filter((files) => !has(files))
         .map(({ name }) => `the driver of the files "${name}"`),
     ];
   };
@@ -1437,11 +1409,12 @@ export function createApp(
       "schedules",
     ]);
   const listeners = services.flatMap((service) => service.listListeners());
-  const parts = partsOf(services);
   const schedules = parts.flatMap((part) => part.schedules ?? []);
+  // A part without work beside requests gives the app no events.
+  const beside = parts.filter((part) => part.bind);
   const eventsOptions =
-    options.events || listeners.length || parts.length
-      ? { ...options.events, listeners, parts }
+    options.events || listeners.length || beside.length
+      ? { ...options.events, listeners, parts: beside }
       : undefined;
   const events =
     eventsOptions && createEvents(eventsOptions, services, telemetry, role);
@@ -1982,27 +1955,18 @@ export function createApp(
         identity,
       ),
     ),
-    ...(typeof BRICK_WITHOUT_FILES === "undefined" && localDirs.size
-      ? [
-          HttpRouter.route(
-            "GET",
-            LOCAL_FILES_ROUTE,
-            serve(
-              (_, web) =>
-                Effect.gen(function* () {
-                  // The app's own clock, which a test replaces with a `TestClock`.
-                  const now = yield* inApp(Clock.currentTimeMillis);
-                  return HttpServerResponse.fromWeb(
-                    yield* Effect.promise(() =>
-                      localFilesRoute(localDirs)(web, now),
-                    ),
-                  );
-                }),
-              identity,
-            ),
-          ),
-        ]
-      : []),
+    ...partRoutes.map(({ method, path, handle }) =>
+      HttpRouter.route(
+        method,
+        path,
+        serve(
+          // In the app, so a `TestClock` there is the route's clock too.
+          (_, web) =>
+            Effect.map(inApp(handle(web)), HttpServerResponse.fromWeb),
+          identity,
+        ),
+      ),
+    ),
   ];
   // 0.16's Elysia answered an unmatched route with its own problem+json and no Brick headers.
   const notFound = Effect.gen(function* () {
@@ -2775,16 +2739,6 @@ export function createApp(
       )
       .map((service) => service.storage ?? options.storage),
   });
-  const localFiles = (): AppNeeds["localFiles"] =>
-    typeof BRICK_WITHOUT_FILES !== "undefined"
-      ? []
-      : [...placed, ...(options.files ?? [])].flatMap((storage) => {
-          const dir = localDirOf(storage);
-          if (!dir) return [];
-          return "name" in storage
-            ? [{ name: storage.name as string, dir }]
-            : [{ dir }];
-        });
   Object.defineProperty(app, HOSTING, {
     get: (): Hosting => {
       const { requests, listeners: delivering } = counters();
@@ -2795,7 +2749,7 @@ export function createApp(
         needs: {
           configs: configs(),
           databases: hosted,
-          files: [...files.values()].filter(({ driver }) => !driver),
+          files: hostedFiles,
           listeners,
           schedules,
           sockets: definition.sockets.length + raw.paths.length > 0,
@@ -2824,7 +2778,7 @@ export function createApp(
           ),
           redisStorage: [...storages].some(isRedis),
           redisBroker: definition.sockets.length > 0 && isRedisBroker(broker),
-          localFiles: localFiles(),
+          localFiles: parts.flatMap((part) => part.needs?.localFiles ?? []),
           background: wasUsed("background"),
           workflows: wasUsed("workflows"),
         },

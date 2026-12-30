@@ -59,7 +59,7 @@ test("every generated API reference page keeps a redirect from its old URL", () 
   expect([...apiReference].sort()).toEqual(
     // An entry point added since the move has no old URL.
     ENTRY_POINTS.map((entry) => entry.slug)
-      .filter((slug) => slug !== "schedules" && slug !== "workflows")
+      .filter((slug) => !["files", "schedules", "workflows"].includes(slug))
       .sort(),
   );
   for (const slug of apiReference)

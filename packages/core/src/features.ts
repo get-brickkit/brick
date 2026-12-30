@@ -1,7 +1,6 @@
 declare global {
   // What `brick build --compile` defines, with Bun's `define`. Read each with `typeof` where the code is, as the
   // bundler drops a branch only when it can see the test.
-  var BRICK_WITHOUT_FILES: true | undefined;
   /** No part of Brick: an executable that cannot make code from text, unless `build.trim.allow` names `interpreter`. */
   var BRICK_WITHOUT_JIT: true | undefined;
   var BRICK_WITHOUT_OPENAPI: true | undefined;
@@ -12,7 +11,6 @@ declare global {
 }
 
 export type Feature =
-  | "files"
   | "openapi"
   | "plugins"
   | "sockets"
@@ -31,7 +29,6 @@ const used = ((globalThis as Record<symbol, unknown>)[FEATURES] ??
 (globalThis as Record<symbol, unknown>)[FEATURES] = used;
 
 const without = new Set<Feature | "">([
-  typeof BRICK_WITHOUT_FILES === "undefined" ? "" : "files",
   typeof BRICK_WITHOUT_OPENAPI === "undefined" ? "" : "openapi",
   typeof BRICK_WITHOUT_PLUGINS === "undefined" ? "" : "plugins",
   typeof BRICK_WITHOUT_SOCKETS === "undefined" ? "" : "sockets",

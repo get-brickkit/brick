@@ -28,7 +28,7 @@ it("lets a project emit declarations for all it makes with @brickkit/core", () =
     const installed = join(dir, "node_modules/@brickkit/core");
     for (const part of ["package.json", "dist"]) {
       cpSync(join(core, part), join(installed, part), { recursive: true });
-      for (const name of ["schedules", "workflows"])
+      for (const name of ["files", "schedules", "workflows"])
         cpSync(
           join(root, "packages", name, part),
           join(installed, "..", name, part),

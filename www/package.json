@@ -63,6 +63,7 @@
     "@brickkit/alchemy": "workspace:*",
     "@brickkit/cli": "workspace:*",
     "@brickkit/core": "workspace:*",
+    "@brickkit/files": "workspace:*",
     "@brickkit/schedules": "workspace:*",
     "@brickkit/workflows": "workspace:*",
     "@effect/sql-pg": "catalog:",

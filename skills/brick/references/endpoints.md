@@ -59,7 +59,7 @@ export default Brick.App({
 - `streamBody: true` starts the handler before the body has arrived. Read it from `request.body`; `body` is `undefined`. Use it for a large upload with `putStream`: see `files.md`. It does not go with `maxBodyBytes`: cap the stream in the handler. Endpoints of plugins do not have it.
 - Under `app.listen`, a `streamBody` request is cut after 60 seconds in which no byte of the body moved. In your own `Bun.serve`, set `idleTimeout`: its default is 10 seconds. A middleware there must not read `request.clone()`.
 - An endpoint on `/*` takes only what no other route answers.
-- It uses `Brick.Files` that any service of the app lists: see `files.md`.
+- It uses files of `@brickkit/files` that the `uses` of a service of the app lists: see `files.md`.
 - A plugin mounts one with `routes.endpoint`: see `plugins.md`. For a signed provider callback, use a webhook: see `webhooks.md`.
 
 ## Serve a built front end

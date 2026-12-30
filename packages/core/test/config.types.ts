@@ -2,6 +2,7 @@
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Config, Effect, type Redacted, Schema } from "effect";
 import * as Brick from "../src";
+import { s3 } from "../../files/src";
 import type { Equal } from "./type-assert";
 import { schedule } from "../../schedules/src";
 
@@ -73,7 +74,7 @@ Brick.Database("a", { sqlite: Config.String("FILE"), tables: {} });
 Brick.Database("b", { postgres: Config.Port("PORT"), tables: {} });
 Brick.redis({ url: Config.Redacted("REDIS_URL") });
 Brick.redisBroker({ url: Config.String("REDIS_URL") });
-Brick.s3({ bucket: "b", secretAccessKey: Config.Redacted("KEY") });
+s3({ bucket: "b", secretAccessKey: Config.Redacted("KEY") });
 Brick.stripeSignature({
   secret: [Config.Redacted("NEW"), Config.String("OLD"), "plain"],
 });

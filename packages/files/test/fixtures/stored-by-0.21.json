@@ -1,0 +1,10 @@
+{
+  "dir": "/tmp/brick-files-from-0.21",
+  "link": "/_brick/files?token=eyJkaXJEaWdlc3QiOiI1ZTVjNzM3OTY5ZmVmOTdkNzA0ZTRlZjFkN2JhNmIzYzUyMGYyZGI5OGQ3ZjRiZWJmOTdjNmVkNjMzNjM0ZTg4Iiwia2V5IjoiZmlsZXMvODIyYjMzYWQ4N2MxNDhhMGEyMGE1YmE3Y2Q1ZWJjYWE2OGQzNmExOGU3YWFkMTY1NTU0OTAzZjUyY2E4Mjc1Ny8yMDI2L3JlY2VpcHQudHh0IiwiZXhwaXJlc0F0Ijo2MDQ4MDAwMDAsImRpc3Bvc2l0aW9uIjoiYXR0YWNobWVudDsgZmlsZW5hbWU9XCJyZWNlaXB0LnR4dFwiOyBmaWxlbmFtZSo9VVRGLTgnJ3JlY2VpcHQudHh0In0.M9upqjrHTS5aZ5v0QzeuIu6wc-YZEyGphuVnGSdXBd0",
+  "files": {
+    ".brick-link-key": "Cx23UPQbbzo/5VwgFAKNgJB/EB0UA676tlT9kgB2edg=",
+    ".gitignore": "Kgo=",
+    "files/822b33ad87c148a0a20a5ba7cd5ebcaa68d36a18e7aad165554903f52ca82757/2026/receipt.txt": "cGFpZCBpbiAwLjIx",
+    "files/822b33ad87c148a0a20a5ba7cd5ebcaa68d36a18e7aad165554903f52ca82757/2026/receipt.txt.type": "dGV4dC9wbGFpbg=="
+  }
+}

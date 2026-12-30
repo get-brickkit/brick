@@ -2,8 +2,11 @@
 
 Docs: `https://www.brickkit.dev/docs/files-and-storage.md`, `/docs/guides/upload-a-file.md`
 
+Files are a package of their own: `bun add @brickkit/core @brickkit/files`, with the same version for every `@brickkit` package. `UploadedFile`, `UploadedFiles` and `static` are in `@brickkit/core`.
+
 ```ts title="src/documents.ts"
 import * as Brick from "@brickkit/core";
+import { files, s3 } from "@brickkit/files";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string; team: string }>()(
@@ -18,12 +21,12 @@ const Authenticated = Brick.Middleware({
       : Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
 });
 
-export const files = Brick.Files("documents", {
-  driver: Brick.s3({ local: "./uploads" }), // s3({ bucket }) in production
+export const uploads = files("documents", {
+  driver: s3({ local: "./uploads" }), // s3({ bucket }) in production
 });
 const documents = Brick.Service("documents", {
   middleware: [Authenticated],
-  files: [files],
+  uses: [uploads],
 });
 
 // multipart/form-data, with the file in the field `file`
@@ -37,7 +40,7 @@ export const upload = documents.action({
   }),
   output: Schema.Struct({ id: Schema.String, url: Schema.String }),
   execute: function* ({ input }) {
-    const mine = files.in((yield* Actor).team);
+    const mine = uploads.in((yield* Actor).team);
     const { id } = yield* mine.put(input.file); // keep the id in your own table
     return { id, url: yield* mine.url(id, { download: input.file.name }) };
   },
@@ -56,18 +59,19 @@ export default Brick.App({ services: [documents] });
 
 ## Store and link
 
-- List the files on the service: `Brick.Service(name, { files: [documents] })`. An action, webhook, listener or schedule that uses files not listed is a type error. No layer is needed.
-- A raw endpoint calls `files.in(tenant)` too. List the files on any service of the app. The compiler does not check an endpoint: files that no service lists answer 500.
-- `files.in(tenant)` names the owner, and one tenant never reaches another's files. It has `put`, `putStream`, `get`, `url` and `delete`.
-- Without a `driver`, the host places the files, as Cloudflare does.
+- List the files on the service: `Brick.Service(name, { uses: [uploads] })`. An action, webhook, listener or schedule that uses files not listed is a type error. No layer is needed.
+- A raw endpoint or a background loop calls `uploads.in(tenant)` too. List the files in the `uses` of a service of the app. The compiler does not check an endpoint: files that no service lists answer 500, and have no links.
+- `uploads.in(tenant)` names the owner, and one tenant never reaches another's files. It has `put`, `putStream`, `get`, `url` and `delete`.
+- Without a `driver`, the host places the files, as Cloudflare does. Without a host, provide one in the app's `layer`: `Layer.succeed(uploads)(s3({ bucket }))`. The app serves the links of a `local` driver only when `files` got it, not the `layer`.
 - `url(id, { expiresInMs, download, disposition })` presigns a link on S3 and signs a local link otherwise. One call works on both.
 - A link downloads the file. `disposition: "inline"` shows it in the browser only when the stored type is PNG, JPEG, GIF, WebP or AVIF, PDF, plain text, audio or video. Every other type stays an attachment. On S3, an inline link costs one `HEAD` request.
-- A handle from `Brick.Storage({ driver: s3() })` has the same `in(tenant)`. Provide it as a service in a layer, and pass it to `Brick.App({ files: [files] })` to serve its local links. That option takes only such a handle: `Brick.Files` there is a type error.
+- The name is no part of a key in the bucket or the folder.
+- `Brick.Files`, the `files` option of a service and of `Brick.App`, and `Brick.Storage({ driver: s3() })` are gone. An app that has them follows `https://www.brickkit.dev/docs/upgrade-from-0-21.md`.
 
 ## Ids and keys
 
 - An id is a UUID that `put` makes.
-- `files.in(tenant, { ids: "key" })` takes keys that you choose, or that are in the bucket already, relative to `<prefix><tenant>/`. `put(blob, { id })` replaces the file there.
+- `uploads.in(tenant, { ids: "key" })` takes keys that you choose, or that are in the bucket already, relative to `<prefix><tenant>/`. `put(blob, { id })` replaces the file there.
 - A key is refused when it has an empty, `.` or `..` segment, a leading or trailing `/`, a backslash, a control character or a lone surrogate, or is over 1024 bytes.
 - For a refused id, `url` fails with `NotFound`, `get` answers `undefined` and `put` fails with `StorageError`.
 
@@ -75,10 +79,10 @@ export default Brick.App({ services: [documents] });
 
 ```ts title="src/import.ts"
 import { Stream } from "effect";
-import { files } from "./documents";
+import { uploads } from "./documents";
 
 export const importVideo = (team: string, source: Response) =>
-  files.in(team).putStream(
+  uploads.in(team).putStream(
     Stream.fromReadableStream({
       evaluate: () => source.body!,
       onError: (cause) => new Error("The download broke off", { cause }),

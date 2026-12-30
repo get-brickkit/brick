@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { Config, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import * as Brick from "../src";
+import { files, s3 } from "../../files/src";
 import {
   needsOf,
   socketsOf,
@@ -29,10 +30,10 @@ describe("needsOf", () => {
 
   it("lists what a platform has to give the app, and only that", () => {
     const token = Config.Redacted("HOST_TOKEN");
-    const files = Brick.Files("needs");
+    const needed = files("needs");
     const service = Brick.Service("host_needs", {
       config: { token },
-      files: [files, Brick.Files("own", { driver: Brick.s3({ local: "x" }) })],
+      uses: [needed, files("own", { driver: s3({ local: "x" }) })],
       database: Brick.Database("placed", { engine: "postgres", tables: {} }),
     });
     const app = Brick.App({ services: [service] });

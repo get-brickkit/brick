@@ -20,7 +20,7 @@ Brick on Effect alone. Apps and typed clients written for 0.16, which ran on Ely
   - No platform package.
 - **App.**
   - `Brick.App({ services, layer, prefix, title, version, docs, cors, endpoints, events, ... })` returns `{ fetch, handle, listen, stop, endpoint, listEndpoints, definition }`. Without `services` it serves the global registry, which `Brick.Service` fills.
-  - A service has no `deps`: what its code uses is a `Context.Service` provided by `layer`, read with `yield*`. A file storage handle names the tenant on each call (`files.in(tenant)`), and `/_brick/files` serves only the storages passed as `Brick.App({ files })`.
+  - A service has no `deps`: what its code uses is a `Context.Service` provided by `layer`, read with `yield*`. The files of `@brickkit/files` name the tenant on each call (`files.in(tenant)`), and `/_brick/files` serves only those in the `uses` of the app's services.
   - Apps log with `Effect.log`, and `ctx` has no `logger`. `Brick.App()` installs `brickLogger` in the runtime, so a line prints as `[LEVEL] message`, becomes a span event while a dashboard collects logs, and carries the call's `requestId` and `traceId` as annotations. A logger the app's `layer` provides replaces it.
   - `emitEvent(event, payload)` takes no `ctx`: it reads the running call from the Effect context, and outside a call records in the app's only outbox database, or in that of the service whose name starts the event name.
   - File fields are Schemas (`UploadedFile`, `UploadedFiles`), read from `multipart/form-data` by the server.

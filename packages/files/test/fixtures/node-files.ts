@@ -5,7 +5,9 @@ import { once } from "node:events";
 import { createServer } from "node:net";
 import { Readable } from "node:stream";
 import { Effect, Fiber, Schema, Stream } from "effect";
-import * as Brick from "../../src";
+import * as Brick from "../../../core/src";
+import { files, s3 as localS3 } from "../../src";
+import { storage } from "../storage";
 
 const [endpoint, slowEndpoint, failingEndpoint, dir] = process.argv.slice(2);
 assert.equal(typeof Bun, "undefined");
@@ -16,7 +18,7 @@ const flip = <A, E>(effect: Effect.Effect<A, E>) => run(Effect.flip(effect));
 const digest = (bytes: ArrayBuffer | Uint8Array) =>
   createHash("sha256").update(new Uint8Array(bytes)).digest("hex");
 const s3 = (endpoint: string | undefined, options = {}) =>
-  Brick.s3({
+  localS3({
     bucket: "crm-uploads",
     prefix: "files/",
     endpoint,
@@ -28,8 +30,8 @@ const s3 = (endpoint: string | undefined, options = {}) =>
 const body = (mib: number) =>
   Array.from({ length: mib }, (_, i) => new Uint8Array(MiB).fill(i));
 
-for (const driver of [s3(endpoint), Brick.s3({ local: dir })]) {
-  const files = Brick.Storage({ driver }).in("acme corp", { ids: "key" });
+for (const driver of [s3(endpoint), localS3({ local: dir })]) {
+  const files = storage(driver).in("acme corp", { ids: "key" });
   const id = "docs/a b+c 日本.txt";
   const put = files.put(new Blob(["hey"], { type: "text/plain" }), { id });
   assert.deepEqual(await run(put), { id, size: 3, contentType: "text/plain" });
@@ -61,7 +63,7 @@ for (const driver of [s3(endpoint), Brick.s3({ local: dir })]) {
 }
 
 {
-  const files = Brick.Storage({ driver: s3(endpoint) }).in("acme");
+  const files = storage(s3(endpoint)).in("acme");
   const page = await run(files.put(new Blob(["x"], { type: "text/html" })));
   const pdf = await run(
     files.put(new Blob(["%PDF"], { type: "application/pdf" })),
@@ -86,7 +88,7 @@ for (const driver of [s3(endpoint), Brick.s3({ local: dir })]) {
 }
 
 {
-  const files = Brick.Storage({ driver: s3(slowEndpoint) }).in("acme");
+  const files = storage(s3(slowEndpoint)).in("acme");
   const waiting = Stream.concat(Stream.fromIterable(body(9)), Stream.never);
   const fiber = Effect.runFork(files.putStream(waiting, { maxBytes: 1e9 }));
   await new Promise((resolve) => setTimeout(resolve, 500));
@@ -106,15 +108,15 @@ for (const [driver, message] of [
   [s3(endpoint, { secretAccessKey: "no" }), /\(SignatureDoesNotMatch\)$/],
   [s3(endpoint, { accessKeyId: "" }), /^s3\(\): no credentials/],
 ] as const) {
-  const files = Brick.Storage({ driver }).in("acme");
+  const files = storage(driver).in("acme");
   const error = await flip(
     files.putStream(Stream.fromIterable(body(17)), { maxBytes: 1e9 }),
   );
   assert.match((error as Error).message, message);
 }
 
-const uploads = Brick.Files("uploads", { driver: Brick.s3({ local: dir }) });
-const crm = Brick.Service("crm", { files: [uploads] });
+const uploads = files("uploads", { driver: localS3({ local: dir }) });
+const crm = Brick.Service("crm", { uses: [uploads] });
 crm.action({
   name: "attach",
   public: true,
@@ -140,7 +142,7 @@ crm.action({
       { region: "s3cret\n" },
       { secretAccessKey: "s3cret\n" },
     ])
-      yield* Brick.Storage({ driver: s3(endpoint, options) })
+      yield* storage(s3(endpoint, options))
         .in("acme")
         .put(new Blob(["x"]))
         .pipe(
@@ -218,7 +220,7 @@ const received = async (ends = false) => {
   await new Promise((resolve) => setTimeout(resolve, 5));
   return stream;
 };
-for (const driver of [s3(endpoint), Brick.s3({ local: dir })])
+for (const driver of [s3(endpoint), localS3({ local: dir })])
   for (const change of [
     (chunks: Stream.Stream<Uint8Array, unknown>) => chunks,
     Stream.mapEffect(() => Effect.fail("the caller's own check")),
@@ -228,7 +230,7 @@ for (const driver of [s3(endpoint), Brick.s3({ local: dir })])
       evaluate: () => stream,
       onError: (error) => error,
     });
-    const files = Brick.Storage({ driver }).in("acme");
+    const files = storage(driver).in("acme");
     await flip(files.putStream(change(chunks), { maxBytes: 1000 }));
   }
 const refused = await app.fetch(

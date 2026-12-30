@@ -3,22 +3,22 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Config, Effect, Layer, Stream } from "effect";
-import * as Brick from "../src";
-import { track } from "./helpers";
+import * as Brick from "../../core/src";
+import { files, s3 } from "../src";
+import { track } from "../../core/test/helpers";
 
 const root = mkdtempSync(join(tmpdir(), "brick-named-files-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 let dirs = 0;
-const local = () => Brick.s3({ local: join(root, `store-${++dirs}`) });
+const local = () => s3({ local: join(root, `store-${++dirs}`) });
 let names = 0;
-const uses = <const F extends ReturnType<typeof Brick.Files<any>>[]>(
-  ...files: F
-) => Brick.Service(`named_files_${++names}`, { files });
+const uses = <const F extends ReturnType<typeof files<any>>[]>(...used: F) =>
+  Brick.Service(`named_files_${++names}`, { uses: used });
 
-describe("Brick.Files", () => {
+describe("files", () => {
   it("keeps files by itself with a driver, and serves the links of a local one", async () => {
-    const receipts = Brick.Files("receipts", { driver: local() });
-    const orders = Brick.Service("named_files_links", { files: [receipts] });
+    const receipts = files("receipts", { driver: local() });
+    const orders = Brick.Service("named_files_links", { uses: [receipts] });
     orders.action({
       name: "store",
       execute: function* () {
@@ -51,8 +51,8 @@ describe("Brick.Files", () => {
   });
 
   it("runs on the driver its host provides, and refuses to start without one", async () => {
-    const invoices = Brick.Files("invoices");
-    const billing = Brick.Service("named_files_hosted", { files: [invoices] });
+    const invoices = files("invoices");
+    const billing = Brick.Service("named_files_hosted", { uses: [invoices] });
     const put = billing.action({
       name: "put",
       execute: () => invoices.in("acme").put(new Blob(["x"])),
@@ -63,7 +63,7 @@ describe("Brick.Files", () => {
     const app = track(
       Brick.App({
         services: [billing],
-        layer: Layer.succeed(invoices.Driver)(local()),
+        layer: Layer.succeed(invoices)(local()),
       }),
     );
     await app.start();
@@ -71,9 +71,9 @@ describe("Brick.Files", () => {
   });
 
   it("names the files that nothing places", async () => {
-    const invoices = Brick.Files("unplaced");
+    const invoices = files("unplaced");
     const billing = Brick.Service("named_files_unplaced", {
-      files: [invoices],
+      uses: [invoices],
     });
     const app = track(
       Brick.App({ services: [billing], layer: Layer.empty }) as Brick.App,
@@ -87,8 +87,8 @@ describe("Brick.Files", () => {
     expect(() =>
       Brick.App({
         services: [
-          uses(Brick.Files("same", { driver: local() })),
-          uses(Brick.Files("same", { driver: local() })),
+          uses(files("same", { driver: local() })),
+          uses(files("same", { driver: local() })),
         ],
       }),
     ).toThrow('two files are named "same"');
@@ -96,8 +96,8 @@ describe("Brick.Files", () => {
       Brick.App({
         services: [
           uses(
-            Brick.Files("configured", {
-              driver: Brick.s3({ bucket: Config.String("NAMED_FILES_BUCKET") }),
+            files("configured", {
+              driver: s3({ bucket: Config.String("NAMED_FILES_BUCKET") }),
             }),
           ),
         ],
@@ -107,8 +107,8 @@ describe("Brick.Files", () => {
   });
 
   it("checks the tenant and the ids at the call", () => {
-    const files = Brick.Files("checked", { driver: local() });
-    expect(() => files.in("..")).toThrow("tenant");
-    expect(() => files.in("a", { ids: "path" as never })).toThrow("ids");
+    const checked = files("checked", { driver: local() });
+    expect(() => checked.in("..")).toThrow("tenant");
+    expect(() => checked.in("a", { ids: "path" as never })).toThrow("ids");
   });
 });

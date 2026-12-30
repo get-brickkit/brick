@@ -21,6 +21,7 @@ import {
 } from "effect";
 import { HttpRouter } from "effect/http";
 import * as Brick from "../src";
+import { files, s3 } from "../../files/src";
 import { configNames } from "../src/config";
 import { TestApp } from "../src/testing";
 import { get, track } from "./helpers";
@@ -236,6 +237,16 @@ describe("the check at start", () => {
             driver: Brick.redis({ url: Config.String("CACHE_URL") }),
           }),
         }),
+        Brick.Service("c", {
+          uses: [
+            files("receipts", {
+              driver: s3({
+                bucket: Config.String("BUCKET"),
+                secretAccessKey: Config.Redacted("S3_SECRET"),
+              }),
+            }),
+          ],
+        }),
       ],
       plugins: [
         Brick.Plugin({
@@ -243,14 +254,6 @@ describe("the check at start", () => {
           config: { key: Config.Redacted("PLUGIN_KEY") },
           app: () => {},
         })(),
-      ],
-      files: [
-        Brick.Storage({
-          driver: Brick.s3({
-            bucket: Config.String("BUCKET"),
-            secretAccessKey: Config.Redacted("S3_SECRET"),
-          }),
-        }),
       ],
       sockets: {
         broker: Brick.redisBroker({ url: Config.Redacted("BROKER_URL") }),

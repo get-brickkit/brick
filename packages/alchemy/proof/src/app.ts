@@ -1,5 +1,6 @@
 // The app the proof runs: nothing of Cloudflare in it.
 import * as Brick from "@brickkit/core";
+import { files } from "@brickkit/files";
 import { eq } from "drizzle-orm";
 import { boolean, integer, pgTable, serial, text } from "drizzle-orm/pg-core";
 import {
@@ -53,7 +54,7 @@ const invoices = pgTable("ledger_invoices", {
   booked: boolean().notNull().default(false),
 });
 
-const receipts = Brick.Files("receipts");
+const receipts = files("receipts");
 export const shopDb = Brick.Database("shop", {
   engine: "postgres",
   tables: {
@@ -71,8 +72,7 @@ export const ledgerDb = Brick.Database("ledger", {
 const Order = Schema.Struct({ id: Schema.String, email: Schema.String });
 const orders = Brick.Service("orders", {
   database: shopDb,
-  uses: [Mailer, Flood, WorkflowEngine.WorkflowEngine],
-  files: [receipts],
+  uses: [Mailer, Flood, WorkflowEngine.WorkflowEngine, receipts],
   config: { stripeKey: Config.Redacted("STRIPE_KEY") },
   events: { placed: Order },
 });

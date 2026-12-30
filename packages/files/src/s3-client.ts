@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { abortable, parts } from "./byte-stream";
+import { abortable, parts } from "@brickkit/core/part";
 
 export interface S3Settings {
   bucket: string;

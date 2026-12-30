@@ -54,7 +54,6 @@ The type is `AppOptions`. Nested option types link to the [`@brickkit/core` API 
 | `onError`        | [`OnError`](/docs/reference/api/core#onerror)                                          | None            | Runs when a request ends in a 5xx that Brick built from a failure or a defect. Succeed with a `Response` to send it instead.                                                                   |
 | `requestLogging` | `boolean` or [`RequestLoggingOptions`](/docs/reference/api/core#requestloggingoptions) | `true`          | Logs `METHOD /path → status (Nms)` for each request.                                                                                                                                           |
 | `clientIp`       | [`ClientIp`](/docs/reference/api/core#clientip)                                        | The socket peer | Where the client address comes from, for `rateLimit` with `per: "ip"`. It must be synchronous.                                                                                                 |
-| `files`          | [`FileStorage[]`](/docs/reference/api/core#filestorage)                                | None            | The storages of `Brick.Storage({ driver: s3({ local }) })` whose signed links the app serves, at `/_brick/files`. The `Brick.Files` that a service lists need no entry.                        |
 
 ### OpenAPI and documentation
 

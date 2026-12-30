@@ -1,21 +1,20 @@
+import type { StorageError } from "@brickkit/core";
+import {
+  type FileDriver,
+  type FilesIn,
+  type HostedFiles,
+  USED_PART,
+} from "@brickkit/core/part";
 import { Context, Effect } from "effect";
 import type { Stream } from "effect";
 import {
-  holdDriver,
   idsOf,
   scoped,
-  type FileDriver,
   type FileIdOptions,
   type ScopedFiles,
   type StoredFile,
 } from "./file-storage";
-import { useFeature } from "./features";
-import type { StorageError } from "./storage-errors";
-
-/** The driver of the files named `TName`: what a handler that uses them needs. */
-export interface FilesIn<TName extends string> {
-  readonly "~brick/files": TName;
-}
+import { FILES_PART } from "./part";
 
 type Placed<F, R> = F extends (
   ...args: infer A
@@ -36,19 +35,17 @@ export interface NamedFiles<R> {
   readonly delete: Placed<ScopedFiles["delete"], R>;
 }
 
-/** What `Brick.Files` returns. `THosted` is what it needs of the host: nothing, or its driver. */
-export interface Files<TName extends string, THosted = never> {
+/**
+ * What `files` returns: the context key of its driver, with `in`. `THosted` is
+ * what it needs of the host: nothing, or that driver.
+ */
+export interface Files<
+  TName extends string,
+  THosted = never,
+> extends HostedFiles<TName> {
   readonly kind: "files";
-  readonly name: TName;
   /** What it needs of the host. Only for the type. */
   readonly "~host"?: THosted;
-  /**
-   * The key of its driver, which the host provides when it was made without one:
-   * `Layer.succeed(receipts.Driver)(s3({ local: ".files" }))`.
-   */
-  readonly Driver: Context.Service<FilesIn<TName>, FileDriver>;
-  /** Whether it was made with a driver, which the app then provides. */
-  readonly driver: FileDriver | undefined;
   /** The files of one tenant. */
   in(tenant: string, options?: FileIdOptions): NamedFiles<FilesIn<TName>>;
 }
@@ -57,48 +54,50 @@ export type AnyFiles = Files<any, any>;
 
 /**
  * Name a place for files. A service lists the ones its handlers use:
- * `Brick.Service("orders", { files: [receipts] })`.
+ * `Brick.Service("orders", { uses: [receipts] })`, and an app that serves the
+ * service has them.
  *
  * With a `driver` it works by itself, and serves the links of a local one.
- * Without one, the host of the app places it, as it does a database without a URL.
+ * Without one, the host of the app places it, as it does a database without a
+ * URL: `Layer.succeed(receipts)(s3({ bucket: "receipts" }))`. The links of a
+ * local driver that comes this way are not served: give that one to `files`.
  *
- * @param name - Tells the files of an app apart, and names what the host creates for them.
+ * @param name - Tells the files of an app apart, and names what the host creates
+ * for them. It is no part of a key in the bucket.
  * @example
- * export const receipts = Brick.Files("receipts");
+ * export const receipts = files("receipts", { driver: s3({ bucket: "receipts" }) });
  * // in a handler of a service that lists it
  * const { id } = yield* receipts.in(orgId).put(pdf);
  */
-export function Files<const TName extends string>(
+export function files<const TName extends string>(
   name: TName,
 ): Files<TName, FilesIn<TName>>;
-export function Files<const TName extends string>(
+export function files<const TName extends string>(
   name: TName,
   options: { driver: FileDriver },
 ): Files<TName>;
-export function Files(
+export function files(
   name: string,
   options?: { driver: FileDriver },
 ): Files<string, any> {
-  useFeature("files");
   if (typeof name !== "string" || !name)
-    throw new Error('Brick.Files needs a name: Brick.Files("receipts")');
+    throw new Error('files needs a name: files("receipts")');
   const driver = options?.driver;
   if (options && driver?.kind !== "file")
-    throw new Error(`Brick.Files("${name}") takes a file driver, such as s3()`);
-  const Driver = Context.Service<FilesIn<string>, FileDriver>(
+    throw new Error(`files("${name}") takes a file driver, such as s3()`);
+  const key = Context.Service<FilesIn<string>, FileDriver>(
     `@brickkit/core/Files/${name}`,
   );
-  const files: Files<string, any> = Object.freeze({
+  const made = Object.assign(key, {
     kind: "files",
-    name,
     driver,
-    Driver,
+    [USED_PART]: FILES_PART,
     in: (tenant: string, options?: FileIdOptions) => {
       const ids = idsOf(tenant, options);
       const call =
         (method: keyof ScopedFiles) =>
         (...args: unknown[]) =>
-          Effect.flatMap(Driver, (given) =>
+          Effect.flatMap(key, (given) =>
             (scoped(given, tenant, ids)[method] as (...a: unknown[]) => any)(
               ...args,
             ),
@@ -112,5 +111,9 @@ export function Files(
       } as NamedFiles<FilesIn<string>>;
     },
   });
-  return driver ? holdDriver(files, driver) : files;
+  // A key is a function, whose own `name` cannot be assigned.
+  return Object.defineProperty(made, "name", {
+    value: name,
+    enumerable: true,
+  }) as unknown as Files<string, any>;
 }

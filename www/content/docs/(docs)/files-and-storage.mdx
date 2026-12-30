@@ -4,14 +4,21 @@ description: How Brick stores uploaded files per tenant in S3, and keeps keys an
 snippets: checked
 ---
 
-`Brick.Files` names a place where handlers put files, kept per tenant. `Brick.Storage` with `redis()` or `memory()` makes key-value storage, which rate limits and webhooks count in.
+`files` of `@brickkit/files` names a place where handlers put files, kept per tenant. `Brick.Storage` with `redis()` or `memory()` makes key-value storage, which rate limits and webhooks count in.
+
+Files are a package of their own. Add it, with the same version for every `@brickkit` package:
+
+```sh
+bun add @brickkit/core @brickkit/files
+```
 
 ```ts title="src/attachments.ts"
 import * as Brick from "@brickkit/core";
+import { files, s3 } from "@brickkit/files";
 import { Context, Effect, Schema } from "effect";
 
-export const attachments = Brick.Files("attachments", {
-  driver: Brick.s3({ bucket: "acme-uploads", prefix: "files/" }),
+export const attachments = files("attachments", {
+  driver: s3({ bucket: "acme-uploads", prefix: "files/" }),
 });
 
 class Actor extends Context.Service<Actor, { tenant: string }>()("app/Actor") {}
@@ -31,7 +38,7 @@ const Authenticated = Brick.Middleware({
 
 const crm = Brick.Service("crm", {
   middleware: [Authenticated],
-  files: [attachments],
+  uses: [attachments],
 });
 
 export const attach = crm.action({
@@ -51,15 +58,17 @@ export const attach = crm.action({
 });
 ```
 
-A service lists the files that its handlers use in `files`. An action, a webhook, a listener or a schedule that uses files its service does not list is a type error that names them. The app provides the driver, and serves the links of [local mode](#local-mode-writes-to-a-directory), with no layer.
+A service lists the files that its handlers use in `uses`. An action, a webhook, a listener or a schedule that uses files its service does not list is a type error that names them. The app provides the driver, and serves the links of [local mode](#local-mode-writes-to-a-directory), with no layer.
+
+A raw endpoint and a background loop can use files too. List those files in the `uses` of a service of the app, also when no action uses them. Without that, the app has no driver and serves no links for them.
 
 ## The driver says where the files are
 
 `s3()` stores files in S3 or a compatible store, or in a local directory. Pass it as `driver`, as above.
 
-Leave the driver out, and the host of the app places the files: `Brick.Files("attachments")`. [Cloudflare](/docs/guides/run-on-cloudflare) puts them in R2. Without a host, provide a driver in the app's layer, such as `Layer.succeed(attachments.Driver)(Brick.s3({ bucket }))`. A test can provide `Brick.s3({ local })` that way.
+Leave the driver out, and the host of the app places the files: `files("attachments")`. [Cloudflare](/docs/guides/run-on-cloudflare) puts them in R2. Without a host, provide a driver in the app's layer, such as `Layer.succeed(attachments)(s3({ bucket }))`. A test can provide `s3({ local })` that way. The app serves the links of a `local` driver only when you give it to `files`, not when it comes from the `layer`.
 
-`Brick.Storage({ driver: Brick.s3({ ... }) })` makes a handle of the type `FileStorage`, with the same methods and no name. Use it when the storage is chosen at run time. A service does not list it, so provide it to your handlers in a layer, and pass it to `Brick.App({ files: [files] })` to serve its local links.
+The name tells the files of an app apart, and names what a host creates for them. It is no part of a key in the bucket or of a path in the local folder.
 
 ## Files belong to a tenant
 
@@ -186,7 +195,7 @@ const Authenticated = Brick.Middleware({
 });
 
 export default Brick.App({
-  services: [Brick.Service("videos", { files: [attachments] })],
+  services: [Brick.Service("videos", { uses: [attachments] })],
   endpoints: [
     {
       method: "POST",
@@ -251,7 +260,7 @@ An app that is [mounted in another server](/docs/guides/mount-brick-in-tanstack-
 
 ## Local mode writes to a directory
 
-With `s3({ local: "./data/files" })`, files go to that directory instead of S3, with the same tenant and id checks. `url` then returns a link to `/_brick/files?token=...`, which the app serves for the `Brick.Files` of its services and the storages in `Brick.App({ files })`. The link is a path. For a frontend on another origin, set `publicUrl` to the app's public URL, such as `s3({ local: "./data/files", publicUrl: "https://api.example.com" })`, and links are absolute on its origin. Brick never takes the origin from the request's `Host` or `X-Forwarded-*` headers, because a client sets those.
+With `s3({ local: "./data/files" })`, files go to that directory instead of S3, with the same tenant and id checks. `url` then returns a link to `/_brick/files?token=...`, which the app serves for the files in the `uses` of its services. The link is a path. For a frontend on another origin, set `publicUrl` to the app's public URL, such as `s3({ local: "./data/files", publicUrl: "https://api.example.com" })`, and links are absolute on its origin. Brick never takes the origin from the request's `Host` or `X-Forwarded-*` headers, because a client sets those.
 
 The token is signed with a key that Brick keeps in the directory, in `.brick-link-key`, so links keep working after a restart. The key is a secret: whoever has it can sign a link to any file in the directory. When Brick makes the directory, it writes a `.gitignore` in it, so git ignores the files and the key. In a directory that you made, Brick ignores only the key, and it never changes a `.gitignore` that is there. Back the key up with the files. To rotate the key, delete the file: Brick makes a new one, and every link made before stops working. Brick refuses a key file that does not hold exactly 32 bytes, and names the file in the error.
 
@@ -283,4 +292,4 @@ const remember = (email: string, code: string) =>
 const forget = (email: string) => Effect.asVoid(storage.delete(`otp:${email}`));
 ```
 
-The handle has `get`, `put` (with a time to live in milliseconds), `putIfAbsent`, `increment`, and `delete`, each an Effect. `redis({ url, prefix })` reads `REDIS_URL` by default, and `prefix` lets several apps share one Redis database. While Redis cannot be reached, calls fail with `StorageUnavailableError`. `memory()` is lost on restart and not shared between processes, so it suits tests and a single development process. Its times to live follow the Effect `Clock`, so `TestClock.adjust` expires its keys.
+`Brick.Storage` takes a key-value driver only: files are kept by `files`, above. The handle has `get`, `put` (with a time to live in milliseconds), `putIfAbsent`, `increment`, and `delete`, each an Effect. `redis({ url, prefix })` reads `REDIS_URL` by default, and `prefix` lets several apps share one Redis database. While Redis cannot be reached, calls fail with `StorageUnavailableError`. `memory()` is lost on restart and not shared between processes, so it suits tests and a single development process. Its times to live follow the Effect `Clock`, so `TestClock.adjust` expires its keys.
