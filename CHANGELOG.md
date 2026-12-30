@@ -62,7 +62,7 @@ build: {
 },
 ```
 
-With both, it is 52.9 MB on Linux and 45.3 MB on macOS. An app on Postgres gains only from the bundle: 70.1 to 62.5 MB on Linux. ([TODO_PR] by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+With both, it is 52.9 MB on Linux and 45.3 MB on macOS. An app on Postgres gains only from the bundle: 70.1 to 62.5 MB on Linux. ([#464](https://github.com/get-brickkit/brick/pull/464) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🧾 The build tells you what else can go
 
@@ -75,7 +75,7 @@ build: {
 },
 ```
 
-It names only features that save at least 0.1 MB each. For a small app, the whole list saves about 3 MB on Linux and 4 MB on macOS. The check reads text, so it cannot see everything: a removed feature that is used after all throws `ERR_FEATURE_REMOVED`. Test the executable after you add a name. ([TODO_PR] by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+It names only features that save at least 0.1 MB each. For a small app, the whole list saves about 3 MB on Linux and 4 MB on macOS. The check reads text, so it cannot see everything: a removed feature that is used after all throws `ERR_FEATURE_REMOVED`. Test the executable after you add a name. ([#464](https://github.com/get-brickkit/brick/pull/464) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### Before you upgrade
 

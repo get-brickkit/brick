@@ -140,7 +140,7 @@ No file of the build names these features of Bun: ffi, image, temporal, shell.
 
 Put the names in `build.trim.remove` for a smaller file. The build only tells: without your change, it compiles as before. The list holds only the features that save at least 0.1 MB each, the largest first. For a small app, removing the whole list saves about 3 MB on Linux and 4 MB on macOS.
 
-The check reads the text of each file. Code that passes `Bun` itself on, as `export const bun = Bun` does, can use any of its names, so none of the `Bun.*` features is listed then. The check cannot see a name that your code puts together, `Bun` that your code takes out of `globalThis` by its name, as `const { Bun: bun } = globalThis` does, or the code that a plugin of `build.plugins` returns. A removed feature that your app or a dependency does use throws `ERR_FEATURE_REMOVED` when it is called, so test the executable.
+The check reads the text of each file. Code that passes `Bun` itself on, as `export const bun = Bun` does, can use any of its names, so none of the `Bun.*` features is listed then. The check cannot see a name that your code puts together, `Bun` that your code takes out of `globalThis` by its name, as `const { Bun: bun } = globalThis` does, `process.getBuiltinModule("bun")`, or the code that a plugin of `build.plugins` returns. A removed feature that your app or a dependency does use throws `ERR_FEATURE_REMOVED` when it is called, so test the executable.
 
 A feature that a file names is not listed, also when that code never runs. With `interpreter` in `build.trim.allow`, the build lists nothing, as the executable can then run code that the build never read.
 
