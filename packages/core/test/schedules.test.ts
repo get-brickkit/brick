@@ -1,3 +1,4 @@
+import type { Scheduler } from "../src/schedule-control";
 import {
   afterEach,
   describe,
@@ -11,7 +12,8 @@ import * as Brick from "../src";
 import { makeSchedule } from "../src/schedules/schedule";
 import { CurrentCall } from "../src/context";
 import { createEvents } from "../src/events/hub";
-import { makeScheduler, type Scheduler } from "../src/schedules/scheduler";
+import { schedulerPart } from "../src/schedules/part";
+import { makeScheduler } from "../src/schedules/scheduler";
 import type { Schedule } from "../src/schedules/schedule";
 import { disposeAfter, SCHEDULES_DDL, sync, waitFor } from "./events-helpers";
 
@@ -41,7 +43,7 @@ async function setup(configs: Brick.ScheduleConfig[], telemetry = false) {
   const service = Brick.Service(`schedules_test_${++serial}`, { database });
   const events = createEvents(
     {
-      schedules: configs.map(makeSchedule),
+      parts: [schedulerPart(configs.map(makeSchedule))],
       dispatch: { timer: false },
     },
     [service],

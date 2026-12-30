@@ -16,6 +16,7 @@ import * as Brick from "../src";
 import { makeListener } from "../src/events/listener";
 import { makeSchedule } from "../src/schedules/schedule";
 import { createEvents } from "../src/events/hub";
+import { schedulerPart } from "../src/schedules/part";
 import { OUTBOX_DDL, SCHEDULES_DDL, waitFor } from "./events-helpers";
 
 const outbox = Brick.outboxTable("sqlite");
@@ -38,7 +39,12 @@ afterEach(async () => {
 /** One process: events over the database in `file`, with a workflow engine in the app's layer unless `engine` is false. */
 function process_(
   file: string,
-  options: Parameters<typeof createEvents>[0],
+  {
+    schedules: declared,
+    ...options
+  }: Parameters<typeof createEvents>[0] & {
+    schedules?: ReturnType<typeof makeSchedule>[];
+  },
   { engine = true }: { engine?: boolean } = {},
 ) {
   const database = Brick.Database("main", {
@@ -57,7 +63,11 @@ function process_(
     ...(engine ? [Brick.workflowEngine(database)] : []),
   );
   const events = createEvents(
-    { dispatch: { timer: false, maxBackoffMs: 1 }, ...options },
+    {
+      dispatch: { timer: false, maxBackoffMs: 1 },
+      ...options,
+      parts: declared ? [schedulerPart(declared)] : [],
+    },
     [service],
   );
   const runtime = ManagedRuntime.make(

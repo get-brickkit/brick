@@ -33,11 +33,12 @@ import {
   type Schedule,
   type ScheduleRun,
 } from "./schedule";
-import {
-  type ScheduleRow,
-  type ScheduleRunRecord,
-  type ScheduleTable,
-} from "./table";
+import type {
+  Scheduler,
+  ScheduleRunRecord,
+  ScheduleState,
+} from "../schedule-control";
+import { type ScheduleRow, type ScheduleTable } from "./table";
 import { shownError } from "../validation-issues";
 import { logLineOf } from "../failures";
 
@@ -47,74 +48,12 @@ const MISSED_AFTER_MS = 60_000;
 const KEEP_RUNS = 20;
 const ABANDONED = "The process running it stopped before it finished";
 
-/** A schedule as `schedules.list()` reports it. */
-export interface ScheduleState {
-  name: string;
-  kind: "handler" | "workflow";
-  cron?: string;
-  timeZone?: string;
-  /** The interval, in milliseconds. */
-  every?: number;
-  enabled: boolean;
-  /** When it is next due (a retry included), as an ISO timestamp; `null` before a process first started the schedules. */
-  nextRunAt: string | null;
-  /** Whether a process is running it now. */
-  running: boolean;
-  /** Tries of the current due time so far. */
-  attempts: number;
-  lastSuccessAt: string | null;
-  /** The last runs, newest first. */
-  runs: ScheduleRunRecord[];
-}
-
 export interface SchedulerOptions {
   /** Look for due schedules on a timer. */
   timer: boolean;
   intervalMs: number;
   /** How long a run may go without a heartbeat before another process takes it over. */
   claimTimeoutMs: number;
-}
-
-/** What `app.events.schedules` offers: see and trigger the app's schedules. */
-export interface Scheduler {
-  readonly start: Effect.Effect<void>;
-  /** Stop the timer and wait for the runs in progress. */
-  readonly stop: Effect.Effect<void>;
-  /** Every schedule, with when it is next due and its last runs. */
-  readonly list: Effect.Effect<ScheduleState[]>;
-  /**
-   * Make a schedule due now, as a manual run. Whichever process runs the
-   * schedules picks it up; this one at once if it does. Works with
-   * `enabled: false` too.
-   *
-   * @returns `false` when the schedule is running now, so nothing was started.
-   * @throws (as a defect) When no schedule has that name.
-   */
-  readonly trigger: (name: string) => Effect.Effect<boolean>;
-  /**
-   * Run what is due now and wait for it. Retries that are not due yet are not
-   * waited for. For tests and for workers driven by hand.
-   *
-   * @returns How many runs it started.
-   */
-  readonly drain: Effect.Effect<number>;
-  /**
-   * `drain` without the due times that are new: only retries, runs whose process
-   * died, and manual runs. For a host whose own cron starts each due time with `fire`.
-   */
-  readonly drainRetries: Effect.Effect<number>;
-  /**
-   * Run a schedule for the due time `at`, and wait for the run. A host calls it
-   * when its cron fires, as many times as the cron does: one due time runs once.
-   * A run that fails waits in the row for `drainRetries`.
-   *
-   * @returns `false` when nothing ran: that due time or a later one ran already or
-   * waits for a retry, another run is live, or the schedule is not enabled.
-   * @throws (as a defect) When no schedule has that name, or the database fails before the run starts.
-   */
-  readonly fire: (name: string, at: Date) => Effect.Effect<boolean>;
-  /** When `drainRetries` next has something to run. In the past when that is now. */
-  readonly nextRetryAt: Effect.Effect<Date | undefined>;
 }
 
 const logError = (error: unknown) =>

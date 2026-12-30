@@ -266,12 +266,8 @@ export {
   type ScheduleRun,
   type WorkflowScheduleRun,
 } from "./schedules/schedule";
-export type { ScheduleState } from "./schedules/scheduler";
-export {
-  type ScheduleRunRecord,
-  type ScheduleTable,
-  scheduleTable,
-} from "./schedules/table";
+export type { ScheduleRunRecord, ScheduleState } from "./schedule-control";
+export { type ScheduleTable, scheduleTable } from "./schedules/table";
 export {
   type ColumnFieldPolicy,
   type CrudAccess,

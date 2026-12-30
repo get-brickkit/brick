@@ -5,6 +5,9 @@ import type { Schedule, ScheduleRun } from "../schedules/schedule";
 import type { EventDelivery, EventListener } from "./types";
 import { ofEvent, tell } from "../failures";
 
+/** A listener or a schedule: what `workflow: true` makes durable. */
+export type DurableWork = EventListener | Schedule;
+
 /** What a run of a workflow listener starts with: the delivery, without `attempt`. */
 const EventFields = {
   id: Schema.String,
@@ -27,7 +30,7 @@ const RunFields = {
 
 /** What names and starts the workflow of a listener or a schedule. */
 const kindOf = (
-  part: EventListener | Schedule,
+  part: DurableWork,
 ): {
   kind: "Listener" | "Schedule";
   fields: Schema.Struct.Fields;
@@ -54,7 +57,7 @@ export interface WorkflowStarter {
 
 /** Dies when the app has no `WorkflowEngine` for `part`, which runs a workflow. */
 export const requireEngine = (
-  part: EventListener | Schedule,
+  part: DurableWork,
   context: Context.Context<any>,
 ) =>
   Context.getOption(context, WorkflowEngine.WorkflowEngine)._tag === "None"
@@ -70,7 +73,7 @@ export const isRegistered = (name: string): boolean =>
   /^Brick(Listener|Schedule)\//.test(name);
 
 /** The workflow of a `workflow: true` listener or schedule, without its run: a host that declares each one before the app runs registers it by this. */
-export const workflowDefinition = (part: EventListener | Schedule) => {
+export const workflowDefinition = (part: DurableWork) => {
   const { kind, fields, key } = kindOf(part);
   return Workflow.make(`Brick${kind}/${part.name}`, {
     payload: fields,
@@ -90,7 +93,7 @@ export const workflowDefinition = (part: EventListener | Schedule) => {
  * @throws (as a defect) When the app has no `WorkflowEngine`.
  */
 export const registerWorkflow = (
-  part: EventListener | Schedule,
+  part: DurableWork,
   context: () => Context.Context<any>,
 ) =>
   Effect.gen(function* () {

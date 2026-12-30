@@ -20,6 +20,13 @@ export { abortable, parts } from "./byte-stream";
 export { inlineType } from "./file-storage";
 export { nextCron } from "./schedules/cron";
 export type { AppNeeds };
+export type {
+  AppPart,
+  BoundPart,
+  AppPartContext,
+  PartRunner,
+  PartRunners,
+} from "./part";
 
 /** What the app uses that a platform has to give it. */
 export const needsOf = (app: App<any, any>): AppNeeds => hostingOf(app).needs;
