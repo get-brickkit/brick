@@ -27,7 +27,13 @@ import {
   readSetting,
   turnEnd,
 } from "@brickkit/core/part";
-import { fetchS3Client, type S3Client, type S3Settings } from "./s3-client";
+import {
+  type S3Client,
+  s3Client,
+  S3Failure,
+  type S3Settings,
+  codeOf,
+} from "./s3-client";
 
 /** What `put` returns: the id to keep, and what was stored. */
 export interface StoredFile {
@@ -51,7 +57,8 @@ export interface FileIdOptions {
 export interface ScopedFiles {
   /**
    * Stores the file under a new id Brick generates, or under `id`: a UUID, or with `in(tenant, { ids: "key" })` a safe
-   * key. An existing file with that id is replaced. `contentType` defaults to the file's own type.
+   * key. An existing file with that id is replaced. `contentType` defaults to the file's own type. An interruption gives
+   * the upload up, as for `putStream`.
    */
   put(
     file: Blob,
@@ -63,8 +70,8 @@ export interface ScopedFiles {
    * `maxBytes` is required: the most the stream may hold. A longer stream fails with `StorageError` and nothing is stored.
    * `contentType` defaults to `application/octet-stream`. Takes `id` as `put` does.
    * A failure of the stream or of the storage, or an interruption, aborts the upload and leaves no partial file,
-   * and a file already at that id stays as it was. A stream failure fails the effect with that failure. An
-   * interrupted effect ends once the upload is aborted, so a retry never overlaps it.
+   * and a file already at that id stays as it was, unless S3 already had the whole upload. A stream failure fails the
+   * effect with that failure. An interrupted effect ends once the upload is aborted, so a retry never overlaps it.
    */
   putStream<E>(
     stream: Stream.Stream<Uint8Array, E>,
@@ -99,7 +106,7 @@ export interface ScopedFiles {
  */
 export interface S3StorageOptions {
   bucket?: Setting;
-  /** Put in front of every key, such as `"files/"`. */
+  /** Put in front of every key, such as `"files/"`. In S3 a backslash counts as `/`. */
   prefix?: string;
   /** A directory: store files there instead of S3, for local development and tests. */
   local?: string;
@@ -125,10 +132,6 @@ const DEFAULT_EXPIRY_MS = 5 * 60_000;
 /** The longest a link may last: S3 refuses a presigned URL valid for longer. */
 const MAX_EXPIRY_MS = 7 * 24 * 60 * 60_000;
 const S3_READ_IDLE_TIMEOUT_MS = 30_000;
-/** A streamed S3 upload sends parts of this size, at most `S3_QUEUE_SIZE` at a time, so it holds about 24 MiB: S3 allows 10,000 parts, so a body up to 80 GB. */
-export const S3_PART_SIZE = 8 * 1024 * 1024;
-const S3_QUEUE_SIZE = 3;
-const S3_PART_RETRIES = 3;
 /** Most S3 accepts for a key. */
 const MAX_KEY_BYTES = 1024;
 export const LOCAL_FILES_ROUTE = "/_brick/files";
@@ -221,14 +224,44 @@ const resolved: WeakMap<object, Effect.Effect<FileDriver>> = (
 const settled = (driver: FileDriver) =>
   resolved.get(driver) ?? Effect.succeed(driver);
 
-const attempt = <T>(run: () => Promise<T>) =>
-  Effect.tryPromise({
-    try: run,
-    catch: (error) =>
-      new StorageError({
+const storageError = (error: unknown) =>
+  error instanceof StorageError
+    ? error
+    : new StorageError({
         message: error instanceof Error ? error.message : String(error),
-      }),
-  });
+      });
+const attempt = <T>(run: () => Promise<T>) =>
+  Effect.tryPromise({ try: run, catch: storageError });
+/**
+ * Runs a write. Uninterruptible, but for the wait: an interrupted effect aborts the write, and ends only when the
+ * driver has stopped, so a retry on the same id never overlaps the attempt it replaces.
+ */
+const attemptWrite = <T, E = never>(
+  run: (signal: AbortSignal) => Promise<T>,
+): Effect.Effect<T, StorageError | E> =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.suspend(() => {
+      const controller = new AbortController();
+      const done = run(controller.signal);
+      done.catch(() => {});
+      return restore(
+        Effect.tryPromise({
+          try: () => done,
+          catch: (error) =>
+            error instanceof SourceFailure
+              ? (error.cause as E)
+              : storageError(error),
+        }),
+      ).pipe(
+        Effect.onInterrupt(() =>
+          Effect.promise(async () => {
+            controller.abort();
+            await done.catch(() => {});
+          }),
+        ),
+      );
+    }),
+  );
 
 export function scoped(
   given: FileDriver,
@@ -284,15 +317,15 @@ export function scoped(
   return Object.freeze<ScopedFiles>({
     put: (file, options) =>
       Effect.flatMap(settled(given), (driver) =>
-        attempt(async () => {
+        attemptWrite(async (signal) => {
           if (!(file instanceof Blob))
             throw new TypeError("File storage: put needs a Blob or a File");
           const id = options?.id ?? crypto.randomUUID();
           const key = keyOf(id);
           if (!key) throw invalid(id);
           const contentType = normalType(options?.contentType || file.type);
-          await driver.write(key, file, contentType);
-          return { id, size: file.size, contentType };
+          const stored = await driver.write(key, file, contentType, signal);
+          return { id, size: stored ?? file.size, contentType };
         }),
       ),
     putStream: <E>(
@@ -302,75 +335,44 @@ export function scoped(
       Effect.flatMap(
         Effect.all([settled(given), Effect.context<never>()]),
         ([driver, context]) =>
-          // Uninterruptible, but for the wait: an interrupted effect aborts the upload, and ends only when the driver has
-          // stopped, so a retry on the same id never overlaps the attempt it replaces.
-          Effect.uninterruptibleMask((restore) =>
-            Effect.suspend(() => {
-              const controller = new AbortController();
-              const done = (async () => {
-                const maxBytes = options?.maxBytes;
-                if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)
-                  throw new Error(
-                    `File storage: putStream needs maxBytes, a positive integer, got ${maxBytes}`,
-                  );
-                if (!driver.writeStream)
-                  throw new Error(
-                    "File storage: this driver cannot stream a write",
-                  );
-                const id = options.id ?? crypto.randomUUID();
-                const key = keyOf(id);
-                if (!key) throw invalid(id);
-                const contentType = normalType(options.contentType ?? "");
-                let received = 0;
-                const size = await driver.writeStream(
-                  key,
-                  // Runs in the caller's fiber context: its spans, log annotations and `Clock`.
-                  Stream.toAsyncIterableWith(
-                    releasedLate(stream).pipe(
-                      Stream.mapError((cause) => new SourceFailure(cause)),
-                      Stream.mapEffect((chunk) =>
-                        (received += chunk.byteLength) > maxBytes
-                          ? Effect.fail(
-                              new StorageError({
-                                message: `File storage: the stream is longer than maxBytes (${maxBytes} bytes)`,
-                              }),
-                            )
-                          : Effect.succeed(chunk),
-                      ),
-                    ),
-                    context,
-                  ),
-                  contentType,
-                  controller.signal,
-                );
-                return { id, size, contentType };
-              })();
-              done.catch(() => {});
-              return restore(
-                Effect.tryPromise({
-                  try: () => done,
-                  catch: (error): StorageError | E =>
-                    error instanceof SourceFailure
-                      ? (error.cause as E)
-                      : error instanceof StorageError
-                        ? error
-                        : new StorageError({
-                            message:
-                              error instanceof Error
-                                ? error.message
-                                : String(error),
-                          }),
-                }),
-              ).pipe(
-                Effect.onInterrupt(() =>
-                  Effect.promise(async () => {
-                    controller.abort();
-                    await done.catch(() => {});
-                  }),
-                ),
+          attemptWrite<StoredFile, E>(async (signal) => {
+            const maxBytes = options?.maxBytes;
+            if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)
+              throw new Error(
+                `File storage: putStream needs maxBytes, a positive integer, got ${maxBytes}`,
               );
-            }),
-          ),
+            if (!driver.writeStream)
+              throw new Error(
+                "File storage: this driver cannot stream a write",
+              );
+            const id = options.id ?? crypto.randomUUID();
+            const key = keyOf(id);
+            if (!key) throw invalid(id);
+            const contentType = normalType(options.contentType ?? "");
+            let received = 0;
+            const size = await driver.writeStream(
+              key,
+              // Runs in the caller's fiber context: its spans, log annotations and `Clock`.
+              Stream.toAsyncIterableWith(
+                releasedLate(stream).pipe(
+                  Stream.mapError((cause) => new SourceFailure(cause)),
+                  Stream.mapEffect((chunk) =>
+                    (received += chunk.byteLength) > maxBytes
+                      ? Effect.fail(
+                          new StorageError({
+                            message: `File storage: the stream is longer than maxBytes (${maxBytes} bytes)`,
+                          }),
+                        )
+                      : Effect.succeed(chunk),
+                  ),
+                ),
+                context,
+              ),
+              contentType,
+              signal,
+            );
+            return { id, size, contentType };
+          }),
       ),
     url: (id, options = {}) => {
       const key = keyOf(id);
@@ -409,9 +411,8 @@ export function idsOf(tenant: string, options?: FileIdOptions): "uuid" | "key" {
 }
 
 /**
- * File storage in S3 or an S3-compatible store (R2, MinIO), through Bun's
- * built-in client, or through `fetch` where there is no Bun, such as an app
- * mounted in a Node server. Nothing connects or reads credentials until the
+ * File storage in S3 or an S3-compatible store (R2, MinIO), through `fetch`,
+ * the same on Bun and Node. Nothing connects or reads credentials until the
  * first call. With `local`, files are written under that directory instead.
  *
  * @param options - `bucket`, `prefix`, `local`, `publicUrl`, `virtualHostedStyle`, and the
@@ -419,13 +420,18 @@ export function idsOf(tenant: string, options?: FileIdOptions): "uuid" | "key" {
  * the `S3_*` and `AWS_*` environment variables apply.
  */
 export function s3(options: S3StorageOptions = {}): FileDriver {
-  const prefix = options.prefix ?? "";
+  const given = options.prefix ?? "";
+  // The keys that files have had on Bun, whose own S3 client read a prefix like this.
+  const prefix =
+    options.local === undefined
+      ? given.replace(/^(s3:\/\/|\\+)/i, "").replaceAll("\\", "/")
+      : given;
   if (
     prefix.startsWith("/") ||
     prefix.split("/").some((part) => part === "." || part === "..")
   )
     throw new Error(
-      `s3(): prefix must not start with "/" or hold "." or ".." segments, got ${JSON.stringify(prefix)}`,
+      `s3(): prefix must not start with "/" or hold "." or ".." segments, got ${JSON.stringify(given)}`,
     );
   if (options.local !== undefined)
     return localDriver(
@@ -434,14 +440,13 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
       options.publicUrl === undefined ? "" : originOf(options.publicUrl),
     );
   if (SETTINGS.some((name) => Config.isConfig(options[name])))
-    return configured(options);
+    return configured({ ...options, prefix });
   let client: S3Client | undefined;
-  // Read here, not at import; passed to the client, which reads the environment only at process start.
+  // Read here, not at import.
   const bucket = () =>
     (options.bucket as string) ||
     process.env.S3_BUCKET ||
     process.env.AWS_BUCKET;
-  // Without a bucket, Bun's client would take the key's first segment, the tenant, for one.
   const check = () => {
     if (!bucket())
       throw new Error(
@@ -456,10 +461,7 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
       if (options[name] !== undefined) settings[name] = options[name] as string;
     settings.bucket = bucket()!;
     if (options.virtualHostedStyle) settings.virtualHostedStyle = true;
-    return (client =
-      typeof Bun === "undefined"
-        ? fetchS3Client(settings)
-        : new Bun.S3Client(settings));
+    return (client = s3Client(settings));
   };
   const presign = (
     key: string,
@@ -493,59 +495,23 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
     kind: "file",
     prefix,
     check,
-    write: async (key, file, contentType) => {
+    write: async (key, file, contentType, signal) => {
       const client = open();
-      await rethrowWithoutUrl("writing", () =>
-        client.write(key, file, { type: contentType }),
+      return rethrowWithoutUrl("writing", () =>
+        client.write(key, file, { type: contentType, signal }),
       );
     },
     writeStream: async (key, chunks, contentType, signal) => {
       const client = open();
-      const source = abortable(chunks, signal);
-      let failure: { error: unknown } | undefined;
-      // The client reads the body as it needs it, so memory stays bounded. A stream that errors makes it abort the multipart
-      // upload and leave the object that was there; nothing completes a half upload.
-      const body = new ReadableStream<Uint8Array>(
-        {
-          start(controller) {
-            signal?.addEventListener(
-              "abort",
-              () => {
-                failure ??= { error: signal.reason };
-                controller.error(signal.reason);
-              },
-              { once: true },
-            );
-          },
-          async pull(controller) {
-            try {
-              const next = await source.next();
-              if (next.done) controller.close();
-              else controller.enqueue(next.value);
-            } catch (error) {
-              failure ??= { error };
-              throw error;
-            }
-          },
-          cancel: () => void source.return(undefined).catch(() => {}),
-        },
-        { highWaterMark: 0 },
-      );
       try {
-        return await client.write(key, new Response(body), {
-          type: contentType,
-          partSize: S3_PART_SIZE,
-          queueSize: S3_QUEUE_SIZE,
-          retry: S3_PART_RETRIES,
-          signal,
-        });
+        return await client.write(key, chunks, { type: contentType, signal });
       } catch (error) {
-        if (failure) throw failure.error;
+        if (!(error instanceof S3Failure)) throw error;
         return rethrowWithoutUrl("writing", () => Promise.reject(error));
       }
     },
     read: async (key) => {
-      const url = presign(key, 60_000);
+      const client = open();
       const stalled = new AbortController();
       let idle: ReturnType<typeof setTimeout> | undefined;
       const stillMoving = () => {
@@ -555,9 +521,16 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
       stillMoving();
       try {
         const response = await rethrowWithoutUrl("reading", () =>
-          fetch(url, { signal: stalled.signal }),
+          client.get(key, stalled.signal),
         );
-        if (response.status === 404) return undefined;
+        if (response.status === 404) {
+          const code = codeOf(
+            await rethrowWithoutUrl("reading", () => response.text()),
+          );
+          // Not for a bucket that does not exist, say.
+          if (!code || code === "NoSuchKey") return undefined;
+          throw new Error(`File storage: S3 failed reading a file (${code})`);
+        }
         if (!response.ok)
           throw new Error(
             `File storage: S3 answered ${response.status} reading a file`,
@@ -578,7 +551,12 @@ export function s3(options: S3StorageOptions = {}): FileDriver {
     },
     remove: async (key) => {
       const client = open();
-      await rethrowWithoutUrl("deleting", () => client.delete(key));
+      await rethrowWithoutUrl("deleting", () =>
+        client.delete(key).catch((error) => {
+          // S3 itself answers 204 for a file that is not there; Google's store does not.
+          if (error.code !== "NoSuchKey") throw error;
+        }),
+      );
     },
     sign: async (key, expiresInMs, contentDisposition) => {
       if (!contentDisposition.startsWith("inline"))
@@ -843,9 +821,8 @@ function localDriver(dir: string, prefix: string, origin: string): FileDriver {
     kind: "file",
     prefix,
     local: dir,
-    write: async (key, file, contentType) => {
-      await driver.writeStream!(key, file.stream(), contentType);
-    },
+    write: (key, file, contentType, signal) =>
+      driver.writeStream!(key, file.stream(), contentType, signal),
     writeStream: async (key, chunks, contentType, signal) => {
       await makeFolder(dir, dirname(join(dir, key)));
       const path = await localPath(dir, key);

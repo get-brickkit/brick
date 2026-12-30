@@ -24,7 +24,17 @@ export interface FileDriver {
   readonly local?: string;
   /** Throws when the driver cannot work as configured; `Brick.App()` calls it at startup. */
   check?(): void;
-  write(key: string, file: Blob, contentType: string): Promise<void>;
+  /**
+   * Returns the byte count when it can be another than `file.size`: Bun reads a file on disk only as it is sent.
+   * Stops, and leaves any file at `key` as it was, when `signal` aborts. A driver that cannot stop makes the
+   * interrupted call wait, and the file is stored.
+   */
+  write(
+    key: string,
+    file: Blob,
+    contentType: string,
+    signal?: AbortSignal,
+  ): Promise<number | void>;
   /**
    * Writes the chunks without holding them all, and returns their byte count. Takes the chunks as they come, so
    * memory stays bounded. Stops, and leaves no partial file and any file at `key` as it was, when `signal` aborts or

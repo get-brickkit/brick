@@ -43,12 +43,13 @@ export function r2Files(
   return {
     kind: "file",
     prefix: "",
-    write: async (key, file, contentType) => {
-      await (
-        await bucket()
-      ).put(key, await file.arrayBuffer(), {
-        httpMetadata: { contentType },
-      });
+    write: async (key, file, contentType, signal) => {
+      const r2 = await bucket();
+      const bytes = await file.arrayBuffer();
+      // R2 cannot stop a put that has begun.
+      signal?.throwIfAborted();
+      await r2.put(key, bytes, { httpMetadata: { contentType } });
+      return bytes.byteLength;
     },
     writeStream: async (key, chunks, contentType, signal) => {
       const r2 = await bucket();

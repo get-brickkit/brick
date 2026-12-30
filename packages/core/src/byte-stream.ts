@@ -34,22 +34,35 @@ export async function* abortable(
   }
 }
 
-/** The chunks as pieces of exactly `partSize`, and a last one of what is left, which may be empty. */
+/**
+ * The chunks as pieces of exactly `partSize`, and a last one of what is left, which may be empty. It fills the pieces
+ * in `spare` again, which the caller is done with, before it makes a new one.
+ */
 export async function* parts(
   chunks: AsyncIterable<Uint8Array>,
   partSize: number,
+  spare: Uint8Array<ArrayBuffer>[] = [],
 ): AsyncGenerator<Uint8Array<ArrayBuffer>> {
-  let part = new Uint8Array(partSize);
+  // Only the first piece grows up to `partSize`, so a short stream takes little memory.
+  let part = new Uint8Array(0);
   let filled = 0;
   for await (let chunk of chunks)
     while (chunk.byteLength) {
       const taken = chunk.subarray(0, partSize - filled);
+      const needed = filled + taken.byteLength;
+      if (part.byteLength < needed) {
+        const larger = new Uint8Array(
+          Math.min(partSize, Math.max(needed, 2 * part.byteLength)),
+        );
+        larger.set(part);
+        part = larger;
+      }
       part.set(taken, filled);
-      filled += taken.byteLength;
+      filled = needed;
       chunk = chunk.subarray(taken.byteLength);
       if (filled === partSize) {
         yield part;
-        part = new Uint8Array(partSize);
+        part = spare.pop() ?? new Uint8Array(partSize);
         filled = 0;
       }
     }
