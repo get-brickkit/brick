@@ -269,6 +269,9 @@ export const declaredConfig: Rule = defineRule(
 
     /** Whether a call other than one of Brick needs its argument to succeed. */
     const calls = (call: Node, argument: Node, ran: boolean): boolean => {
+      // `run: durable(function* () { ... })`: the workflow runs the function it is given.
+      if (coreName(call.callee, "@brickkit/workflows") === "durable")
+        return true;
       const [module, name] = effectFunction(call) ?? [];
       // A client's layer, such as `PgClient.layerConfig({ url })`.
       if (!module)

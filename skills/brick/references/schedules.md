@@ -46,7 +46,7 @@ schedule(accounts, {
 - A failure logs the full `Cause`.
 - `run` has no request and no actor. Provide a system actor to call a guarded action: see `auth.md`.
 - An `api` process runs no schedules: see `background.md`.
-- `workflow: true` makes `run` durable: see `workflows.md`.
+- `run: durable(run)`, of `@brickkit/workflows`, makes `run` durable: see `workflows.md`.
 - `brick schedules` lists them, and `brick schedules --run <name>` makes one due now.
 - On Cloudflare, some intervals are refused: see `hosting.md`.
 

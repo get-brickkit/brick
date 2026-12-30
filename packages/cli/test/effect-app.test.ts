@@ -15,6 +15,7 @@ import { RunDetail, RunPage } from "../dashboard/workflows";
 import { exportedApp, isBrickApp, requireBrickApp } from "../src/app-guard";
 import { generateClientContract } from "../src/client-contract";
 import { jsonToSocketSchema } from "../src/effect-schema";
+import { Activity, Workflow, workflowEngine } from "@brickkit/workflows";
 import {
   CLI,
   capture,
@@ -527,7 +528,7 @@ describe("schedules of an app", () => {
 describe("the workflow runs of an app", () => {
   it("shows the runs of its workflow engine, in the shape the dashboard decodes", async () => {
     const root = await tempProject("effect-workflows");
-    const Order = Brick.Workflow.make("Order", {
+    const Order = Workflow.make("Order", {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
@@ -536,7 +537,7 @@ describe("the workflow runs of an app", () => {
       tables: {},
       sqlite: join(root, "workflows.sqlite"),
     });
-    const engine = Brick.workflowEngine(database);
+    const engine = workflowEngine(database);
     const orders = Brick.Service("orders");
     orders.action({
       name: "place",
@@ -553,7 +554,7 @@ describe("the workflow runs of an app", () => {
         engine,
         Layer.provide(
           Order.toLayer(({ id }) =>
-            Brick.Activity.make({
+            Activity.make({
               name: "reserve",
               success: Schema.String,
               execute: Effect.succeed(`reserved ${id}`),

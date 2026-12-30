@@ -94,6 +94,21 @@ describe("brick add on the app brick new writes", () => {
             )}`,
           );
         }
+        if (kind === "workflow") {
+          await refuses(
+            root,
+            "bun add @brickkit/workflows",
+            kind,
+            name,
+            options,
+          );
+          const manifest = JSON.parse(read(root, "package.json"));
+          manifest.dependencies["@brickkit/workflows"] = "*";
+          await Bun.write(
+            join(root, "package.json"),
+            JSON.stringify(manifest, null, 2),
+          );
+        }
         await addIn(root, kind, name, options);
         expect(existsSync(join(root, file))).toBe(true);
       }

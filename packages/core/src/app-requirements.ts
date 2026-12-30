@@ -1,6 +1,5 @@
 import type { Effect, Layer, Scope } from "effect";
 import type { HttpRouter, HttpServerRequest } from "effect/http";
-import type { WorkflowEngine } from "effect/workflow";
 import type { AnyAction } from "./action";
 import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
@@ -165,13 +164,6 @@ export type UsesCheck<R, TListed, TFiles = any> = [
 export type RunCheck<R, TUses, TFiles = any> = UsesCheck<
   R,
   IsAny<TUses> extends true ? never : TUses,
-  TFiles
->;
-
-/** `RunCheck` for a workflow, whose run is given its `WorkflowInstance`. */
-export type WorkflowRunCheck<R, TUses, TFiles = any> = RunCheck<
-  Exclude<R, WorkflowEngine.WorkflowInstance>,
-  TUses,
   TFiles
 >;
 

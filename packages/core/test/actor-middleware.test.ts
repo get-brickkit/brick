@@ -15,6 +15,7 @@ import {
 } from "./events-helpers";
 import { AUDIT_DDL, postJson, sqliteFile, track } from "./helpers";
 import { scheduleTable } from "../../schedules/src";
+import { durable, workflowEngine } from "../../workflows/src";
 
 interface Caller {
   readonly id: string;
@@ -283,8 +284,7 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
         makeListener({
           name: "flow",
           on: "item.create",
-          workflow: true,
-          run: () => note.run({ from: "workflow" }),
+          run: durable(() => note.run({ from: "workflow" })),
         }),
       ],
       parts: [
@@ -311,7 +311,7 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
           Layer.mergeAll(
             database.layer,
             migrate,
-            Brick.workflowEngine(database),
+            workflowEngine(database),
             systemLayer,
           ),
         ),

@@ -28,12 +28,7 @@ import { newEventId } from "./id";
 import { RecordingHooks } from "./recording-hooks";
 import { traceListenerDelivery } from "../telemetry";
 import { asRun } from "../told";
-import {
-  registerWorkflow,
-  requireEngine,
-  type DurableWork,
-  type WorkflowStarter,
-} from "./workflow";
+import { DURABLE, type DurableWork, type WorkflowStarter } from "../durable";
 import { claimTimeoutMs } from "./listener";
 import {
   isOutboxTable,
@@ -330,7 +325,7 @@ export function createEvents(
           ),
         );
       const deliverables = new Map<string, Deliverable>();
-      // The durable runs of workflow listeners and schedules, on the app's workflow
+      // The durable runs of listeners and schedules, on the app's workflow
       // engine. Registering one takes the runs that no process holds, so a process
       // that only records events (`dispatch: false`) does not, unless it drains by hand;
       // it still checks that the engine is there, so a missing one is reported at start.
@@ -344,9 +339,7 @@ export function createEvents(
             // The runs belong to the app's scope, whichever fiber registers first.
             return Effect.tap(
               Effect.provideService(
-                typeof BRICK_WITHOUT_WORKFLOWS !== "undefined"
-                  ? (Effect.void as never)
-                  : registerWorkflow(part, () => context),
+                part[DURABLE]!.register(part, () => context),
                 Scope.Scope,
                 scope,
               ),
@@ -361,9 +354,7 @@ export function createEvents(
         if (part.workflow)
           yield* dispatch !== false
             ? starter(part)
-            : typeof BRICK_WITHOUT_WORKFLOWS !== "undefined"
-              ? Effect.void
-              : requireEngine(part, context);
+            : part[DURABLE]!.requireEngine(part, context);
       const pacers = new Map<string, Pacer>();
       for (const listener of byName.values()) {
         if (!listener.rateLimit) continue;

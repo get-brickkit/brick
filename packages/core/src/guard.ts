@@ -73,6 +73,19 @@ export function rejectRemoved(
       throw new Error(`${owner}: ${REMOVED[key]}.`);
 }
 
+/**
+ * Refuses `workflow: true`, which an earlier version took: ignored, `run` would
+ * run without being durable.
+ *
+ * @throws When `config` has it.
+ */
+export function rejectWorkflowOption(owner: string, config: object): void {
+  if ((config as { workflow?: unknown }).workflow)
+    throw new Error(
+      `${owner}: \`workflow: true\` is gone. Install @brickkit/workflows (\`bun add @brickkit/workflows\`), and write \`run: durable(run)\`.`,
+    );
+}
+
 /** The names an author writes to limit who may call something, or how often. */
 export type AccessOption =
   | "guard"

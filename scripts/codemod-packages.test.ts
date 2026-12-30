@@ -60,7 +60,8 @@ export const three = other
 def.schedule({ name: "four", every: 1, run() {} });
 `,
   });
-  expect(left).toEqual([]);
+  // `config` is declared nowhere, so it may hold `workflow`.
+  expect(places(left)).toEqual(["prune.ts:6"]);
   expect(files["prune.ts"]).toBe(`import { a } from "./services/a/a.service";
 import { a as renamed, other } from "./services";
 import def from "@/a/a.service";
@@ -462,6 +463,214 @@ const t = scheduleTable("sqlite");
   expect(files["page.md"]).toContain("a.schedule in prose stays.");
 });
 
+test("makes the run of a listener or a schedule durable", () => {
+  const { text, left } = one(`import * as Brick from "@brickkit/core";
+import { schedule } from "@brickkit/schedules";
+
+const a = Brick.Service("a", { uses: [Brick.WorkflowEngine.WorkflowEngine] });
+export const b = a.listener({
+  name: "b",
+  on: a.events.made,
+  // Kept.
+  workflow: true,
+  run: refund,
+});
+export const c = a.listener({ name: "c", on: "x", run, workflow: true });
+export const d = a.listener({
+  name: "d",
+  on: "x",
+  workflow: true,
+  *run({ payload }) {
+    yield* Brick.DurableClock.sleep(payload);
+  },
+});
+export const e = schedule(a, {
+  name: "e",
+  every: "1h",
+  run(input) {
+    return Brick.Activity.make(input);
+  },
+  workflow: true,
+});
+export const f = a.schedule({ name: "f", cron: "0 1 * * *", workflow: true, run: Brick.Workflow.make });
+export const g = a.listener({ name: "g", on: "x", workflow: false, run });
+export const j = a.listener({ name: "j", on: "x", workflow: true as const, run });
+export type H = typeof Brick.WorkflowEngine.WorkflowEngine | Brick.WorkflowEngineOptions | import("@brickkit/core").Workflow.Any;
+export const i = Brick.workflowEngine(Brick.WORKFLOW_TABLE, Brick.DurableDeferred);
+`);
+  expect(left).toEqual([]);
+  expect(text).toBe(`import * as Brick from "@brickkit/core";
+import { schedule } from "@brickkit/schedules";
+import { durable, WorkflowEngine, DurableClock, Activity, Workflow, type WorkflowEngineOptions, workflowEngine, WORKFLOW_TABLE, DurableDeferred } from "@brickkit/workflows";
+
+const a = Brick.Service("a", { uses: [WorkflowEngine.WorkflowEngine] });
+export const b = a.listener({
+  name: "b",
+  on: a.events.made,
+  // Kept.
+  run: durable(refund),
+});
+export const c = a.listener({ name: "c", on: "x", run: durable(run) });
+export const d = a.listener({
+  name: "d",
+  on: "x",
+  run: durable(function* ({ payload }) {
+    yield* DurableClock.sleep(payload);
+  }),
+});
+export const e = schedule(a, {
+  name: "e",
+  every: "1h",
+  run: durable(function (input) {
+    return Activity.make(input);
+  }),
+});
+export const f = schedule(a, { name: "f", cron: "0 1 * * *", run: durable(Workflow.make) });
+export const g = a.listener({ name: "g", on: "x", run });
+export const j = a.listener({ name: "j", on: "x", run: durable(run) });
+export type H = typeof WorkflowEngine.WorkflowEngine | WorkflowEngineOptions | import("@brickkit/workflows").Workflow.Any;
+export const i = workflowEngine(WORKFLOW_TABLE, DurableDeferred);
+`);
+});
+
+test("prints a workflow that it cannot make durable", () => {
+  const source = `import * as Brick from "@brickkit/core";
+import { base } from "./base";
+
+const a = Brick.Service("a");
+const config = { name: "b", on: "x", workflow: true, run };
+a.listener(config);
+a.listener({ name: "c", on: "x", workflow: flag, run });
+a.listener({ name: "d", on: "x", workflow: true, run: async () => {} });
+a.listener({ name: "e", on: "x", workflow: true, async run() {} });
+a.listener({ ...base, name: "f", on: "x", run });
+a.listener({ name: "g", on: "x", workflow: true });
+export const h = { build: { trim: { remove: ["brick:workflows"] } } };
+`;
+  const { text, left } = one(source);
+  expect(text).toBe(source);
+  expect(places(left)).toEqual(
+    [5, 6, 7, 8, 9, 10, 11, 12].map((line) => `app.ts:${line}`),
+  );
+});
+
+test("rewrites a config only where the call is certainly Brick's", () => {
+  const source = `import { Queue } from "q";
+
+const x = new Queue();
+x.listener({ on: "a", run, workflow: true });
+x.listener({ on: "a", run, workflow: false });
+x.schedule({ every: 1, run, workflow: true });
+`;
+  const { text, left } = one(source);
+  expect(text).toBe(source);
+  // `.schedule` is printed for the move to a function too.
+  expect([...new Set(places(left))]).toEqual(
+    [4, 5, 6].map((line) => `app.ts:${line}`),
+  );
+});
+
+test("takes a schedule of @brickkit/schedules as Brick's, whatever its service", () => {
+  const { text, left } = one(`import * as S from "@brickkit/schedules";
+import { orders } from "not-given";
+
+S.schedule(orders, { name: "a", every: 1, run, workflow: false });
+`);
+  expect(left).toEqual([]);
+  expect(text).toContain(`{ name: "a", every: 1, run }`);
+});
+
+test("keeps a workflow: false that overrides a spread", () => {
+  const source = `import * as Brick from "@brickkit/core";
+import { base } from "./base";
+
+const a = Brick.Service("a");
+a.listener({ ...base, name: "b", workflow: false, on: "x", run });
+`;
+  const { text, left } = one(source);
+  expect(text).toBe(source);
+  expect(places(left)).toEqual(["app.ts:5"]);
+});
+
+test("wraps a `durable` that is not the one of @brickkit/workflows", () => {
+  const { text, left } = one(`import * as Brick from "@brickkit/core";
+import { durable } from "./helpers";
+
+const a = Brick.Service("a");
+a.listener({ name: "b", on: "x", workflow: true, run: durable(work) });
+`);
+  expect(left).toEqual([]);
+  expect(text).toContain(
+    `import { durable as brickDurable } from "@brickkit/workflows";`,
+  );
+  expect(text).toContain(`run: brickDurable(durable(work)) });`);
+});
+
+test("says nothing of a config that cannot hold workflow", () => {
+  const { left } = one(`import * as Brick from "@brickkit/core";
+
+const a = Brick.Service("a");
+const shared = { concurrency: 1 };
+const config = { ...shared, name: "b", on: "x", run, ...(limit ? { rateLimit: limit } : {}) };
+a.listener(config);
+a.listener({ ...(limit && { rateLimit: limit }), name: "c", on: "x", run });
+export const definition = { name: "d", workflow: true };
+`);
+  expect(left).toEqual([]);
+});
+
+test("reads a name of a page from the nearest block that declares it", () => {
+  const page = `\`\`\`ts
+import * as Brick from "@brickkit/core";
+const a = Brick.Service("a");
+\`\`\`
+
+\`\`\`ts
+import { Queue } from "bullmq";
+const a = new Queue("a");
+\`\`\`
+
+\`\`\`ts
+a.schedule({ name: "a" });
+\`\`\`
+`;
+  const { files, left } = run({ "page.md": page });
+  expect(files["page.md"]).toBe(page);
+  expect(left).toEqual([]);
+});
+
+test("leaves an import that moves whole and has a comment", () => {
+  const source = `import {
+  // The table.
+  scheduleTable,
+} from "@brickkit/core";
+export const t = scheduleTable("sqlite");
+`;
+  const { text, left } = one(source);
+  expect(text).toBe(source);
+  expect(places(left)).toEqual(["app.ts:1"]);
+});
+
+test("puts a new import outside the comments of its neighbours", () => {
+  const { files } = run({
+    "after.ts": `import * as Brick from "@brickkit/core"; // The framework.
+export const t = Brick.scheduleTable("sqlite");
+export const app = Brick.App;
+`,
+    "first.md": `\`\`\`ts
+// The table.
+export const t = Brick.scheduleTable("sqlite");
+\`\`\`
+`,
+  });
+  expect(files["after.ts"]).toStartWith(
+    `import * as Brick from "@brickkit/core"; // The framework.\nimport { scheduleTable } from "@brickkit/schedules";\n`,
+  );
+  expect(files["first.md"]).toStartWith(
+    `\`\`\`ts\nimport { scheduleTable } from "@brickkit/schedules";\n\n// The table.\nexport const t`,
+  );
+});
+
 test("adds the package beside core in the nearest package.json that lists it", () => {
   const dir = mkdtempSync(join(tmpdir(), "brick-codemod-packages-"));
   try {
@@ -502,8 +711,8 @@ test("adds the package beside core in the nearest package.json that lists it", (
 });
 
 // The files of the examples that 0.21 wrote and this release changes, as they
-// were at commit d888efa5. CI clones without that commit, so they are copied
-// here. No other file of the examples had a schedule.
+// were in 0.21. CI clones without that history, so they are copied here. No
+// other file of the examples had a schedule or a workflow.
 const BEFORE = {
   "chat/src/services/chat/tables/schedules.table.ts": `import * as Brick from "@brickkit/core";
 
@@ -545,6 +754,107 @@ export const pruneMessages = chat.schedule({
   },
 });
 `,
+  "booking/src/booking-app.ts": `import * as Brick from "@brickkit/core";
+import { Layer } from "effect";
+import type { Email } from "./email";
+import { adminKey } from "./secrets";
+import { database, scheduling } from "./services/scheduling/scheduling.service";
+
+const migrated = Layer.effectDiscard(
+  Brick.migrateDatabase(database, "./drizzle/scheduling"),
+).pipe(Layer.provide(database.layer));
+
+export const bookingApp = (email: Layer.Layer<Email>) => ({
+  services: [scheduling],
+  config: { adminKey },
+  storage: Brick.Storage({ driver: Brick.memory() }),
+  layer: Layer.mergeAll(migrated, email, Brick.workflowEngine(database)),
+});
+`,
+  "booking/src/services/scheduling/scheduling.service.ts": `import * as Brick from "@brickkit/core";
+import { AdminKey } from "../../admin";
+import { Email } from "../../email";
+import { databaseFile } from "../../secrets";
+import { eventTypes } from "./resources/event-type/event-type.table";
+import { hosts } from "./resources/host/host.table";
+import { schedulingEvents } from "./scheduling.events";
+import { auditLines } from "./tables/audit-line.table";
+import { bookings } from "./tables/booking.table";
+import { outbox } from "./tables/outbox.table";
+
+export const database = Brick.Database("scheduling", {
+  sqlite: databaseFile,
+  tables: { hosts, eventTypes, bookings, auditLines, outbox },
+});
+
+export const scheduling = Brick.Service("scheduling", {
+  database,
+  middleware: [AdminKey],
+  events: schedulingEvents,
+  uses: [Email, Brick.WorkflowEngine.WorkflowEngine],
+});
+`,
+  "booking/src/services/scheduling/listeners/send-reminder.listener.ts": `import * as Brick from "@brickkit/core";
+import { eq } from "drizzle-orm";
+import { Clock, Duration, Effect, Schedule } from "effect";
+import { Email } from "../../../email";
+import { ReminderFailed } from "../errors";
+import { eventTypes } from "../resources/event-type/event-type.table";
+import { database, scheduling } from "../scheduling.service";
+import { DAY } from "../slots";
+import { bookings } from "../tables/booking.table";
+
+const remind = (bookingId: string) =>
+  Effect.gen(function* () {
+    const db = yield* database.Database;
+    const email = yield* Email;
+    const [booking] = yield* db
+      .select({
+        status: bookings.status,
+        guestEmail: bookings.guestEmail,
+        startsAt: bookings.startsAt,
+        title: eventTypes.title,
+      })
+      .from(bookings)
+      .innerJoin(eventTypes, eq(bookings.eventTypeId, eventTypes.id))
+      .where(eq(bookings.id, bookingId));
+    if (!booking || booking.status === "cancelled") return;
+    yield* email.send({
+      to: booking.guestEmail,
+      subject: \`Reminder: \${booking.title} at \${booking.startsAt.toISOString()}\`,
+    });
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ReminderFailed({
+          message: \`Could not send the reminder for booking \${bookingId}: \${String(cause)}\`,
+        }),
+    ),
+    Effect.retry({
+      schedule: Schedule.exponential("1 second"),
+      times: 4,
+    }),
+  );
+
+export const sendReminder = scheduling.listener({
+  name: "send-reminder",
+  on: scheduling.events.bookingCreated,
+  workflow: true,
+  run: function* ({ payload }) {
+    const now = yield* Clock.currentTimeMillis;
+    const wait = Date.parse(payload.startsAt) - DAY - now;
+    yield* Brick.DurableClock.sleep({
+      name: "until-reminder",
+      duration: Duration.millis(Math.max(0, wait)),
+    });
+    yield* Brick.Activity.make({
+      name: "send-reminder",
+      error: ReminderFailed,
+      execute: remind(payload.bookingId),
+    });
+  },
+});
+`,
 };
 
 test("turns the three examples of 0.21 into those of today", () => {
@@ -557,14 +867,17 @@ test("turns the three examples of 0.21 into those of today", () => {
     });
     for (const [path, text] of Object.entries(BEFORE))
       writeFileSync(join(dir, path), text);
-    const manifest = join(dir, "chat/package.json");
-    writeFileSync(
-      manifest,
-      readFileSync(manifest, "utf8").replace(
-        /\n.*"@brickkit\/schedules".*/,
-        "",
-      ),
-    );
+    const manifests = ["booking/package.json", "chat/package.json"];
+    for (const name of manifests) {
+      const manifest = join(dir, name);
+      writeFileSync(
+        manifest,
+        readFileSync(manifest, "utf8").replace(
+          /\n.*"@brickkit\/(schedules|workflows)".*/,
+          "",
+        ),
+      );
+    }
 
     const { changed, left } = codemod(
       filesOf([dir]).map((path) => ({
@@ -575,13 +888,11 @@ test("turns the three examples of 0.21 into those of today", () => {
     expect(left).toEqual([]);
     const all = [...changed, ...packagesFor(changed)];
     const names = all.map(([path]) =>
-      relative(dir, path).replace(/^.*?(?=chat)/, ""),
+      relative(dir, path).replace(/^.*?(?=booking|chat)/, ""),
     );
-    expect(names.sort()).toEqual(
-      [...Object.keys(BEFORE), "chat/package.json"].sort(),
-    );
+    expect(names.sort()).toEqual([...Object.keys(BEFORE), ...manifests].sort());
     for (const [path, text] of all) {
-      const name = path.slice(path.indexOf("chat/"));
+      const name = /(booking|chat)\/.*$/.exec(path)![0];
       expect(text).toBe(readFileSync(join(examples, name), "utf8"));
     }
   } finally {

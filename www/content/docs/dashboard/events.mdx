@@ -4,10 +4,16 @@ description: Where the dashboard shows your events, their listeners, and the out
 snippets: checked
 ---
 
-The dashboard has no Events view of its own. It shows events in three places. The Overview view draws each event and its listeners. A request's trace shows the outbox write. A workflow listener's runs appear in the Workflows view. Take this app with one event and two listeners:
+The dashboard has no Events view of its own. It shows events in three places. The Overview view draws each event and its listeners. A request's trace shows the outbox write. A workflow listener's runs appear in the Workflows view. Take this app with one event and two listeners. The workflow comes from `@brickkit/workflows` (`bun add @brickkit/workflows`):
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
+import {
+  Activity,
+  durable,
+  WorkflowEngine,
+  workflowEngine,
+} from "@brickkit/workflows";
 import { Effect, Schema } from "effect";
 
 const database = Brick.Database("shop", {
@@ -17,7 +23,7 @@ const database = Brick.Database("shop", {
 // ---cut---
 const shop = Brick.Service("shop", {
   database,
-  uses: [Brick.WorkflowEngine.WorkflowEngine],
+  uses: [WorkflowEngine.WorkflowEngine],
   events: { placed: Schema.Struct({ id: Schema.String }) },
 });
 
@@ -39,15 +45,14 @@ shop.listener({
 shop.listener({
   name: "fulfil",
   on: shop.events.placed,
-  workflow: true,
-  run: function* () {
-    yield* Brick.Activity.make({ name: "reserve", execute: Effect.void });
-  },
+  run: durable(function* () {
+    yield* Activity.make({ name: "reserve", execute: Effect.void });
+  }),
 });
 
 export default Brick.App({
   services: [shop],
-  layer: Brick.workflowEngine(database),
+  layer: workflowEngine(database),
 });
 ```
 
@@ -58,7 +63,7 @@ The service graph on the Overview view has an **Events** node for the outbox and
 - `outbox · delivering` when this process delivers events to listeners.
 - `outbox · record only` when the app sets `events: { dispatch: false }`, so another process, such as a `brick worker`, delivers them.
 
-Each listener node shows its name, the events it listens to (`on shop.placed`), and its kind: `handler` for a plain listener, `workflow` for one with `workflow: true`.
+Each listener node shows its name, the events it listens to (`on shop.placed`), and its kind: `handler` for a plain listener, `workflow` for one with `run: durable(run)`.
 
 Below the graph, the **Events** table lists each event with its payload fields and its listeners. An event that a plugin declares carries the plugin's name.
 
@@ -70,7 +75,7 @@ The graph shows the structure only. Brick does not time deliveries yet, so the e
 
 ## A workflow listener's runs are in the Workflows view
 
-A listener with `workflow: true` runs as a workflow named `BrickListener/<name>`, so its runs are in the [Workflows](/docs/dashboard/workflows) view. Each run's payload is the delivery: the event id and name, its payload, when it happened, the trace id of the request that recorded it, the listener, and the `deliveryId`.
+A listener with `run: durable(run)` runs as a workflow named `BrickListener/<name>`, so its runs are in the [Workflows](/docs/dashboard/workflows) view. Each run's payload is the delivery: the event id and name, its payload, when it happened, the trace id of the request that recorded it, the listener, and the `deliveryId`.
 
 A plain listener has no view. The dashboard does not list pending deliveries, retries, or events that ran out of attempts. To see those, read the outbox table, where `status` is `pending`, `claimed`, `delivered`, or `dead`, and `last_error` holds the last failure. See [Events and listeners](/docs/events-and-listeners).
 

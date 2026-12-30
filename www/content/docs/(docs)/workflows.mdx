@@ -6,6 +6,12 @@ snippets: checked
 
 A workflow is an Effect whose progress Brick saves in your database. It splits its work into activities, and an activity that finished does not run again after a crash or a deploy. A workflow can sleep for days or wait for a signal without holding a process.
 
+Workflows are a package of their own. Install it with the same version as your other `@brickkit` packages:
+
+```sh
+bun add @brickkit/core @brickkit/workflows
+```
+
 ```ts
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context } from "effect";
@@ -20,6 +26,13 @@ class Mailer extends Context.Service<
 const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
 // ---cut---
 import * as Brick from "@brickkit/core";
+import {
+  Activity,
+  durable,
+  DurableClock,
+  WorkflowEngine,
+  workflowEngine,
+} from "@brickkit/workflows";
 import { Effect, Layer, Schema } from "effect";
 
 const database = Brick.Database("accounts", {
@@ -28,12 +41,12 @@ const database = Brick.Database("accounts", {
 });
 const accounts = Brick.Service("accounts", {
   database,
-  uses: [Mailer, Brick.WorkflowEngine.WorkflowEngine],
+  uses: [Mailer, WorkflowEngine.WorkflowEngine],
   events: { signedUp: Schema.Struct({ email: Schema.String }) },
 });
 
 const sendEmail = (to: string, template: string) =>
-  Brick.Activity.make({
+  Activity.make({
     name: `send-${template}`,
     execute: Effect.gen(function* () {
       const mailer = yield* Mailer;
@@ -44,21 +57,19 @@ const sendEmail = (to: string, template: string) =>
 accounts.listener({
   name: "onboarding",
   on: accounts.events.signedUp,
-  workflow: true,
-  run: ({ payload }) =>
-    Effect.gen(function* () {
-      yield* sendEmail(payload.email, "welcome");
-      yield* Brick.DurableClock.sleep({
-        name: "wait-3-days",
-        duration: "3 days",
-      });
-      yield* sendEmail(payload.email, "tips");
-    }),
+  run: durable(function* ({ payload }) {
+    yield* sendEmail(payload.email, "welcome");
+    yield* DurableClock.sleep({
+      name: "wait-3-days",
+      duration: "3 days",
+    });
+    yield* sendEmail(payload.email, "tips");
+  }),
 });
 
 export default Brick.App({
   services: [accounts],
-  layer: Layer.mergeAll(MailerLive, Brick.workflowEngine(database)),
+  layer: Layer.mergeAll(MailerLive, workflowEngine(database)),
 });
 ```
 
@@ -81,6 +92,7 @@ An activity's `execute` may fail only with what its `error` schema declares, and
 
 ```ts
 import * as Brick from "@brickkit/core";
+import { Activity } from "@brickkit/workflows";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 
@@ -98,7 +110,7 @@ class LookupFailed extends Schema.TaggedError<LookupFailed>()("LookupFailed", {
 }) {}
 
 const loadEmail = (id: string) =>
-  Brick.Activity.make({
+  Activity.make({
     name: `load-email-${id}`,
     success: Schema.String,
     error: LookupFailed,
@@ -124,19 +136,20 @@ Code between activities runs again on every replay. Keep side effects inside act
 
 ```ts
 import * as Brick from "@brickkit/core";
+import { DurableDeferred } from "@brickkit/workflows";
 import { Schema } from "effect";
 const refunds = Brick.Service("refunds");
 // ---cut---
-const approval = Brick.DurableDeferred.make("approval", {
+const approval = DurableDeferred.make("approval", {
   success: Schema.Boolean,
 });
 
 refunds.action({
   name: "approve",
   public: true,
-  input: Schema.Struct({ token: Brick.DurableDeferred.Token }),
+  input: Schema.Struct({ token: DurableDeferred.Token }),
   execute: ({ input }) =>
-    Brick.DurableDeferred.succeed(approval, {
+    DurableDeferred.succeed(approval, {
       token: input.token,
       value: true,
     }),
@@ -147,24 +160,25 @@ Inside the run, `const approved = yield* DurableDeferred.await(approval)` return
 
 ## Three ways to start a run
 
-**A listener with `workflow: true`.** Brick starts one run per delivery and names the run after the delivery id. A delivery that is tried again finds its run and starts no second one. The delivery counts as done once the run has started. From there, the workflow retries its own activities, and a failed run is logged and kept in the engine, not in the outbox. `run` receives the delivery without `attempt`.
+**A listener with `run: durable(run)`.** Brick starts one run per delivery and names the run after the delivery id. A delivery that is tried again finds its run and starts no second one. The delivery counts as done once the run has started. From there, the workflow retries its own activities, and a failed run is logged and kept in the engine, not in the outbox. `run` receives the delivery without `attempt`.
 
-**A schedule with `workflow: true`.** Brick starts one run per due time, named after the `runKey`. The due time counts as done once the run has started. See [Schedules](/docs/schedules).
+**A schedule with `run: durable(run)`.** Brick starts one run per due time, named after the `runKey`. The due time counts as done once the run has started. The schedule itself comes from `@brickkit/schedules`: see [Schedules](/docs/schedules).
 
 **A workflow of your own.** `Workflow.make` declares a workflow with a payload schema and an idempotency key. Its `toLayer` registers the handler with the engine, and `execute` starts a run from any Effect that has the engine:
 
 ```ts
 import * as Brick from "@brickkit/core";
+import { Activity, Workflow, workflowEngine } from "@brickkit/workflows";
 import { Effect, Layer, Schema } from "effect";
 const database = Brick.Database("orders", { sqlite: "./app.db", tables: {} });
 // ---cut---
-const Refund = Brick.Workflow.make("Refund", {
+const Refund = Workflow.make("Refund", {
   payload: { orderId: Schema.String },
   idempotencyKey: ({ orderId }) => orderId,
 });
 
 const RefundLive = Refund.toLayer(({ orderId }) =>
-  Brick.Activity.make({
+  Activity.make({
     name: "return-funds",
     execute: Effect.log(`Refunding ${orderId}`),
   }),
@@ -180,7 +194,7 @@ orders.action({
   },
 });
 
-const engine = Brick.workflowEngine(database);
+const engine = workflowEngine(database);
 export default Brick.App({
   services: [orders],
   layer: Layer.mergeAll(engine, Layer.provide(RefundLive, engine)),

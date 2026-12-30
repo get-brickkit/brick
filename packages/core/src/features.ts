@@ -9,7 +9,6 @@ declare global {
   var BRICK_WITHOUT_SOCKETS: true | undefined;
   var BRICK_WITHOUT_TELEMETRY: true | undefined;
   var BRICK_WITHOUT_WEBHOOKS: true | undefined;
-  var BRICK_WITHOUT_WORKFLOWS: true | undefined;
 }
 
 export type Feature =
@@ -18,8 +17,7 @@ export type Feature =
   | "plugins"
   | "sockets"
   | "telemetry"
-  | "webhooks"
-  | "workflows";
+  | "webhooks";
 
 /**
  * What an app may do without. `brick build --compile` reads which of them the
@@ -27,9 +25,9 @@ export type Feature =
  * `build.trim.remove` names: the code behind it is then not in the executable.
  */
 const FEATURES = Symbol.for("brickkit.core.features");
-// `background` is noted beside them, only for a warning: it is no part that a build can leave out.
+// `background` and `workflows` are noted beside them, only for warnings: they are no parts that a build can leave out.
 const used = ((globalThis as Record<symbol, unknown>)[FEATURES] ??
-  new Set()) as Set<Feature | "background">;
+  new Set()) as Set<Feature | "background" | "workflows">;
 (globalThis as Record<symbol, unknown>)[FEATURES] = used;
 
 const without = new Set<Feature | "">([
@@ -39,7 +37,6 @@ const without = new Set<Feature | "">([
   typeof BRICK_WITHOUT_SOCKETS === "undefined" ? "" : "sockets",
   typeof BRICK_WITHOUT_TELEMETRY === "undefined" ? "" : "telemetry",
   typeof BRICK_WITHOUT_WEBHOOKS === "undefined" ? "" : "webhooks",
-  typeof BRICK_WITHOUT_WORKFLOWS === "undefined" ? "" : "workflows",
 ]);
 
 /** Note that the app uses `feature`. Throws in an executable that was built without it. */
@@ -56,10 +53,20 @@ export function noteBackground(): void {
   used.add("background");
 }
 
+/** Note that the app made a workflow engine or a durable run, which not every host can run. */
+export function noteWorkflows(): void {
+  used.add("workflows");
+}
+
 /** Whether anything in this process used `name`: it says nothing of one app. */
 export function wasUsed(name: "background" | "workflows"): boolean {
   return used.has(name);
 }
 
+// One for all copies of this package: the engine may note its file through another copy than the app's.
+const ENGINE_FILES = Symbol.for("brickkit.core.engine-sqlite-files");
+
 /** The SQLite files that a workflow engine of this process keeps its state in. */
-export const engineSqliteFiles = new Set<string>();
+export const engineSqliteFiles: Set<string> =
+  (globalThis as any)[ENGINE_FILES] ?? new Set();
+(globalThis as any)[ENGINE_FILES] = engineSqliteFiles;

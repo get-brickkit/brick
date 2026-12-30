@@ -1,7 +1,15 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { Effect, Exit, Layer, ManagedRuntime, Option, Schema } from "effect";
-import * as Brick from "../src";
-import { waitFor } from "./events-helpers";
+import * as Brick from "../../core/src";
+import { waitFor } from "../../core/test/events-helpers";
+import {
+  Activity,
+  DurableDeferred,
+  Workflow,
+  WorkflowEngine,
+  WorkflowEngineOptions,
+  workflowEngine,
+} from "../src";
 
 const DAY = 86_400_000;
 
@@ -30,14 +38,10 @@ export function workflowEngineSuite(env: Env) {
   /** One process: an engine on its own handle, and the workflows' layers on it. */
   const processOn = (
     database: () => Brick.AnyDatabaseHandle,
-    options: Brick.WorkflowEngineOptions,
-    ...workflows: Layer.Layer<
-      never,
-      never,
-      Brick.WorkflowEngine.WorkflowEngine
-    >[]
+    options: WorkflowEngineOptions,
+    ...workflows: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[]
   ) => {
-    const engine = Brick.workflowEngine(database(), options);
+    const engine = workflowEngine(database(), options);
     return ManagedRuntime.make(
       Layer.mergeAll(
         engine,
@@ -46,15 +50,11 @@ export function workflowEngineSuite(env: Env) {
     );
   };
   const process_ = (
-    options: Brick.WorkflowEngineOptions,
-    ...workflows: Layer.Layer<
-      never,
-      never,
-      Brick.WorkflowEngine.WorkflowEngine
-    >[]
+    options: WorkflowEngineOptions,
+    ...workflows: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[]
   ) => processOn(env.database, options, ...workflows);
   const make = () =>
-    Brick.Workflow.make(env.name(), {
+    Workflow.make(env.name(), {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
@@ -92,7 +92,7 @@ export function workflowEngineSuite(env: Env) {
       const calls: string[] = [];
       const handler = (payload: { id: string }) =>
         Effect.gen(function* () {
-          const reserved = yield* Brick.Activity.make({
+          const reserved = yield* Activity.make({
             name: "reserve",
             success: Schema.String,
             execute: Effect.sync(() => {
@@ -120,7 +120,7 @@ export function workflowEngineSuite(env: Env) {
       let charging = false;
       const handler = (payload: { id: string }) =>
         Effect.gen(function* () {
-          const reserved = yield* Brick.Activity.make({
+          const reserved = yield* Activity.make({
             name: "reserve",
             success: Schema.String,
             execute: Effect.sync(() => {
@@ -128,7 +128,7 @@ export function workflowEngineSuite(env: Env) {
               return "reserved";
             }),
           });
-          const charged = yield* Brick.Activity.make({
+          const charged = yield* Activity.make({
             name: "charge",
             success: Schema.String,
             execute: Effect.suspend(() => {
@@ -168,7 +168,7 @@ export function workflowEngineSuite(env: Env) {
       const order = make();
       let runs = 0;
       const handler = () =>
-        Brick.Activity.make({
+        Activity.make({
           name: "work",
           execute: Effect.sync(() => void runs++),
         }).pipe(Effect.as("done"));
@@ -187,17 +187,17 @@ export function workflowEngineSuite(env: Env) {
 
     it("keeps a completed durable deferred across a restart", async () => {
       const order = make();
-      const Approval = Brick.DurableDeferred.make("Approval", {
+      const Approval = DurableDeferred.make("Approval", {
         success: Schema.String,
       });
-      const handler = () => Brick.DurableDeferred.await(Approval);
+      const handler = () => DurableDeferred.await(Approval);
       const executionId = await idOf(order, "r1");
       const first = process_({}, order.toLayer(handler));
       await first.runPromise(order.execute({ id: "r1" }, { discard: true }));
       await Bun.sleep(50);
       await first.runPromise(
-        Brick.DurableDeferred.succeed(Approval, {
-          token: Brick.DurableDeferred.tokenFromExecutionId(Approval, {
+        DurableDeferred.succeed(Approval, {
+          token: DurableDeferred.tokenFromExecutionId(Approval, {
             workflow: order,
             executionId,
           }),
@@ -222,7 +222,7 @@ export function workflowEngineSuite(env: Env) {
       let calls = 0;
       const handler = () =>
         Effect.gen(function* () {
-          yield* Brick.Activity.make({
+          yield* Activity.make({
             name: "work",
             execute: Effect.sync(() => void calls++),
           });
@@ -263,14 +263,14 @@ export function workflowEngineSuite(env: Env) {
       const order = make();
       let attempts = 0;
       const handler = () =>
-        Brick.Activity.make({
+        Activity.make({
           name: "send",
           execute: Effect.suspend(() => {
             attempts++;
             return Effect.fail("smtp down");
           }),
           error: Schema.String,
-        }).pipe(Brick.Activity.retry({ times: 2 }), Effect.as("sent"));
+        }).pipe(Activity.retry({ times: 2 }), Effect.as("sent"));
       const runtime = process_(slow, order.toLayer(handler as any));
       const exit = await runtime.runPromise(
         Effect.exit(order.execute({ id: "r1" })),
@@ -304,11 +304,11 @@ export function workflowEngineSuite(env: Env) {
       const order = make();
       const handler = (payload: { id: string }) =>
         Effect.gen(function* () {
-          yield* Brick.Activity.make({ name: "step", execute: Effect.void });
+          yield* Activity.make({ name: "step", execute: Effect.void });
           if (payload.id.startsWith("fail"))
             return yield* Effect.die(new Error("no"));
           if (payload.id === "running")
-            yield* Brick.Activity.make({
+            yield* Activity.make({
               name: "stuck",
               execute: Effect.never,
             });
@@ -360,7 +360,7 @@ export function workflowEngineSuite(env: Env) {
       const order = make();
       let calls = 0;
       const handler = (payload: { id: string }) =>
-        Brick.Activity.make({
+        Activity.make({
           name: "work",
           execute: Effect.sync(() => ++calls),
           success: Schema.Number,
@@ -416,7 +416,7 @@ export function workflowEngineSuite(env: Env) {
       const { promise: gate, resolve: release } = Promise.withResolvers<void>();
       const handlerOf = (who: string) => (payload: { id: string }) =>
         Effect.gen(function* () {
-          yield* Brick.Activity.make({
+          yield* Activity.make({
             name: "work",
             execute: Effect.promise(async () => {
               ran.push(who);
@@ -451,11 +451,11 @@ export function workflowEngineSuite(env: Env) {
       let open = false;
       const handlerOf = (who: string) => (_payload: { id: string }) =>
         Effect.gen(function* () {
-          yield* Brick.Activity.make({
+          yield* Activity.make({
             name: "first",
             execute: Effect.sync(() => void ran.push(`first@${who}`)),
           });
-          yield* Brick.Activity.make({
+          yield* Activity.make({
             name: "second",
             execute: Effect.suspend(() => {
               ran.push(`second@${who}`);
@@ -502,7 +502,7 @@ export function workflowEngineSuite(env: Env) {
       let ran = 0;
       let open = false;
       const handler = () =>
-        Brick.Activity.make({
+        Activity.make({
           name: "wait",
           execute: Effect.suspend(() => {
             ran++;
@@ -527,10 +527,10 @@ export function workflowEngineSuite(env: Env) {
 
     it("wakes a suspended run when another process completes its deferred", async () => {
       const order = make();
-      const Approval = Brick.DurableDeferred.make("Approval", {
+      const Approval = DurableDeferred.make("Approval", {
         success: Schema.String,
       });
-      const handler = () => Brick.DurableDeferred.await(Approval);
+      const handler = () => DurableDeferred.await(Approval);
       const a = process_(fast, order.toLayer(handler));
       const b = process_(fast);
       await a.runPromise(order.execute({ id: "p1" }, { discard: true }));
@@ -540,8 +540,8 @@ export function workflowEngineSuite(env: Env) {
       );
       await Bun.sleep(100);
       await b.runPromise(
-        Brick.DurableDeferred.succeed(Approval, {
-          token: Brick.DurableDeferred.tokenFromExecutionId(Approval, {
+        DurableDeferred.succeed(Approval, {
+          token: DurableDeferred.tokenFromExecutionId(Approval, {
             workflow: order,
             executionId,
           }),
@@ -615,7 +615,7 @@ export function workflowEngineSuite(env: Env) {
       let interrupted = 0;
       let open = false;
       const handler = () =>
-        Brick.Activity.make({
+        Activity.make({
           name: "work",
           execute: Effect.suspend(() => {
             started++;
@@ -653,10 +653,10 @@ export function workflowEngineSuite(env: Env) {
     it("suspends a parent whose child another process holds, and wakes it when that child finishes", async () => {
       const child = make();
       const parent = make();
-      const Approval = Brick.DurableDeferred.make("Approval", {
+      const Approval = DurableDeferred.make("Approval", {
         success: Schema.String,
       });
-      const childHandler = () => Brick.DurableDeferred.await(Approval);
+      const childHandler = () => DurableDeferred.await(Approval);
       const parentHandler = (payload: { id: string }) =>
         Effect.map(
           child.execute({ id: payload.id }),
@@ -683,8 +683,8 @@ export function workflowEngineSuite(env: Env) {
       });
 
       await a.runPromise(
-        Brick.DurableDeferred.succeed(Approval, {
-          token: Brick.DurableDeferred.tokenFromExecutionId(Approval, {
+        DurableDeferred.succeed(Approval, {
+          token: DurableDeferred.tokenFromExecutionId(Approval, {
             workflow: child,
             executionId: childId,
           }),
@@ -708,7 +708,7 @@ export function workflowEngineSuite(env: Env) {
       const runtime = process_(
         { leaseMs: 30, retention: false },
         order.toLayer((() =>
-          Brick.Activity.make({ name: "wait", execute: Effect.never })) as any),
+          Activity.make({ name: "wait", execute: Effect.never })) as any),
       );
       await runtime.runPromise(
         Effect.forEach(
@@ -729,25 +729,22 @@ export function workflowEngineSuite(env: Env) {
     it("keeps a finished child run while its parent has not finished, so the parent's replay does not run the child again", async () => {
       const child = make();
       const parent = make();
-      const Gate = Brick.DurableDeferred.make("Gate", {
+      const Gate = DurableDeferred.make("Gate", {
         success: Schema.String,
       });
       let worked = 0;
       const childHandler = () =>
-        Brick.Activity.make({
+        Activity.make({
           name: "work",
           execute: Effect.sync(() => void worked++),
         }).pipe(Effect.as("child"));
       const parentHandler = (payload: { id: string }) =>
         Effect.gen(function* () {
           const made = yield* child.execute({ id: payload.id });
-          return `${made} ${yield* Brick.DurableDeferred.await(Gate)}`;
+          return `${made} ${yield* DurableDeferred.await(Gate)}`;
         });
-      const layers: Layer.Layer<
-        never,
-        never,
-        Brick.WorkflowEngine.WorkflowEngine
-      >[] = [child.toLayer(childHandler), parent.toLayer(parentHandler)];
+      const layers: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[] =
+        [child.toLayer(childHandler), parent.toLayer(parentHandler)];
       const first = process_(slow, ...layers);
       await first.runPromise(parent.execute({ id: "k1" }, { discard: true }));
       const childId = await idOf(child, "k1");
@@ -764,8 +761,8 @@ export function workflowEngineSuite(env: Env) {
       await second.runPromise(Effect.sleep(300));
       expect((await stateRows(childId)).length).toBeGreaterThan(0);
       await second.runPromise(
-        Brick.DurableDeferred.succeed(Gate, {
-          token: Brick.DurableDeferred.tokenFromExecutionId(Gate, {
+        DurableDeferred.succeed(Gate, {
+          token: DurableDeferred.tokenFromExecutionId(Gate, {
             workflow: parent,
             executionId: parentId,
           }),
@@ -788,7 +785,7 @@ export function workflowEngineSuite(env: Env) {
       let started = 0;
       let interrupted = 0;
       const handler = () =>
-        Brick.Activity.make({
+        Activity.make({
           name: "work",
           execute: Effect.suspend(() => {
             started++;
@@ -886,7 +883,7 @@ export function workflowEngineSuite(env: Env) {
       const order = make();
       let open = false;
       const handler = () =>
-        Brick.Activity.make({
+        Activity.make({
           name: "work",
           execute: Effect.suspend(() => (open ? Effect.void : Effect.never)),
         }).pipe(Effect.as("ok"));
@@ -924,9 +921,7 @@ export function workflowEngineSuite(env: Env) {
       const instances: WeakRef<object>[] = [];
       const handler = () =>
         Effect.gen(function* () {
-          instances.push(
-            new WeakRef(yield* Brick.WorkflowEngine.WorkflowInstance),
-          );
+          instances.push(new WeakRef(yield* WorkflowEngine.WorkflowInstance));
           return "ok";
         });
       const runtime = process_(slow, order.toLayer(handler));

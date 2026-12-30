@@ -11,6 +11,7 @@ import {
 } from "../src/host";
 import { waitFor } from "./events-helpers";
 import { hostSuite } from "./host-suite";
+import { workflowEngine } from "../../workflows/src";
 
 describe("a host's queue and cron, on SQLite", () =>
   hostSuite(
@@ -438,7 +439,7 @@ describe("needsOf, for a host check", () => {
       sqlite: "./flows.db",
       tables: {},
     });
-    const layer = Brick.workflowEngine(database);
+    const layer = workflowEngine(database);
     expect(
       needsOf(Brick.App({ services: [], layer: layer as never })).sqliteFiles,
     ).toContain("flows");

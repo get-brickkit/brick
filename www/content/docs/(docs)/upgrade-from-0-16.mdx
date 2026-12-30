@@ -884,6 +884,8 @@ The `dashboard` option, `ctx.dashboard`, and `dashboard: true` actions and tools
 
 The Workflow SDK is gone: no `"use workflow"` functions, no `world` and no bundle step. Workflows run on `effect/workflow`, with state in a `brick_workflow_state` table that `workflowEngine(database)` creates on first use. Put the engine in `brick({ layer })`.
 
+Workflows moved again in the release after 0.21, to the package `@brickkit/workflows`: see [Upgrade from 0.21](/docs/upgrade-from-0-21#workflows-are-in-brickkitworkflows).
+
 <Tabs items={["0.16", "0.17"]}>
 <Tab value="0.16">
 

@@ -64,6 +64,7 @@
     "@brickkit/cli": "workspace:*",
     "@brickkit/core": "workspace:*",
     "@brickkit/schedules": "workspace:*",
+    "@brickkit/workflows": "workspace:*",
     "@effect/sql-pg": "catalog:",
     "@effect/sql-sqlite-bun": "catalog:",
     "@effect/sql-sqlite-wasm": "4.2.1",

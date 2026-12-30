@@ -165,7 +165,7 @@ export default defineConfig({
 });
 ```
 
-The parts are `brick:files`, `brick:openapi`, `brick:plugins`, `brick:sockets`, `brick:telemetry`, `brick:webhooks`, and `brick:workflows`. Telemetry is the one that counts: without it, a small app went from 61.7 to 56.5 MB on Linux, and from 54.9 to 49.2 MB on macOS. An app on Postgres gains less than 0.3 MB from it, unless it also uses [`build.bundle`](#compile-one-bundle).
+The parts are `brick:files`, `brick:openapi`, `brick:plugins`, `brick:sockets`, `brick:telemetry`, and `brick:webhooks`. Workflows are not a part of this list: an app that does not install `@brickkit/workflows` carries none of them. Telemetry is the one that counts: without it, a small app went from 61.7 to 56.5 MB on Linux, and from 54.9 to 49.2 MB on macOS. An app on Postgres gains less than 0.3 MB from it, unless it also uses [`build.bundle`](#compile-one-bundle).
 
 **Name only what the app never uses.** The list cannot show a part that the app turns on with an environment variable in production, such as `telemetry: Boolean(process.env.OTEL_URL)`, or a part that it first uses in a request. An app that uses a part that was left out throws an error that names the part, when it starts or in that request. The build stops when you name a part that the app uses while it loads.
 

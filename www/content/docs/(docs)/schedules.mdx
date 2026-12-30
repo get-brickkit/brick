@@ -113,7 +113,8 @@ A due time can pass while no process runs the schedules, such as during a long d
 | `backoff`     | `"1m"`  | The wait before the first retry. It doubles on each retry. `0` retries at once. |
 | `jitter`      | none    | A random delay of up to this much, added to every due time.                     |
 | `enabled`     | `true`  | `false` stops the schedule from running on its own. A manual run still works.   |
-| `workflow`    | `false` | `true` makes `run` a durable workflow. See [Workflows](/docs/workflows).        |
+
+To make `run` a durable workflow, write `run: durable(run)` with `durable` of `@brickkit/workflows`. See [Workflows](/docs/workflows).
 
 ## Schedules run where events are delivered
 

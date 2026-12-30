@@ -1,5 +1,6 @@
 // `@brickkit/core/host`: what a platform adapter needs and an app does not.
 import { Effect } from "effect";
+import { DURABLE, type DurableDefinition, type DurableWork } from "./durable";
 import { Events } from "./events/hub";
 import {
   createApp,
@@ -13,12 +14,15 @@ import type { SocketMount } from "./socket-server";
 
 export { Execution } from "./events/execution";
 export { RecordingHooks } from "./events/recording-hooks";
-export { workflowDefinition } from "./events/workflow";
 export { useDecoders, type InstallDecoder } from "./compiled-schema";
 export { checkConfigs, configNames } from "./config";
 export { abortable, parts } from "./byte-stream";
 export { inlineType } from "./file-storage";
 export type { AppNeeds };
+
+/** The workflow of a durable listener or schedule of `needsOf(app)`, without its run: a host that declares each one before the app runs registers it by this. */
+export const workflowDefinition = (part: DurableWork): DurableDefinition =>
+  part[DURABLE]!.definition(part.name);
 
 /** What the app uses that a platform has to give it. */
 export const needsOf = (app: App<any, any>): AppNeeds => hostingOf(app).needs;

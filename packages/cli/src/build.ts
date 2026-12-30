@@ -127,7 +127,6 @@ const PARTS = [
   "sockets",
   "telemetry",
   "webhooks",
-  "workflows",
 ];
 const BRICK_NAME = "brick:";
 
@@ -151,7 +150,7 @@ function brickParts({ allow = [], remove = [] }: CompileTrim) {
   const unknown = without.find((part) => !PARTS.includes(part));
   if (unknown !== undefined)
     throw new ConfigError(
-      `Brick build: build.trim names "${BRICK_NAME}${unknown}", which is no part of Brick. The parts are ${PARTS.map((part) => BRICK_NAME + part).join(", ")}.`,
+      `Brick build: build.trim names "${BRICK_NAME}${unknown}", which is no part of Brick. The parts are ${PARTS.map((part) => BRICK_NAME + part).join(", ")}.${unknown === "workflows" ? " Workflows are a package of their own, and an app without it carries none of them: take the name out." : ""}`,
     );
   // The set of `@brickkit/core`'s features.ts. An older core has none.
   const used = (globalThis as Record<symbol, unknown>)[

@@ -2,6 +2,7 @@
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
+import { Activity, WorkflowEngine, durable } from "../../workflows/src";
 import { assert, type Equal } from "./type-assert";
 
 class Mailer extends Context.Service<
@@ -153,42 +154,38 @@ declare const anything: Effect.Effect<void, never, any>;
 plain.listener({ name: "any", on: "x", run: () => anything });
 
 // ── workflows ──────────────────────────────────────────────────────────
-const step = Brick.Activity.make({ name: "step", execute: Effect.void });
-const durable = Brick.Service("durable", {
-  uses: [Brick.WorkflowEngine.WorkflowEngine],
+const step = Activity.make({ name: "step", execute: Effect.void });
+const sleeping = Brick.Service("sleeping", {
+  uses: [WorkflowEngine.WorkflowEngine],
 });
-durable.listener({
+sleeping.listener({
   name: "workflow",
   on: orders.events.shipped,
-  workflow: true,
-  run: function* ({ payload, ctx }) {
+  run: durable(function* ({ payload, ctx }) {
     assert<Equal<typeof payload, { readonly id: string }>>();
     assert<Equal<typeof ctx, {}>>();
     yield* step;
-  },
+  }),
 });
-durable.listener({
+sleeping.listener({
   name: "workflow-attempt",
   on: orders.events.shipped,
-  workflow: true,
   // @ts-expect-error a workflow's run has no attempt
-  run: ({ attempt }) => Effect.log(attempt),
+  run: durable(({ attempt }) => Effect.log(attempt)),
 });
-// @ts-expect-error a workflow listener takes no concurrency
-durable.listener({
+sleeping.listener({
   name: "workflow-concurrency",
   on: orders.events.shipped,
-  workflow: true,
+  // @ts-expect-error a workflow listener takes no concurrency
   concurrency: 2,
-  run: () => Effect.void,
+  run: durable(() => Effect.void),
 });
-// @ts-expect-error a workflow listener takes no rateLimit
-durable.listener({
+sleeping.listener({
   name: "workflow-rate-limit",
   on: orders.events.shipped,
-  workflow: true,
+  // @ts-expect-error a workflow listener takes no rateLimit
   rateLimit: { max: 1, windowMs: 1000 },
-  run: () => Effect.void,
+  run: durable(() => Effect.void),
 });
 mailing.listener({
   name: "rate-limit-per",
@@ -337,5 +334,5 @@ Brick.Plugin({
 });
 
 // Any service is an `AnyService`, whatever it uses.
-const services: Brick.AnyService[] = [listed, mailing, plain, none, durable];
+const services: Brick.AnyService[] = [listed, mailing, plain, none, sleeping];
 void services;

@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import * as Brick from "../src";
-import { waitFor } from "./events-helpers";
+import * as Brick from "../../core/src";
+import { waitFor } from "../../core/test/events-helpers";
 import { workflowEngineSuite } from "./workflow-engine-suite";
+import { DurableClock, Workflow, WorkflowEngine, workflowEngine } from "../src";
 
 const dir = mkdtempSync(join(tmpdir(), "brick-workflows-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -33,16 +34,16 @@ const rowsOn = (file: string) => (query: string) => {
 /** One process: the engine over the database, with the workflows' layers on top, built and torn down on demand. */
 function process_(
   database: ReturnType<typeof newDatabase>["database"],
-  ...workflows: Layer.Layer<never, never, Brick.WorkflowEngine.WorkflowEngine>[]
+  ...workflows: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>[]
 ) {
-  const engine = Brick.workflowEngine(database);
+  const engine = workflowEngine(database);
   return Layer.mergeAll(
     engine,
     ...workflows.map((workflow) => Layer.provide(workflow, engine)),
   );
 }
 
-const Order = Brick.Workflow.make("Order", {
+const Order = Workflow.make("Order", {
   payload: { id: Schema.String },
   success: Schema.String,
   idempotencyKey: ({ id }) => id,
@@ -67,14 +68,14 @@ describe("workflowEngine", () => {
 
   it("resumes a short durable clock with the time that was left after a restart", async () => {
     const { file } = newDatabase();
-    const Cooldown = Brick.Workflow.make("Cooldown", {
+    const Cooldown = Workflow.make("Cooldown", {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
     });
     // Under the 60 s default threshold, so this sleeps in memory.
     const handler = () =>
-      Brick.DurableClock.sleep({ name: "cool", duration: "1500 millis" }).pipe(
+      DurableClock.sleep({ name: "cool", duration: "1500 millis" }).pipe(
         Effect.as("cooled"),
       );
     const executionId = await Effect.runPromise(
@@ -117,7 +118,7 @@ describe("workflowEngine", () => {
     const { database, file } = newDatabase();
     const quiet = spyOn(console, "error").mockImplementation(() => {});
     const run = rowsOn(file);
-    const engine = Brick.workflowEngine(database, {
+    const engine = workflowEngine(database, {
       leaseMs: 400,
       retention: false,
     });

@@ -6,7 +6,7 @@ import {
   text as sqliteText,
 } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
-import type { DatabaseHandle } from "./db";
+import type { DatabaseHandle } from "@brickkit/core";
 
 /** The table the database-backed workflow engine keeps its state in. It creates it when missing. */
 export const WORKFLOW_TABLE = "brick_workflow_state";

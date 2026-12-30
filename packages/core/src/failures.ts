@@ -69,7 +69,11 @@ interface Telling {
   busy: number;
   at: number;
 }
-const telling = new AsyncLocalStorage<Telling>();
+// Both of these are one for all copies of this package: a workflow is told of by the copy that `@brickkit/workflows` has.
+const TELLING = Symbol.for("brickkit.core.telling");
+const telling: AsyncLocalStorage<Telling> =
+  (globalThis as any)[TELLING] ?? new AsyncLocalStorage<Telling>();
+(globalThis as any)[TELLING] = telling;
 const asTelling = (tell: () => void) =>
   telling.run({ busy: 0, at: Date.now() }, tell);
 
@@ -101,7 +105,10 @@ const fromTool = (services: Services | undefined): boolean => {
 };
 
 /** The events that a tool recorded in this process. The oldest leaves first, so it cannot fill the memory. */
-const toolEvents = new Set<string>();
+const TOOL_EVENTS_KEY = Symbol.for("brickkit.core.tool-events");
+const toolEvents: Set<string> =
+  (globalThis as any)[TOOL_EVENTS_KEY] ?? new Set<string>();
+(globalThis as any)[TOOL_EVENTS_KEY] = toolEvents;
 const TOOL_EVENTS = 10_000;
 
 /** Remembers the event `id`, when a tool records it. */

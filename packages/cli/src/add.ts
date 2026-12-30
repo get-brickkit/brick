@@ -725,9 +725,14 @@ export function planAdd(
       break;
     }
     case "workflow": {
+      if (!dependsOn(project.root, "@brickkit/workflows"))
+        throw new ConfigError(
+          "Brick: workflows are in a package of their own, and the package.json of this app does not list it. Install it with `bun add @brickkit/workflows`, then run `brick add` again.",
+        );
+      unshadowed([def.id], ["Activity", "Workflow"]);
       write(file, templates.workflow(def));
       plan.notes.push(
-        `Register it with the workflow engine: add ${def.id}Live to Brick.App({ layer }) as Layer.provide(${def.id}Live, engine), where engine = Brick.workflowEngine(<database>). Start a run with ${def.id}.execute(payload).`,
+        `Register it with the workflow engine: add ${def.id}Live to Brick.App({ layer }) as Layer.provide(${def.id}Live, engine), where engine = workflowEngine(<database>) of @brickkit/workflows. Start a run with ${def.id}.execute(payload).`,
       );
       break;
     }

@@ -1,4 +1,5 @@
 import type { Duration, Effect } from "effect";
+import type { DurableWork } from "../durable";
 import type { ErrorClasses } from "../errors";
 import type { RateLimit } from "../rate-limit";
 
@@ -62,7 +63,7 @@ export type ListenerFailure<TErrors extends ErrorClasses> =
 export type RetryDecision = "retry" | "dead";
 
 /** A listener: an Effect that runs when an event it listens for has been recorded. */
-export interface EventListener<TPayload = any> {
+export interface EventListener<TPayload = any> extends DurableWork {
   /** Unique among the app's listeners. It is part of each delivery's id. */
   readonly name: string;
   /**
@@ -78,8 +79,9 @@ export interface EventListener<TPayload = any> {
     delivery: EventDelivery<TPayload>,
   ) => Effect.Effect<void, unknown, any>;
   /**
-   * `run` is a durable workflow on the app's `WorkflowEngine`: it may use
-   * `Activity`, `DurableClock` and `DurableDeferred`, and a restart resumes it.
+   * `run` is a durable workflow on the app's `WorkflowEngine`, made with
+   * `durable(run)`: it may use `Activity`, `DurableClock` and `DurableDeferred`,
+   * and a restart resumes it.
    * The delivery counts as done once its run has started; the workflow retries
    * its own steps from there.
    */
@@ -100,7 +102,7 @@ export interface EventListener<TPayload = any> {
    * them. The cap is per process, not across processes: each process that
    * delivers events runs up to this many. A cap above `batchSize` has no effect.
    *
-   * Not for `workflow: true` listeners.
+   * Not for durable listeners.
    */
   readonly concurrency?: number;
   /**
@@ -110,7 +112,7 @@ export interface EventListener<TPayload = any> {
    * `redis()`, in each process with `memory()`. A retry counts like a first try.
    * A delivery that waits for the next window stays `pending`, and uses no attempt.
    *
-   * Not for `workflow: true` listeners.
+   * Not for durable listeners.
    */
   readonly rateLimit?: Pick<RateLimit, "max" | "windowMs">;
   /**
@@ -119,7 +121,7 @@ export interface EventListener<TPayload = any> {
    * interrupted, with a warning in the log, and the delivery is tried again while
    * it has attempts left. Every process that delivers from the outbox must have
    * the same value, or the one with the shorter timeout takes the delivery over
-   * early. Not for `workflow: true` listeners.
+   * early. Not for durable listeners.
    */
   readonly claimTimeout?: Duration.Input;
 }

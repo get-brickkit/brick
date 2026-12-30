@@ -7,6 +7,12 @@ import { sync, waitFor } from "./events-helpers";
 import { definePartElsewhere } from "./fixtures/define-elsewhere";
 import { track } from "./helpers";
 import { schedule, scheduleTable } from "../../schedules/src";
+import {
+  Activity,
+  WorkflowEngine,
+  durable,
+  workflowEngine,
+} from "../../workflows/src";
 
 const notes = sqliteTable("notes", { body: text("body").primaryKey() });
 
@@ -159,29 +165,28 @@ describe("service.listener", () => {
     expect(await app.events!.counts()).toMatchObject({ dead: 1 });
   });
 
-  it("runs as a durable workflow with workflow: true", async () => {
+  it("runs as a durable workflow with durable(run)", async () => {
     const { orders, ship, database, migrate } = makeOrders();
-    const durable = Brick.Service("durable", {
+    const sleeping = Brick.Service("durable", {
       database,
-      uses: [Brick.WorkflowEngine.WorkflowEngine],
+      uses: [WorkflowEngine.WorkflowEngine],
     });
-    durable.listener({
+    sleeping.listener({
       name: "fulfil",
       on: orders.events.shipped,
-      workflow: true,
-      run: function* ({ payload, ctx }) {
-        const body = yield* Brick.Activity.make({
+      run: durable(function* ({ payload, ctx }) {
+        const body = yield* Activity.make({
           name: "reserve",
           success: Schema.String,
           execute: Effect.succeed(`reserved ${payload.id}`),
         });
         yield* ctx.db.insert(notes).values({ body });
-      },
+      }),
     });
     const app = track(
       Brick.App({
-        services: [orders, durable],
-        layer: Layer.merge(migrate, Brick.workflowEngine(database)),
+        services: [orders, sleeping],
+        layer: Layer.merge(migrate, workflowEngine(database)),
         events: manual,
         ...silent,
       }),

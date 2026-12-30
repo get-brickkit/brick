@@ -3,15 +3,25 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
-import * as Brick from "../src";
-import { workflowRuns } from "../src/workflow-runs";
-import { WorkflowState } from "../src/workflows";
+import * as Brick from "../../core/src";
+import {
+  WorkflowRunSource,
+  type WorkflowRuns,
+} from "../../core/src/workflow-runs";
+import {
+  Activity,
+  DurableClock,
+  DurableDeferred,
+  Workflow,
+  WorkflowEngine,
+  workflowEngine,
+} from "../src";
 
 const dir = mkdtempSync(join(tmpdir(), "brick-workflow-runs-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 let files = 0;
 
-const Order = Brick.Workflow.make("Order", {
+const Order = Workflow.make("Order", {
   payload: { id: Schema.String },
   success: Schema.Array(Schema.String),
   error: Schema.String,
@@ -20,14 +30,14 @@ const Order = Brick.Workflow.make("Order", {
 
 const handler = (payload: { id: string }) =>
   Effect.gen(function* () {
-    const reserved = yield* Brick.Activity.make({
+    const reserved = yield* Activity.make({
       name: "reserve",
       success: Schema.String,
       execute: Effect.succeed(`reserved ${payload.id}`),
     });
     if (payload.id === "bad") return yield* Effect.fail("out of stock");
     // No success schema: the activity's value is not saved, so it shows none.
-    yield* Brick.Activity.make({ name: "charge", execute: Effect.succeed(42) });
+    yield* Activity.make({ name: "charge", execute: Effect.succeed(42) });
     return [reserved, "charged"];
   });
 
@@ -38,26 +48,31 @@ const database = () =>
   });
 
 const layer = () => {
-  const engine = Brick.workflowEngine(database());
+  const engine = workflowEngine(database());
   return Layer.mergeAll(engine, Layer.provide(Order.toLayer(handler), engine));
 };
 
 /** A runtime over `build`'s workflows, and the runs reader over its state. */
 async function open(
-  workflows: Layer.Layer<never, never, Brick.WorkflowEngine.WorkflowEngine>,
+  workflows: Layer.Layer<never, never, WorkflowEngine.WorkflowEngine>,
 ) {
-  const engine = Brick.workflowEngine(database());
+  const engine = workflowEngine(database());
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
       engine,
       Layer.provide(workflows, engine),
     ) as Layer.Layer<any>,
   );
-  // The engine's layer provides the state too, though its type says only the engine.
-  const state = await runtime.runPromise(
-    Effect.service(WorkflowState) as Effect.Effect<WorkflowState["Service"]>,
+  // The engine's layer provides the reader of its runs too, though its type says only the engine.
+  const source = await runtime.runPromise(
+    Effect.service(WorkflowRunSource) as Effect.Effect<
+      WorkflowRunSource["Service"]
+    >,
   );
-  const runs = workflowRuns(state, (effect) => runtime.runPromise(effect));
+  const runs: WorkflowRuns = {
+    list: (options) => runtime.runPromise(source.list(options)),
+    get: (id) => runtime.runPromise(source.get(id)),
+  };
   return { runtime, runs };
 }
 
@@ -198,14 +213,14 @@ describe("workflowRuns", () => {
   });
 
   it("shows a workflow whose name has a slash", async () => {
-    const Ship = Brick.Workflow.make("orders/ship", {
+    const Ship = Workflow.make("orders/ship", {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
     });
     const { runtime, runs } = await open(
       Ship.toLayer((payload: { id: string }) =>
-        Brick.Activity.make({
+        Activity.make({
           name: "pack/box",
           success: Schema.String,
           execute: Effect.succeed(payload.id),
@@ -226,7 +241,7 @@ describe("workflowRuns", () => {
   });
 
   it("shows a run whose handler died as failed, with its message", async () => {
-    const Crash = Brick.Workflow.make("Crash", {
+    const Crash = Workflow.make("Crash", {
       payload: { id: Schema.String },
       idempotencyKey: ({ id }) => id,
     });
@@ -250,23 +265,23 @@ describe("workflowRuns", () => {
   });
 
   it("shows a run that waits: its deferreds that are done and its clock's wake time", async () => {
-    const Approval = Brick.DurableDeferred.make("approval", {
+    const Approval = DurableDeferred.make("approval", {
       success: Schema.String,
     });
-    const Review = Brick.Workflow.make("Review", {
+    const Review = Workflow.make("Review", {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
     });
-    const Nap = Brick.Workflow.make("Nap", {
+    const Nap = Workflow.make("Nap", {
       payload: { id: Schema.String },
       idempotencyKey: ({ id }) => id,
     });
     const { runtime, runs } = await open(
       Layer.mergeAll(
-        Review.toLayer(() => Brick.DurableDeferred.await(Approval)),
+        Review.toLayer(() => DurableDeferred.await(Approval)),
         Nap.toLayer(() =>
-          Brick.DurableClock.sleep({
+          DurableClock.sleep({
             name: "cooldown",
             duration: "10 minutes",
           }),
@@ -302,8 +317,8 @@ describe("workflowRuns", () => {
       );
 
       await runtime.runPromise(
-        Brick.DurableDeferred.succeed(Approval, {
-          token: Brick.DurableDeferred.tokenFromExecutionId(Approval, {
+        DurableDeferred.succeed(Approval, {
+          token: DurableDeferred.tokenFromExecutionId(Approval, {
             workflow: Review,
             executionId: reviewId,
           }),
@@ -327,14 +342,14 @@ describe("workflowRuns", () => {
     const real = Date.now.bind(Date);
     // A machine that slept: the wall clock moved on, performance.now() did not.
     const clock = spyOn(Date, "now").mockImplementation(() => real() + 60_000);
-    const Single = Brick.Workflow.make("Single", {
+    const Single = Workflow.make("Single", {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
     });
     const { runtime, runs } = await open(
       Single.toLayer((payload: { id: string }) =>
-        Brick.Activity.make({
+        Activity.make({
           name: "step",
           success: Schema.String,
           execute: Effect.succeed(payload.id),
@@ -362,7 +377,7 @@ it("does not show the text of a schema's error, which may hold the value", async
     Schema.makeFilter((text: string) => `custom says ${text}`),
   );
   class Made extends Schema.Class<Made>("Made")({ told: Told }) {}
-  const flow = Brick.Workflow.make("Refused", {
+  const flow = Workflow.make("Refused", {
     payload: { made: Schema.Boolean },
     idempotencyKey: ({ made }) => String(made),
   });

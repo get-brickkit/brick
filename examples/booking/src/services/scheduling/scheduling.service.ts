@@ -1,4 +1,5 @@
 import * as Brick from "@brickkit/core";
+import { WorkflowEngine } from "@brickkit/workflows";
 import { AdminKey } from "../../admin";
 import { Email } from "../../email";
 import { databaseFile } from "../../secrets";
@@ -18,5 +19,5 @@ export const scheduling = Brick.Service("scheduling", {
   database,
   middleware: [AdminKey],
   events: schedulingEvents,
-  uses: [Email, Brick.WorkflowEngine.WorkflowEngine],
+  uses: [Email, WorkflowEngine.WorkflowEngine],
 });

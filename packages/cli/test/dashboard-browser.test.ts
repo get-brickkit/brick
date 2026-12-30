@@ -19,6 +19,7 @@ import {
 const APP = `import { Effect, Schema } from "effect";
 import * as Brick from "@brickkit/core";
 import { schedule, scheduleTable } from "@brickkit/schedules";
+import { durable, WorkflowEngine, workflowEngine } from "@brickkit/workflows";
 
 const database = Brick.Database("main", {
   sqlite: "app.db",
@@ -29,7 +30,7 @@ const database = Brick.Database("main", {
 });
 const demo = Brick.Service("demo", {
   database,
-  uses: [Brick.WorkflowEngine.WorkflowEngine],
+  uses: [WorkflowEngine.WorkflowEngine],
   events: { echoed: Schema.Struct({ text: Schema.String }) },
 });
 demo.action({
@@ -50,14 +51,13 @@ demo.action({
 demo.listener({
   name: "follow-up",
   on: demo.events.echoed,
-  workflow: true,
-  run: () => Effect.log("followed up"),
+  run: durable(() => Effect.log("followed up")),
 });
 schedule(demo, { name: "tick", every: "1h", run: () => Effect.log("tick") });
 
 export default Brick.App({
   services: [demo],
-  layer: Brick.workflowEngine(database),
+  layer: workflowEngine(database),
   documentation: "../docs",
 });
 `;

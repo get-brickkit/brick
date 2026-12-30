@@ -69,5 +69,5 @@ www/.doc-snippets/
 .alchemy/
 packages/alchemy/proof/.home-*/
 
-# Scratch folders of the tests of `packages/schedules`
+# Scratch folders of the package tests
 .package-test-*/

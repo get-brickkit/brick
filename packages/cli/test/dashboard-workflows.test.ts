@@ -283,9 +283,12 @@ describe("WorkflowsView", () => {
       scene.expect(Locator.text("No workflow runs to show")).toExist();
       scene
         .expect(
-          Locator.text("an @brickkit/core app with a workflowEngine", {
-            exact: false,
-          }),
+          Locator.text(
+            "an app with the workflowEngine of @brickkit/workflows",
+            {
+              exact: false,
+            },
+          ),
         )
         .toExist();
     }).pipe(Effect.scoped, Effect.runSync));

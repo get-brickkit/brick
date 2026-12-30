@@ -13,6 +13,12 @@ import {
   Stream,
 } from "effect";
 import { schedule, scheduleTable } from "@brickkit/schedules";
+import {
+  Activity,
+  durable,
+  DurableClock,
+  WorkflowEngine,
+} from "@brickkit/workflows";
 
 export class Mailer extends Context.Service<
   Mailer,
@@ -65,7 +71,7 @@ export const ledgerDb = Brick.Database("ledger", {
 const Order = Schema.Struct({ id: Schema.String, email: Schema.String });
 const orders = Brick.Service("orders", {
   database: shopDb,
-  uses: [Mailer, Flood, Brick.WorkflowEngine.WorkflowEngine],
+  uses: [Mailer, Flood, WorkflowEngine.WorkflowEngine],
   files: [receipts],
   config: { stripeKey: Config.Redacted("STRIPE_KEY") },
   events: { placed: Order },
@@ -266,15 +272,14 @@ billing.listener({
 /** Two steps with a sleep between them, each written once however often the run is resumed. */
 const steps = (key: string, note: (step: string) => Effect.Effect<void>) =>
   Effect.gen(function* () {
-    yield* Brick.Activity.make({ name: "first", execute: note("first") });
-    yield* Brick.DurableClock.sleep({ name: "pause", duration: "6 seconds" });
-    yield* Brick.Activity.make({ name: "second", execute: note("second") });
+    yield* Activity.make({ name: "first", execute: note("first") });
+    yield* DurableClock.sleep({ name: "pause", duration: "6 seconds" });
+    yield* Activity.make({ name: "second", execute: note("second") });
   }).pipe(Effect.annotateLogs({ key }));
 orders.listener({
   name: "onboard",
   on: orders.events.placed,
-  workflow: true,
-  run: ({ payload, ctx }) =>
+  run: durable(({ payload, ctx }) =>
     payload.email.startsWith("workflow")
       ? steps(payload.id, (step) =>
           ctx.db
@@ -283,18 +288,19 @@ orders.listener({
             .pipe(Effect.asVoid, Effect.orDie),
         )
       : Effect.void,
+  ),
 });
 schedule(orders, {
   name: "yearly",
   cron: "@yearly",
-  workflow: true,
-  run: ({ slot, ctx }) =>
+  run: durable(({ slot, ctx }) =>
     steps(slot, (step) =>
       ctx.db
         .insert(runs)
         .values(noted(`yearly-${step}`, slot, 1))
         .pipe(Effect.asVoid, Effect.orDie),
     ),
+  ),
 });
 
 schedule(orders, {

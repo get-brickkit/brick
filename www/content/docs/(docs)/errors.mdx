@@ -144,15 +144,15 @@ export default Brick.App({ services: [orders], layer: Reports });
 
 It covers the whole app, and not the HTTP requests alone:
 
-| A failure in                                                | Reported when         | `where.place`                                     |
-| ----------------------------------------------------------- | --------------------- | ------------------------------------------------- |
-| An action, a webhook, an endpoint, a plugin's middleware    | It answers a 5xx      | `"action"`, `"webhook"`, `"endpoint"`, `"plugin"` |
-| `action.run()` in your own code                             | It would answer a 5xx | `"action"`                                        |
-| A listener or a schedule                                    | Always, for each try  | `"listener"`, `"schedule"`                        |
-| The `run` of a listener or a schedule with `workflow: true` | Always                | `"workflow"`                                      |
-| A workflow of your own on `workflowEngine`                  | It ends with a defect | `"workflow"`                                      |
-| A `background()` loop, and a socket's callback              | Always                | `"background"`, `"socket"`                        |
-| `onError`, `onResponse` and `afterCommit`                   | Always                | `"hook"`                                          |
+| A failure in                                              | Reported when         | `where.place`                                     |
+| --------------------------------------------------------- | --------------------- | ------------------------------------------------- |
+| An action, a webhook, an endpoint, a plugin's middleware  | It answers a 5xx      | `"action"`, `"webhook"`, `"endpoint"`, `"plugin"` |
+| `action.run()` in your own code                           | It would answer a 5xx | `"action"`                                        |
+| A listener or a schedule                                  | Always, for each try  | `"listener"`, `"schedule"`                        |
+| The `run` of a listener or a schedule with `durable(run)` | Always                | `"workflow"`                                      |
+| A workflow of your own on `workflowEngine`                | It ends with a defect | `"workflow"`                                      |
+| A `background()` loop, and a socket's callback            | Always                | `"background"`, `"socket"`                        |
+| `onError`, `onResponse` and `afterCommit`                 | Always                | `"hook"`                                          |
 
 A `404`, an input that its schema refuses, and a client that left are not reported. A listener that runs past its `claimTimeout` is stopped and logged, and not reported. A socket handler's declared error goes to the client, so it is not reported either. A raw socket with an `error` callback of its own handles its failures there, apart from one during the upgrade, which is reported. When the storage of a rate limit is down, Brick warns of it once in the log, and the `503` answers are not reported. To leave out one error of your own, give it Effect's mark `[ErrorReporter.ignore]: true`: it is logged and not reported.
 

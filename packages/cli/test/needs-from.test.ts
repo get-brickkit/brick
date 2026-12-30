@@ -3,6 +3,7 @@ import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 import { check, needsFrom, roleFor, type Need } from "../src/host-check";
 import { schedule, scheduleTable } from "@brickkit/schedules";
+import { durable, workflowEngine } from "@brickkit/workflows";
 
 const limit = { per: "ip", max: 1, windowMs: 1000 };
 
@@ -98,12 +99,11 @@ it("leaves out what the app itself leaves to another process", async () => {
     schedule(runs, {
       name: "daily",
       every: "1d",
-      workflow: true,
-      run: () => Effect.void,
+      run: durable(() => Effect.void),
     });
     const app = Brick.App({
       services: [runs],
-      layer: Brick.workflowEngine(database),
+      layer: workflowEngine(database),
       events: { dispatch: false },
     } as never);
     return (await needsFrom(app, import.meta.path)).flatMap(({ kind, left }) =>

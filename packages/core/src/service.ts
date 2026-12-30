@@ -1,5 +1,5 @@
 import { type Config, type Context, Effect } from "effect";
-import type { RunCheck, UsesCheck, WorkflowRunCheck } from "./app-requirements";
+import type { RunCheck, UsesCheck } from "./app-requirements";
 import { type Handled, type Yielded } from "./handler";
 import {
   createAction,
@@ -374,13 +374,9 @@ export interface Service<
    * growing delay, then parked as dead, so it can run again for the same event:
    * use `deliveryId` to make its work idempotent.
    *
-   * With `workflow: true`, `run` is a durable workflow on the app's
-   * `WorkflowEngine` (put `workflowEngine(database)` in the app's `layer`): it
-   * receives the delivery without `attempt`, may use `Activity`, `DurableClock`
-   * and `DurableDeferred`, and a restart resumes it where it stopped. A delivery
-   * counts as done once its run has started, and starts one run however often it
-   * is tried: the run is named after the delivery id. The workflow retries its
-   * own steps, so a failure of `run` is logged and does not retry the delivery.
+   * With `run: durable(run)` of `@brickkit/workflows`, `run` is a durable
+   * workflow: it gets the delivery without `attempt`, a restart resumes it, and
+   * the delivery counts as done once the run has started.
    *
    * A listener can declare `errors`, as an action does, and fail with them.
    * `retry(error)` then picks `"retry"` or `"dead"` from the error, which it
@@ -393,7 +389,7 @@ export interface Service<
    * `maxAttempts`, `concurrency` (most deliveries running at once in this process),
    * `rateLimit` (`{ max, windowMs }`: most deliveries that start per window, counted in the `storage`),
    * `claimTimeout` (how long a delivery may run before it is interrupted and can
-   * be claimed again; a Duration, default 60 seconds), `errors` and `retry`. A `workflow: true` listener takes no
+   * be claimed again; a Duration, default 60 seconds), `errors` and `retry`. A durable listener takes no
    * `concurrency`, `rateLimit` or `claimTimeout`.
    * @example
    * export const addToReport = reports.listener({
@@ -412,6 +408,7 @@ export interface Service<
     E = never,
     R = never,
     G extends Yielded = never,
+    TGiven = never,
   >(
     config: ListenerConfig<
       EventPayload<TOn>,
@@ -419,8 +416,8 @@ export interface Service<
       TErrors,
       PartContext<TCtx>,
       Handled<void, E, R, G>,
-      RunCheck<R | Effect.Services<G>, TUses, TFiles>,
-      WorkflowRunCheck<R | Effect.Services<G>, TUses, TFiles>
+      RunCheck<Exclude<R | Effect.Services<G>, TGiven>, TUses, TFiles>,
+      TGiven
     >,
   ): EventListener<EventPayload<TOn>>;
   listListeners(): EventListener[];

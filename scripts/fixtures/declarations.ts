@@ -1,6 +1,7 @@
 // What an app or a library exports, one of each kind. `scripts/declarations.test.ts` emits its declarations.
 import * as Brick from "@brickkit/core";
 import { schedule, scheduleTable } from "@brickkit/schedules";
+import { durable, workflowEngine } from "@brickkit/workflows";
 import { TestApp } from "@brickkit/core/testing";
 import { pgTable, text as pgText } from "drizzle-orm/pg-core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -189,7 +190,8 @@ export const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
 export const poller = Brick.background("poll", Effect.void, {
   every: "1 second",
 });
-export const engine = Brick.workflowEngine(postgres);
+export const engine = workflowEngine(postgres);
+export const durably = durable((input: { id: string }) => Effect.log(input.id));
 export const app = Brick.App({
   services: [plain, service],
   actions: [rename],
