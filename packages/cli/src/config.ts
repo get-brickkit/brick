@@ -57,6 +57,34 @@ const whole = (min: number, max: number) => (v: unknown) =>
   Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 const port = value("must be a port number", whole(1, 65535));
 const flag = value("must be true or false", (v) => typeof v === "boolean");
+const HOST_OPTIONS: Record<
+  Host["name"],
+  Record<string, (v: unknown) => boolean>
+> = {
+  server: { sleeps: (v) => typeof v === "boolean" },
+  vercel: {
+    plan: (v) => ["hobby", "pro", "enterprise"].includes(v as string),
+    background: (v) => v === "elsewhere",
+  },
+  cloudflare: {},
+};
+
+export const HOST_NAMES = Object.keys(HOST_OPTIONS) as Host["name"][];
+
+function isHost(setting: unknown) {
+  if (typeof setting === "string")
+    return HOST_NAMES.includes(setting as Host["name"]);
+  if (!isPlainObject(setting)) return false;
+  const { name, ...options } = setting;
+  return (
+    HOST_NAMES.includes(name as Host["name"]) &&
+    Object.entries(options).every(
+      ([key, v]) =>
+        v === undefined || HOST_OPTIONS[name as Host["name"]][key]?.(v),
+    )
+  );
+}
+
 const shape = (fields: Record<string, Spec>): Spec => ({
   kind: "object",
   fields,
@@ -85,6 +113,10 @@ const BrickConfigSpec: Spec = {
     entry: path("must be a file path"),
     services: path("must be a folder path"),
     generated: path("must be a folder path"),
+    host: value(
+      'must be "server", "vercel" or "cloudflare", or an object with that name and its options: sleeps (server), plan and background (vercel)',
+      isHost,
+    ),
     client: shape({ output: path("must be a file path") }),
     openapi: shape({ output: path("must be a file path") }),
     dev: shape({
@@ -154,6 +186,22 @@ const BrickConfigSpec: Spec = {
   },
 };
 
+/** Where the app runs, and what that host needs to be told. */
+export type Host =
+  /** A process that stays up: Docker, Fly.io, Railway, Render, Unkey, a VPS. The default. `sleeps` is for one that stops without traffic. */
+  | { name: "server"; sleeps?: boolean }
+  | {
+      name: "vercel";
+      plan?: "hobby" | "pro" | "enterprise";
+      /** A worker with `BRICK_ROLE=worker` runs on the same database. */
+      background?: "elsewhere";
+    }
+  /** Deployed by `@brickkit/alchemy`, whose own checks at deploy stay. */
+  | { name: "cloudflare" };
+
+/** `host` in the config: a name, or a name with its options. */
+export type HostSetting = Host["name"] | Host;
+
 /** What a compiled executable holds: Bun's features, by the names of its `compile.trim`, and the parts of Brick. */
 export interface CompileTrim {
   /** Kept though nothing seems to use them, or though Brick leaves them out: `interpreter` (for `eval`), `bundler`, `inspector`. */
@@ -172,6 +220,8 @@ export interface BrickConfig {
   services?: string;
   /** Folder for `services.gen.ts` and the default contract (default `_brick`). */
   generated?: string;
+  /** Where the app runs (default `server`). `brick add`, `lint` and `build` say what it cannot run there. */
+  host?: HostSetting;
   client?: { output?: string };
   openapi?: { output?: string };
   dev?: {

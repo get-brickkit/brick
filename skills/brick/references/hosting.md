@@ -2,6 +2,14 @@
 
 Docs: `https://www.brickkit.dev/docs/guides/add-brick-to-an-effect-app.md`, `/docs/guides/mount-brick-in-tanstack-start.md`, `/docs/guides/run-on-cloudflare.md`, `/docs/reference/cloudflare-worker.md`, `/docs/deploy.md`
 
+## Check the host
+
+`host` in `brick.config.ts` says where the app runs: `"server"` (default), `"vercel"` or `"cloudflare"`, or `{ name, ... }` with `sleeps` (server), or `plan` and `background: "elsewhere"` (vercel). `brick lint` (`brick/host`) and `brick build [--host]` then say what it cannot run, and `brick add schedule`, `workflow`, `listener` and `socket` print a note. An error stops the build. The check reads the app as it loads, so set the variables of production for the build. Docs: `/docs/hosts.md`.
+
+- On Vercel, schedules, listeners and workflows need a worker: `BRICK_ROLE=worker` on the same database, and `background: "elsewhere"`. The build of an app with a listener or a schedule then makes `api` the default role.
+- Vercel keeps no files (SQLite, `s3({ local })`), and `memory()` counts per instance. Use Postgres, a bucket and `redis()`. Typed sockets need `redisBroker()` and a secret.
+- Never set `background: "elsewhere"` unless that worker runs.
+
 ## Mounted through `app.fetch`
 
 For TanStack Start, `Bun.serve` or another server that passes requests to `app.fetch`:

@@ -27,8 +27,9 @@ export type Feature =
  * `build.trim.remove` names: the code behind it is then not in the executable.
  */
 const FEATURES = Symbol.for("brickkit.core.features");
+// `background` is noted beside them, only for a warning: it is no part that a build can leave out.
 const used = ((globalThis as Record<symbol, unknown>)[FEATURES] ??
-  new Set()) as Set<Feature>;
+  new Set()) as Set<Feature | "background">;
 (globalThis as Record<symbol, unknown>)[FEATURES] = used;
 
 const without = new Set<Feature | "">([
@@ -49,3 +50,16 @@ export function useFeature(feature: Feature): void {
     );
   used.add(feature);
 }
+
+/** Note that the app made a `background()` loop, which a host that stops between requests does not run. */
+export function noteBackground(): void {
+  used.add("background");
+}
+
+/** Whether anything in this process used `name`: it says nothing of one app. */
+export function wasUsed(name: "background" | "workflows"): boolean {
+  return used.has(name);
+}
+
+/** The SQLite files that a workflow engine of this process keeps its state in. */
+export const engineSqliteFiles = new Set<string>();

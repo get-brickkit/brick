@@ -40,6 +40,12 @@ export class AppBroker extends Context.Service<AppBroker, SocketBroker>()(
   "@brickkit/core/AppBroker",
 ) {}
 
+const local = new WeakSet<SocketBroker>();
+
+/** Whether `localBroker()` made `broker`, so an emit stays in its process. */
+export const isLocalBroker = (broker: SocketBroker): boolean =>
+  local.has(broker);
+
 /** Delivers within this process. The default broker of every app. */
 export function localBroker(): SocketBroker {
   const topics = new Map<string, Set<(message: SocketBrokerMessage) => void>>();
@@ -70,7 +76,7 @@ export function localBroker(): SocketBroker {
       }
     }
   };
-  return {
+  const broker: SocketBroker = {
     publish(message, replay) {
       if (message.type === "emit" && replay) {
         const n = ++counter;
@@ -111,6 +117,8 @@ export function localBroker(): SocketBroker {
       };
     },
   };
+  local.add(broker);
+  return broker;
 }
 
 /** Refuses a socket `name` or `path` that cannot be a route. */

@@ -14,7 +14,16 @@ import {
   DEFAULT_OUTDIR,
   resolvePort,
   type CompileTrim,
+  type HostSetting,
 } from "./config";
+import {
+  canFind,
+  check,
+  hostOf,
+  needsFrom,
+  roleFor,
+  type Need,
+} from "./host-check";
 import {
   assetsDirectory,
   themeCss,
@@ -28,6 +37,12 @@ export interface BuildApplicationOptions {
   entry: string;
   outdir?: string;
   port?: number;
+  /**
+   * Where the app runs: an error of the check stops the build. With
+   * `background: "elsewhere"`, the output of an app with a listener or a
+   * schedule has the role `api` by default.
+   */
+  host?: HostSetting;
   /**
    * The dashboard's extension, built into `<outdir>/dashboard` with those of
    * the app's plugins for the production dashboard to serve; its theme is
@@ -441,6 +456,18 @@ export async function buildApplication(options: BuildApplicationOptions) {
     (await import(pathToFileURL(entry).href)).default === app
       ? "default"
       : "app";
+  // Before anything is written.
+  const host = hostOf(options.host);
+  const needs: Need[] = canFind(host) ? await needsFrom(app, entry) : [];
+  const findings = check(needs, host);
+  const notes = findings.map(({ text }) => text);
+  if (findings.some(({ level }) => level === "error"))
+    throw new ConfigError(notes.join("\n"));
+  const { role = app.role === "api" ? app.role : undefined, warning } = roleFor(
+    needs,
+    host,
+  );
+  if (warning) notes.push(warning);
   const ir: BuildIR = {
     version: 1,
     target: "bun-effect",
@@ -464,13 +491,15 @@ export async function buildApplication(options: BuildApplicationOptions) {
       ? join(outdir, "dashboard")
       : undefined;
     const theme = JSON.stringify(options.dashboard?.theme);
-    const source = `${decoders?.code.size ? 'import "./decoders.js";\n' : ""}import { fileURLToPath } from "node:url";
+    // A module of its own, as it has to run before the app's: that reads the role as it is made.
+    const hosted = options.host !== undefined;
+    const source = `${hosted ? 'import { named } from "./host.js";\n' : ""}${decoders?.code.size ? 'import "./decoders.js";\n' : ""}import { fileURLToPath } from "node:url";
 import { ${exported} as app } from ${JSON.stringify(entry)};
 import { resolvePort } from ${JSON.stringify(ownModule("config"))};
 import { serveApp, shutdownOnSignal } from ${JSON.stringify(ownModule("serve"))};
 export { app };
 export default app;
-if (import.meta.main) {
+${hosted ? "named();\n" : ""}if (import.meta.main) {
   await serveApp(app, {
     port: resolvePort(undefined, ${port}),
     dashboard: { extension: ${dashboard ? 'fileURLToPath(new URL("./dashboard", import.meta.url))' : "undefined"}, theme: ${theme} },
@@ -484,6 +513,14 @@ if (import.meta.main) {
     // JavaScript, as the compiler type checks a TypeScript entry and refuses its `.ts` import.
     const main = join(staging, "entry.js");
     await Bun.write(main, source);
+    if (hosted)
+      await Bun.write(
+        join(staging, "host.js"),
+        `globalThis[Symbol.for(${JSON.stringify(GLOBAL_SYMBOL.builtHost)})] = ${JSON.stringify(host.name)};
+${role ? `process.env.BRICK_ROLE ||= ${JSON.stringify(role)};\n` : ""}// Called by the entry, so that no bundler drops this module.
+export function named() {}
+`,
+      );
     if (decoders?.code.size) await writeDecoders(decoders, staging);
     if (options.compile) {
       const inside = app.definition.dashboard !== undefined;
@@ -575,6 +612,7 @@ if (import.meta.main) {
       unused,
       unnamed,
       warnings,
+      notes,
     };
   } finally {
     await rm(staging, { recursive: true, force: true });

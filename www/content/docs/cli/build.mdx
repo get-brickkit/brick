@@ -195,6 +195,16 @@ The compiler reads the app module by module, and it compiles functions that noth
 
 `build.plugins` takes [Bun plugins](https://bun.com/docs/bundler/plugins) for the compiled app, for example to replace a module that the server never runs. With `build.bundle`, a plugin whose `onLoad` returns a module that starts a worker hides that worker from the build, and the executable does not find it.
 
+## The build checks the host
+
+With a `host` in the config or `--host`, `brick build` prints what that host cannot run, or runs with a limit. An error stops the build, and the output folder stays as it was. See [What a host has to give](/docs/hosts).
+
+```sh
+brick build src/app.ts --host vercel
+```
+
+With `background: "elsewhere"`, the built server of an app with a listener or a schedule has the role `api` unless `BRICK_ROLE` says otherwise. The options of the config hold when `--host` names the same host.
+
 ## Flags
 
 | Flag                           | Default                      | Description                                                                        |
@@ -204,12 +214,13 @@ The compiler reads the app module by module, and it compiles functions that noth
 | `--port <number>`              | `4000`                       | The port the built server uses when `PORT` is not set.                             |
 | `--compile`                    | `build.compile`, off         | Write one executable in place of `server.js`. `--no-compile` overrides the config. |
 | `--dashboard-extension <file>` | `dashboard.extension`        | A dashboard extension module to build into `<outdir>/dashboard`.                   |
+| `--host <name>`                | `host`, `server`             | Where the app will run: `server`, `vercel` or `cloudflare`.                        |
 | `--config <path>`              | nearest `brick.config.ts`    | The config file to read.                                                           |
 
 ## Config keys
 
-`brick build` reads `entry`, `services`, `generated`, `build.outdir`, `build.compile`, `build.trim`, `build.bundle`, `build.plugins`, `build.order`, `build.recordOrder`, `build.requestLogging`, `dashboard.extension`, and `dashboard.theme`. `build.requestLogging: false` fails the build: set `requestLogging` in `Brick.App()` instead.
+`brick build` reads `entry`, `services`, `generated`, `build.outdir`, `build.compile`, `build.trim`, `build.bundle`, `build.plugins`, `build.order`, `build.recordOrder`, `build.requestLogging`, `host`, `dashboard.extension`, and `dashboard.theme`. `build.requestLogging: false` fails the build: set `requestLogging` in `Brick.App()` instead.
 
 ## Exit codes
 
-`brick build` exits with `0` when it wrote the server. It exits with `1` when the entry is missing or exports no app, the bundle fails, `--compile` runs on a Bun older than 1.5, the dashboard extension is not found, or a removed flag or config value is set.
+`brick build` exits with `0` when it wrote the server. It exits with `1` when the entry is missing or exports no app, the bundle fails, `--compile` runs on a Bun older than 1.5, the dashboard extension is not found, the host cannot run something, or a removed flag or config value is set.

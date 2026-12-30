@@ -2486,6 +2486,8 @@ it("prints a crash that comes after the app has stopped, past a logger that has 
       flushed.length = 0;
       errors.mockClear();
       const name = `late${++made}`;
+      // The crash waits for the stop, however long that takes.
+      const stopped = Promise.withResolvers<void>();
       const service = Brick.Service(name);
       service.action({
         name: "die",
@@ -2499,7 +2501,7 @@ it("prints a crash that comes after the app has stopped, past a logger that has 
         input: Empty,
         execute: () =>
           Effect.andThen(
-            Effect.promise(() => Bun.sleep(100)),
+            Effect.promise(() => stopped.promise),
             boom("late"),
           ),
       } as never);
@@ -2530,8 +2532,11 @@ it("prints a crash that comes after the app has stopped, past a logger that has 
       const late = post("late");
       await Bun.sleep(20);
       await (host ? host.dispose() : app.stop());
+      stopped.resolve();
       void Promise.resolve(late).catch(() => {});
-      await Bun.sleep(150);
+      await waitFor(() =>
+        Bun.inspect(errors.mock.calls, { depth: 8 }).includes("boom late"),
+      );
       expect(flushed.join("\n")).toContain("boom early");
       expect(flushed.join("\n")).not.toContain("boom late");
       expect(Bun.inspect(errors.mock.calls, { depth: 8 })).toContain(

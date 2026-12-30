@@ -444,3 +444,77 @@ it.each(["NODE_ENV", "BUN_ENV"])(
     expect(picked.stdout).toContain("No lint problems");
   },
 );
+
+it("reports what the host cannot run, at the definition", async () => {
+  const root = await project({
+    ...BASE,
+    "brick.config.ts": `export default { host: "vercel" };\n`,
+    "src/app.ts": app("orders/actions/get-summary.action"),
+    [`${S}/orders/orders.service.ts`]: `import * as Brick from "@brickkit/core";
+import { Effect } from "effect";
+
+export const orders = Brick.Service("orders", {
+  database: Brick.Database("orders", {
+    sqlite: "./orders.db",
+    tables: { schedules: Brick.scheduleTable("sqlite") },
+  }),
+});
+
+orders.schedule({
+  name: "cleanup",
+  every: "1h",
+  run: () => Effect.void,
+});
+`,
+    [`${S}/orders/tables/orders.table.ts`]: "export {};\n",
+    [`${S}/orders/schema.ts`]: "export {};\n",
+  });
+  const found = await lint(root);
+  expect(found.code).toBe(1);
+  expect(found.stdout).toContain(
+    `${S}/orders/orders.service.ts:5:1  error  Brick: the database 'orders' is a SQLite file`,
+  );
+  expect(found.stdout).toContain(
+    `${S}/orders/orders.service.ts:11:1  error  Brick: the schedule 'orders.cleanup' would never run on Vercel`,
+  );
+});
+
+it("finds a finding in its own service's files first", async () => {
+  const service = (name: string, define: string) =>
+    `import * as Brick from "@brickkit/core";
+
+export const ${name} = Brick.Service("${name}");
+
+${define}
+`;
+  const found = await lint(
+    await project({
+      "brick.config.ts": `export default { host: "vercel" };\n`,
+      "src/app.ts": `import * as Brick from "@brickkit/core";
+import { billing } from "./services/billing/billing.service";
+import { orders } from "./services/orders/orders.service";
+
+export default Brick.App({ services: [billing, orders] });
+`,
+      // The other service matches the more telling pattern.
+      [`${S}/billing/billing.service.ts`]: service(
+        "billing",
+        `billing.socket({ name: "live", path: "/live", public: true, client: {}, server: {} });`,
+      ),
+      [`${S}/orders/orders.service.ts`]: service(
+        "orders",
+        `const live = {
+  path: "/live",
+  name: "live",
+  public: true as const,
+  client: {},
+  server: {},
+};
+orders.socket(live);`,
+      ),
+    }),
+  );
+  expect(found.stdout).toContain(
+    `${S}/orders/orders.service.ts:7:1  warning  Brick: the socket 'orders.live'`,
+  );
+});

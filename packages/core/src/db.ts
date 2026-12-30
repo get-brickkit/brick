@@ -88,6 +88,14 @@ export interface HostedDatabase<
 /** Any database, whatever its engine. */
 export type AnyDatabaseHandle = DatabaseHandle<any, any>;
 
+/** The SQLite databases that keep nothing on disk. */
+const inMemory = new WeakSet<object>();
+
+/** Whether `database` is SQLite in a file. A path that a `Config` holds counts as a file, as it is not read yet. */
+export const isSqliteFile = (
+  database: Pick<AnyDatabaseHandle, "engine">,
+): boolean => database.engine === "sqlite" && !inMemory.has(database);
+
 /** Whether a value is a database handle made by `Brick.Database`. */
 export function isDatabaseHandle(value: unknown): value is AnyDatabaseHandle {
   return (
@@ -460,7 +468,7 @@ export function Database(
         Scope.Scope
       >,
   );
-  return Object.defineProperty(
+  const handle = Object.defineProperty(
     holdConfigs(
       {
         kind: "brick-database",
@@ -475,6 +483,12 @@ export function Database(
     "connection",
     { value: connection },
   ) as DatabaseHandle<any, any>;
+  if (
+    typeof given === "string" &&
+    /^(?:file:)?:memory:|^file:[^?]*\?(?:.*&)?mode=memory(?:&|$)/.test(given)
+  )
+    inMemory.add(handle);
+  return handle;
 }
 
 const utcText = /* @__PURE__ */ pgTimestampTextFromUtcDate(true);

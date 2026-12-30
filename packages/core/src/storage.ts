@@ -70,6 +70,8 @@ export interface KeyValueDriver {
   increment(key: string, ttlMs: number, now?: number): Promise<Counter>;
   delete(key: string): Promise<void>;
   close(): Promise<void>;
+  /** `false` when each process has its own values, as with `memory()`. Without it, all processes share them. */
+  readonly shared?: boolean;
   /** Deletes the key only while it holds exactly `expected`; says whether it did. Atomic. */
   compareAndDelete(
     key: string,
@@ -109,6 +111,20 @@ const BRICK_PREFIX = "brick:storage:";
 
 /** The framework side of each storage handle. */
 const frameworkSides = new WeakMap<object, FrameworkStorage>();
+
+/** The handles whose driver says that processes do not share it. */
+const unshared = new WeakSet<object>();
+
+/** The drivers that `redis()` made, and the handles on them. */
+const onRedis = new WeakSet<object>();
+
+/** Whether `storage` keeps its values with `redis()`. */
+export const isRedis = (storage: KeyValueStorage): boolean =>
+  onRedis.has(storage);
+
+/** Whether each process counts for itself in `storage`. */
+export const isUnshared = (storage: KeyValueStorage): boolean =>
+  unshared.has(storage);
 
 /** Brick's side of a storage the app defined, for the features that keep their own keys in it (rate limits, webhooks). */
 export const frameworkStorage = (
@@ -291,6 +307,8 @@ export function Storage<D extends StorageDriver>(options: {
       Effect.addFinalizer(() => Effect.promise(() => driver.close())),
     ),
   };
+  if (driver.shared === false) unshared.add(handle);
+  if (onRedis.has(driver)) onRedis.add(handle);
   frameworkSides.set(handle, {
     ...side(driver, BRICK_PREFIX),
     compareAndDelete: (key: string, expected: string) =>
@@ -343,8 +361,11 @@ export type RedisClient = InstanceType<typeof Bun.RedisClient>;
  */
 export function redis(options: RedisStorageOptions = {}): KeyValueDriver {
   const { url } = options;
-  if (url !== undefined && typeof url !== "string")
-    return configured(url, (text) => redis({ ...options, url: text }));
+  if (url !== undefined && typeof url !== "string") {
+    const held = configured(url, (text) => redis({ ...options, url: text }));
+    onRedis.add(held);
+    return held;
+  }
   const prefix = options.prefix ?? "";
   let client: RedisClient | undefined;
   const unavailable = (message: string, cause?: unknown) =>
@@ -385,7 +406,7 @@ export function redis(options: RedisStorageOptions = {}): KeyValueDriver {
       clearTimeout(timer);
     }
   };
-  return {
+  const driver: KeyValueDriver = {
     kind: "key-value",
     get: (key) => send("GET", [prefix + key]),
     put: async (key, value, ttlMs) => {
@@ -436,6 +457,8 @@ export function redis(options: RedisStorageOptions = {}): KeyValueDriver {
       client = undefined;
     },
   };
+  onRedis.add(driver);
+  return driver;
 }
 
 /**
@@ -457,6 +480,7 @@ export function memory(): KeyValueDriver {
     ttlMs === undefined ? undefined : now + ttlMs;
   return {
     kind: "key-value",
+    shared: false,
     get: async (key, now = Date.now()) =>
       readEvictingExpired(key, now)?.value ?? null,
     put: async (key, value, ttlMs, now = Date.now()) => {
