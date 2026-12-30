@@ -2931,6 +2931,14 @@ export function createApp(
               }),
       });
     } catch (error) {
+      const replaced = server;
+      ready.catch((startError) => {
+        // The caller stopped the app, or a later `listen` tells of it.
+        if (stopping || server !== replaced) return;
+        console.error(
+          `[Brick] The app failed to start: ${prettyCause(Cause.fail(startError))}`,
+        );
+      });
       throw portTaken(error, port ?? "");
     }
     // A server that is not done at once tells here what Bun's throws above. It is part of the start.
