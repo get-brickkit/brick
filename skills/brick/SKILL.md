@@ -7,7 +7,7 @@ description: Guides work on TypeScript backends built with Brick (`@brickkit/cor
 
 Brick is a backend framework on Bun and Effect 4. A service owns tables and typed actions, and Brick serves the actions over HTTP.
 
-**Open the topic file before you write that kind of code.** They are in `references/`: actions, errors, auth, layers, database, crud, events, schedules, workflows, background, sockets, webhooks, telemetry, rate-limits, files, endpoints, client, tools, plugins, testing, cli, hosting (`.md`). To find an option: `grep -rl rateLimit references/`.
+**Open the topic file before you write that kind of code.** They are in `references/`: actions, errors, auth, layers, database, crud, events, schedules, workflows, background, sockets, webhooks, rate-limits, files, endpoints, client, tools, plugins, testing, cli, hosting (`.md`). To find an option: `grep -rl rateLimit references/`.
 
 The installed version is in `node_modules/@brickkit/core/package.json`, and its API in `dist/*.d.ts` there. A copy of this skill outside that package can be older.
 
@@ -123,7 +123,6 @@ it("ships an order once", () =>
 | Pollers that start with the app, API and worker processes                  | `references/background.md`  |
 | WebSockets, rooms, presence, the browser's `token`                         | `references/sockets.md`     |
 | Verify and receive a webhook, such as Stripe's                             | `references/webhooks.md`    |
-| Send traces to an OpenTelemetry backend (OTLP)                             | `references/telemetry.md`   |
 | `rateLimit` per IP, caller or key, `Brick.Storage`, Redis                  | `references/rate-limits.md` |
 | Upload and store files, S3, signed links, `putStream`                      | `references/files.md`       |
 | Raw endpoints, route rules, CORS, serve a front end with `static`          | `references/endpoints.md`   |
@@ -132,12 +131,11 @@ it("ships an order once", () =>
 | Build or use a plugin                                                      | `references/plugins.md`     |
 | Test with `TestApp`, a fake clock, fake services                           | `references/testing.md`     |
 | `brick new`, `add`, `dev`, `lint`, `build`, the dashboard, debugging       | `references/cli.md`         |
-| Serve on Node, or run in Effect, TanStack or Cloudflare                    | `references/hosting.md`     |
+| Run inside an Effect app, TanStack Start or Cloudflare                     | `references/hosting.md`     |
 
 ## Old versions and the docs
 
 - An app that imports `@brickkit/effect`, `@brickkit/crud`, Elysia or TypeBox, or writes Promise callbacks, runs an older Brick. Read `https://www.brickkit.dev/docs/upgrade-from-0-16.md` before you change it.
-- An app that calls `service.schedule`, `service.webhook`, `service.socket` or `Brick.Files`, or writes `workflow: true` or `telemetry:`, follows `https://www.brickkit.dev/docs/upgrade-from-0-21.md`.
 - An app that calls `brick({ ... })`, `defineService` or another `define*` function, or `defineSecret`, runs 0.17. Read `https://www.brickkit.dev/docs/upgrade-from-0-17.md`.
 - `https://www.brickkit.dev/llms.txt` lists every docs page. Each page has a `.md` URL. `/docs/reference/cheatsheet.md` has the most-used calls, `/docs/reference/api.md` every export, and `/docs/guides.md` one recipe per task.
 - Read the package scripts and the existing services before you change code.

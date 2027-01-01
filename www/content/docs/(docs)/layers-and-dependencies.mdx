@@ -75,7 +75,7 @@ export default Brick.App({
 
 The app checks it again when it starts, and does not start without the service. An action that reads a service its `uses` does not list is a type error too.
 
-Without `uses`, the service's actions are checked for files only, and a missing service fails the first call that reads it, with a `500`. For such a service, give `Brick.App()` its actions in a literal array, `actions: [invite]`. The compiler then checks the layer against what those actions read. It has no effect at run time.
+Without `uses`, the service's actions are not checked, and a missing service fails the first call that reads it, with a `500`. For such a service, give `Brick.App()` its actions in a literal array, `actions: [invite]`. The compiler then checks the layer against what those actions read. It has no effect at run time.
 
 Brick provides some services itself, so the layer never needs them: the databases, the app's `storage` and `events`, `ProcessRole`, `BackgroundScope`, and whatever the service's middleware provides.
 

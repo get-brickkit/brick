@@ -4,21 +4,14 @@ description: How Brick stores uploaded files per tenant in S3, and keeps keys an
 snippets: checked
 ---
 
-`files` of `@brickkit/files` names a place where handlers put files, kept per tenant. `Brick.Storage` with `redis()` or `memory()` makes key-value storage, which rate limits and webhooks count in.
-
-Files are a package of their own. Add it, with the same version for every `@brickkit` package:
-
-```sh
-bun add @brickkit/core @brickkit/files
-```
+`Brick.Files` names a place where handlers put files, kept per tenant. `Brick.Storage` with `redis()` or `memory()` makes key-value storage, which rate limits and webhooks count in.
 
 ```ts title="src/attachments.ts"
 import * as Brick from "@brickkit/core";
-import { files, s3 } from "@brickkit/files";
 import { Context, Effect, Schema } from "effect";
 
-export const attachments = files("attachments", {
-  driver: s3({ bucket: "acme-uploads", prefix: "files/" }),
+export const attachments = Brick.Files("attachments", {
+  driver: Brick.s3({ bucket: "acme-uploads", prefix: "files/" }),
 });
 
 class Actor extends Context.Service<Actor, { tenant: string }>()("app/Actor") {}
@@ -38,7 +31,7 @@ const Authenticated = Brick.Middleware({
 
 const crm = Brick.Service("crm", {
   middleware: [Authenticated],
-  uses: [attachments],
+  files: [attachments],
 });
 
 export const attach = crm.action({
@@ -58,17 +51,15 @@ export const attach = crm.action({
 });
 ```
 
-A service lists the files that its handlers use in `uses`. An action, a webhook, a listener or a schedule that uses files its service does not list is a type error that names them. The app provides the driver, and serves the links of [local mode](#local-mode-writes-to-a-directory), with no layer.
-
-A raw endpoint and a background loop can use files too. List those files in the `uses` of a service of the app, also when no action uses them. Without that, the app has no driver and serves no links for them.
+A service lists the files that its handlers use in `files`. An action, a webhook, a listener or a schedule that uses files its service does not list is a type error that names them. The app provides the driver, and serves the links of [local mode](#local-mode-writes-to-a-directory), with no layer.
 
 ## The driver says where the files are
 
 `s3()` stores files in S3 or a compatible store, or in a local directory. Pass it as `driver`, as above.
 
-Leave the driver out, and the host of the app places the files: `files("attachments")`. [Cloudflare](/docs/guides/run-on-cloudflare) puts them in R2. Without a host, provide a driver in the app's layer, such as `Layer.succeed(attachments)(s3({ bucket }))`. A test can provide `s3({ local })` that way. The app serves the links of a `local` driver only when you give it to `files`, not when it comes from the `layer`.
+Leave the driver out, and the host of the app places the files: `Brick.Files("attachments")`. [Cloudflare](/docs/guides/run-on-cloudflare) puts them in R2. Without a host, provide a driver in the app's layer, such as `Layer.succeed(attachments.Driver)(Brick.s3({ bucket }))`. A test can provide `Brick.s3({ local })` that way.
 
-The name tells the files of an app apart, and names what a host creates for them. It is no part of a key in the bucket or of a path in the local folder.
+`Brick.Storage({ driver: Brick.s3({ ... }) })` makes a handle of the type `FileStorage`, with the same methods and no name. Use it when the storage is chosen at run time. A service does not list it, so provide it to your handlers in a layer, and pass it to `Brick.App({ files: [files] })` to serve its local links.
 
 ## Files belong to a tenant
 
@@ -154,7 +145,7 @@ Local mode keeps a key as a path: it cannot hold `x` and `x/child` together, and
 
 ## Large files stream to storage
 
-`put` takes a `Blob`, which mostly holds the whole file in memory. For a large body, give `putStream` an Effect `Stream` of `Uint8Array` and the most bytes you accept:
+`put` takes a `Blob`, which holds the whole file in memory. For a large body, give `putStream` an Effect `Stream` of `Uint8Array` and the most bytes you accept:
 
 ```ts title="src/upload.ts"
 import { Data, Stream } from "effect";
@@ -195,7 +186,7 @@ const Authenticated = Brick.Middleware({
 });
 
 export default Brick.App({
-  services: [Brick.Service("videos", { uses: [attachments] })],
+  services: [Brick.Service("videos", { files: [attachments] })],
   endpoints: [
     {
       method: "POST",
@@ -213,28 +204,18 @@ export default Brick.App({
 });
 ```
 
-Memory stays bounded however large the body is. With S3, Brick uploads in parts of 8 MiB, three at a time, and reads the stream only as fast as parts leave, so it holds a few parts and the copies that `fetch` makes of them. In our measurement, an upload of 300 MB to MinIO took about 100 MB of memory on Bun and 250 MB on Node. Each upload that runs at the same time takes its own: with six of 100 MB at once, the app was at about 450 MB on Bun and 1.1 GB on Node. Limit how many run at once when memory is short. `put` sends a `Blob` over 100 MiB in parts too, and on Bun a file on disk (`Bun.file`) from 8 MiB. S3 allows 10,000 parts, which makes the largest body about 80 GB. In local mode the bytes go to a draft file next to the target, which is renamed into place when the last byte has arrived, so a reader never sees half a file.
+Memory stays bounded however large the body is. With S3, Brick uploads in parts of 8 MiB, three at a time, and reads the stream only as fast as parts leave, so it holds about 24 MiB on Bun, and more [on Node](#files-work-on-node-too), whose `fetch` copies each part. S3 allows 10,000 parts, which makes the largest body about 80 GB. In local mode the bytes go to a draft file next to the target, which is renamed into place when the last byte has arrived, so a reader never sees half a file.
 
 `maxBytes` is required, because any default would be a guess and an upload with no cap fills a disk or a bucket. A stream that holds more fails with `StorageError` and stores nothing. The count is of the bytes Brick reads, so a chunked body with no `Content-Length` is capped too. An endpoint's `maxBodyBytes` caps the body that Brick reads for you, so an endpoint with `streamBody` cannot set it, and `maxBytes` is the cap. The `StorageError` answers 500: catch it in the handler to answer another status.
 
-A stream that fails, a failed upload, and an interrupted effect (a client that disconnected, a timeout) leave no partial file, and a file that was at that id stays as it was. The [last moment of an upload](#the-last-moment-of-an-upload-to-s3) is the exception.
+A stream that fails, a failed upload, and an interrupted effect (a client that disconnected, a timeout) leave no partial file, and a file that was at that id stays as it was:
 
 - The effect fails with the stream's own error, or with `StorageError` when the storage fails or the stream is over `maxBytes`.
 - In local mode the draft is deleted.
-- With S3, the multipart upload is aborted before the effect ends. Brick never deletes the object at the id.
-- An interrupted effect ends once the upload has been given up, so Brick never sends a retry on the same id beside the attempt it replaces. That is at once, or after at most a minute when S3 is silent while Brick begins or aborts a multipart upload.
+- With S3, the multipart upload is aborted and never completed, so the old object is untouched. Brick never deletes the object at the id.
+- An interrupted effect ends once the upload has been given up, so a retry on the same id never runs beside the attempt it replaces.
 
-An interrupted `put` stops in the same way. A driver that cannot stop makes the call wait until the write is done, and the new file is stored. R2 on Cloudflare cannot stop a `put`, or a `putStream` of less than 8 MiB, that it has begun, and neither can a driver of your own that does nothing with the `signal` it gets.
-
-When a file on disk gets longer or shorter while `put` sends it to S3, `put` fails with `StorageError` and the old file stays. Brick cannot see a change that keeps the size.
-
-### The last moment of an upload to S3
-
-S3 stores a file when it has the whole upload, and tells you after that. Nobody can take a file back in between. So the new file can be there although the effect was interrupted, when S3 already had everything. The same goes for a `StorageError` when each answer of S3 was lost on the way.
-
-Brick sends a call again when the network fails, or when S3 answers 429 or 5xx: up to three times, after 0.1, 0.2 and 0.4 seconds. It sends the same bytes, and reads your stream only once. `get` is not sent again. When S3 is silent, a call fails after 5 minutes at the latest, and `get` after 30 seconds without a byte. On Node, one request ends after 5 minutes even when it still moves. One request is a part of 8 MiB, or a whole `Blob` up to 100 MiB, so on a slow line give a large file to `putStream`.
-
-Bun refuses a request body over 128 MiB (413) before your code sees it, and `app.listen` keeps that default, also [on Node](/docs/node). To take larger bodies, serve the app with your own `Bun.serve` and raise `maxRequestBodySize`; this mounts the app as a plain `fetch` handler, so it does not start what `listen` starts (sockets, event delivery, schedules):
+Bun refuses a request body over 128 MiB (413) before your code sees it, and `app.listen` keeps that default. To take larger bodies, serve the app with your own `Bun.serve` and raise `maxRequestBodySize`; this mounts the app as a plain `fetch` handler, so it does not start what `listen` starts (sockets, event delivery, schedules):
 
 ```ts title="src/server.ts"
 import * as Brick from "@brickkit/core";
@@ -250,7 +231,7 @@ Bun.serve({
 });
 ```
 
-You can also stream from a source that is not a request, such as `Bun.file(path).stream()` or the body of a `fetch`, which the cap does not touch. A crashed process can leave a draft with the suffix `.part` in the local directory, or an unfinished upload in S3. So can an answer of S3 that is lost when the upload begins or is aborted. Give the bucket a lifecycle rule that aborts incomplete multipart uploads.
+You can also stream from a source that is not a request, such as `Bun.file(path).stream()` or the body of a `fetch`, which the cap does not touch. A crashed process can leave a draft with the suffix `.part` in the local directory, or an unfinished upload in S3; give the bucket a lifecycle rule that aborts incomplete multipart uploads.
 
 ## Credentials come from the options or the environment
 
@@ -266,13 +247,11 @@ A signed link is a bearer credential until it expires, so do not log it. Brick's
 
 ## Files work on Node too
 
-An app can run on Node, [served by Brick](/docs/node) or [mounted in another server](/docs/guides/mount-brick-in-tanstack-start), with no change to its file code. `s3()` calls S3 through `fetch` on Bun and on Node, with the same options, environment variables, keys and links. Local mode writes the same files. An app can move from one runtime to the other and keep its files.
-
-Brick is tested on both with [MinIO](https://min.io), and not with AWS S3 itself.
+An app that is [mounted in another server](/docs/guides/mount-brick-in-tanstack-start) can run on Node 22 or later, with no change to its file code. There, `s3()` calls S3 through `fetch` instead of Bun's S3 client. It takes the same options and environment variables, uses the same keys, and makes the same links. Local mode writes the same files. An app can move from one runtime to the other and keep its files.
 
 ## Local mode writes to a directory
 
-With `s3({ local: "./data/files" })`, files go to that directory instead of S3, with the same tenant and id checks. `url` then returns a link to `/_brick/files?token=...`, which the app serves for the files in the `uses` of its services. The link is a path. For a frontend on another origin, set `publicUrl` to the app's public URL, such as `s3({ local: "./data/files", publicUrl: "https://api.example.com" })`, and links are absolute on its origin. Brick never takes the origin from the request's `Host` or `X-Forwarded-*` headers, because a client sets those.
+With `s3({ local: "./data/files" })`, files go to that directory instead of S3, with the same tenant and id checks. `url` then returns a link to `/_brick/files?token=...`, which the app serves for the `Brick.Files` of its services and the storages in `Brick.App({ files })`. The link is a path. For a frontend on another origin, set `publicUrl` to the app's public URL, such as `s3({ local: "./data/files", publicUrl: "https://api.example.com" })`, and links are absolute on its origin. Brick never takes the origin from the request's `Host` or `X-Forwarded-*` headers, because a client sets those.
 
 The token is signed with a key that Brick keeps in the directory, in `.brick-link-key`, so links keep working after a restart. The key is a secret: whoever has it can sign a link to any file in the directory. When Brick makes the directory, it writes a `.gitignore` in it, so git ignores the files and the key. In a directory that you made, Brick ignores only the key, and it never changes a `.gitignore` that is there. Back the key up with the files. To rotate the key, delete the file: Brick makes a new one, and every link made before stops working. Brick refuses a key file that does not hold exactly 32 bytes, and names the file in the error.
 
@@ -304,4 +283,4 @@ const remember = (email: string, code: string) =>
 const forget = (email: string) => Effect.asVoid(storage.delete(`otp:${email}`));
 ```
 
-`Brick.Storage` takes a key-value driver only: files are kept by `files`, above. The handle has `get`, `put` (with a time to live in milliseconds), `putIfAbsent`, `increment`, and `delete`, each an Effect. `redis({ url, prefix })` reads `REDIS_URL` by default, and `prefix` lets several apps share one Redis database. While Redis cannot be reached, calls fail with `StorageUnavailableError`. `memory()` is lost on restart and not shared between processes, so it suits tests and a single development process. Its times to live follow the Effect `Clock`, so `TestClock.adjust` expires its keys.
+The handle has `get`, `put` (with a time to live in milliseconds), `putIfAbsent`, `increment`, and `delete`, each an Effect. `redis({ url, prefix })` reads `REDIS_URL` by default, and `prefix` lets several apps share one Redis database. While Redis cannot be reached, calls fail with `StorageUnavailableError`. `memory()` is lost on restart and not shared between processes, so it suits tests and a single development process. Its times to live follow the Effect `Clock`, so `TestClock.adjust` expires its keys.

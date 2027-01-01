@@ -4,9 +4,8 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import * as Brick from "../src";
 import { makeListener } from "../src/events/listener";
-import { makeSchedule } from "../../schedules/src/schedule";
+import { makeSchedule } from "../src/schedules/schedule";
 import { createEvents } from "../src/events/hub";
-import { schedulerPart } from "../../schedules/src/part";
 import {
   OUTBOX_DDL,
   SCHEDULES_DDL,
@@ -14,8 +13,6 @@ import {
   waitFor,
 } from "./events-helpers";
 import { AUDIT_DDL, postJson, sqliteFile, track } from "./helpers";
-import { scheduleTable } from "../../schedules/src";
-import { durable, workflowEngine } from "../../workflows/src";
 
 interface Caller {
   readonly id: string;
@@ -259,7 +256,7 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
   const database = Brick.Database("jobs", {
     tables: {
       outbox: Brick.outboxTable("sqlite"),
-      schedules: scheduleTable("sqlite"),
+      schedules: Brick.scheduleTable("sqlite"),
     },
     sqlite: file,
   });
@@ -284,17 +281,16 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
         makeListener({
           name: "flow",
           on: "item.create",
-          run: durable(() => note.run({ from: "workflow" })),
+          workflow: true,
+          run: () => note.run({ from: "workflow" }),
         }),
       ],
-      parts: [
-        schedulerPart([
-          makeSchedule({
-            name: "nightly",
-            every: "1h",
-            run: () => note.run({ from: "schedule" }),
-          }),
-        ]),
+      schedules: [
+        makeSchedule({
+          name: "nightly",
+          every: "1h",
+          run: () => note.run({ from: "schedule" }),
+        }),
       ],
     },
     [jobs],
@@ -311,7 +307,7 @@ it("runs an action in-process from a listener, a schedule and a workflow, with t
           Layer.mergeAll(
             database.layer,
             migrate,
-            workflowEngine(database),
+            Brick.workflowEngine(database),
             systemLayer,
           ),
         ),

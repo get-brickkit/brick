@@ -697,8 +697,6 @@ Outside a call, such as in an auth library's callback, run the Effect in the app
 
 ### Schedules
 
-Schedules moved again in the release after 0.21, to the package `@brickkit/schedules`: see [Upgrade from 0.21](/docs/upgrade-from-0-21).
-
 `defineSchedule` keeps its options (`name`, `cron`, `timeZone`, `every`, `catchUp`, `maxAttempts`, `backoff`, `jitter`, `enabled`) and its `scheduleTable()`. `run` returns an Effect, and `database.getDb()` becomes `yield* database.Database`:
 
 ```ts
@@ -727,7 +725,7 @@ Pass listeners and schedules to `brick({ events: { listeners, schedules } })`, a
 
 ### Webhooks
 
-`service.webhook` keeps its steps, and `hmacSignature`, `standardWebhooks` and `twilioSignature` keep their options. `eventId` and `execute` return Effects. A webhook skips the service's middleware, so its `execute` cannot need `Actor`, and a `guard` on it is refused. The repeat check needs a `storage` on the service or the app. Webhooks moved again in the release after 0.21, to the package `@brickkit/webhooks`: see [Upgrade from 0.21](/docs/upgrade-from-0-21#webhooks-are-in-brickkitwebhooks).
+`service.webhook` keeps its steps, and `hmacSignature`, `standardWebhooks` and `twilioSignature` keep their options. `eventId` and `execute` return Effects. A webhook skips the service's middleware, so its `execute` cannot need `Actor`, and a `guard` on it is refused. The repeat check needs a `storage` on the service or the app.
 
 ```ts
 import {
@@ -763,8 +761,6 @@ export const github = integrations.webhook({
 
 Storage methods (`get`, `put`, `putIfAbsent`, `increment`, `delete`) return Effects. A file storage from `defineStorage({ driver: s3(...) })` has only `in(tenant)`, so every call names the tenant: `yield* files.in(tenantId).put(blob)`. Provide the handle as a layer service, and pass it to `brick({ files: [files] })` so the app serves the signed links of `s3({ local })` at `/_brick/files`.
 
-File storage moved again in the release after 0.21, to the package `@brickkit/files`: see [Upgrade from 0.21](/docs/upgrade-from-0-21#files-are-in-brickkitfiles).
-
 ### A `per` function cannot read the actor
 
 A `per` function counts before the middleware runs, and it is a plain function that returns a string. It gets `{ input, ctx }`, and `ctx` has no actor. A limit that keys by the caller uses `per: "actor"`, which counts after the middleware and keys by the `id` of the middleware's `identity`.
@@ -797,7 +793,7 @@ Only `per: "actor"` uses the identity. A caller whose identity is `undefined` co
 
 ### Sockets and raw sockets
 
-Sockets moved again in the release after 0.21, to the package `@brickkit/sockets`: see [Upgrade from 0.21](/docs/upgrade-from-0-21#sockets-are-in-brickkitsockets). `service.socket` keeps its options and the `brick.v1` protocol, so client sockets connect unchanged. `input` and `output` are maps of Schemas. Handlers return Effects, and `socket.send`, `emit` and `kick` are Effects that run when you `yield*` them. The middleware replaces `authorize`: it runs at the upgrade and before every message, refuses with 403 at the upgrade, or with close code `4401` or `4403` for the new typed client, and closes with `1008` afterwards.
+`service.socket` keeps its options and the `brick.v1` protocol, so client sockets connect unchanged. `input` and `output` are maps of Schemas. Handlers return Effects, and `socket.send`, `emit` and `kick` are Effects that run when you `yield*` them. The middleware replaces `authorize`: it runs at the upgrade and before every message, refuses with 403 at the upgrade, or with close code `4401` or `4403` for the new typed client, and closes with `1008` afterwards.
 
 ```ts
 import { defineService, defineMiddleware, Unauthorized } from "@brickkit/core";
@@ -878,15 +874,13 @@ An `app` scope route sits under the prefix, so the endpoint is `POST /api/mcp`, 
 
 `defineSecret`, `resolveSecrets`, `overrideSecret`, and `brick({ secrets })` are unchanged, and a missing secret fails at startup.
 
-`telemetry: true` records spans from Effect's tracer into Brick's own store, which the dashboard reads. 0.16 handed spans to a global OpenTelemetry provider. In 0.17, `telemetry: { otlp: { url } }` sends every span over OTLP/HTTP, and `telemetry: { otlp: true }` reads the standard `OTEL_EXPORTER_OTLP_*` variables. Only spans are exported. Since the release after 0.21, the exporter is in [`@brickkit/telemetry`](/docs/upgrade-from-0-21#telemetry-is-in-brickkittelemetry).
+`telemetry: true` records spans from Effect's tracer into Brick's own store, which the dashboard reads. 0.16 handed spans to a global OpenTelemetry provider. In 0.17, `telemetry: { otlp: { url } }` sends every span over OTLP/HTTP, and `telemetry: { otlp: true }` reads the standard `OTEL_EXPORTER_OTLP_*` variables. Only spans are exported.
 
 The `dashboard` option, `ctx.dashboard`, and `dashboard: true` actions and tools work as before. A `dashboard: true` action still runs behind the service's middleware, so one that must not need your sign-in is also `public: true`. Dashboard extensions do not change, because the 0.16 dashboard already ran on Effect UI.
 
 ### Workflows
 
 The Workflow SDK is gone: no `"use workflow"` functions, no `world` and no bundle step. Workflows run on `effect/workflow`, with state in a `brick_workflow_state` table that `workflowEngine(database)` creates on first use. Put the engine in `brick({ layer })`.
-
-Workflows moved again in the release after 0.21, to the package `@brickkit/workflows`: see [Upgrade from 0.21](/docs/upgrade-from-0-21#workflows-are-in-brickkitworkflows).
 
 <Tabs items={["0.16", "0.17"]}>
 <Tab value="0.16">

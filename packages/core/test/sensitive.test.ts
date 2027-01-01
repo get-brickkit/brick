@@ -15,9 +15,7 @@ import {
 } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import * as Brick from "../src";
-import { rawSocket, socket as declareSocket } from "../../sockets/src";
 import { postJson, track } from "./helpers";
-import { recordSpans } from "./record-spans";
 
 const TOKEN = "tok_live_4f9a8b7c6d5e";
 
@@ -692,12 +690,12 @@ it.each(places)(
       } as any,
     });
     expect(api.name).toBe("go");
-    onTestFinished(recordSpans());
     const app = track(
       Brick.App({
         services: [service],
         requestLogging: false,
         docs: false,
+        telemetry: true,
       }),
     );
     Brick.spanStore.clear();
@@ -1054,7 +1052,7 @@ it("names a cure that works when the output itself holds the mark", () => {
 it("refuses a mark in a socket's events, which would send it as it is", () => {
   const Secret = Schema.Struct({ token: Brick.Sensitive(Schema.String) });
   const socket = (input: object, output: object) => () =>
-    declareSocket(Brick.Service("live"), {
+    Brick.Service("live").socket({
       name: "feed",
       input,
       output,
@@ -1063,7 +1061,7 @@ it("refuses a mark in a socket's events, which would send it as it is", () => {
       ),
     } as any);
   expect(() =>
-    rawSocket(Brick.Service("raw"), {
+    Brick.Service("raw").rawSocket({
       name: "feed",
       schema: Secret,
       message: () => Effect.void,
@@ -1236,12 +1234,12 @@ it("hides a secret that a URL escapes in any way, in the span of a request too, 
       });
     },
   });
-  onTestFinished(recordSpans());
   const app = track(
     Brick.App({
       services: [service],
       requestLogging: false,
       docs: false,
+      telemetry: true,
     }),
   );
   Brick.spanStore.clear();

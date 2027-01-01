@@ -26,12 +26,6 @@ bunx @brickkit/cli new my-app
 cd my-app
 ```
 
-Webhooks are in a package of their own. Add it:
-
-```sh
-bun add @brickkit/core @brickkit/webhooks
-```
-
 The [billing example](/examples/billing) is a finished app with the same kind of webhook.
 
 The template ships a `todos` service. Delete it and its migrations, because the billing service replaces it:
@@ -104,7 +98,6 @@ This is the whole thing. Read it once, then I'll go through the parts that matte
 
 ```ts title="src/services/billing/webhooks/stripe.webhook.ts"
 import * as Brick from "@brickkit/core";
-import { stripeSignature, webhook } from "@brickkit/webhooks";
 import { lte, ne, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { stripeWebhookSecret } from "../../../secrets";
@@ -155,9 +148,9 @@ const read = <S extends Schema.Top>(
     Effect.orElseSucceed(() => undefined),
   );
 
-export const stripe = webhook(billing, {
+export const stripe = billing.webhook({
   name: "stripe",
-  verify: stripeSignature({ secret: stripeWebhookSecret }),
+  verify: Brick.stripeSignature({ secret: stripeWebhookSecret }),
   input: StripeEvent,
   eventId: ({ input }) => Effect.succeed(input.id),
   execute: function* ({ input, ctx }) {

@@ -25,7 +25,7 @@ Brick is a TypeScript backend framework on Bun and [Effect](https://effect.websi
 
 ## Install
 
-You need Bun 1.2 or later. An app can also [serve on Node](https://www.brickkit.dev/docs/node) 22.19 or newer, while the `brick` command and SQLite still need Bun.
+You need Bun 1.2 or later.
 
 ```sh
 bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6
@@ -82,17 +82,11 @@ Every command that takes an entry needs a module that exports the app, as its de
 
 ## Packages
 
-| Package               | Directory             | What it holds                                                                                                                                                                  |
-| --------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@brickkit/core`      | `packages/core/`      | Services, actions, CRUD, events, the `Brick.App()` server and testing helpers. The browser client is at `@brickkit/core/client` and `/tanstack-query`.                         |
-| `@brickkit/cli`       | `packages/cli/`       | The `brick` binary: `new`, `add`, `dev`, `start`, `build`, `worker`, `gen`, `lint`, `db`, `events`, `schedules` and `info`, plus the Vite client plugin and the dev dashboard. |
-| `@brickkit/files`     | `packages/files/`     | Files per tenant in S3 or a local folder, with short-lived signed links.                                                                                                       |
-| `@brickkit/schedules` | `packages/schedules/` | Schedules: cron expressions and intervals, run once among all processes that share a table.                                                                                    |
-| `@brickkit/sockets`   | `packages/sockets/`   | WebSockets: typed sockets with rooms and replay, raw sockets for a third party's client, and a Redis broker.                                                                   |
-| `@brickkit/telemetry` | `packages/telemetry/` | Traces: the spans of requests, actions and SQL, sent to an OpenTelemetry backend over OTLP.                                                                                    |
-| `@brickkit/webhooks`  | `packages/webhooks/`  | Webhooks: routes a provider calls, verified on the raw body and run once for each event.                                                                                       |
-| `@brickkit/workflows` | `packages/workflows/` | Durable workflows: `durable(run)` for listeners and schedules, on the app's own database.                                                                                      |
-| `@brickkit/alchemy`   | `packages/alchemy/`   | Runs an app on Cloudflare through Alchemy: a Worker, a queue, crons, buckets and Durable Objects, made from the app itself.                                                    |
+| Package             | Directory           | What it holds                                                                                                                                                                         |
+| ------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@brickkit/core`    | `packages/core/`    | Services, actions, CRUD, events, schedules, workflows, sockets, the `Brick.App()` server and testing helpers. The browser client is at `@brickkit/core/client` and `/tanstack-query`. |
+| `@brickkit/cli`     | `packages/cli/`     | The `brick` binary: `new`, `add`, `dev`, `start`, `build`, `worker`, `gen`, `lint`, `db`, `events`, `schedules` and `info`, plus the Vite client plugin and the dev dashboard.        |
+| `@brickkit/alchemy` | `packages/alchemy/` | Runs an app on Cloudflare through Alchemy: a Worker, a queue, crons, buckets and Durable Objects, made from the app itself.                                                           |
 
 The docs site is in `www/`, with content in `www/content/docs`. Example apps are in `examples/`.
 

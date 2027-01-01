@@ -19,38 +19,7 @@ export default Brick.App({ services: [orders] });\n`;
 const action = (body: string) =>
   `${KEY}${ORDERS}orders.action({ name: "pay", execute: function* ({ input }) { ${body} } });\n`;
 
-/** A schedule of `orders` that reads the Config, called as `define`. */
-const scheduled = (imported: string, define: string) =>
-  `import ${imported} from "@brickkit/schedules";\n${KEY}${ORDERS}${define}(orders, { name: "prune", every: "1h", run: function* () { yield* key; } });\n`;
-
-/** A webhook of `orders` whose handler reads the Config, declared as `define`. */
-const hooked = (imported: string, define: string) =>
-  `import ${imported} from "@brickkit/webhooks";\n${KEY}${ORDERS}${define}(orders, { name: "paid", execute: function* () { yield* key; } });\n`;
-
-/** A durable run that reads the Config, on a listener or a schedule, with `durable` called as `wrap`. */
-const durable = (imported: string, wrap: string, define: string) =>
-  `import ${imported} from "@brickkit/workflows";\nimport { schedule } from "@brickkit/schedules";\n${KEY}${ORDERS}${define}run: ${wrap}(function* () { yield* key; }) });\n`;
-const LISTENER = `orders.listener({ name: "refund", on: "x", `;
-
 const REPORTED: Record<string, string> = {
-  "a durable listener": durable("{ durable }", "durable", LISTENER),
-  "a durable listener by an alias": durable(
-    "{ durable as workflow }",
-    "workflow",
-    LISTENER,
-  ),
-  "a durable schedule by a namespace import": durable(
-    "* as W",
-    "W.durable",
-    `schedule(orders, { name: "close", every: "1h", `,
-  ),
-  "a webhook": hooked("{ webhook }", "webhook"),
-  "a webhook by a namespace import": hooked("* as W", "W.webhook"),
-  "the secret lookup of a verifier": `import { stripeSignature, webhook } from "@brickkit/webhooks";
-${KEY}${ORDERS}webhook(orders, { name: "paid", verify: stripeSignature({ secret: function* () { return yield* key; } }), execute: () => Effect.void });
-`,
-  "a schedule": scheduled("{ schedule }", "schedule"),
-  "a schedule by a namespace import": scheduled("* as S", "S.schedule"),
   "a layer": LIVE + APP,
   "a Config with no name of its own":
     MAILER +
@@ -151,12 +120,6 @@ export default Brick.App({ services: [] });\n`,
 ${ORDERS}`,
   "a listed record of a service the app does not have": `${KEY}const authConfig = { key };
 const orders = Brick.Service("orders", { config: { ...authConfig } });
-export default Brick.App({ services: [] });\n`,
-  "a webhook of a service the app does not have": `import { webhook } from "@brickkit/webhooks";\n${KEY}const orders = Brick.Service("orders", {});
-webhook(orders, { name: "paid", execute: function* () { yield* key; } });
-export default Brick.App({ services: [] });\n`,
-  "a schedule of a service the app does not have": `import { schedule } from "@brickkit/schedules";\n${KEY}const orders = Brick.Service("orders", {});
-schedule(orders, { name: "prune", every: "1h", run: function* () { yield* key; } });
 export default Brick.App({ services: [] });\n`,
   "a local of the same name": `${LIVE}const make = (MailerLive) => Brick.App({ services: [], layer: MailerLive });
 export default make(Layer.empty);\n`,

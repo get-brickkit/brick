@@ -37,8 +37,6 @@ import {
   undefinedPost,
   undefinedValues,
 } from "./wire-shared";
-import { hmacSignature, webhook } from "../../webhooks/src";
-import { rawSocket, socket } from "../../sockets/src";
 
 class Shipped extends Schema.TaggedError<Shipped>()(
   "Shipped",
@@ -501,7 +499,7 @@ describe("raw sockets, against 0.16", () => {
         }),
       ],
     });
-    rawSocket(effect, {
+    effect.rawSocket({
       name: "feed",
       maxConnections: 1,
       guard: function* () {
@@ -511,17 +509,17 @@ describe("raw sockets, against 0.16", () => {
       },
       message: ({ data, socket }) => Effect.asVoid(socket.send(`echo ${data}`)),
     });
-    rawSocket(effect, {
+    effect.rawSocket({
       name: "typed",
       schema: Schema.Struct({ n: Schema.Number }),
       message: ({ data, socket }) => Effect.asVoid(socket.send(`n ${data.n}`)),
     });
-    rawSocket(effect, {
+    effect.rawSocket({
       name: "small",
       maxPayloadBytes: 10,
       message: () => Effect.void,
     });
-    rawSocket(effect, {
+    effect.rawSocket({
       name: "gated",
       preAuth: {
         timeoutMs: 150,
@@ -708,7 +706,7 @@ describe("socket handler failures, against 0.16", () => {
     Brick.resetGlobalRegistry();
     const down = () => new Down({ message: "Down" });
     const effect = Brick.Service("chat");
-    socket(effect, {
+    effect.socket({
       name: "live",
       input: { say: Schema.String },
       output: { message: Schema.String },
@@ -1626,9 +1624,9 @@ describe("a body over its limit, against 0.16", () => {
   async function ask(path: string, size: number, streamed: boolean) {
     Brick.resetGlobalRegistry();
     const effectHooks = Brick.Service("hooks");
-    webhook(effectHooks, {
+    effectHooks.webhook({
       name: "signed",
-      verify: hmacSignature({ secret: SECRET, header: "x-signature" }),
+      verify: Brick.hmacSignature({ secret: SECRET, header: "x-signature" }),
       input: Schema.Struct({ action: Schema.String }),
       maxBodyBytes: LIMIT,
       replay: false,

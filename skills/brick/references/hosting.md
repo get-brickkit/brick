@@ -2,30 +2,13 @@
 
 Docs: `https://www.brickkit.dev/docs/guides/add-brick-to-an-effect-app.md`, `/docs/guides/mount-brick-in-tanstack-start.md`, `/docs/guides/run-on-cloudflare.md`, `/docs/reference/cloudflare-worker.md`, `/docs/deploy.md`
 
-## Check the host
-
-`host` in `brick.config.ts` says where the app runs: `"server"` (default), `"vercel"` or `"cloudflare"`, or `{ name, ... }` with `sleeps` (server), or `plan` and `background: "elsewhere"` (vercel). `brick lint` (`brick/host`) and `brick build [--host]` then say what it cannot run, and `brick add schedule`, `workflow`, `listener` and `socket` print a note. An error stops the build. The check reads the app as it loads, so set the variables of production for the build. Docs: `/docs/hosts.md`.
-
-- On Vercel, schedules, listeners and workflows need a worker: `BRICK_ROLE=worker` on the same database, and `background: "elsewhere"`. The build of an app with a listener or a schedule then makes `api` the default role.
-- Vercel keeps no files (SQLite, `s3({ local })`), and `memory()` counts per instance. Use Postgres, a bucket and `redis()`. Typed sockets need `redisBroker()` and a secret.
-- Never set `background: "elsewhere"` unless that worker runs.
-
-## Serve on Node
-
-Docs: `/docs/node.md`. Bun is the choice unless the app has to run on Node.
-
-- Node 22.19 or newer, and `bun add @effect/platform-node` (or `npm install`). `app.listen(port)` and `app.serve({ port })` then serve HTTP and sockets.
-- For a host that takes a `node:http` server: `createServer(app)` of `@brickkit/core/node`. It does not listen.
-- Still Bun only: SQLite, `redis()`, `redisBroker()`, `static` and every `brick` command. The `dashboard` needs `startProductionDashboard` there, and its Schedules and Workflows views need Bun. Brick does not build for Node: compile with `tsc` (`"type": "module"`, `"module": "nodenext"`, `"types": ["node"]`, `"skipLibCheck": true`, and `.js` on relative imports) and run it with `node --env-file=.env`, as Node reads no `.env` itself.
-- A taken port: `listen` returns, `app.start()` rejects and the process exits with code 1. A refused socket upgrade closes the connection. `createServer(app)` answers every request: a listener of your own has to start its answer before it returns.
-
 ## Mounted through `app.fetch`
 
 For TanStack Start, `Bun.serve` or another server that passes requests to `app.fetch`:
 
 - Nothing starts event delivery, schedules or a plugin's start hooks. Call `await app.start()` and `await app.events?.start()`, or run `brick worker` beside it. Otherwise Brick warns once, at the first request.
 - `app.fetch` does not serve sockets.
-- On a Node server (Vite, TanStack Start, Nitro), Postgres and `s3()` work. SQLite, `redis()`, `redisBroker()` and `static` need Bun.
+- On a Node server (Vite, TanStack Start, Nitro), Postgres and `s3()` work. SQLite, `redis()`, `redisBroker()`, `static` and `app.listen()` need Bun.
 
 ## Inside an Effect app
 
@@ -112,7 +95,7 @@ export default BrickCloudflare.Worker("Shop", {
 });
 ```
 
-- Leave the places out of the app: `Brick.Database("shop", { engine: "postgres", tables })` without a URL, `files("receipts")` of `@brickkit/files` without a driver, and no `storage`.
+- Leave the places out of the app: `Brick.Database("shop", { engine: "postgres", tables })` without a URL, `Brick.Files("receipts")` without a driver, and no `storage`.
 - Pass a `Cloudflare.Hyperdrive.Connection` per database. Each needs `caching: { disabled: true }`, because the default serves reads up to a minute old.
 - The services in `uses` go in the Worker's `layer`.
 - `placement` runs the Worker beside a database in one region.

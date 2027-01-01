@@ -270,7 +270,7 @@ export const WorkflowsViewNoDeps = WorkflowsViewDef.make({
       return Empty(
         h,
         "No workflow runs to show",
-        "This view shows the runs of an app with the workflowEngine of @brickkit/workflows. If it has one, its runs show once it is up.",
+        "This view shows the runs of an @brickkit/core app with a workflowEngine. If it has one, its runs show once it is up.",
       );
     const restarting = dashboard.inspector
       ? null

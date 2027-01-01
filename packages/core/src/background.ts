@@ -10,10 +10,7 @@ import {
 } from "effect";
 import { unref } from "./events/unref";
 import { ProcessRole } from "./role";
-import { noteBackground } from "./features";
 import { ATTR } from "./client/telemetry-names";
-import { logLineOf, tell } from "./failures";
-import { asRun } from "./told";
 
 /** What `background` takes besides the effect. */
 export interface BackgroundOptions {
@@ -47,14 +44,11 @@ export class BackgroundScope extends Context.Service<
  * scope closing, is not caught: Effect does not run handlers for it.
  */
 const run = <E, R>(name: string, effect: Effect.Effect<unknown, E, R>) =>
-  asRun(effect).pipe(
+  effect.pipe(
     Effect.tapCause((cause) =>
       Cause.hasInterruptsOnly(cause)
-        ? logLineOf("warn", `[Brick] Background '${name}' was interrupted`)
-        : tell(`[Brick] Background '${name}' failed`, cause, {
-            place: "background",
-            name,
-          }),
+        ? Effect.logWarning(`[Brick] Background '${name}' was interrupted`)
+        : Effect.logError(`[Brick] Background '${name}' failed`, cause),
     ),
     Effect.withSpan(`background ${name}`, {
       root: true,
@@ -113,7 +107,6 @@ export const background = <E, R>(
     throw new Error(
       `Brick: background '${name}': every must be a positive duration.`,
     );
-  noteBackground();
   const work = run(name, effect);
   return Layer.effectDiscard(
     Effect.gen(function* () {

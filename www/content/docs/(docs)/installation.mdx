@@ -4,7 +4,7 @@ description: The packages a Brick app needs, and which database driver to add.
 snippets: checked
 ---
 
-Brick is made for [Bun](https://bun.sh), and an app can also [serve on Node](/docs/node). An app needs `@brickkit/core`, [Effect](https://effect.website), Drizzle, and one database driver. The `brick` command comes from `@brickkit/cli`, which only development and builds need.
+Brick runs on [Bun](https://bun.sh). An app needs `@brickkit/core`, [Effect](https://effect.website), Drizzle, and one database driver. The `brick` command comes from `@brickkit/cli`, which only development and builds need.
 
 ```sh
 bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6 @effect/sql-sqlite-bun
@@ -17,17 +17,11 @@ To start a new app instead, run [`bunx @brickkit/cli new my-app`](/docs/cli/new)
 
 | Package                  | What it does                                                                            |
 | ------------------------ | --------------------------------------------------------------------------------------- |
-| `@brickkit/core`         | The framework: services, actions, the HTTP server, events, and the client.              |
+| `@brickkit/core`         | The framework: services, actions, the HTTP server, events, schedules, and the client.   |
 | `effect`                 | Schemas, typed errors, layers, and the runtime every callback runs in. Brick needs 4.x. |
 | `drizzle-orm`            | Tables and queries. Brick uses the Effect drivers of `1.0.0-rc.6`, so pin that version. |
 | `@effect/sql-sqlite-bun` | The SQLite driver. Brick loads it only when a database uses `sqlite`.                   |
 | `@brickkit/cli`          | `brick dev`, `brick build`, `brick start`, the dashboard, and the code generators.      |
-| `@brickkit/files`        | Uploaded files in S3 or a folder. Add it when your app keeps some.                      |
-| `@brickkit/schedules`    | Schedules. Add it when your app has one.                                                |
-| `@brickkit/sockets`      | WebSockets. Add it when your app has a socket or a raw socket.                          |
-| `@brickkit/telemetry`    | Traces over OTLP. Add it when you send them to an OpenTelemetry backend.                |
-| `@brickkit/webhooks`     | Webhooks. Add it when a provider such as Stripe calls your app.                         |
-| `@brickkit/workflows`    | Durable workflows. Add it when your app has one.                                        |
 
 Brick does not re-export Effect or Drizzle. Import `Schema`, `Effect` and `Layer` from `effect`, and tables from `drizzle-orm/sqlite-core` or `drizzle-orm/pg-core`.
 

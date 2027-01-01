@@ -1,10 +1,8 @@
 # @brickkit/core
 
-Brick on [Effect](https://effect.website): services, actions, CRUD, events and tools, with `effect/Schema` for validation and Drizzle's Effect drivers for the database.
+Brick on [Effect](https://effect.website): services, actions, CRUD, events, schedules, webhooks, sockets and tools, with `effect/Schema` for validation and Drizzle's Effect drivers for the database.
 
 `@brickkit/core/client` is the typed browser client, and `@brickkit/core/tanstack-query` wraps it for TanStack Query. Both import nothing from the server.
-
-Webhooks are in `@brickkit/webhooks`, schedules in `@brickkit/schedules`, durable workflows in `@brickkit/workflows`, file storage in `@brickkit/files`, WebSockets in `@brickkit/sockets`, and the export of traces in `@brickkit/telemetry`.
 
 ## Install
 
@@ -13,8 +11,6 @@ bun add @brickkit/core effect drizzle-orm@1.0.0-rc.6
 bun add effect @effect/sql-sqlite-bun   # SQLite on Bun
 bun add effect @effect/sql-pg           # PostgreSQL
 ```
-
-`app.listen()` also serves on Node 22.19 or newer. Add `@effect/platform-node` for it. SQLite, `redis()`, `redisBroker()`, `static` and the `brick` command still need Bun: see [Serve on Node](https://www.brickkit.dev/docs/node).
 
 ## Example
 

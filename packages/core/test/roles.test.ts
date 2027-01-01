@@ -8,14 +8,6 @@ import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import * as Brick from "../src";
 import { OUTBOX_DDL, sync, waitFor } from "./events-helpers";
 import { postJson, track } from "./helpers";
-import { schedule, scheduleTable } from "../../schedules/src";
-import {
-  Activity,
-  DurableDeferred,
-  Workflow,
-  WorkflowEngine,
-  workflowEngine,
-} from "../../workflows/src";
 
 const items = sqliteTable("items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -256,7 +248,7 @@ describe("an emit that no loaded listener wants", () => {
   ) => {
     const name = `roles${++serial}`;
     const database = Brick.Database(name, {
-      tables: { items, outbox, schedules: scheduleTable("sqlite") },
+      tables: { items, outbox, schedules: Brick.scheduleTable("sqlite") },
       sqlite: ":memory:",
     });
     const service = Brick.Service(name, { database });
@@ -286,7 +278,7 @@ describe("an emit that no loaded listener wants", () => {
   const other = (service: Brick.Service<string, any, any>): void =>
     void service.listener({ name: "other", on: "order.*", run });
   const nightly = (service: Brick.Service<string, any, any>): void =>
-    void schedule(service, { name: "nightly", every: "1d", run });
+    void service.schedule({ name: "nightly", every: "1d", run });
 
   it.each([
     [
@@ -351,17 +343,17 @@ describe("the workflow engine in an api process", () => {
   const engineProcess = (
     role: Brick.Role,
     file: string,
-    workflow: Layer.Layer<never, any, WorkflowEngine.WorkflowEngine>,
+    workflow: Layer.Layer<never, any, Brick.WorkflowEngine.WorkflowEngine>,
     leaseMs: number,
   ) => {
     // The role reaches the engine as the app's infrastructure does.
     const engine = Layer.provide(
-      workflowEngine(Brick.Database("engine", { tables: {}, sqlite: file }), {
-        leaseMs,
-        retention: false,
-      }),
+      Brick.workflowEngine(
+        Brick.Database("engine", { tables: {}, sqlite: file }),
+        { leaseMs, retention: false },
+      ),
       Layer.succeed(Brick.ProcessRole)(role),
-    ) as Layer.Layer<WorkflowEngine.WorkflowEngine, any>;
+    ) as Layer.Layer<Brick.WorkflowEngine.WorkflowEngine, any>;
     return ManagedRuntime.make(
       Layer.mergeAll(engine, Layer.provide(workflow, engine)),
     );
@@ -369,7 +361,7 @@ describe("the workflow engine in an api process", () => {
 
   it("does not take runs nobody holds, and a worker does", async () => {
     const file = newFile();
-    const order = Workflow.make("RoleOrder", {
+    const order = Brick.Workflow.make("RoleOrder", {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
@@ -377,7 +369,7 @@ describe("the workflow engine in an api process", () => {
     let ran = 0;
     let open = false;
     const handler = () =>
-      Activity.make({
+      Brick.Activity.make({
         name: "wait",
         execute: Effect.suspend(() => {
           ran++;
@@ -409,15 +401,15 @@ describe("the workflow engine in an api process", () => {
   // The run is started in one process and its DurableDeferred is completed in another: the process that holds the run has to wake it.
   const wakes = (starter: Brick.Role, approver: Brick.Role) => async () => {
     const file = newFile();
-    const order = Workflow.make(`RoleApproval${starter}${approver}`, {
+    const order = Brick.Workflow.make(`RoleApproval${starter}${approver}`, {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
     });
-    const Approval = DurableDeferred.make("Approval", {
+    const Approval = Brick.DurableDeferred.make("Approval", {
       success: Schema.String,
     });
-    const handler = () => DurableDeferred.await(Approval);
+    const handler = () => Brick.DurableDeferred.await(Approval);
     const process_ = (role: Brick.Role) =>
       engineProcess(role, file, order.toLayer(handler), 300);
     const a = process_(starter);
@@ -428,8 +420,8 @@ describe("the workflow engine in an api process", () => {
       );
       await Bun.sleep(200);
       await b.runPromise(
-        DurableDeferred.succeed(Approval, {
-          token: DurableDeferred.tokenFromExecutionId(Approval, {
+        Brick.DurableDeferred.succeed(Approval, {
+          token: Brick.DurableDeferred.tokenFromExecutionId(Approval, {
             workflow: order,
             executionId,
           }),

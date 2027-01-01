@@ -53,7 +53,6 @@ export default Brick.App({ services: [bank], layer: Migrated });
 ## Declare and query
 
 - Tables come from `drizzle-orm/sqlite-core` or `drizzle-orm/pg-core`. Brick does not re-export them. They need `drizzle-orm@1.0.0-rc.6`.
-- SQLite needs Bun. On Node, use Postgres.
 - `Brick.Database(name, { tables, sqlite | postgres })` returns a handle. Nothing connects until the app builds its layer.
 - Services can share one database: pass each the same handle. Put it in a file of the project, such as `src/database.ts`, and import it by a relative path, so that `brick add` finds it. Each table stays in the folder of the service that owns it.
 - Queries are Effects: `yield*` them. `ctx.db` is the database in an action, a listener and a schedule. Elsewhere, use `yield* database.Database`.
@@ -65,7 +64,7 @@ export default Brick.App({ services: [bank], layer: Migrated });
 
 ## Tables that Brick needs
 
-- `outboxTable`, `auditTable` and `patchTable` come from `@brickkit/core`, and `scheduleTable` from `@brickkit/schedules`. Each takes `"sqlite"` or `"postgres"`. Add it to `tables`, and your migrations create it.
+- `outboxTable`, `scheduleTable`, `auditTable` and `patchTable` come from `@brickkit/core`. Each takes `"sqlite"` or `"postgres"`. Add it to `tables`, and your migrations create it.
 - With an `auditTable`, Brick writes a row for each change that the service makes. The service then needs a middleware with an `identity`: see `auth.md`.
 
 ## Migrations

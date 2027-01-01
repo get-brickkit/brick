@@ -94,7 +94,8 @@ const created = ({ name, role }: any) => ({ ok: true, name, role });
 const SERVERS: Record<string, (port: number) => unknown> = {
   brick: (port) => brick(port, {}),
   /** No request log, no docs. */
-  "brick-quiet": (port) => brick(port, { requestLogging: false, docs: false }),
+  "brick-quiet": (port) =>
+    brick(port, { requestLogging: false, docs: false, telemetry: false }),
   /** The most Bun can do: no validation, no ids. */
   bun: (port) =>
     Bun.serve({

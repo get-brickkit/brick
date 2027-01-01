@@ -11,15 +11,13 @@ import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 const pages = Brick.Service("pages");
 // ---cut---
-import { schedule } from "@brickkit/schedules";
-
-schedule(pages, {
+pages.schedule({
   name: "cleanup",
   every: "1m",
   run: () => Effect.log("cleanup ran"),
 });
 
-schedule(pages, {
+pages.schedule({
   name: "nightly-report",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
@@ -43,7 +41,7 @@ The view needs the app to have schedules, which means a `scheduleTable()` in one
 - **Last success** is when a run last finished without a failure.
 - **Last runs** has one badge per run, newest first, up to five: `succeeded`, `failed` in red, or `skipped`. A slot is `skipped` when no process ran at its due time and the schedule does not catch up. Hover over a badge to read what started the run (the schedule or a manual run), the slot, the try number, the start and finish times, and the error of a failed run.
 
-A schedule with `run: durable(run)` carries `· workflow` after its name. Its runs are workflow runs too, so they also appear in the [Workflows](/docs/dashboard/workflows) view.
+A schedule with `workflow: true` carries `· workflow` after its name. Its runs are workflow runs too, so they also appear in the [Workflows](/docs/dashboard/workflows) view.
 
 The view refreshes every three seconds while it is open.
 

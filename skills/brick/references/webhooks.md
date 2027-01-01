@@ -2,19 +2,16 @@
 
 Docs: `https://www.brickkit.dev/docs/webhooks.md`, `/docs/guides/verify-stripe-webhooks.md`
 
-Webhooks are a package of their own: `bun add @brickkit/core @brickkit/webhooks`, with the same version for every `@brickkit` package. `webhook(service, { ... })` and the verifiers come from it. `Brick.isWebhook` is in `@brickkit/core`.
-
 ```ts title="src/billing.ts"
 import * as Brick from "@brickkit/core";
-import { stripeSignature, webhook } from "@brickkit/webhooks";
 import { Config, Effect, Schema } from "effect";
 
 const billing = Brick.Service("billing");
 
 // POST /api/billing/stripe
-webhook(billing, {
+billing.webhook({
   name: "stripe",
-  verify: stripeSignature({
+  verify: Brick.stripeSignature({
     secret: Config.Redacted("STRIPE_WEBHOOK_SECRET"),
   }),
   input: Schema.Struct({
@@ -62,16 +59,15 @@ export default Brick.App({
 ```ts title="src/hooks.test.ts"
 import * as Brick from "@brickkit/core";
 import { TestApp } from "@brickkit/core/testing";
-import { standardWebhooks, webhook } from "@brickkit/webhooks";
 import { expect, it } from "bun:test";
 import { Clock, Effect, Schema } from "effect";
 import { createHmac } from "node:crypto";
 
 const key = Buffer.from("test key");
 const hooks = Brick.Service("hooks");
-webhook(hooks, {
+hooks.webhook({
   name: "paid",
-  verify: standardWebhooks({
+  verify: Brick.standardWebhooks({
     secret: `whsec_${key.toString("base64")}`,
   }),
   input: Schema.Struct({ invoiceId: Schema.String }),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { files as named } from "@brickkit/files";
-import { Effect, Fiber, Stream } from "effect";
+import { Files } from "@brickkit/core";
+import { Effect, Stream } from "effect";
 import { r2Files, type R2 } from "../src/cloudflare/files";
 
 const MIB = 1024 * 1024;
@@ -58,12 +58,12 @@ function bucket(failPart?: number) {
       return "https://signed";
     },
   );
-  const files = named("test", { driver }).in("acme", { ids: "key" });
+  const files = Files("test", { driver }).in("acme", { ids: "key" });
   const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
     Effect.runPromise(
       Effect.provideService(
         effect as Effect.Effect<A, E>,
-        named("test"),
+        Files("test").Driver,
         driver,
       ),
     );
@@ -105,28 +105,6 @@ describe("files in R2", () => {
     await run(files.putStream(Stream.empty, { id: "empty", maxBytes: MIB }));
     expect(uploads.parts).toEqual([]);
     expect(objects.get("acme/empty")!.bytes.byteLength).toBe(0);
-  });
-
-  it("does not store a file whose put was interrupted while it was read", async () => {
-    const { files, run, objects } = bucket();
-    await run(files.put(new Blob(["old"]), { id: "a" }));
-    const reading = Promise.withResolvers<void>();
-    const read = Promise.withResolvers<ArrayBuffer>();
-    const file = Object.assign(new Blob(["new"]), {
-      arrayBuffer: () => (reading.resolve(), read.promise),
-    });
-    const put = run(
-      Effect.gen(function* () {
-        const fiber = yield* Effect.forkChild(files.put(file, { id: "a" }));
-        yield* Effect.promise(() => reading.promise);
-        yield* Effect.sync(() =>
-          setTimeout(() => read.resolve(new ArrayBuffer(3))),
-        );
-        yield* Fiber.interrupt(fiber);
-      }),
-    );
-    await put;
-    expect(new TextDecoder().decode(objects.get("acme/a")!.bytes)).toBe("old");
   });
 
   it("leaves the old file and no upload when a stream or R2 fails", async () => {

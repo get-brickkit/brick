@@ -128,8 +128,6 @@ A listener that belongs to no service in particular, such as one that hears `*`,
 
 `events: { dispatch }` stays. An app that still passes `listeners` or `schedules` throws when you create it.
 
-Schedules moved again in the release after 0.21, to the package `@brickkit/schedules`: see [Upgrade from 0.21](/docs/upgrade-from-0-21).
-
 ## Replace secrets with `Config`
 
 `defineSecret` is gone. Brick reads Effect's own `Config`, and a service lists the ones its handlers read:
@@ -226,4 +224,4 @@ These changes need no new code in most apps. Read each one, because the compiler
 
 - **The database has a URL.** Declare it with `engine: "postgres"` and no URL. The Worker gives it a Hyperdrive connection.
 - **The Hyperdrive connection caches reads**, which is Cloudflare's default. Set `caching: { disabled: true }` on it. With the cache, a read can be a minute old, also right after a write.
-- **The app uses `s3()`, `redis()` or SQLite.** Name files with `Brick.Files("receipts")` and no driver, and leave out `storage`. The Worker creates what they need. After 0.21, `Brick.Files` is `files` of `@brickkit/files`: see [Upgrade from 0.21](/docs/upgrade-from-0-21#files-are-in-brickkitfiles).
+- **The app uses `s3()`, `redis()` or SQLite.** Name files with `Brick.Files("receipts")` and no driver, and leave out `storage`. The Worker creates what they need.

@@ -6,7 +6,6 @@ import { Context, Effect, Logger, Schema } from "effect";
 import * as Brick from "../src";
 import { isInlineAudit } from "../src/audit";
 import { AUDIT_DDL, postJson, sqliteFile, track } from "./helpers";
-import { hmacSignature, webhook } from "../../webhooks/src";
 
 const notes = sqliteTable("notes", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -287,32 +286,6 @@ describe("a plain action is recorded", () => {
       (await postJson(app, "/api/notes/bad-output", {}, headers)).status,
     ).toBe(500);
     expect(made.rows()).toEqual([]);
-  });
-
-  it("keeps the result when the audit insert fails and the logger throws", async () => {
-    const made = fixture();
-    made.sqlite.run("drop table brick_audit");
-    const action = made.service.action({
-      name: "act",
-      input: Schema.Struct({}),
-      output: Schema.Struct({ ok: Schema.Boolean }),
-      audit: { resource: "note" },
-      execute: () => Effect.succeed({ ok: true }),
-    });
-    const errors = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const layer = Logger.layer([
-        Logger.make(() => {
-          throw new Error("logger threw");
-        }),
-      ]);
-      expect(
-        await run(made, action.run({}, as("u1")).pipe(Effect.provide(layer))),
-      ).toEqual({ ok: true });
-      expect(errors.mock.calls.join()).toContain("logger threw");
-    } finally {
-      errors.mockRestore();
-    }
   });
 
   it("keeps the result and logs the complete row when the audit insert fails", async () => {
@@ -680,9 +653,9 @@ describe("webhooks", () => {
       middleware: [Caller],
     });
     let fail = false;
-    webhook(hooks, {
+    hooks.webhook({
       name: "billing",
-      verify: hmacSignature({
+      verify: Brick.hmacSignature({
         secret: "test-only",
         header: "x-signature",
       }),

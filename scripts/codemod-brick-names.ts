@@ -179,75 +179,6 @@ const isTest = (path: string) =>
 
 const isCore = (specifier: string) => specifier === "@brickkit/core";
 
-/**
- * Parses each unit as a module of its own, and sets its `ast`. `texts` holds
- * the text of each unit by its `id`.
- */
-export function compile<
-  U extends {
-    source: Source;
-    offset: number;
-    id: string;
-    ast: ts.SourceFile;
-    /** Where a position of its text is in the file, when that is not `offset` plus it. */
-    at?: (position: number) => number;
-  },
->(units: readonly U[], texts: ReadonlyMap<string, string>, left: Left[]) {
-  const program = ts.createProgram({
-    rootNames: [...texts.keys()],
-    options: {
-      noResolve: true,
-      noLib: true,
-      types: [],
-      jsx: ts.JsxEmit.Preserve,
-      target: ts.ScriptTarget.ESNext,
-      // A block without an import is a module too: its names are its own.
-      moduleDetection: ts.ModuleDetectionKind.Force,
-    },
-    host: {
-      fileExists: (path) => texts.has(path),
-      readFile: (path) => texts.get(path),
-      getSourceFile: (path, target) =>
-        texts.has(path)
-          ? ts.createSourceFile(path, texts.get(path)!, target, true)
-          : undefined,
-      getDefaultLibFileName: () => "lib.d.ts",
-      writeFile: () => {},
-      getCurrentDirectory: () => "/",
-      getCanonicalFileName: (path) => path,
-      useCaseSensitiveFileNames: () => true,
-      getNewLine: () => "\n",
-    },
-  });
-  const checker = program.getTypeChecker();
-  for (const unit of units) unit.ast = program.getSourceFile(unit.id)!;
-
-  return {
-    leave: (unit: U, node: ts.Node, reason: string) =>
-      void left.push({
-        path: unit.source.path,
-        line: unit.source.text
-          .slice(
-            0,
-            unit.at?.(node.getStart(unit.ast)) ??
-              unit.offset + node.getStart(unit.ast),
-          )
-          .split("\n").length,
-        reason,
-      }),
-    /** What an identifier is bound to in its file, or `undefined` for a name the file does not declare. */
-    declarationOf: (id: ts.Identifier): ts.Declaration | undefined => {
-      const { parent } = id;
-      const symbol = ts.isShorthandPropertyAssignment(parent)
-        ? checker.getShorthandAssignmentValueSymbol(parent)
-        : ts.isExportSpecifier(parent)
-          ? checker.getExportSpecifierLocalTargetSymbol(parent)
-          : checker.getSymbolAtLocation(id);
-      return symbol?.declarations?.[0];
-    },
-  };
-}
-
 export function codemod(sources: readonly Source[]): CodemodResult {
   const left: Left[] = [];
   const converted: Record<string, number> = {};
@@ -286,7 +217,54 @@ export function codemod(sources: readonly Source[]): CodemodResult {
       });
     }
   }
-  const { leave, declarationOf } = compile(units, texts, left);
+  const program = ts.createProgram({
+    rootNames: [...texts.keys()],
+    options: {
+      noResolve: true,
+      noLib: true,
+      types: [],
+      jsx: ts.JsxEmit.Preserve,
+      target: ts.ScriptTarget.ESNext,
+      // A block without an import is a module too: its names are its own.
+      moduleDetection: ts.ModuleDetectionKind.Force,
+    },
+    host: {
+      fileExists: (path) => texts.has(path),
+      readFile: (path) => texts.get(path),
+      getSourceFile: (path, target) =>
+        texts.has(path)
+          ? ts.createSourceFile(path, texts.get(path)!, target, true)
+          : undefined,
+      getDefaultLibFileName: () => "lib.d.ts",
+      writeFile: () => {},
+      getCurrentDirectory: () => "/",
+      getCanonicalFileName: (path) => path,
+      useCaseSensitiveFileNames: () => true,
+      getNewLine: () => "\n",
+    },
+  });
+  const checker = program.getTypeChecker();
+  for (const unit of units) unit.ast = program.getSourceFile(unit.id)!;
+
+  const leave = (unit: Unit, node: ts.Node, reason: string) =>
+    void left.push({
+      path: unit.source.path,
+      line: unit.source.text
+        .slice(0, unit.offset + node.getStart(unit.ast))
+        .split("\n").length,
+      reason,
+    });
+
+  /** What an identifier is bound to in its file, or `undefined` for a name the file does not declare. */
+  const declarationOf = (id: ts.Identifier): ts.Declaration | undefined => {
+    const { parent } = id;
+    const symbol = ts.isShorthandPropertyAssignment(parent)
+      ? checker.getShorthandAssignmentValueSymbol(parent)
+      : ts.isExportSpecifier(parent)
+        ? checker.getExportSpecifierLocalTargetSymbol(parent)
+        : checker.getSymbolAtLocation(id);
+    return symbol?.declarations?.[0];
+  };
   /** Whether an identifier names a value or a type, and is not a key or a member. */
   const isUse = (id: ts.Identifier) => {
     const { parent } = id;

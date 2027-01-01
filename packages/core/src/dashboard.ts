@@ -42,7 +42,7 @@ export interface DashboardAuth {
  * stays reachable when the app's own routes are not. `brick dev` has its own
  * dashboard, set by command line options, and ignores this.
  *
- * Setting it records spans, since the dashboard shows what is traced.
+ * Setting it turns on `telemetry`, since the dashboard shows what is traced.
  * While it is on, `Effect.log` and `console` lines written during a request
  * go to the dashboard instead of the console.
  */

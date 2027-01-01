@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Clock, Context, Effect, Layer, Option } from "effect";
 import { configsOf, holdConfigs, readSetting, type Setting } from "./config";
+import { fileStorage, type FileDriver, type FileStorage } from "./file-storage";
 import { StorageError, StorageUnavailableError } from "./storage-errors";
 import { oneCopyHelp } from "./version";
 
@@ -69,8 +70,6 @@ export interface KeyValueDriver {
   increment(key: string, ttlMs: number, now?: number): Promise<Counter>;
   delete(key: string): Promise<void>;
   close(): Promise<void>;
-  /** `false` when each process has its own values, as with `memory()`. Without it, all processes share them. */
-  readonly shared?: boolean;
   /** Deletes the key only while it holds exactly `expected`; says whether it did. Atomic. */
   compareAndDelete(
     key: string,
@@ -78,6 +77,9 @@ export interface KeyValueDriver {
     now?: number,
   ): Promise<boolean>;
 }
+
+/** Every kind of storage driver; `kind` decides the handle `Brick.Storage` returns. */
+export type StorageDriver = KeyValueDriver | FileDriver;
 
 /** The handle of a key-value storage. App keys live apart from Brick's own. */
 export interface KeyValueStorage extends KeyValueMethods {
@@ -95,25 +97,18 @@ export interface FrameworkStorage extends KeyValueMethods {
   ): Effect.Effect<boolean, StorageError | StorageUnavailableError>;
 }
 
+/** The handle `Brick.Storage` returns for a driver. */
+export type StorageOf<D extends StorageDriver> = D extends KeyValueDriver
+  ? KeyValueStorage
+  : D extends FileDriver
+    ? FileStorage
+    : never;
+
 const APP_PREFIX = "app:";
 const BRICK_PREFIX = "brick:storage:";
 
 /** The framework side of each storage handle. */
 const frameworkSides = new WeakMap<object, FrameworkStorage>();
-
-/** The handles whose driver says that processes do not share it. */
-const unshared = new WeakSet<object>();
-
-/** The drivers that `redis()` made, and the handles on them. */
-const onRedis = new WeakSet<object>();
-
-/** Whether `storage` keeps its values with `redis()`. */
-export const isRedis = (storage: KeyValueStorage): boolean =>
-  onRedis.has(storage);
-
-/** Whether each process counts for itself in `storage`. */
-export const isUnshared = (storage: KeyValueStorage): boolean =>
-  unshared.has(storage);
 
 /** Brick's side of a storage the app defined, for the features that keep their own keys in it (rate limits, webhooks). */
 export const frameworkStorage = (
@@ -267,27 +262,28 @@ function side(given: KeyValueDriver, prefix: string) {
 }
 
 /**
- * Declare a key-value storage. Nothing connects until the first call. Files are
- * kept by `@brickkit/files`.
+ * Declare a storage. The driver decides its kind: `redis()` and `memory()` make
+ * key-value storage, `s3()` file storage kept per tenant. Nothing connects until
+ * the first call.
  *
  * @param options - `driver`: `redis({ url })`, or `memory()` for tests and local
- * development.
- * @returns The handle: `get`, `put`, `putIfAbsent`, `increment`, `delete` and
- * `close`, each an Effect, and `layer`, which closes it with the app.
+ * development; `s3({ bucket, prefix, local })` for files.
+ * @returns The handle. Key-value: `get`, `put`, `putIfAbsent`, `increment`,
+ * `delete` and `close`, each an Effect, and `layer`, which closes it with the
+ * app. File: `in(tenant)`, which has `put`, `url`, `get` and `delete`.
  * @example
  * export const cache = Brick.Storage({ driver: redis({ url: Config.Redacted("REDIS_URL") }) });
  * // in an action
  * yield* cache.put(`otp:${input.email}`, code, 5 * 60_000);
  */
-export function Storage(options: { driver: KeyValueDriver }): KeyValueStorage {
+export function Storage<D extends StorageDriver>(options: {
+  driver: D;
+}): StorageOf<D> {
   const driver = options?.driver;
-  if ((driver as { kind?: unknown } | undefined)?.kind === "file")
-    throw new Error(
-      "Brick.Storage takes a key-value driver, such as redis() or memory(). Files are kept by @brickkit/files (`bun add @brickkit/files`): files(name, { driver: s3() }), in the `uses` of a service.",
-    );
+  if (driver?.kind === "file") return fileStorage(driver) as StorageOf<D>;
   if (driver?.kind !== "key-value")
     throw new Error(
-      "Brick.Storage needs a driver, such as redis() or memory()",
+      "Brick.Storage needs a driver, such as redis(), memory() or s3()",
     );
   const handle = {
     ...side(driver, APP_PREFIX),
@@ -295,8 +291,6 @@ export function Storage(options: { driver: KeyValueDriver }): KeyValueStorage {
       Effect.addFinalizer(() => Effect.promise(() => driver.close())),
     ),
   };
-  if (driver.shared === false) unshared.add(handle);
-  if (onRedis.has(driver)) onRedis.add(handle);
   frameworkSides.set(handle, {
     ...side(driver, BRICK_PREFIX),
     compareAndDelete: (key: string, expected: string) =>
@@ -304,7 +298,7 @@ export function Storage(options: { driver: KeyValueDriver }): KeyValueStorage {
         driver.compareAndDelete(BRICK_PREFIX + key, expected, now),
       ),
   });
-  return holdConfigs(handle, configsOf(driver));
+  return holdConfigs(handle, configsOf(driver)) as StorageOf<D>;
 }
 
 /** Options of the `redis()` storage driver. */
@@ -349,11 +343,8 @@ export type RedisClient = InstanceType<typeof Bun.RedisClient>;
  */
 export function redis(options: RedisStorageOptions = {}): KeyValueDriver {
   const { url } = options;
-  if (url !== undefined && typeof url !== "string") {
-    const held = configured(url, (text) => redis({ ...options, url: text }));
-    onRedis.add(held);
-    return held;
-  }
+  if (url !== undefined && typeof url !== "string")
+    return configured(url, (text) => redis({ ...options, url: text }));
   const prefix = options.prefix ?? "";
   let client: RedisClient | undefined;
   const unavailable = (message: string, cause?: unknown) =>
@@ -394,7 +385,7 @@ export function redis(options: RedisStorageOptions = {}): KeyValueDriver {
       clearTimeout(timer);
     }
   };
-  const driver: KeyValueDriver = {
+  return {
     kind: "key-value",
     get: (key) => send("GET", [prefix + key]),
     put: async (key, value, ttlMs) => {
@@ -445,8 +436,6 @@ export function redis(options: RedisStorageOptions = {}): KeyValueDriver {
       client = undefined;
     },
   };
-  onRedis.add(driver);
-  return driver;
 }
 
 /**
@@ -468,7 +457,6 @@ export function memory(): KeyValueDriver {
     ttlMs === undefined ? undefined : now + ttlMs;
   return {
     kind: "key-value",
-    shared: false,
     get: async (key, now = Date.now()) =>
       readEvictingExpired(key, now)?.value ?? null,
     put: async (key, value, ttlMs, now = Date.now()) => {

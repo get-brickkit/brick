@@ -10,19 +10,12 @@ You need a Brick app and the signing secret of a Stripe webhook endpoint (it sta
 
 ## Add the webhook
 
-Stripe sends a header such as `Stripe-Signature: t=1798765432,v1=5257a8...`. The `v1` value is an HMAC-SHA256 of the timestamp, a period, and the raw body, keyed with your signing secret. `stripeSignature` of `@brickkit/webhooks` checks it.
-
-Webhooks are in a package of their own. Add it to your app:
-
-```sh
-bun add @brickkit/core @brickkit/webhooks
-```
+Stripe sends a header such as `Stripe-Signature: t=1798765432,v1=5257a8...`. The `v1` value is an HMAC-SHA256 of the timestamp, a period, and the raw body, keyed with your signing secret. Brick's `stripeSignature` checks it.
 
 Put the webhook in `src/app.ts`:
 
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
-import { stripeSignature, webhook } from "@brickkit/webhooks";
 import { Config, Effect, Schema } from "effect";
 
 const StripeEvent = Schema.Struct({
@@ -33,9 +26,9 @@ const StripeEvent = Schema.Struct({
 
 const billing = Brick.Service("billing");
 
-webhook(billing, {
+billing.webhook({
   name: "stripe",
-  verify: stripeSignature({
+  verify: Brick.stripeSignature({
     secret: Config.Redacted("STRIPE_WEBHOOK_SECRET"),
   }),
   input: StripeEvent,

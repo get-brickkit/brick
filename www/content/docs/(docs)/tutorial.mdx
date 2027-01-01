@@ -553,17 +553,10 @@ The [Logs view](/docs/dashboard/logs) of the dashboard lists the line too, under
 
 A schedule runs an Effect at fixed times. Brick stores its state in a table, so a restart does not skip or repeat a run.
 
-Schedules are a package of their own. Install it beside `@brickkit/core`:
-
-```sh
-bun add @brickkit/core @brickkit/schedules
-```
-
 Replace `src/schema.ts`. It adds the schedule table beside the outbox:
 
 ```ts title="src/schema.ts"
 import * as Brick from "@brickkit/core";
-import { scheduleTable } from "@brickkit/schedules";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const notes = sqliteTable("notes", {
@@ -580,7 +573,7 @@ export const notes = sqliteTable("notes", {
 
 export const outbox = Brick.outboxTable("sqlite");
 
-export const schedules = scheduleTable("sqlite");
+export const schedules = Brick.scheduleTable("sqlite");
 ```
 
 Add `schedules` to the tables in `src/notes.ts`, and to its import from `./schema`:
@@ -592,7 +585,6 @@ Add `schedules` to the tables in `src/notes.ts`, and to its import from `./schem
 Replace `src/jobs.ts`. It keeps the listener and adds a schedule that deletes the notes older than 30 days at 03:00 UTC every day:
 
 ```ts title="src/jobs.ts"
-import { schedule } from "@brickkit/schedules";
 import { lt } from "drizzle-orm";
 import { Effect } from "effect";
 import { notesService } from "./notes";
@@ -604,7 +596,7 @@ export const logCreated = notesService.listener({
   run: ({ payload }) => Effect.log(`Note created: ${payload.title}`),
 });
 
-export const purgeOldNotes = schedule(notesService, {
+export const purgeOldNotes = notesService.schedule({
   name: "purge-old-notes",
   cron: "0 3 * * *",
   run: function* ({ ctx }) {

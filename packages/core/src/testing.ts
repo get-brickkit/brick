@@ -25,7 +25,7 @@ const eventsOf = (app: App): TestEvents => {
     get schedules() {
       if (!events.schedules)
         throw new Error(
-          "The app under test has no schedules: give a service in `services` one with `schedule()` of @brickkit/schedules",
+          "The app under test has no schedules: give a service in `services` one with `service.schedule`",
         );
       return events.schedules;
     },
@@ -80,7 +80,7 @@ export class TestApp extends Context.Service<
    * It takes the options of `Brick.App`, `actions` included. It provides the
    * services Brick always provides (the databases and `ProcessRole`);
    * `Events`, `AppStorage` and `Telemetry` are in the
-   * context when the app has them, but not in the type: read the events as
+   * context when their option is set, but not in the type: read the events as
    * `events` of `TestApp`.
    *
    * @example

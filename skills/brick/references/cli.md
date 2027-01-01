@@ -29,8 +29,7 @@ export default defineConfig({
 - When it cannot edit a file safely, it prints `add this yourself: ...`. Do that, then run `brick lint`, `tsc --noEmit` and `bun test`.
 - Read its `note:` lines. They name what is missing: an outbox table, a webhook secret, the workflow engine layer.
 - An action in a service without middleware gets `public: true`. It also gets a `rateLimit` when the app has a `storage`. Otherwise a `note:` says to add both.
-- A schedule is refused until `package.json` lists `@brickkit/schedules` (`bun add @brickkit/schedules`) and a database has its `scheduleTable()`.
-- A workflow is refused until `package.json` lists `@brickkit/workflows` (`bun add @brickkit/workflows`), a webhook until it lists `@brickkit/webhooks`, and a socket until it lists `@brickkit/sockets`.
+- A schedule is refused until a database has a `scheduleTable()`.
 - It finds an outbox or schedule table in the app entry, in the files under the services folder, and in the project files that they import by a relative path, a `#` import, or a `@/` or `~/` alias. It does not read packages. A new table for a shared database is an `add this yourself:` line.
 - A new command refuses every call until you replace its `guard`. So does a tool in a service without middleware.
 
@@ -47,14 +46,13 @@ export default defineConfig({
 
 ## Run and build
 
-- `brick dev src/app.ts` serves the app on port 4000 and the dashboard on port 9400. The app records spans there with no option and no package. `Brick.App({ unrecordedSpans: false })` saves CPU for each request to an action (endpoints keep their spans): no spans while there is no `telemetry()` in `use`, no `dashboard` and no `Tracer` in the app's `layer` or host, and `Effect.currentSpan` then fails in a handler.
+- `brick dev src/app.ts` serves the app on port 4000 and the dashboard on port 9400. `telemetry` is on by default there, and `telemetry: false` turns it off. `Brick.App({ unrecordedSpans: false })` saves CPU for each request to an action (endpoints keep their spans): no spans while neither `telemetry` nor a `Tracer` in the app's `layer` or host records them, and `Effect.currentSpan` then fails in a handler.
 - `brick start` runs in production. `brick start --role worker` serves no HTTP: see `background.md`.
 - The CLI loads the default export of `Brick.App(...)`, or the export named `app`. The entry must not call `listen()`.
 - `app.listen(port)` and `app.stop()` run the app without the CLI. `app.start()` only builds the layer.
 - `brick build` writes `dist/brick/server.js`. Run it with `bun dist/brick/server.js`. The port is `PORT`, else the `--port` of the build, else 4000.
 - The build leaves out the folders that the app reads at run time. Ship `drizzle/`, when the app calls `migrateDatabase`, and the `static` folder, at the same path from the working folder.
-- With `host` in the config or `--host server|vercel|cloudflare`, `brick build` prints what the host cannot run and leaves the output folder as it was on an error. `brick add schedule`, `workflow`, `listener` and `socket` print a note: see `hosting.md`.
-- `brick build --compile` writes one executable that holds Bun. It needs Bun 1.5 or later and runs on the platform that built it. Type errors stop it. `eval` and `new Function` throw, unless `build.trim.allow` in `brick.config.ts` lists `interpreter`. `build.trim.remove: ["brick:telemetry"]` leaves out a part of Brick: openapi, plugins or telemetry. The build lists the parts that the app did not use while it loaded. Name one only when the app never uses it, also not in production or in a request. It also lists the features of Bun that no file of the build names, dependencies included, such as `image` or `shell`, to add to `build.trim.remove`; a removed feature that is used after all throws `ERR_FEATURE_REMOVED`, so test the executable. `build.bundle: true` makes the executable smaller, but `import.meta.url` is then the URL of the bundle, an `import()` of a computed name throws, and an app with a dashboard or asset imports is refused.
+- `brick build --compile` writes one executable that holds Bun. It needs Bun 1.5 or later and runs on the platform that built it. Type errors stop it. `eval` and `new Function` throw, unless `build.trim.allow` in `brick.config.ts` lists `interpreter`. `build.trim.remove: ["brick:telemetry"]` leaves out a part of Brick: files, openapi, plugins, sockets, telemetry, webhooks or workflows. The build lists the parts that the app did not use while it loaded. Name one only when the app never uses it, also not in production or in a request. It also lists the features of Bun that no file of the build names, dependencies included, such as `image` or `shell`, to add to `build.trim.remove`; a removed feature that is used after all throws `ERR_FEATURE_REMOVED`, so test the executable. `build.bundle: true` makes the executable smaller, but `import.meta.url` is then the URL of the bundle, an `import()` of a computed name throws, and an app with a dashboard or asset imports is refused.
 
 ## Inspect
 

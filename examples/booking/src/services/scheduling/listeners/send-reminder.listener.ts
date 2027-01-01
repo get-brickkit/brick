@@ -1,4 +1,4 @@
-import { durable, DurableClock, Activity } from "@brickkit/workflows";
+import * as Brick from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Clock, Duration, Effect, Schedule } from "effect";
 import { Email } from "../../../email";
@@ -43,17 +43,18 @@ const remind = (bookingId: string) =>
 export const sendReminder = scheduling.listener({
   name: "send-reminder",
   on: scheduling.events.bookingCreated,
-  run: durable(function* ({ payload }) {
+  workflow: true,
+  run: function* ({ payload }) {
     const now = yield* Clock.currentTimeMillis;
     const wait = Date.parse(payload.startsAt) - DAY - now;
-    yield* DurableClock.sleep({
+    yield* Brick.DurableClock.sleep({
       name: "until-reminder",
       duration: Duration.millis(Math.max(0, wait)),
     });
-    yield* Activity.make({
+    yield* Brick.Activity.make({
       name: "send-reminder",
       error: ReminderFailed,
       execute: remind(payload.bookingId),
     });
-  }),
+  },
 });

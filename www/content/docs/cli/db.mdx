@@ -22,7 +22,7 @@ uptime (sqlite): no schema changes
 
 `brick db` reads the tables from the loaded app, not from a schema file. For each database it collects:
 
-- The tables passed to `Brick.Database(name, { tables })`, including `outboxTable()`, `scheduleTable()` of `@brickkit/schedules`, and `auditTable()`.
+- The tables passed to `Brick.Database(name, { tables })`, including `outboxTable()`, `scheduleTable()`, and `auditTable()`.
 - The table of every resource and every `crud()` call.
 - The tables that plugins own.
 

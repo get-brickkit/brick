@@ -1,4 +1,4 @@
-import { afterAll, expect, it, spyOn, onTestFinished } from "bun:test";
+import { afterAll, expect, it, spyOn } from "bun:test";
 import { inspect } from "node:util";
 import { Chunk, Effect, Exit, Option, Result, Schema } from "effect";
 import * as Brick from "../src";
@@ -10,20 +10,19 @@ import {
 import { prettyCause } from "../src/validation-issues";
 import { postJson } from "./helpers";
 import { cipher, randomCase, randomOf } from "./sensitive-schemas";
-import { recordSpans } from "./record-spans";
 
 /** `BRICK_CASES=50000 BRICK_SEED=1` runs more of them, or others. */
 const CASES = Number(process.env.BRICK_CASES ?? 400);
 const SEED = Number(process.env.BRICK_SEED ?? 1);
 
-const app = (services: Brick.AnyService[]) => {
-  return Brick.App({
+const app = (services: Brick.AnyService[]) =>
+  Brick.App({
     services,
     requestLogging: false,
     docs: false,
+    telemetry: true,
     layer: cipher,
   } as any);
-};
 
 /** Runs with the service that the schemas may need. */
 const run = <A, E>(effect: Effect.Effect<A, E, any>): Promise<A> =>
@@ -310,7 +309,6 @@ async function check(seed: number): Promise<string | undefined> {
 }
 
 it(`keeps marked values out of all that ${CASES} random schemas answer and log`, async () => {
-  onTestFinished(recordSpans());
   const wrong: string[] = [];
   for (let seed = SEED; seed < SEED + CASES && wrong.length < 12; seed++) {
     const why = await check(seed).catch((error) => `threw ${inspect(error)}`);

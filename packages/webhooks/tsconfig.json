@@ -1,6 +1,0 @@
-{
-  // No `paths` here: Bun would apply them to `dist` too, which then loads core's source beside the app's built core.
-  "extends": "../../tsconfig.json",
-  "compilerOptions": { "noEmit": true, "paths": {} },
-  "include": ["src", "test"]
-}

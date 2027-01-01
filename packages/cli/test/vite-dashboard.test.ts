@@ -39,7 +39,7 @@ export default service;
     join(root, folder, "app.ts"),
     `import * as Brick from "@brickkit/core";
 import service from "./actions";
-export default Brick.App({ services: [service], requestLogging: false${extraOptions} });
+export default Brick.App({ services: [service], requestLogging: false, telemetry: true${extraOptions} });
 `,
   );
 }

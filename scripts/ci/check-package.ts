@@ -6,17 +6,11 @@
 import { isBuiltin } from "node:module";
 import { join, posix } from "node:path";
 
-const DIST = /^dist\/(platform\/)?[\w.-]+\.(js|d\.ts)(\.map)?$/;
+const DIST = /^dist\/[\w.-]+\.(js|d\.ts)(\.map)?$/;
 /** What each package ships besides package.json, README.md and LICENSE. A new kind of file is added here on purpose. */
 const FILES: Record<string, RegExp[]> = {
   "@brickkit/alchemy": [DIST],
   "@brickkit/core": [DIST, /^dist\/skills\/brick\/[\w./-]+\.md$/],
-  "@brickkit/files": [DIST],
-  "@brickkit/schedules": [DIST],
-  "@brickkit/sockets": [DIST],
-  "@brickkit/telemetry": [DIST],
-  "@brickkit/webhooks": [DIST],
-  "@brickkit/workflows": [DIST],
   "@brickkit/cli": [
     DIST,
     /^bin\/brick\.js$/,
@@ -35,12 +29,6 @@ const ALWAYS = ["package.json", "README.md", "LICENSE"];
 /** The files without which a package is broken, besides those that its "exports" name. */
 const NEEDS: Record<string, string[]> = {
   "@brickkit/alchemy": ["dist/cloudflare.js"],
-  "@brickkit/files": ["dist/index.js"],
-  "@brickkit/schedules": ["dist/index.js"],
-  "@brickkit/sockets": ["dist/index.js"],
-  "@brickkit/telemetry": ["dist/index.js"],
-  "@brickkit/webhooks": ["dist/index.js"],
-  "@brickkit/workflows": ["dist/index.js"],
   "@brickkit/core": [
     "dist/index.js",
     "dist/client.js",
@@ -72,7 +60,6 @@ type Manifest = {
   peerDependencies?: Record<string, string>;
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
   exports?: Record<string, Record<string, string>>;
-  imports?: Record<string, Record<string, string>>;
 };
 
 const packageOf = (specifier: string) =>
@@ -99,7 +86,7 @@ async function check(root: string) {
   if (!expected)
     problems.push("package.json: scripts/ci/check-package.ts lists no files");
 
-  const named = Object.values({ ...manifest.exports, ...manifest.imports })
+  const named = Object.values(manifest.exports ?? {})
     .flatMap((entry) => Object.values(entry))
     .map((path) => path.replace("./", ""));
   for (const path of new Set([...ALWAYS, ...(NEEDS[name] ?? []), ...named]))
@@ -160,8 +147,7 @@ async function check(root: string) {
         text.replace(/^#!.*/, ""),
       )) {
         const from = packageOf(specifier);
-        // `#` names one of the package's own files, which its "imports" map.
-        if (/^[./#]/.test(specifier) || isBuiltin(specifier)) continue;
+        if (/^[./]/.test(specifier) || isBuiltin(specifier)) continue;
         if (specifier === "bun" || specifier.startsWith("bun:")) continue;
         if (!declared.has(from))
           problems.push(`${path}: imports ${specifier}, which is not declared`);

@@ -1,14 +1,6 @@
 import { expect, it } from "bun:test";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import {
-  cp,
-  mkdir,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  symlink,
-} from "node:fs/promises";
+import { cp, mkdir, readdir, rename, rm, symlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { missingDriversThrow } from "../src/optional-drivers";
 import {
@@ -27,10 +19,10 @@ const EXTENSION = join(
   "fixtures/dashboard-extension/index.ts",
 );
 
-/** The repo's core, CLI and schedules as installed packages of the app in `dir`. */
+/** The repo's core and CLI as installed packages of the app in `dir`. */
 async function linkPackages(dir: string) {
   await mkdir(join(dir, "node_modules/@brickkit"), { recursive: true });
-  for (const name of ["core", "cli", "schedules"])
+  for (const name of ["core", "cli"])
     await symlink(
       join(root, "packages", name),
       join(dir, "node_modules/@brickkit", name),
@@ -267,7 +259,6 @@ it("a compiled app keeps the parts it turns on later, and leaves out those that 
   );
   // The build sees no USE, as it sees no variable that only production has.
   const app = `import * as Brick from "@brickkit/core";
-import { telemetry } from "@brickkit/telemetry";
 import { Effect, Layer, Schema } from "effect";
 const use = process.env.USE;
 // new Worker(new URL("./gone.ts", import.meta.url));
@@ -279,22 +270,37 @@ if (use === "worker") {
 }
 const database = Brick.Database("late", { sqlite: ":memory:", tables: {} });
 const late = Brick.Service("late", { database });
+const Order = Brick.Workflow.make("Order", { payload: { id: Schema.String }, success: Schema.String, idempotencyKey: ({ id }) => id });
+const engine = Layer.unwrap(Effect.sync(() => Brick.workflowEngine(database)));
+const orders = Order.toLayer(({ id }) => Effect.succeed("shipped " + id)).pipe(Layer.provideMerge(engine), Layer.provideMerge(database.layer));
+if (use === "files") Brick.Files("receipts");
+if (use === "webhooks") late.webhook({ name: "paid", verify: () => Effect.succeed(true), replay: false, input: Schema.Struct({}), execute: () => Effect.void });
+if (use === "sockets") late.rawSocket({ name: "echo", public: true, message: () => Effect.void });
 if (use === "plugins") late.use(Brick.ServicePlugin({ name: "empty", setup: () => ({}) }));
-const app = Brick.App({ services: [late], docs: false, use: use === "telemetry" ? [telemetry({ otlp: true })] : [] });
+const app = Brick.App({ services: [late], docs: false, telemetry: use === "telemetry" });
 if (use) {
+  if (use === "workflows") console.log(await Effect.runPromise(Effect.scoped(Effect.provide(Order.execute({ id: "o1" }), orders))));
   console.log("has", use);
   process.exit(0);
 }
 export default app;
 `;
   await Bun.write(join(dir, "app.ts"), app);
-  const parts = ["plugins", "telemetry"];
+  const parts = [
+    "files",
+    "plugins",
+    "sockets",
+    "telemetry",
+    "webhooks",
+    "workflows",
+  ];
   // An app's plugin works on the app's files, and not on the bundle that is made of them.
   const plugin = `{ name: "app", setup(build) { build.onLoad({ filter: /server\\.js$/ }, () => { throw new Error("loaded the bundle"); }); } }`;
   const kept = await build(`bundle: true, plugins: [${plugin}]`);
   expect(kept).toMatchObject({ code: 0, stderr: "" });
   expect(kept.stdout).toContain(
-    `Not used while the app loaded: brick:openapi, ${parts
+    `Not used while the app loaded: brick:files, brick:openapi, ${parts
+      .slice(1)
       .map((part) => `brick:${part}`)
       .join(", ")}.`,
   );
@@ -322,8 +328,7 @@ export default app;
 it("brick build --compile stops for a part it cannot leave out, an asset in a bundle, and a type error", async () => {
   const dir = await tempProject("compile-refused");
   const app = `import * as Brick from "@brickkit/core";
-import { telemetry } from "@brickkit/telemetry";
-export default Brick.App({ services: [], use: [telemetry({ otlp: true })] });
+export default Brick.App({ services: [], telemetry: true });
 `;
   const refused = async (config: string, code = app) => {
     await Bun.write(join(dir, "app.ts"), code);
@@ -343,18 +348,6 @@ export default Brick.App({ services: [], use: [telemetry({ otlp: true })] });
   );
   expect(await refused(`trim: { remove: ["brick:file"] }`)).toContain(
     '"brick:file", which is no part of Brick',
-  );
-  expect(await refused(`trim: { remove: ["brick:files"] }`)).toContain(
-    "Files are a package of their own",
-  );
-  expect(await refused(`trim: { remove: ["brick:webhooks"] }`)).toContain(
-    "Webhooks are a package of their own",
-  );
-  expect(await refused(`trim: { remove: ["brick:workflows"] }`)).toContain(
-    "Workflows are a package of their own",
-  );
-  expect(await refused(`trim: { remove: ["brick:sockets"] }`)).toContain(
-    "Sockets are a package of their own",
   );
   expect(await refused(`trim: { allow: ["brick:files"] }`)).toContain(
     "Brick keeps every part that build.trim.remove does not name",
@@ -402,15 +395,6 @@ it("a compiled app runs as it does uncompiled: tables of an engine without a dri
   await mkdir(app, { recursive: true });
   await cp(join(core, "dist"), join(app, "core/dist"), { recursive: true });
   await Bun.write(join(app, "core/package.json"), JSON.stringify(manifest));
-  // A copy too, so that it finds this core and not the repo's.
-  for (const part of ["dist", "package.json"])
-    await cp(
-      join(root, "packages/schedules", part),
-      join(app, "schedules", part),
-      {
-        recursive: true,
-      },
-    );
   await symlink(join(root, "packages/cli"), join(app, "cli"));
   const { dependencies, peerDependencies } = manifest;
   for (const name of Object.keys({ ...dependencies, ...peerDependencies })) {
@@ -432,12 +416,11 @@ export const itself = () => import("./lazy");`,
     join(dir, "app.ts"),
     `import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
-import { scheduleTable } from "@brickkit/schedules";
 import "./sub/lazy";
 const tables = (engine: "sqlite") => ({
   outbox: Brick.outboxTable(engine),
   audit: Brick.auditTable(engine),
-  schedules: scheduleTable(engine),
+  schedules: Brick.scheduleTable(engine),
   patches: Brick.patchTable(engine),
 });
 const development = tables("sqlite");
@@ -454,7 +437,7 @@ main.action({
   output: Schema.Struct({ n: Schema.Int }),
   execute: ({ input }) => Effect.succeed({ n: input.n }),
 });
-const app = Brick.App({ services: [main] });
+const app = Brick.App({ services: [main], telemetry: true });
 export default app;
 if (process.env.USE) {
   const limited: number[] = [];
@@ -591,93 +574,3 @@ export default Brick.App({ services: [main] });
   // On Linux this needs the key of the running fiber written out in the bundle (src/effect-literals.ts).
   expect(await size(true)).toBeLessThan(await size(false));
 }, 180_000); // Bun compiles for up to a minute on a slow CI runner.
-
-it("stops at what the host cannot run, and gives a build for a worker the role api", async () => {
-  const dir = await tempProject("brick-host-build");
-  await linkPackages(dir);
-  // A package without side effects must not lose what the build writes before the app.
-  await Bun.write(join(dir, "package.json"), `{ "sideEffects": false }\n`);
-  await Bun.write(
-    join(dir, "app.ts"),
-    `import * as Brick from "@brickkit/core";
-import { Effect } from "effect";
-import { schedule, scheduleTable } from "@brickkit/schedules";
-const database = Brick.Database("jobs", {
-  engine: "postgres",
-  tables: { schedules: scheduleTable("postgres") },
-});
-const jobs = Brick.Service("jobs", { database });
-schedule(jobs, { name: "cleanup", every: "1h", run: () => Effect.void });
-export const app = Brick.App({ services: [jobs] });
-`,
-  );
-  const refused = await runCli(["build", "app.ts", "--host", "vercel"], {
-    cwd: dir,
-  });
-  expect(refused.code).toBe(1);
-  expect(refused.stderr).toContain(
-    "Brick: the schedule 'jobs.cleanup' would never run on Vercel",
-  );
-  expect(await readdir(dir)).not.toContain("dist");
-
-  await Bun.write(
-    join(dir, "brick.config.ts"),
-    `export default { entry: "app.ts", host: { name: "vercel", background: "elsewhere" } };\n`,
-  );
-  const built = await runCli(["build", "--host", "vercel"], { cwd: dir });
-  expect(built.stderr).toBe("");
-  expect(built.code).toBe(0);
-
-  const role = async (env: Record<string, string>) => {
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "-e",
-        `console.log((await import("./dist/brick/server.js")).app.role)`,
-      ],
-      { cwd: dir, env: { ...process.env, ...env }, stdout: "pipe" },
-    );
-    return (await new Response(child.stdout).text()).trim();
-  };
-  expect(await role({ BRICK_ROLE: "" })).toBe("api");
-  expect(await role({ BRICK_ROLE: "worker" })).toBe("worker");
-
-  // The role that the check went by is in the output, also when the server has no BRICK_ROLE.
-  await Bun.write(
-    join(dir, "brick.config.ts"),
-    `export default { entry: "app.ts", host: "vercel" };\n`,
-  );
-  const inRole = await runCli(["build"], {
-    cwd: dir,
-    env: { BRICK_ROLE: "api" },
-  });
-  expect(inRole.code).toBe(0);
-  expect(await role({ BRICK_ROLE: "" })).toBe("api");
-}, 45000);
-
-it("keeps the role of an app with only a background() loop, and warns", async () => {
-  const dir = await tempProject("brick-host-loop");
-  await linkPackages(dir);
-  await Bun.write(
-    join(dir, "app.ts"),
-    `import * as Brick from "@brickkit/core";
-import { Effect } from "effect";
-export const app = Brick.App({
-  services: [],
-  layer: Brick.background("tick", Effect.void, { every: "1 hour" }),
-});
-`,
-  );
-  await Bun.write(
-    join(dir, "brick.config.ts"),
-    `export default { entry: "app.ts", host: { name: "vercel", background: "elsewhere" } };\n`,
-  );
-  const built = await runCli(["build"], { cwd: dir });
-  expect(built.code).toBe(0);
-  expect(built.stderr).toContain(
-    "may start a background() loop in each function as well",
-  );
-  expect(
-    await readFile(join(dir, "dist/brick/server.js"), "utf8"),
-  ).not.toContain(`BRICK_ROLE ||= "api"`);
-}, 30000);

@@ -1,7 +1,6 @@
 import { Forbidden } from "@brickkit/core";
 import { eq } from "drizzle-orm";
 import { Schema } from "effect";
-import { socket } from "@brickkit/sockets";
 import { chat } from "../chat.service";
 import { allowChatter, Chatter } from "../chatter";
 import { Message } from "../message";
@@ -17,7 +16,7 @@ const Typing = Schema.Struct({
   nickname: Schema.String,
 });
 
-export const live = socket(chat, {
+export const live = chat.socket({
   name: "live",
   input: { typing: Schema.Struct({ roomId: RoomId }) },
   output: { message: Message, typing: Typing },

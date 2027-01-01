@@ -7,7 +7,7 @@ author: Chandra Prakash
 snippets: checked
 ---
 
-To run cron jobs in a Bun backend without a separate worker, define them with `schedule` from `@brickkit/schedules` and add a schedule table to your database. The same process that serves HTTP runs them. Run three copies of the app and each due time still runs once, because a process has to claim the schedule's row in the database before it runs.
+To run cron jobs in a Bun backend without a separate worker, define them with Brick's `service.schedule` and add a schedule table to your database. The same process that serves HTTP runs them. Run three copies of the app and each due time still runs once, because a process has to claim the schedule's row in the database before it runs.
 
 A `setInterval` in your server file runs once per instance. Scale to three instances and your nightly cleanup runs three times. Restart during a deploy and the run that was due is gone. That is the whole reason people reach for a separate worker and a queue. You don't need either for this.
 
@@ -23,7 +23,6 @@ What you'll build:
 ```sh
 bunx @brickkit/cli new my-app
 cd my-app
-bun add @brickkit/core @brickkit/schedules
 rm -rf src/services/todos drizzle
 ```
 
@@ -66,9 +65,9 @@ export const messages = sqliteTable("messages", {
 The schedule table is where Brick keeps each schedule's state: when it is next due, which process is running it, and its last runs. It is a normal Drizzle table named `brick_schedules`.
 
 ```ts title="src/services/chat/tables/schedules.table.ts"
-import { scheduleTable } from "@brickkit/schedules";
+import * as Brick from "@brickkit/core";
 
-export const schedules = scheduleTable("sqlite");
+export const schedules = Brick.scheduleTable("sqlite");
 ```
 
 Put both in the database, and apply its migrations when the app starts:
@@ -142,7 +141,6 @@ export const chat = Brick.Service("chat", { database, uses: [Archive] });
 ```
 
 ```ts title="src/services/chat/schedules/purge-old-messages.schedule.ts"
-import { schedule } from "@brickkit/schedules";
 import { inArray, lt } from "drizzle-orm";
 import { Effect } from "effect";
 import { Archive } from "../../../archive";
@@ -152,7 +150,7 @@ import { messages } from "../tables/messages.table";
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const BATCH_SIZE = 1000;
 
-export const purgeOldMessages = schedule(chat, {
+export const purgeOldMessages = chat.schedule({
   name: "purge-old-messages",
   cron: "0 3 * * *",
   timeZone: "UTC",

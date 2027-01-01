@@ -33,12 +33,6 @@ bunx @brickkit/cli new my-app
 cd my-app
 ```
 
-Sockets are a package of their own. Add it:
-
-```sh
-bun add @brickkit/core @brickkit/sockets
-```
-
 The [chat example](/examples/chat) is a finished app built the same way.
 
 Delete the template's `todos` service and its migrations:
@@ -371,7 +365,6 @@ The author comes from `Chatter`, not from the body, so nobody posts in someone e
 The socket declares what the server sends, `message`, and the rule for joining a room:
 
 ```ts title="src/services/chat/sockets/live.socket.ts"
-import { socket } from "@brickkit/sockets";
 import { eq } from "drizzle-orm";
 import { Schema } from "effect";
 import { chat } from "../chat.service";
@@ -385,7 +378,7 @@ const isRoomId = Schema.is(RoomId);
 
 export const roomChannel = (roomId: string) => `${ROOM_PREFIX}${roomId}`;
 
-export const live = socket(chat, {
+export const live = chat.socket({
   name: "live",
   input: {},
   output: { message: Message },
@@ -421,7 +414,7 @@ export const broadcastMessage = chat.listener({
 
 `live.emit` sends the event to every connection in the room, the sender's included. It runs after the transaction commits, so a client never sees a message that was rolled back.
 
-Delivery has two halves, and they differ. The listener runs at least once, because Brick retries it when it fails. The push is at most once. A client that is offline when it goes out never gets it. So a client that reconnects reads `history` to catch up, and skips message ids it already shows. One process holds all the sockets here. With several, set `sockets: { broker: redisBroker() }` on the app, with `redisBroker` of `@brickkit/sockets`, so an emit reaches the connections on the others.
+Delivery has two halves, and they differ. The listener runs at least once, because Brick retries it when it fails. The push is at most once. A client that is offline when it goes out never gets it. So a client that reconnects reads `history` to catch up, and skips message ids it already shows. One process holds all the sockets here. With several, set `sockets: { broker: redisBroker() }` on the app so an emit reaches the connections on the others.
 
 The listener belongs to the `chat` service, so the app runs it without a list, and `src/app.ts` stays as it is.
 

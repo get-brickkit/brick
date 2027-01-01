@@ -14,16 +14,7 @@ import {
   DEFAULT_OUTDIR,
   resolvePort,
   type CompileTrim,
-  type HostSetting,
 } from "./config";
-import {
-  canFind,
-  check,
-  hostOf,
-  needsFrom,
-  roleFor,
-  type Need,
-} from "./host-check";
 import {
   assetsDirectory,
   themeCss,
@@ -37,12 +28,6 @@ export interface BuildApplicationOptions {
   entry: string;
   outdir?: string;
   port?: number;
-  /**
-   * Where the app runs: an error of the check stops the build. With
-   * `background: "elsewhere"`, the output of an app with a listener or a
-   * schedule has the role `api` by default.
-   */
-  host?: HostSetting;
   /**
    * The dashboard's extension, built into `<outdir>/dashboard` with those of
    * the app's plugins for the production dashboard to serve; its theme is
@@ -120,15 +105,16 @@ const dashboardInside = (wanted: boolean): BunPlugin => ({
 });
 
 /** The parts of Brick that `build.trim.remove` can name, each as `brick:<name>`. */
-const PARTS = ["openapi", "plugins", "telemetry"];
+const PARTS = [
+  "files",
+  "openapi",
+  "plugins",
+  "sockets",
+  "telemetry",
+  "webhooks",
+  "workflows",
+];
 const BRICK_NAME = "brick:";
-/** What was a part once, by the name `build.trim.remove` had for it. */
-const PACKAGED: Record<string, string> = {
-  files: "Files",
-  sockets: "Sockets",
-  webhooks: "Webhooks",
-  workflows: "Workflows",
-};
 
 /**
  * Defines `BRICK_WITHOUT_<PART>` for each part of Brick that `trim.remove`
@@ -150,7 +136,7 @@ function brickParts({ allow = [], remove = [] }: CompileTrim) {
   const unknown = without.find((part) => !PARTS.includes(part));
   if (unknown !== undefined)
     throw new ConfigError(
-      `Brick build: build.trim names "${BRICK_NAME}${unknown}", which is no part of Brick. The parts are ${PARTS.map((part) => BRICK_NAME + part).join(", ")}.${unknown in PACKAGED ? ` ${PACKAGED[unknown]} are a package of their own, and an app without it carries none of them: take the name out.` : ""}`,
+      `Brick build: build.trim names "${BRICK_NAME}${unknown}", which is no part of Brick. The parts are ${PARTS.map((part) => BRICK_NAME + part).join(", ")}.`,
     );
   // The set of `@brickkit/core`'s features.ts. An older core has none.
   const used = (globalThis as Record<symbol, unknown>)[
@@ -455,18 +441,6 @@ export async function buildApplication(options: BuildApplicationOptions) {
     (await import(pathToFileURL(entry).href)).default === app
       ? "default"
       : "app";
-  // Before anything is written.
-  const host = hostOf(options.host);
-  const needs: Need[] = canFind(host) ? await needsFrom(app, entry) : [];
-  const findings = check(needs, host);
-  const notes = findings.map(({ text }) => text);
-  if (findings.some(({ level }) => level === "error"))
-    throw new ConfigError(notes.join("\n"));
-  const { role = app.role === "api" ? app.role : undefined, warning } = roleFor(
-    needs,
-    host,
-  );
-  if (warning) notes.push(warning);
   const ir: BuildIR = {
     version: 1,
     target: "bun-effect",
@@ -490,15 +464,13 @@ export async function buildApplication(options: BuildApplicationOptions) {
       ? join(outdir, "dashboard")
       : undefined;
     const theme = JSON.stringify(options.dashboard?.theme);
-    // A module of its own, as it has to run before the app's: that reads the role as it is made.
-    const hosted = options.host !== undefined;
-    const source = `${hosted ? 'import { named } from "./host.js";\n' : ""}${decoders?.code.size ? 'import "./decoders.js";\n' : ""}import { fileURLToPath } from "node:url";
+    const source = `${decoders?.code.size ? 'import "./decoders.js";\n' : ""}import { fileURLToPath } from "node:url";
 import { ${exported} as app } from ${JSON.stringify(entry)};
 import { resolvePort } from ${JSON.stringify(ownModule("config"))};
 import { serveApp, shutdownOnSignal } from ${JSON.stringify(ownModule("serve"))};
 export { app };
 export default app;
-${hosted ? "named();\n" : ""}if (import.meta.main) {
+if (import.meta.main) {
   await serveApp(app, {
     port: resolvePort(undefined, ${port}),
     dashboard: { extension: ${dashboard ? 'fileURLToPath(new URL("./dashboard", import.meta.url))' : "undefined"}, theme: ${theme} },
@@ -512,14 +484,6 @@ ${hosted ? "named();\n" : ""}if (import.meta.main) {
     // JavaScript, as the compiler type checks a TypeScript entry and refuses its `.ts` import.
     const main = join(staging, "entry.js");
     await Bun.write(main, source);
-    if (hosted)
-      await Bun.write(
-        join(staging, "host.js"),
-        `globalThis[Symbol.for(${JSON.stringify(GLOBAL_SYMBOL.builtHost)})] = ${JSON.stringify(host.name)};
-${role ? `process.env.BRICK_ROLE ||= ${JSON.stringify(role)};\n` : ""}// Called by the entry, so that no bundler drops this module.
-export function named() {}
-`,
-      );
     if (decoders?.code.size) await writeDecoders(decoders, staging);
     if (options.compile) {
       const inside = app.definition.dashboard !== undefined;
@@ -611,7 +575,6 @@ export function named() {}
       unused,
       unnamed,
       warnings,
-      notes,
     };
   } finally {
     await rm(staging, { recursive: true, force: true });

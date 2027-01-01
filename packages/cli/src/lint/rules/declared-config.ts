@@ -47,12 +47,6 @@ const NEEDS: Record<string, Set<string>> = {
 /** Options of Brick that hold a part of the app, and not a setting that Brick reads. */
 const PARTS = new Set(["layer", "services", "plugins", "middleware"]);
 
-/** Whether a call is of a function that a package of Brick beside core exports, such as `durable(run)` or `stripeSignature({ secret })`. */
-const ofPackage = (callee: Node) =>
-  ["files", "schedules", "webhooks", "workflows"].some((name) =>
-    coreName(callee, `@brickkit/${name}`),
-  );
-
 /** What may never run although the code around it does. */
 const MAYBE = new Set([
   "ConditionalExpression",
@@ -117,9 +111,9 @@ export const declaredConfig: Rule = defineRule(
     /** Whether the service or the resource `identifier` names is in the app. */
     const inApp = (identifier: Node, seen: Set<Node>): boolean => {
       const variable = variableOf(identifier);
-      const owner = definitionOf(variable?.defs[0]?.node.init)?.ownerNode;
+      const owner = definitionOf(variable?.defs[0]?.node.init)?.owner;
       return owner
-        ? inApp(owner, seen)
+        ? inApp(variable.defs[0].node.init.callee.object, seen)
         : !!variable && usedByApp(variable, seen);
     };
 
@@ -234,13 +228,13 @@ export const declaredConfig: Rule = defineRule(
               break;
             }
             const attached = definitionOf(parent);
-            if (attached?.ownerNode)
+            if (attached?.owner)
               return (
                 ran &&
                 runsWith(parent)?.type === "Program" &&
-                inApp(attached.ownerNode, seen)
+                inApp(parent.callee.object, seen)
               );
-            if (defined || ofPackage(parent.callee)) {
+            if (defined) {
               if (!ran && !PARTS.has(key ?? "")) return false;
             } else if (
               parent.callee.type === "MemberExpression" &&

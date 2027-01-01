@@ -3,9 +3,8 @@ import {
   Cause,
   Context,
   Effect,
-  ErrorReporter,
   Exit,
-  Fiber,
+  type Fiber,
   Logger,
   Option,
   Redacted,
@@ -16,22 +15,10 @@ import {
 } from "effect";
 import type { Stage } from "./action";
 import { handler } from "./handler";
+import { defaultLogger } from "./context";
 import { isPlain } from "./omit-undefined";
 import { detailsOf, redactedCopy, toFailure } from "./errors";
-import {
-  reporterMarks,
-  prettyCause,
-  shownCause,
-  unreadable,
-  withHeld,
-} from "./validation-issues";
-import {
-  failureLog,
-  reporting,
-  wraps,
-  type FailureLog,
-  type FailurePlace,
-} from "./failures";
+import { prettyCause, withHeld } from "./validation-issues";
 
 const MARK = "brickSensitive";
 
@@ -590,7 +577,7 @@ const LEAF_DEPTH = 5;
 const REVEAL_CONCURRENCY = 10;
 
 /** The secrets of one call, which its logs and errors have replaced with `[REDACTED]`. */
-export interface Redactions {
+interface Redactions {
   readonly values: Set<string>;
   count: number;
   sorted?: string[] | undefined;
@@ -598,7 +585,7 @@ export interface Redactions {
 }
 
 /** The redactions of the running call; nothing outside a call with sensitive fields. */
-export const Redactions = Context.Reference<Redactions | undefined>(
+const Redactions = Context.Reference<Redactions | undefined>(
   "@brickkit/core/Redactions",
   { defaultValue: () => undefined },
 );
@@ -1286,7 +1273,7 @@ function publicFieldsCopy(
 }
 
 /** A copy of `value` with every secret replaced, as far as a log line shows it; `value` itself when it holds none. */
-export function redactValues<T>(set: Redactions, value: T): T {
+function redactValues<T>(set: Redactions, value: T): T {
   if (!set.full && !set.values.size) return value;
   const walking = new Set<object>();
   const done = new Map<object, unknown>();
@@ -1410,32 +1397,11 @@ function redactDetails(set: Redactions, details: unknown): unknown {
   }
 }
 
-/** Where the failures of a call with sensitive fields are logged and reported: `log`, with the secrets replaced. */
-const redactingLog = (set: Redactions, log: FailureLog): FailureLog => ({
-  error: (...args) => log.error(...args.map((arg) => redactValues(set, arg))),
-  report: (cause) => reporting(() => log.report(redactedCause(set, cause))),
+/** Where the failures of a call with sensitive fields are logged: the framework's logger, with the secrets replaced. */
+const redactingLogger = (set: Redactions) => ({
+  error: (...args: unknown[]) =>
+    defaultLogger.error(...args.map((arg) => redactValues(set, arg))),
 });
-
-/** `reporters`, each given a cause with the secrets replaced. */
-export const redactingReporters = (
-  reporters: ReadonlySet<ErrorReporter.ErrorReporter>,
-  set: Redactions,
-): ReadonlySet<ErrorReporter.ErrorReporter> =>
-  new Set(
-    [...reporters].map((reporter) =>
-      wraps<ErrorReporter.ErrorReporter>(
-        {
-          ...reporter,
-          report: (options) =>
-            reporter.report({
-              ...options,
-              cause: redactedCause(set, options.cause),
-            }),
-        },
-        reporter,
-      ),
-    ),
-  );
 
 /** `fiber` as a logger reads it, with the secrets replaced in its log annotations and log spans. */
 const redactingFiber = <F extends Fiber.Fiber<unknown, unknown>>(
@@ -1457,96 +1423,41 @@ const redactingFiber = <F extends Fiber.Fiber<unknown, unknown>>(
  * the app runs with. A cause is logged as the text of it, so a secret in an
  * error message is replaced too.
  */
-export const redactingLoggers = (
+const redactingLoggers = (
   loggers: ReadonlySet<Logger.Logger<unknown, any>>,
   set: Redactions,
 ): ReadonlySet<Logger.Logger<unknown, any>> =>
   new Set(
     [...loggers].map((logger) =>
-      wraps(
-        Logger.make((options) => {
-          const message = Array.isArray(options.message)
-            ? [...options.message]
-            : [options.message];
-          if (options.cause.reasons.length)
-            message.push(prettyCause(options.cause));
-          return logger.log({
-            ...options,
-            fiber: redactingFiber(options.fiber, set),
-            message: message.map((part) => redactValues(set, part)),
-            cause: Cause.empty,
-          });
-        }),
-        logger,
-      ),
+      Logger.make((options) => {
+        const message = Array.isArray(options.message)
+          ? [...options.message]
+          : [options.message];
+        if (options.cause.reasons.length)
+          message.push(prettyCause(options.cause));
+        return logger.log({
+          ...options,
+          fiber: redactingFiber(options.fiber, set),
+          message: message.map((part) => redactValues(set, part)),
+          cause: Cause.empty,
+        });
+      }),
     ),
   );
 
-const reporterMarksFor = (set: Redactions, error: Error) => {
-  const { [ErrorReporter.attributes]: attributes, ...marks } =
-    reporterMarks(error);
-  return {
-    ...marks,
-    ...(attributes && {
-      [ErrorReporter.attributes]: redactValues(set, attributes),
-    }),
-  };
-};
-
-const redactedError = (
-  set: Redactions,
-  error: unknown,
-  above: readonly unknown[] = [],
-): unknown => {
+const redactedError = (set: Redactions, error: unknown): unknown => {
   if (!(error instanceof Error)) return redactValues(set, error);
-  if (above.includes(error)) return new Error("A cause that leads back here");
   const { name, message } = error;
-  // Its stack takes the cause in, as text, so the copy's `cause` is empty. Its own, as a getter of the class may not work on a copy.
+  // Its stack takes the cause in, as text, so the copy has no `cause`.
   return Object.defineProperties(
     publicFieldsCopy(error, Object.entries(redactValues(set, { ...error }))),
     {
-      // Its marks count, also when the set is full and every text is withheld.
-      ...Object.fromEntries(
-        Object.entries(reporterMarksFor(set, error)).map(([key, value]) => [
-          key,
-          { value, enumerable: true },
-        ]),
-      ),
-      name: { value: redactValues<unknown>(set, name) },
+      name: { value: name },
       message: { value: redactText(set, message) },
       stack: { value: redactValues<unknown>(set, error) },
-      cause: { value: undefined },
-      // An `AggregateError` keeps them where no copy of the fields finds them.
-      ...(error instanceof AggregateError && {
-        errors: {
-          value: Array.isArray(error.errors)
-            ? error.errors.map((each) =>
-                redactedError(set, each, [...above, error]),
-              )
-            : [],
-        },
-      }),
     },
   );
 };
-
-/** What a schema refused is left out first, as its error quotes values that no field marks. */
-const redactedCause = (
-  set: Redactions,
-  cause: Cause.Cause<unknown>,
-): Cause.Cause<unknown> =>
-  Cause.fromReasons(
-    shownCause(cause).reasons.map((reason) =>
-      withHeld(reason, (error) => {
-        if (!set.full && !set.values.size) return error;
-        try {
-          return redactedError(set, error);
-        } catch {
-          return unreadable();
-        }
-      }),
-    ),
-  );
 
 const redactedExit = (
   set: Redactions,
@@ -1557,13 +1468,7 @@ const redactedExit = (
     : Exit.failCause(
         Cause.fromReasons(
           exit.cause.reasons.map((reason) =>
-            withHeld(reason, (error) => {
-              try {
-                return redactedError(set, error);
-              } catch {
-                return unreadable();
-              }
-            }),
+            withHeld(reason, (error) => redactedError(set, error)),
           ),
         ),
       );
@@ -1680,7 +1585,6 @@ export function sensitiveStage(
   ) => Effect.Effect<unknown, unknown, any>,
   /** The span of a generator `reveal`. */
   span: string,
-  place: FailurePlace,
 ): Stage | undefined {
   const { input, output, reveal = false } = config;
   const check =
@@ -1707,8 +1611,6 @@ export function sensitiveStage(
     name: "sensitive",
     run: (call, next) =>
       Effect.gen(function* () {
-        // The loggers and reporters around the call, which the ones in it write to.
-        const around = Fiber.getCurrent()!.context as Context.Context<never>;
         const set: Redactions = (yield* Effect.service(Redactions)) ?? {
           values: new Set(),
           count: 0,
@@ -1766,23 +1668,12 @@ export function sensitiveStage(
           }
           return revealed === fieldsOnly ? result : revealed;
         });
-        const redacted = inRedactedSpan(set, checked).pipe(
+        return yield* inRedactedSpan(set, checked).pipe(
           Effect.catchCause((cause) => {
             if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
             const failure = toFailure(cause, {
-              logger: redactingLog(
-                set,
-                failureLog(
-                  {
-                    ...place,
-                    requestId: call.ctx.requestId,
-                    traceId: call.ctx.traceId,
-                  },
-                  () => around,
-                ),
-              ),
+              logger: redactingLogger(set),
               requestId: call.ctx.requestId,
-              call: call.ctx,
             });
             return Effect.fail(
               redactedCopy(failure, {
@@ -1799,17 +1690,6 @@ export function sensitiveStage(
           ),
           Effect.provideService(Redactions, set),
         );
-        const reporters = Context.get(
-          around,
-          ErrorReporter.CurrentErrorReporters,
-        );
-        return yield* reporters.size
-          ? Effect.provideService(
-              redacted,
-              ErrorReporter.CurrentErrorReporters,
-              redactingReporters(reporters, set),
-            )
-          : redacted;
       }),
   };
 }

@@ -18,7 +18,6 @@
       "dependencies": {
         "@brickkit/cli": "workspace:*",
         "@brickkit/core": "workspace:*",
-        "@brickkit/webhooks": "workspace:*",
         "@effect/sql-sqlite-bun": "catalog:",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
@@ -33,7 +32,6 @@
       "dependencies": {
         "@brickkit/cli": "workspace:*",
         "@brickkit/core": "workspace:*",
-        "@brickkit/workflows": "workspace:*",
         "@effect/sql-sqlite-bun": "catalog:",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
@@ -50,8 +48,6 @@
       "dependencies": {
         "@brickkit/cli": "workspace:*",
         "@brickkit/core": "workspace:*",
-        "@brickkit/schedules": "workspace:*",
-        "@brickkit/sockets": "workspace:*",
         "@effect/sql-sqlite-bun": "catalog:",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
@@ -69,11 +65,6 @@
         "@alchemy.run/cloudflare": "catalog:",
         "@alchemy.run/sql": "2.0.0-beta.88",
         "@brickkit/core": "workspace:*",
-        "@brickkit/files": "workspace:*",
-        "@brickkit/schedules": "workspace:*",
-        "@brickkit/sockets": "workspace:*",
-        "@brickkit/webhooks": "workspace:*",
-        "@brickkit/workflows": "workspace:*",
         "@effect/platform-bun": "4.2.1",
         "@effect/platform-node": "4.2.1",
         "@effect/sql-pg": "catalog:",
@@ -110,12 +101,6 @@
       },
       "devDependencies": {
         "@brickkit/core": "workspace:*",
-        "@brickkit/files": "workspace:*",
-        "@brickkit/schedules": "workspace:*",
-        "@brickkit/sockets": "workspace:*",
-        "@brickkit/telemetry": "workspace:*",
-        "@brickkit/webhooks": "workspace:*",
-        "@brickkit/workflows": "workspace:*",
         "@effect/ui": "catalog:",
         "@effect/ui-kit": "catalog:",
         "@mdx-js/mdx": "^3.1.1",
@@ -163,8 +148,6 @@
       "name": "@brickkit/core",
       "version": "0.21.0",
       "devDependencies": {
-        "@effect/platform-bun": "4.2.1",
-        "@effect/platform-node": "catalog:",
         "@effect/sql-pg": "catalog:",
         "@effect/sql-sqlite-bun": "catalog:",
         "@tanstack/query-core": "catalog:",
@@ -177,7 +160,6 @@
         "vue": "^3.5.48",
       },
       "peerDependencies": {
-        "@effect/platform-node": "^4.2.1",
         "@effect/sql-pg": "^4.2.1",
         "@effect/sql-sqlite-bun": "^4.2.1",
         "@tanstack/query-core": "^5.0.0",
@@ -185,122 +167,10 @@
         "effect": "^4.2.1",
       },
       "optionalPeers": [
-        "@effect/platform-node",
         "@effect/sql-pg",
         "@effect/sql-sqlite-bun",
         "@tanstack/query-core",
       ],
-    },
-    "packages/files": {
-      "name": "@brickkit/files",
-      "version": "0.21.0",
-      "devDependencies": {
-        "@brickkit/core": "workspace:*",
-        "@brickkit/schedules": "workspace:*",
-        "@brickkit/webhooks": "workspace:*",
-        "@brickkit/workflows": "workspace:*",
-        "@effect/sql-sqlite-bun": "catalog:",
-        "@types/bun": "catalog:",
-        "drizzle-orm": "catalog:",
-        "effect": "catalog:",
-        "tsdown": "catalog:",
-        "typescript": "catalog:",
-      },
-      "peerDependencies": {
-        "@brickkit/core": "^0.21.0",
-        "effect": "^4.2.1",
-      },
-    },
-    "packages/schedules": {
-      "name": "@brickkit/schedules",
-      "version": "0.21.0",
-      "devDependencies": {
-        "@brickkit/core": "workspace:*",
-        "@effect/sql-pg": "catalog:",
-        "@effect/sql-sqlite-bun": "catalog:",
-        "@types/bun": "catalog:",
-        "drizzle-orm": "catalog:",
-        "effect": "catalog:",
-        "tsdown": "catalog:",
-        "typescript": "catalog:",
-      },
-      "peerDependencies": {
-        "@brickkit/core": "^0.21.0",
-        "drizzle-orm": "1.0.0-rc.6",
-        "effect": "^4.2.1",
-      },
-    },
-    "packages/sockets": {
-      "name": "@brickkit/sockets",
-      "version": "0.21.0",
-      "devDependencies": {
-        "@brickkit/core": "workspace:*",
-        "@effect/sql-sqlite-bun": "catalog:",
-        "@tanstack/query-core": "catalog:",
-        "@types/bun": "catalog:",
-        "drizzle-orm": "catalog:",
-        "effect": "catalog:",
-        "tsdown": "catalog:",
-        "typescript": "catalog:",
-      },
-      "peerDependencies": {
-        "@brickkit/core": "^0.21.0",
-        "effect": "^4.2.1",
-      },
-    },
-    "packages/telemetry": {
-      "name": "@brickkit/telemetry",
-      "version": "0.21.0",
-      "devDependencies": {
-        "@brickkit/core": "workspace:*",
-        "@effect/sql-sqlite-bun": "catalog:",
-        "@types/bun": "catalog:",
-        "drizzle-orm": "catalog:",
-        "effect": "catalog:",
-        "tsdown": "catalog:",
-        "typescript": "catalog:",
-      },
-      "peerDependencies": {
-        "@brickkit/core": "^0.21.0",
-        "effect": "^4.2.1",
-      },
-    },
-    "packages/webhooks": {
-      "name": "@brickkit/webhooks",
-      "version": "0.21.0",
-      "devDependencies": {
-        "@brickkit/core": "workspace:*",
-        "@effect/sql-sqlite-bun": "catalog:",
-        "@types/bun": "catalog:",
-        "drizzle-orm": "catalog:",
-        "effect": "catalog:",
-        "tsdown": "catalog:",
-        "typescript": "catalog:",
-      },
-      "peerDependencies": {
-        "@brickkit/core": "^0.21.0",
-        "effect": "^4.2.1",
-      },
-    },
-    "packages/workflows": {
-      "name": "@brickkit/workflows",
-      "version": "0.21.0",
-      "devDependencies": {
-        "@brickkit/core": "workspace:*",
-        "@brickkit/schedules": "workspace:*",
-        "@effect/sql-pg": "catalog:",
-        "@effect/sql-sqlite-bun": "catalog:",
-        "@types/bun": "catalog:",
-        "drizzle-orm": "catalog:",
-        "effect": "catalog:",
-        "tsdown": "catalog:",
-        "typescript": "catalog:",
-      },
-      "peerDependencies": {
-        "@brickkit/core": "^0.21.0",
-        "drizzle-orm": "1.0.0-rc.6",
-        "effect": "^4.2.1",
-      },
     },
     "www": {
       "name": "www",
@@ -346,12 +216,6 @@
         "@brickkit/alchemy": "workspace:*",
         "@brickkit/cli": "workspace:*",
         "@brickkit/core": "workspace:*",
-        "@brickkit/files": "workspace:*",
-        "@brickkit/schedules": "workspace:*",
-        "@brickkit/sockets": "workspace:*",
-        "@brickkit/telemetry": "workspace:*",
-        "@brickkit/webhooks": "workspace:*",
-        "@brickkit/workflows": "workspace:*",
         "@effect/sql-pg": "catalog:",
         "@effect/sql-sqlite-bun": "catalog:",
         "@effect/sql-sqlite-wasm": "4.2.1",
@@ -399,7 +263,6 @@
   },
   "catalog": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
-    "@effect/platform-node": "4.2.1",
     "@effect/sql-pg": "4.2.1",
     "@effect/sql-sqlite-bun": "4.2.1",
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263b0b1ee6560c71656d39a2ae559b06a27c",
@@ -509,18 +372,6 @@
     "@brickkit/cli": ["@brickkit/cli@workspace:packages/cli"],
 
     "@brickkit/core": ["@brickkit/core@workspace:packages/core"],
-
-    "@brickkit/files": ["@brickkit/files@workspace:packages/files"],
-
-    "@brickkit/schedules": ["@brickkit/schedules@workspace:packages/schedules"],
-
-    "@brickkit/sockets": ["@brickkit/sockets@workspace:packages/sockets"],
-
-    "@brickkit/telemetry": ["@brickkit/telemetry@workspace:packages/telemetry"],
-
-    "@brickkit/webhooks": ["@brickkit/webhooks@workspace:packages/webhooks"],
-
-    "@brickkit/workflows": ["@brickkit/workflows@workspace:packages/workflows"],
 
     "@cloudflare/kv-asset-handler": ["@cloudflare/kv-asset-handler@0.5.1", "", {}, "sha512-48OysfSW3MkQY1XjkhkpPkgrEkOvgfoyHzA2eyX5wpzFpijC02uWigv3hkNdJdT3C7ybW/U17yYHXeR68pLeww=="],
 

@@ -1,4 +1,3 @@
-import { schedule } from "../../../schedules/src";
 import * as Brick from "../../src";
 
 // try/finally keeps this file's frame on the stack: a tail call would drop it.
@@ -26,9 +25,7 @@ export function definePartElsewhere(
   config: any,
 ) {
   try {
-    return kind === "listener"
-      ? service.listener(config)
-      : schedule(service, config);
+    return service[kind](config);
   } finally {
   }
 }

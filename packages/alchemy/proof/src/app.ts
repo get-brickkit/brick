@@ -1,6 +1,5 @@
 // The app the proof runs: nothing of Cloudflare in it.
 import * as Brick from "@brickkit/core";
-import { files } from "@brickkit/files";
 import { eq } from "drizzle-orm";
 import { boolean, integer, pgTable, serial, text } from "drizzle-orm/pg-core";
 import {
@@ -13,15 +12,6 @@ import {
   Scope,
   Stream,
 } from "effect";
-import { schedule, scheduleTable } from "@brickkit/schedules";
-import { webhook } from "@brickkit/webhooks";
-import {
-  Activity,
-  durable,
-  DurableClock,
-  WorkflowEngine,
-} from "@brickkit/workflows";
-import { socket } from "@brickkit/sockets";
 
 export class Mailer extends Context.Service<
   Mailer,
@@ -56,14 +46,14 @@ const invoices = pgTable("ledger_invoices", {
   booked: boolean().notNull().default(false),
 });
 
-const receipts = files("receipts");
+const receipts = Brick.Files("receipts");
 export const shopDb = Brick.Database("shop", {
   engine: "postgres",
   tables: {
     orders: orderTable,
     runs,
     outbox: Brick.outboxTable("postgres"),
-    schedules: scheduleTable("postgres"),
+    schedules: Brick.scheduleTable("postgres"),
   },
 });
 export const ledgerDb = Brick.Database("ledger", {
@@ -74,7 +64,8 @@ export const ledgerDb = Brick.Database("ledger", {
 const Order = Schema.Struct({ id: Schema.String, email: Schema.String });
 const orders = Brick.Service("orders", {
   database: shopDb,
-  uses: [Mailer, Flood, WorkflowEngine.WorkflowEngine, receipts],
+  uses: [Mailer, Flood, Brick.WorkflowEngine.WorkflowEngine],
+  files: [receipts],
   config: { stripeKey: Config.Redacted("STRIPE_KEY") },
   events: { placed: Order },
 });
@@ -119,7 +110,7 @@ const place = (
   );
 const kick = (room: string): Effect.Effect<void> =>
   chat.kick(room, { reason: "asked" });
-const chat = socket(orders, {
+const chat = orders.socket({
   name: "live",
   allowMissingOrigin: true,
   replay: { keep: 50, maxAgeMs: 60_000 },
@@ -206,7 +197,7 @@ orders.action({
   rateLimit: { per: "ip", max: 3, windowMs: 5000 },
   execute: () => Effect.succeed("ok"),
 });
-webhook(orders, {
+orders.webhook({
   name: "paid",
   verify: () => Effect.succeed(true),
   input: Schema.Struct({ id: Schema.String }),
@@ -274,14 +265,15 @@ billing.listener({
 /** Two steps with a sleep between them, each written once however often the run is resumed. */
 const steps = (key: string, note: (step: string) => Effect.Effect<void>) =>
   Effect.gen(function* () {
-    yield* Activity.make({ name: "first", execute: note("first") });
-    yield* DurableClock.sleep({ name: "pause", duration: "6 seconds" });
-    yield* Activity.make({ name: "second", execute: note("second") });
+    yield* Brick.Activity.make({ name: "first", execute: note("first") });
+    yield* Brick.DurableClock.sleep({ name: "pause", duration: "6 seconds" });
+    yield* Brick.Activity.make({ name: "second", execute: note("second") });
   }).pipe(Effect.annotateLogs({ key }));
 orders.listener({
   name: "onboard",
   on: orders.events.placed,
-  run: durable(({ payload, ctx }) =>
+  workflow: true,
+  run: ({ payload, ctx }) =>
     payload.email.startsWith("workflow")
       ? steps(payload.id, (step) =>
           ctx.db
@@ -290,29 +282,28 @@ orders.listener({
             .pipe(Effect.asVoid, Effect.orDie),
         )
       : Effect.void,
-  ),
 });
-schedule(orders, {
+orders.schedule({
   name: "yearly",
   cron: "@yearly",
-  run: durable(({ slot, ctx }) =>
+  workflow: true,
+  run: ({ slot, ctx }) =>
     steps(slot, (step) =>
       ctx.db
         .insert(runs)
         .values(noted(`yearly-${step}`, slot, 1))
         .pipe(Effect.asVoid, Effect.orDie),
     ),
-  ),
 });
 
-schedule(orders, {
+orders.schedule({
   name: "tick",
   every: "1m",
   run: function* ({ slot, attempt, ctx }) {
     yield* ctx.db.insert(runs).values(noted("tick", slot, attempt));
   },
 });
-schedule(orders, {
+orders.schedule({
   name: "berlin",
   cron: "0 9 * * 1-5",
   timeZone: "Europe/Berlin",

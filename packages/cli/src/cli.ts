@@ -25,7 +25,6 @@ import { buildApplication } from "./build";
 import { writeClientContract } from "./client-contract-file";
 import { loadBrickApp } from "./app-entry";
 import {
-  HOST_NAMES,
   ConfigError,
   DEFAULT_DASHBOARD_PORT,
   DEFAULT_HISTORY_DAYS,
@@ -36,7 +35,6 @@ import {
   type LoadedConfig,
 } from "./config";
 import { writeServiceManifest } from "./manifest";
-import { hostOf } from "./host-check";
 import { runLint } from "./lint";
 import { ADD_KINDS, applyAdd, planAdd, type AddKind } from "./add";
 import { runDbCommand } from "./db";
@@ -483,11 +481,6 @@ const build = Command.make(
       "file",
       "Dashboard extension module to build into <outdir>/dashboard",
     ),
-    host: choice("host", HOST_NAMES).pipe(
-      Flag.withDescription(
-        "Where the app will run (default: host in the config)",
-      ),
-    ),
     entry: entryArgument("entry", APP_ENTRY_HELP),
   },
   Effect.fn(function* (opts) {
@@ -504,17 +497,9 @@ const build = Command.make(
           "Brick: configure requestLogging in Brick.App() instead of build.requestLogging.",
         ),
       );
-    const named = Option.getOrUndefined(opts.host);
-    const configured = project.config.host;
-    // The flag keeps the config's options when it names the same host.
-    const host =
-      named && (!configured || hostOf(configured).name !== named)
-        ? named
-        : configured;
     if (project.file) yield* attempt(() => writeServiceManifest(project));
     const result = yield* attempt(() =>
       buildApplication({
-        host,
         entry,
         outdir: Option.getOrUndefined(opts.outdir) ?? project.outdir,
         port: Option.getOrUndefined(opts.port),
@@ -542,7 +527,6 @@ const build = Command.make(
         : `Run: ${result.entry}`,
     );
     for (const warning of result.warnings) console.warn(`Warning: ${warning}`);
-    for (const note of result.notes) console.warn(note);
     if (result.unused.length)
       console.log(
         `Not used while the app loaded: ${result.unused.join(", ")}. The executable holds them. If the app never uses one, also not later or with other environment variables, name it in build.trim.remove for a smaller file.`,

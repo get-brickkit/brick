@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import { Config, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import * as Brick from "../src";
-import { files, s3 } from "../../files/src";
 import {
   needsOf,
   socketsOf,
@@ -12,9 +11,6 @@ import {
 } from "../src/host";
 import { waitFor } from "./events-helpers";
 import { hostSuite } from "./host-suite";
-import { workflowEngine } from "../../workflows/src";
-import { webhook } from "../../webhooks/src";
-import { localBroker, redisBroker, socket } from "../../sockets/src";
 
 describe("a host's queue and cron, on SQLite", () =>
   hostSuite(
@@ -32,10 +28,10 @@ describe("needsOf", () => {
 
   it("lists what a platform has to give the app, and only that", () => {
     const token = Config.Redacted("HOST_TOKEN");
-    const needed = files("needs");
+    const files = Brick.Files("needs");
     const service = Brick.Service("host_needs", {
       config: { token },
-      uses: [needed, files("own", { driver: s3({ local: "x" }) })],
+      files: [files, Brick.Files("own", { driver: Brick.s3({ local: "x" }) })],
       database: Brick.Database("placed", { engine: "postgres", tables: {} }),
     });
     const app = Brick.App({ services: [service] });
@@ -80,7 +76,7 @@ describe("needsOf", () => {
     });
     const hooks = (name: string, replay: false | undefined) => {
       const service = Brick.Service(name);
-      webhook(service, {
+      service.webhook({
         name: "hook",
         verify: () => Effect.void,
         input: Schema.Struct({ id: Schema.String }),
@@ -173,7 +169,7 @@ describe("socketsOf", () => {
 
   it("serves the app's sockets on a server that is not Bun's", async () => {
     const service = Brick.Service("host_live");
-    const live = socket(service, {
+    const live = service.socket({
       name: "live",
       allowMissingOrigin: true,
       rooms: () => Effect.succeed(["room:all"]),
@@ -225,7 +221,7 @@ describe("socketsOf", () => {
 
   it("has the server accept a refused connection and close it with the reason", async () => {
     const service = Brick.Service("host_refused");
-    socket(service, {
+    service.socket({
       name: "live",
       input: {},
       output: {},
@@ -289,7 +285,7 @@ describe("socketsOf", () => {
   it("makes an emit wait for a broker that answers later, so emits keep their order", async () => {
     const sent: string[] = [];
     const service = Brick.Service("host_order");
-    const live = socket(service, {
+    const live = service.socket({
       name: "live",
       input: {},
       output: { n: Schema.Number },
@@ -312,139 +308,5 @@ describe("socketsOf", () => {
     );
     expect(sent.map((frame) => JSON.parse(frame).data)).toEqual([1, 2]);
     await app.stop();
-  });
-});
-
-describe("needsOf, for a host check", () => {
-  const limit = { per: "ip" as const, max: 1, windowMs: 1000 };
-  const storage = () => Brick.Storage({ driver: Brick.memory() });
-  const limited = () => {
-    const service = Brick.Service("limited");
-    service.action({
-      name: "go",
-      public: true,
-      method: "GET",
-      path: "/go",
-      rateLimit: [limit],
-      execute: () => Effect.void,
-    });
-    return service;
-  };
-
-  const chat = () => {
-    const service = Brick.Service("chat");
-    socket(service, {
-      name: "live",
-      path: "/live",
-      public: true,
-      client: {},
-      server: {},
-    } as never);
-    return service;
-  };
-
-  it("counts the rate limit of a tool without http", () => {
-    const service = Brick.Service("bot");
-    service.tool({
-      name: "ask",
-      description: "Ask",
-      public: true,
-      rateLimit: [limit],
-      input: Schema.Struct({}),
-      execute: () => Effect.void,
-    } as never);
-    const of = (options: object) =>
-      needsOf(Brick.App({ services: [service], ...options }));
-    expect(of({}).storage).toBe(true);
-    expect(of({ storage: storage() }).memoryStorage).toBe(true);
-  });
-
-  it("keeps a listener's counter apart from those of requests", () => {
-    const service = Brick.Service("mail", {
-      events: { sent: Schema.Struct({}) },
-      database: Brick.Database("mail", {
-        sqlite: ":memory:",
-        tables: { outbox: Brick.outboxTable("sqlite") },
-      }),
-    });
-    service.listener({
-      name: "send",
-      on: "mail.sent",
-      rateLimit: { max: 1, windowMs: 1000 },
-      run: () => Effect.void,
-    });
-    const needs = needsOf(
-      Brick.App({ services: [service], storage: storage() }),
-    );
-    expect(needs.memoryStorage).toBe(false);
-    expect(needs.memoryListeners).toBe(true);
-    expect(needs.memoryValues).toBe(false);
-    expect(needsOf(Brick.App({ services: [service] })).storage).toBe(true);
-  });
-
-  it("tells a memory() that only holds the app's own values", () => {
-    const needs = needsOf(Brick.App({ services: [], storage: storage() }));
-    expect(needs.memoryValues).toBe(true);
-    expect(needs.memoryStorage).toBe(false);
-    expect(
-      needsOf(Brick.App({ services: [limited()], storage: storage() }))
-        .memoryValues,
-    ).toBe(false);
-  });
-
-  it("tells redis() and redisBroker()", () => {
-    const needs = needsOf(
-      Brick.App({
-        services: [chat()],
-        storage: Brick.Storage({ driver: Brick.redis() }),
-        sockets: { broker: redisBroker(), secret: "s".repeat(32) },
-      }),
-    );
-    expect(needs.redisStorage).toBe(true);
-    expect(needs.redisBroker).toBe(true);
-    expect(needs.memoryValues).toBe(false);
-    const none = needsOf(Brick.App({ services: [] }));
-    expect([none.redisStorage, none.redisBroker]).toEqual([false, false]);
-  });
-
-  it("counts an explicit localBroker() as local", () => {
-    const service = chat();
-    const local = (sockets?: object) =>
-      needsOf(Brick.App({ services: [service], sockets } as never)).localBroker;
-    expect(local()).toBe(true);
-    expect(local({ broker: localBroker() })).toBe(true);
-    expect(local({ broker: redisBroker(), secret: "s".repeat(32) })).toBe(
-      false,
-    );
-  });
-
-  it("tells the databases that open their own connection", () => {
-    const service = (name: string, config: object) =>
-      Brick.Service(name, {
-        database: Brick.Database(name, { tables: {}, ...config } as never),
-      });
-    const needs = needsOf(
-      Brick.App({
-        services: [
-          service("file", { sqlite: "./a.db" }),
-          service("ram", { sqlite: ":memory:" }),
-          service("url", { postgres: "postgres://localhost/a" }),
-          service("hosted", { engine: "postgres" }),
-        ],
-      }),
-    );
-    expect(needs.sqliteFiles).toEqual(["file"]);
-    expect(needs.ownConnections).toEqual(["ram", "url"]);
-  });
-
-  it("tells a SQLite file that only a workflow engine uses", () => {
-    const database = Brick.Database("flows", {
-      sqlite: "./flows.db",
-      tables: {},
-    });
-    const layer = workflowEngine(database);
-    expect(
-      needsOf(Brick.App({ services: [], layer: layer as never })).sqliteFiles,
-    ).toContain("flows");
   });
 });

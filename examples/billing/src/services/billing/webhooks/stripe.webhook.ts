@@ -1,14 +1,13 @@
 import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
-import { webhook, stripeSignature } from "@brickkit/webhooks";
 import { stripeWebhookSecret } from "../../../secrets";
 import { billing } from "../billing.service";
 import { recordSubscription } from "../stripe/record-subscription";
 import { isHandledEvent, StripeEvent } from "../stripe/stripe-event";
 
-export const stripe = webhook(billing, {
+export const stripe = billing.webhook({
   name: "stripe",
-  verify: stripeSignature({ secret: stripeWebhookSecret }),
+  verify: Brick.stripeSignature({ secret: stripeWebhookSecret }),
   input: StripeEvent,
   eventId: ({ input }) => Effect.succeed(input.id),
   execute: function* ({ input, ctx }) {

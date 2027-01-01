@@ -1,15 +1,9 @@
 // What an app or a library exports, one of each kind. `scripts/declarations.test.ts` emits its declarations.
 import * as Brick from "@brickkit/core";
-import { files as namedFiles } from "@brickkit/files";
-import { schedule, scheduleTable } from "@brickkit/schedules";
-import { hmacSignature, webhook } from "@brickkit/webhooks";
-import { durable, workflowEngine } from "@brickkit/workflows";
 import { TestApp } from "@brickkit/core/testing";
 import { pgTable, text as pgText } from "drizzle-orm/pg-core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
-import { rawSocket, socket } from "@brickkit/sockets";
-import { telemetry } from "@brickkit/telemetry";
 
 export class Actor extends Context.Service<Actor, { id: string }>()(
   "app/Actor",
@@ -32,7 +26,7 @@ export const notes = sqliteTable("notes", {
 });
 export const orders = pgTable("orders", { id: pgText("id").primaryKey() });
 export const outbox = Brick.outboxTable("sqlite");
-export const schedules = scheduleTable("postgres");
+export const schedules = Brick.scheduleTable("postgres");
 export const audit = Brick.auditTable("sqlite");
 export const patches = Brick.patchTable("postgres");
 
@@ -61,7 +55,7 @@ export const Authenticated = Brick.Middleware({
   resolve: () => Effect.succeed({ id: "u" }),
   identity: (actor) => ({ id: actor.id }),
 });
-export const files = namedFiles("receipts");
+export const files = Brick.Files("receipts");
 export const storage = Brick.Storage({ driver: Brick.memory() });
 export const events = Brick.Events;
 
@@ -69,7 +63,8 @@ export const plain = Brick.Service("plain", { database: postgres });
 export const service = Brick.Service("notes", {
   database,
   middleware: [Authenticated],
-  uses: [Mailer, files],
+  uses: [Mailer],
+  files: [files],
   events: { made: Schema.Struct({ id: Schema.String }) },
 });
 
@@ -123,7 +118,7 @@ export const crud = Brick.crud(service, {
   },
   hooks: { beforeCreate: () => Effect.void },
 });
-export const live = socket(service, {
+export const live = service.socket({
   name: "live",
   input: { say: Schema.String },
   output: { said: Schema.String },
@@ -133,7 +128,7 @@ export const live = socket(service, {
     },
   },
 });
-export const raw = rawSocket(service, {
+export const raw = service.rawSocket({
   name: "raw",
   message: () => Effect.void,
 });
@@ -143,10 +138,10 @@ export const lookup = service.tool({
   output: Schema.String,
   execute: () => Effect.succeed("x"),
 });
-export const hook = webhook(plain, {
+export const hook = plain.webhook({
   name: "hook",
   input: Schema.Struct({}),
-  verify: hmacSignature({ secret: "s", header: "x-signature" }),
+  verify: Brick.hmacSignature({ secret: "s", header: "x-signature" }),
   execute: () => Effect.succeed({ ok: true }),
 });
 export const heard = service.listener({
@@ -154,7 +149,7 @@ export const heard = service.listener({
   on: "notes.made",
   run: () => Effect.void,
 });
-export const nightly = schedule(plain, {
+export const nightly = plain.schedule({
   name: "nightly",
   every: "1h",
   run: () => Effect.void,
@@ -193,14 +188,11 @@ export const MailerLive = Layer.succeed(Mailer)({ send: () => Effect.void });
 export const poller = Brick.background("poll", Effect.void, {
   every: "1 second",
 });
-export const engine = workflowEngine(postgres);
-export const durably = durable((input: { id: string }) => Effect.log(input.id));
-export const traces = telemetry({ otlp: true });
+export const engine = Brick.workflowEngine(postgres);
 export const app = Brick.App({
   services: [plain, service],
   actions: [rename],
   layer: MailerLive,
-  use: [traces],
   storage,
 });
 export const waiting = Brick.App({ services: [service] });

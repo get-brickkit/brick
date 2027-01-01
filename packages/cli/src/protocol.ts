@@ -20,7 +20,6 @@ export const GLOBAL_SYMBOL = {
   dashboardKey: "brickkit.dashboard.key",
   /** Set by `brick build --compile` while it loads the app, which fills it with the code of its decoders. */
   decodersWanted: "brickkit.core.decoders.wanted",
-  builtHost: "brickkit.core.built-host",
 } as const;
 
 /** The header the dashboard's `/app/*` proxy signs the identity into. */

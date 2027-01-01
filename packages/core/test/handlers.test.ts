@@ -1,12 +1,9 @@
-import { beforeEach, describe, expect, it, onTestFinished } from "bun:test";
+import { beforeEach, describe, expect, it } from "bun:test";
 import { createHmac } from "node:crypto";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
 import { closed, openSocket, run, start, waitFor } from "./socket-helpers";
-import { hmacSignature, webhook } from "../../webhooks/src";
-import { socket } from "../../sockets/src";
-import { recordSpans } from "./record-spans";
 
 class Mailer extends Context.Service<Mailer, { sent: string[] }>()(
   "test/HandlersMailer",
@@ -49,17 +46,16 @@ beforeEach(() => {
 
 const Greeting = Schema.Struct({ greeting: Schema.String });
 
-/** An app over `service`, with the recorder on and the mailer in its layer. */
-const serve = (service: Brick.AnyService) => {
-  onTestFinished(recordSpans());
-  return track(
+/** An app over `service`, with telemetry on and the mailer in its layer. */
+const serve = (service: Brick.AnyService) =>
+  track(
     Brick.App({
       services: [service],
       layer,
+      telemetry: true,
       requestLogging: false,
     }),
   );
-};
 
 const spanNamed = (name: string) => {
   const span = Brick.spanStore.spans().find((item) => item.name === name);
@@ -288,7 +284,7 @@ describe("webhooks", () => {
   const SECRET = "whsec-handlers";
   const body = JSON.stringify({ action: "a" });
   const signature = `sha256=${createHmac("sha256", SECRET).update(body).digest("hex")}`;
-  const hmac = hmacSignature({
+  const hmac = Brick.hmacSignature({
     secret: SECRET,
     header: "x-hub-signature-256",
     prefix: "sha256=",
@@ -297,7 +293,7 @@ describe("webhooks", () => {
   function hooks(generator: boolean) {
     const service = Brick.Service("hooks");
     const seen: string[] = [];
-    webhook(service, {
+    service.webhook({
       name: "github",
       input: Schema.Struct({ action: Schema.String }),
       verify: generator
@@ -327,13 +323,13 @@ describe("webhooks", () => {
               return { ok: true };
             }),
     });
-    onTestFinished(recordSpans());
     const app = track(
       Brick.App({
         services: [service],
         layer,
         storage: Brick.Storage({ driver: Brick.memory() }),
         requestLogging: false,
+        telemetry: true,
       }),
     );
     const post = (id: string, payload = body, sign = signature) =>
@@ -389,7 +385,7 @@ describe("sockets", () => {
     const service = Brick.Service("chat", { middleware: [Authenticated] });
     const events: string[] = [];
     const log = (event: string) => Effect.sync(() => void events.push(event));
-    const live = socket(service, {
+    const live = service.socket({
       name: "live",
       input: { say: Schema.String },
       output: { message: Schema.String },

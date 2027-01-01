@@ -21,20 +21,9 @@ import {
 } from "effect";
 import { HttpRouter } from "effect/http";
 import * as Brick from "../src";
-import { files, s3 } from "../../files/src";
 import { configNames } from "../src/config";
 import { TestApp } from "../src/testing";
 import { get, track } from "./helpers";
-import { schedule, scheduleTable } from "../../schedules/src";
-import { workflowEngine } from "../../workflows/src";
-import {
-  hmacSignature,
-  standardWebhooks,
-  stripeSignature,
-  twilioSignature,
-  webhook,
-} from "../../webhooks/src";
-import { redisBroker } from "../../sockets/src";
 
 const quiet = { requestLogging: false, docs: false } as const;
 const env = (values: Record<string, string>) =>
@@ -69,7 +58,7 @@ describe("ctx.config", () => {
       sqlite: ":memory:",
       tables: {
         outbox: Brick.outboxTable("sqlite"),
-        schedules: scheduleTable("sqlite"),
+        schedules: Brick.scheduleTable("sqlite"),
       },
     });
     const service = Brick.Service("pay", {
@@ -99,12 +88,12 @@ describe("ctx.config", () => {
       on: "pay.charged",
       run: ({ ctx }) => note("listener", ctx),
     });
-    schedule(service, {
+    service.schedule({
       name: "tick",
       every: "1h",
       run: ({ ctx }) => note("schedule", ctx),
     });
-    webhook(service, {
+    service.webhook({
       name: "hook",
       verify: () => Effect.succeed(true),
       replay: false,
@@ -215,18 +204,18 @@ describe("the check at start", () => {
       config: { a: Config.Redacted("SERVICE_A"), port: Config.Port("PORT") },
     });
     for (const [name, verify] of Object.entries({
-      hmac: hmacSignature({
+      hmac: Brick.hmacSignature({
         header: "x",
         secret: [Config.Redacted("HMAC_1"), Config.String("HMAC_2")],
       }),
-      standard: standardWebhooks({ secret: Config.Redacted("STANDARD") }),
-      stripe: stripeSignature({ secret: Config.Redacted("STRIPE") }),
-      twilio: twilioSignature({
+      standard: Brick.standardWebhooks({ secret: Config.Redacted("STANDARD") }),
+      stripe: Brick.stripeSignature({ secret: Config.Redacted("STRIPE") }),
+      twilio: Brick.twilioSignature({
         authToken: Config.Redacted("TWILIO"),
         url: "http://x",
       }),
     }))
-      webhook(hooks, {
+      hooks.webhook({
         name,
         verify,
         replay: false,
@@ -245,16 +234,6 @@ describe("the check at start", () => {
             driver: Brick.redis({ url: Config.String("CACHE_URL") }),
           }),
         }),
-        Brick.Service("c", {
-          uses: [
-            files("receipts", {
-              driver: s3({
-                bucket: Config.String("BUCKET"),
-                secretAccessKey: Config.Redacted("S3_SECRET"),
-              }),
-            }),
-          ],
-        }),
       ],
       plugins: [
         Brick.Plugin({
@@ -263,8 +242,16 @@ describe("the check at start", () => {
           app: () => {},
         })(),
       ],
+      files: [
+        Brick.Storage({
+          driver: Brick.s3({
+            bucket: Config.String("BUCKET"),
+            secretAccessKey: Config.Redacted("S3_SECRET"),
+          }),
+        }),
+      ],
       sockets: {
-        broker: redisBroker({ url: Config.Redacted("BROKER_URL") }),
+        broker: Brick.redisBroker({ url: Config.Redacted("BROKER_URL") }),
       },
       layer: env({ PORT: "eighty", HMAC_2: "set" }),
     });
@@ -349,7 +336,7 @@ describe("the check at start", () => {
       services: [
         Brick.Service("a", { database, config: { b: Config.String("B_KEY") } }),
       ],
-      layer: workflowEngine(database),
+      layer: Brick.workflowEngine(database),
     });
     expect(message).toStartWith(
       "Missing required config: B_KEY, DATABASE_FILE. Set them in .env (local) or the environment (prod). If a ConfigProvider in the app's `layer`",
@@ -708,7 +695,7 @@ it("keeps a broker without its address in this process, and says so", async () =
       ...quiet,
       services: [],
       sockets: {
-        broker: redisBroker({ url: Config.Redacted("NO_BROKER") }),
+        broker: Brick.redisBroker({ url: Config.Redacted("NO_BROKER") }),
       },
     }),
   );

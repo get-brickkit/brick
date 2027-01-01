@@ -1,22 +1,13 @@
-import {
-  beforeEach,
-  describe,
-  expect,
-  it,
-  spyOn,
-  onTestFinished,
-} from "bun:test";
+import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
 import { makeListener } from "../src/events/listener";
-import { makeSchedule } from "../../schedules/src/schedule";
+import { makeSchedule } from "../src/schedules/schedule";
 import { json } from "./crud-helpers";
 import { get, postJson, track } from "./helpers";
 import { openSocket } from "./socket-helpers";
-import { rawSocket } from "../../sockets/src";
-import { recordSpans } from "./record-spans";
 
 beforeEach(() => Brick.spanStore.clear());
 
@@ -148,13 +139,13 @@ describe("CRUD and resource actions", () => {
       },
       decide: () => ({ set: { status: "closed" } }),
     });
-    onTestFinished(recordSpans());
     const app = track(
       Brick.App({
         services: [service],
         layer: migrate,
         docs: false,
         requestLogging: false,
+        telemetry: true,
       }),
     );
     const call = async (
@@ -438,7 +429,7 @@ describe("raw sockets", () => {
   it("runs generator callbacks", async () => {
     const service = Brick.Service("calls");
     const events: string[] = [];
-    rawSocket(service, {
+    service.rawSocket({
       name: "feed",
       guard: function* () {
         yield* Effect.void;

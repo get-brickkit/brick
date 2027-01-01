@@ -119,6 +119,10 @@ const reportStarted = (app: Brick.App) =>
         ),
       ),
     );
+    if (!app.definition.telemetry)
+      console.warn(
+        "[Brick-TS] The dashboard shows no requests: the app sets { telemetry: false } in Brick.App().",
+      );
   });
 
 const program = Effect.gen(function* () {

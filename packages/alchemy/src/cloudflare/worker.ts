@@ -4,7 +4,6 @@ import * as Brick from "@brickkit/core";
 import {
   checkConfigs,
   drainDue,
-  type FilesIn,
   fireSchedule,
   needsOf,
   nextDueAt,
@@ -16,7 +15,6 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import type { HttpEffect } from "alchemy/Http";
 import { Context, Duration, Effect, Layer, Stream } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest } from "effect/http";
-import { WorkflowEngine } from "effect/workflow";
 import { cronTriggers, isDue, slotOf } from "./cron";
 import { r2Driver } from "./files";
 import {
@@ -38,11 +36,14 @@ type Bucket = Effect.Effect<Cloudflare.R2.Bucket, any, any>;
 
 type DatabaseNames<TNeeds> =
   TNeeds extends Brick.PostgresClient<infer Name> ? Name : never;
-type FileNames<TNeeds> = TNeeds extends FilesIn<infer Name> ? Name : never;
+type FileNames<TNeeds> =
+  TNeeds extends Brick.FilesIn<infer Name> ? Name : never;
 /** What the app's `uses` name, less what this package provides. */
 type Services<TNeeds> = Exclude<
   TNeeds,
-  Brick.PostgresClient<any> | FilesIn<any> | WorkflowEngine.WorkflowEngine
+  | Brick.PostgresClient<any>
+  | Brick.FilesIn<any>
+  | Brick.WorkflowEngine.WorkflowEngine
 >;
 
 type LayerPart<TNeeds, TOut> = [Services<TNeeds>] extends [never]
@@ -74,7 +75,7 @@ export type WorkerProps<TNeeds, TOut = never> = {
   readonly main: string;
   /** From `Brick.App()`. */
   readonly app: Brick.App<any, TNeeds>;
-  /** Buckets you already have, by the name given to `files` of `@brickkit/files`. The others are created. */
+  /** Buckets you already have, by the name given to `Brick.Files`. The others are created. */
   readonly files?: { readonly [Name in FileNames<TNeeds>]?: Bucket };
   /**
    * How long after an event is recorded the queue looks for it again, in case the
@@ -125,10 +126,10 @@ export const checkCache = (
  */
 export const inSocketsObject = (
   app: Brick.App<any, any>,
+  broker: Brick.SocketBroker,
 ): Partial<Brick.AppOptions> => ({
   role: "api",
-  // No broker: the connections are in this object.
-  sockets: {},
+  sockets: { broker },
   ...(!app.definition.events &&
     app.role !== "api" && {
       events: { dispatch: { timer: false } },
@@ -141,7 +142,7 @@ const CLAIM_MS = 60_000;
 /**
  * A Cloudflare Worker that runs a Brick app, with what the app uses and nothing
  * else: a Queue for listeners and retries, a Cron Trigger per schedule, an R2
- * bucket per `files(name)` without a driver, and Durable Objects for storage, sockets and workflows. Each
+ * bucket per `Brick.Files`, and Durable Objects for storage, sockets and workflows. Each
  * `config` of the app becomes a secret of the Worker, read at deploy from the environment.
  *
  * @param id - Names the Worker in your Alchemy stack, and starts the names of what it creates.
@@ -186,7 +187,7 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
   const runsWorkflows =
     workflows.length > 0 ||
     app.definition.services.some(({ uses }) =>
-      uses.some(({ key }) => key === WorkflowEngine.WorkflowEngine.key),
+      uses.some(({ key }) => key === Brick.WorkflowEngine.WorkflowEngine.key),
     );
   const queued =
     dispatches && needs.listeners.length + needs.schedules.length > 0;
@@ -216,13 +217,12 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
       );
     }
     const drivers: Layer.Layer<never>[] = [];
-    for (const files of needs.files) {
-      const { name } = files;
+    for (const { name, Driver } of needs.files) {
       const bucket = yield* (
         givenBuckets[name] ?? Cloudflare.R2.Bucket(`${id}-${name}`)
       );
       drivers.push(
-        Layer.succeed(files)(yield* r2Driver(bucket, context)) as never,
+        Layer.succeed(Driver)(yield* r2Driver(bucket, context)) as never,
       );
     }
     const storage =
@@ -297,10 +297,9 @@ export function Worker<const TId extends string, TNeeds, TOut = never>(
       ).pipe(Effect.orDie);
 
     const sockets = needs.sockets
-      ? yield* SocketsObject(
-          id,
+      ? yield* SocketsObject(id, (broker) =>
           Effect.map(
-            start(inSocketsObject(app)),
+            start(inSocketsObject(app, broker)),
             (built) => Context.get(built, Brick.RunningApp).app,
           ),
         )

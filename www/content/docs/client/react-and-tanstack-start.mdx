@@ -84,38 +84,14 @@ export default createServerEntry({
 
 Add `/// <reference types="@brickkit/cli/vite/client" />` to your Vite type declarations so TypeScript knows `virtual:brick-app`. The plugin refuses to load that module in browser code, so the server cannot leak into a client bundle. Brick's other paths, such as `/openapi.json` or `/mcp`, need their own lines in the condition if you use them.
 
-The pages and the API now share an origin. In the browser, set `baseUrl` to `window.location.origin`. A loader that renders on the server calls the app in its own process, as the user of the page's request:
+The pages and the API now share an origin. In the browser, set `baseUrl` to `window.location.origin`. During server rendering there is no `window`, so give the server's own URL:
 
-```ts title="src/lib/get-api.ts"
-import type { BrickClientAction } from "@brickkit/core/client";
-
-declare const contract: {
-  orders: {
-    order: { get: BrickClientAction<{ id: string }, { id: string }, {}> };
-  };
-};
-// ---cut---
-// import { contract } from "../../_brick/contract";
-import { createBrickClient, createRequestClient } from "@brickkit/core/client";
-import { createIsomorphicFn } from "@tanstack/react-start";
-import { appendResponseHeader, getRequest } from "@tanstack/react-start/server";
-import app from "virtual:brick-app";
-
-export const getApi = createIsomorphicFn()
-  .server(() =>
-    createRequestClient({
-      app,
-      request: getRequest(),
-      contract,
-      onSetCookie: (value) => appendResponseHeader("set-cookie", value),
-    }),
-  )
-  .client(() =>
-    createBrickClient({ baseUrl: window.location.origin, contract }),
-  );
+```ts
+const baseUrl =
+  typeof window !== "undefined"
+    ? window.location.origin
+    : "http://localhost:3000";
 ```
-
-Write `loader: ({ params }) => getApi().orders.order.get({ id: params.id })`. Call `getApi()` in the loader and not at the top of a module, so that each request has a client of its own. [A client belongs to one request](/docs/client/react-without-a-framework#a-client-belongs-to-one-request) says what goes along with a call.
 
 During `vite dev`, an edit to any file that the entry imports reloads the app and rewrites the contract. The plugin also serves the local [dashboard](/docs/dashboard) on port 9400.
 

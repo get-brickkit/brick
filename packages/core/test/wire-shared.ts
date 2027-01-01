@@ -189,12 +189,6 @@ export const errorKinds = (): Record<string, () => unknown> => ({
   "code-only": () => Object.assign(new Error("x"), { code: "NOT_FOUND" }),
 });
 
-/** Whether Brick made `id`: `tr_…`, and the id of the trace in an app with `telemetry()`, as in 0.16. */
-const isMadeTraceId = (id: string | null) =>
-  (globalThis as { wireTraced?: boolean }).wireTraced
-    ? /^[0-9a-f]{32}$/.test(id ?? "")
-    : id?.startsWith("tr_");
-
 const postAction = (instance: Brick.App, name: string) =>
   instance.handle(new Request(`http://localhost/api/errs/${name}`, post({})));
 
@@ -264,7 +258,7 @@ export async function probeAnswer(response: Response) {
     status: response.status,
     type: response.headers.get("content-type")?.split(";")[0],
     traced: [
-      isMadeTraceId(response.headers.get("x-trace-id")),
+      response.headers.get("x-trace-id")?.startsWith("tr_"),
       response.headers.get("x-request-id") === requestId,
     ],
     body,
@@ -317,7 +311,7 @@ export async function askNotJson(fetch: Fetches, path: string) {
     status: response.status,
     type: response.headers.get("content-type")?.split(";")[0],
     ids: [
-      isMadeTraceId(response.headers.get("x-trace-id")),
+      response.headers.get("x-trace-id")?.startsWith("tr_"),
       response.headers.get("x-request-id"),
     ],
     body: await response.json(),

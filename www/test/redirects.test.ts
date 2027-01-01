@@ -57,21 +57,7 @@ test("every page the docs had before the rewrite still resolves", () => {
 
 test("every generated API reference page keeps a redirect from its old URL", () => {
   expect([...apiReference].sort()).toEqual(
-    // An entry point added since the move has no old URL.
-    ENTRY_POINTS.map((entry) => entry.slug)
-      .filter(
-        (slug) =>
-          ![
-            "core-node",
-            "files",
-            "schedules",
-            "sockets",
-            "telemetry",
-            "webhooks",
-            "workflows",
-          ].includes(slug),
-      )
-      .sort(),
+    ENTRY_POINTS.map((entry) => entry.slug).sort(),
   );
   for (const slug of apiReference)
     expect(redirectFor(`/docs/api-reference/${slug}`)).toBe(

@@ -12,15 +12,8 @@ You need a Brick app with a SQLite database. [Test an action](/docs/guides/test-
 
 The app below deletes expired sessions at 03:00 Berlin time and sends a welcome email when someone signs up. Both are declared on the `accounts` service, so `TestApp.layer` runs them with it. Export the service, the tables, and the `Mailer`.
 
-The schedule comes from a package of its own:
-
-```sh
-bun add @brickkit/core @brickkit/schedules
-```
-
 ```ts title="src/app.ts"
 import * as Brick from "@brickkit/core";
-import { schedule, scheduleTable } from "@brickkit/schedules";
 import { lt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Clock, Config, Context, Effect, Layer, Schema } from "effect";
@@ -35,7 +28,7 @@ export const database = Brick.Database("accounts", {
   sqlite: Config.String("DATABASE_FILE").pipe(Config.withDefault("./app.db")),
   tables: {
     sessions,
-    schedules: scheduleTable("sqlite"),
+    schedules: Brick.scheduleTable("sqlite"),
     outbox: Brick.outboxTable("sqlite"),
   },
 });
@@ -70,7 +63,7 @@ accounts.listener({
   },
 });
 
-schedule(accounts, {
+accounts.schedule({
   name: "delete-expired-sessions",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",

@@ -1,9 +1,8 @@
 import { type Config, type Context, Effect } from "effect";
-import type { RunCheck, UsesCheck } from "./app-requirements";
+import type { RunCheck, UsesCheck, WorkflowRunCheck } from "./app-requirements";
 import { type Handled, type Yielded } from "./handler";
 import {
   createAction,
-  isWebhook,
   type Action,
   type ActionConfig,
   type AnyAction,
@@ -24,10 +23,8 @@ import {
   type BaseContext,
   type CallContext,
 } from "./context";
-import { ACTION_CORE } from "./action-core";
 import { checkRecord, readRecord, type ConfigRecord } from "./config";
 import { useFeature } from "./features";
-import { SOCKET_CORE } from "./socket-core";
 import { refuseIgnored, rejectRemoved } from "./guard";
 import type { DatabaseHandle, DatabaseService } from "./db";
 import { carryClientRequest, type RateLimits } from "./rate-limit";
@@ -42,9 +39,30 @@ import {
   type PayloadOf,
 } from "./events/listener";
 import type { EventListener } from "./events/types";
+import {
+  makeSchedule,
+  type Schedule,
+  type ScheduleConfig,
+} from "./schedules/schedule";
 import type { Reveal } from "./sensitive";
+import { createWebhook, isWebhook, type WebhookConfig } from "./webhook";
 import type { KeyValueStorage } from "./storage";
-import type { FilesIn } from "./file-driver";
+import type { AnyFiles, Files, FilesIn } from "./files";
+import { defineServiceSocket } from "./socket";
+import {
+  defineRawSocket,
+  type RawSocketConfig,
+  type RawSocketHandle,
+  type RawSocketMessage,
+  type RegisteredRawSocket,
+} from "./raw-socket";
+import type {
+  BrickSocketHandle,
+  RegisteredSocket,
+  SocketConfig,
+  SocketPayloads,
+  SocketSchemas,
+} from "./socket-types";
 import { installPlugin, type ServicePlugin } from "./plugin";
 import {
   makeResource,
@@ -54,7 +72,6 @@ import {
   type ResourceIdentity,
   type ResourceTypeOptions,
 } from "./resource";
-import type { PartKind } from "./part";
 import { setInternals } from "./service-internals";
 import { makeTool, type AnyTool, type Tool, type ToolOptions } from "./tool";
 
@@ -72,7 +89,7 @@ export type ServiceContext<TDb, TConfig = {}> = BaseContext &
   ConfigPart<TConfig>;
 
 /** What a listener or a schedule of a service receives beside its delivery or run: `ctx.db` and `ctx.config`, when the service has them. */
-export type PartContext<TCtx> = {
+type PartContext<TCtx> = {
   readonly ctx: Pick<TCtx, keyof TCtx & ("db" | "config")>;
 };
 
@@ -84,25 +101,25 @@ type EventPayload<TOn> = [TOn] extends [
   : unknown;
 
 type AnyKey = Context.Key<any, any>;
-/** The identifiers of what `uses` lists, service classes and files; `any` without a list. */
+/** The identifiers of the listed service classes; `any` without a list. */
 type UsedBy<TUses extends readonly AnyKey[]> = Context.Service.Identifier<
   TUses[number]
 >;
 
-/** The keys of the drivers of the files in `uses`; none without a list. */
-type FilesOf<TUses extends readonly AnyKey[]> = TUses[number] extends infer K
-  ? K extends Context.Key<infer I, any>
-    ? 0 extends 1 & I
-      ? never
-      : Extract<I, FilesIn<any>>
-    : never
-  : never;
-/** What the used files need of the host: the drivers of those without one. */
-type HostedOf<TUses extends readonly AnyKey[]> = TUses[number] extends infer K
-  ? K extends { readonly "~host"?: infer H }
-    ? Exclude<H, undefined>
-    : never
-  : never;
+/** The keys of the listed files' drivers. */
+type FilesOf<TFiles extends readonly AnyFiles[]> =
+  TFiles[number] extends infer F
+    ? F extends Files<infer Name, any>
+      ? FilesIn<Name>
+      : never
+    : never;
+/** What the listed files need of the host: the drivers of those without one. */
+type HostedOf<TFiles extends readonly AnyFiles[]> =
+  TFiles[number] extends infer F
+    ? F extends { readonly "~host"?: infer H }
+      ? Exclude<H, undefined>
+      : never
+    : never;
 
 export interface ServiceOptions<
   TDb,
@@ -111,6 +128,7 @@ export interface ServiceOptions<
   TUses = readonly AnyKey[],
   TClient = never,
   TConfig = {},
+  TFiles = readonly AnyFiles[],
 > {
   /** From `Brick.Database`. `ctx.db` is its database. */
   readonly database?: DatabaseHandle<TDb, any, TClient>;
@@ -136,7 +154,7 @@ export interface ServiceOptions<
    * error that names it, and `Brick.App({ services, layer })` checks that the layer
    * provides the listed ones. An app without a `layer` leaves them to its host: see `Brick.layer`. The database, what the middleware provides and
    * Brick's own services are not listed. Without `uses`, actions and webhooks
-   * are checked for files only, and listeners and schedules may need nothing.
+   * are not checked, and listeners and schedules may need nothing.
    */
   readonly uses?: TUses;
   /**
@@ -149,6 +167,12 @@ export interface ServiceOptions<
    * that is missing or wrong.
    */
   readonly config?: TConfig;
+  /**
+   * The files that the service's parts use, from `Brick.Files`:
+   * `files: [receipts]`. An action, a webhook, a listener or a schedule that uses
+   * others is a type error that names them.
+   */
+  readonly files?: TFiles;
 }
 
 /** The options of an action that sit beside what `ActionConfig` declares. */
@@ -191,6 +215,8 @@ export interface Service<
   readonly config: ConfigRecord;
   /** The services its parts call, from `uses`. */
   readonly uses: readonly AnyKey[];
+  /** The files its parts use, from `files`. */
+  readonly files: readonly AnyFiles[];
   /** Its own key-value storage, if it has one; else the app's serves it. */
   readonly storage: KeyValueStorage | undefined;
   /** What runs before each of its calls, in order. */
@@ -295,6 +321,52 @@ export interface Service<
     R | RG | Effect.Services<G | GG> | TRequirement
   >;
   /**
+   * Declare a webhook: a route a provider calls. It skips the service's
+   * middleware, as a public action does: `verify` is its check, and `execute`
+   * provides the system actor to any action it runs. `verify` checks the raw body
+   * first and nothing else runs until it accepts; then the payload is checked
+   * against `input`, a delivery already handled is answered `{ duplicate: true }`,
+   * and `execute` runs. Unless `replay` is `false`, the service's or the app's key-value
+   * storage remembers the event ids.
+   *
+   * @example
+   * export const push = hooks.webhook({
+   *   name: "push",
+   *   verify: hmacSignature({ secret, header: "x-hub-signature-256", prefix: "sha256=" }),
+   *   eventId: ({ headers }) => Effect.succeed(headers.get("x-delivery") ?? undefined),
+   *   input: Schema.Struct({ action: Schema.String }),
+   *   execute: ({ input }) => Effect.log(input.action),
+   * });
+   */
+  webhook<
+    TInput extends AnySchema,
+    const TErrors extends ErrorClasses = readonly [],
+    A = never,
+    E = never,
+    R = never,
+    G extends Yielded = never,
+    V = never,
+    VG extends Yielded = never,
+  >(
+    config: WebhookConfig<TInput, TErrors, TCtx, A, E, R, G, V, VG> &
+      NoneOf<
+        R | V | Effect.Services<G> | Effect.Services<VG>,
+        Provided<TMiddleware>
+      > & {
+        readonly execute: UsesCheck<
+          R | V | Effect.Services<G> | Effect.Services<VG>,
+          TUses | Supplied<TMiddleware> | Needed<TMiddleware>,
+          TFiles
+        >;
+      },
+  ): Action<
+    TInput,
+    undefined,
+    TErrors,
+    A,
+    R | V | Effect.Services<G> | Effect.Services<VG> | TRequirement
+  >;
+  /**
    * Declare a listener of the service: an Effect that runs for each event in
    * `on`, whichever service records it, after the write that caused the event is
    * committed. An app that serves the service delivers to it: there is no list to
@@ -306,9 +378,13 @@ export interface Service<
    * growing delay, then parked as dead, so it can run again for the same event:
    * use `deliveryId` to make its work idempotent.
    *
-   * With `run: durable(run)` of `@brickkit/workflows`, `run` is a durable
-   * workflow: it gets the delivery without `attempt`, a restart resumes it, and
-   * the delivery counts as done once the run has started.
+   * With `workflow: true`, `run` is a durable workflow on the app's
+   * `WorkflowEngine` (put `workflowEngine(database)` in the app's `layer`): it
+   * receives the delivery without `attempt`, may use `Activity`, `DurableClock`
+   * and `DurableDeferred`, and a restart resumes it where it stopped. A delivery
+   * counts as done once its run has started, and starts one run however often it
+   * is tried: the run is named after the delivery id. The workflow retries its
+   * own steps, so a failure of `run` is logged and does not retry the delivery.
    *
    * A listener can declare `errors`, as an action does, and fail with them.
    * `retry(error)` then picks `"retry"` or `"dead"` from the error, which it
@@ -321,7 +397,7 @@ export interface Service<
    * `maxAttempts`, `concurrency` (most deliveries running at once in this process),
    * `rateLimit` (`{ max, windowMs }`: most deliveries that start per window, counted in the `storage`),
    * `claimTimeout` (how long a delivery may run before it is interrupted and can
-   * be claimed again; a Duration, default 60 seconds), `errors` and `retry`. A durable listener takes no
+   * be claimed again; a Duration, default 60 seconds), `errors` and `retry`. A `workflow: true` listener takes no
    * `concurrency`, `rateLimit` or `claimTimeout`.
    * @example
    * export const addToReport = reports.listener({
@@ -340,7 +416,6 @@ export interface Service<
     E = never,
     R = never,
     G extends Yielded = never,
-    TGiven = never,
   >(
     config: ListenerConfig<
       EventPayload<TOn>,
@@ -348,13 +423,82 @@ export interface Service<
       TErrors,
       PartContext<TCtx>,
       Handled<void, E, R, G>,
-      RunCheck<Exclude<R | Effect.Services<G>, TGiven>, TUses, TFiles>,
-      TGiven
+      RunCheck<R | Effect.Services<G>, TUses, TFiles>,
+      WorkflowRunCheck<R | Effect.Services<G>, TUses, TFiles>
     >,
   ): EventListener<EventPayload<TOn>>;
   listListeners(): EventListener[];
+  /**
+   * Declare a schedule of the service: an Effect that runs at set times, in one
+   * process among all those that run the app. An app that serves the service runs
+   * it: there is no list to add it to. `run` receives the run and this service's
+   * `ctx.db`. What it needs from the app's layer goes in the service's `uses`.
+   *
+   * It runs either on a `cron` expression, at fixed wall-clock times in a time
+   * zone, or `every` so long, counted from the end of the last run (a run that
+   * used up its tries counts too).
+   * State lives in the app's `scheduleTable()`, so a due time runs once however
+   * many processes there are, and a restart or deploy carries on where it
+   * stopped. A due time counts as done only once its run succeeds: a run that
+   * fails is retried with a growing delay, and one whose process died is taken
+   * over by another process. A run is never started while the last one is still
+   * running; due times that pass in the meantime are skipped.
+   *
+   * @param config - `name` (unique in the app), `cron` (and `timeZone`) or `every`, `run`, and
+   * optionally `catchUp`, `maxAttempts`, `backoff`, `jitter`, `enabled` and `workflow`.
+   * @example
+   * export const prune = reports.schedule({
+   *   name: "prune-reports",
+   *   cron: "0 3 * * *",
+   *   run: ({ slot, ctx }) =>
+   *     ctx.db.delete(lines).where(lt(lines.createdAt, dayBefore(slot))),
+   * });
+   */
+  schedule<E = never, R = never, G extends Yielded = never>(
+    config: ScheduleConfig<
+      PartContext<TCtx>,
+      Handled<void, E, R, G>,
+      RunCheck<R | Effect.Services<G>, TUses, TFiles>,
+      WorkflowRunCheck<R | Effect.Services<G>, TUses, TFiles>
+    >,
+  ): Schedule;
+  listSchedules(): Schedule[];
   getAction(name: string): AnyAction | undefined;
   listActions(): AnyAction[];
+  /**
+   * Declare a WebSocket on the service, served at `/api/<service>/<socket>`
+   * by `app.listen`. Its events are typed by Schemas, its handlers return Effects.
+   * The result sends to rooms: `yield* live.emit("doc:1", "message", payload)`.
+   */
+  socket<
+    const I extends SocketSchemas,
+    const O extends SocketSchemas,
+    const TErrors extends ErrorClasses = readonly [],
+  >(
+    config: SocketConfig<I, O, TCtx, TErrors>,
+  ): BrickSocketHandle<SocketPayloads<O>>;
+  listSockets(): RegisteredSocket[];
+  /**
+   * Declare a route for a third party's WebSocket client, such as a telephony
+   * media stream: a plain upgrade without `brick.v1`, with frames exactly as
+   * sent. Served at `/api/<service>/<name>` by `app.listen`, and shown only by
+   * `app.rawSockets()`. `ctx` is resolved once at the upgrade. Callbacks return
+   * Effects, `schema` is an Effect Schema.
+   */
+  rawSocket<
+    const S extends AnySchema | undefined = undefined,
+    Parsed = never,
+    State = {},
+  >(
+    config: RawSocketConfig<
+      TCtx,
+      State,
+      RawSocketMessage<S, Parsed>,
+      S,
+      Parsed
+    >,
+  ): RawSocketHandle;
+  listRawSockets(): RegisteredRawSocket[];
   /**
    * Declare a tool: an action that AI agents call through MCP. It takes what
    * `action` takes, plus `title`, `annotations` and `http`. Its `input` is an
@@ -492,6 +636,7 @@ export function Service<
   const TUses extends readonly AnyKey[] = readonly AnyKey[],
   TClient = never,
   TConfig extends ConfigRecord = {},
+  const TFiles extends readonly AnyFiles[] = readonly [],
 >(
   name: TName,
   options: ServiceOptions<
@@ -500,7 +645,8 @@ export function Service<
     TEvents,
     TUses,
     TClient,
-    TConfig
+    TConfig,
+    TFiles
   > = {},
 ): Service<
   TName,
@@ -509,19 +655,18 @@ export function Service<
   TEvents,
   TMiddleware,
   UsedBy<TUses>,
-  TClient | HostedOf<TUses>,
-  FilesOf<TUses>
+  TClient | HostedOf<TFiles>,
+  FilesOf<TFiles>
 > {
   const actions = new Map<string, AnyAction>();
+  const sockets = new Map<string, RegisteredSocket>();
+  const rawSockets = new Map<string, RegisteredRawSocket>();
   const tools = new Map<string, AnyTool>();
   const resources = new Map<string, AnyResource>();
   const listeners = new Map<string, EventListener>();
-  const declarations = new Map<
-    string,
-    { kind: PartKind; parts: Map<string, any>; sites: typeof sites }
-  >();
+  const schedules = new Map<string, Schedule>();
   const resolved = new WeakSet<object>();
-  rejectRemoved(`Service "${name}"`, options, ["context", "identity", "files"]);
+  rejectRemoved(`Service "${name}"`, options, ["context", "identity"]);
   refuseIgnored("service", `Service "${name}"`, options);
   // Its layer may need the host's client: `~client` says so, and nothing in a service builds it.
   const database = options.database as DatabaseHandle<TDb, any> | undefined;
@@ -573,7 +718,7 @@ export function Service<
     });
   // Where each action was defined: the same file again replaces it (a dev reload), another file throws.
   const sites = new Map<string, string | undefined>();
-  const keep = <T extends AnyAction>(action: T, site = definitionSite()): T => {
+  const keep = <T extends AnyAction>(action: T): T => {
     const previous = actions.get(action.name);
     if (previous && isWebhook(previous) !== isWebhook(action))
       throw new DuplicateNameError(
@@ -583,7 +728,7 @@ export function Service<
       sites,
       `action "${action.name}" in service "${name}"`,
       action.name,
-      site,
+      definitionSite(),
     );
     actions.set(action.name, action);
     touch();
@@ -598,42 +743,55 @@ export function Service<
   };
   // As `sites`: a listener, a schedule and an action may share a name.
   const listenerSites: typeof sites = new Map();
-  /** Keeps a listener or a package's declaration, made to run with the service's `ctx`. */
+  const scheduleSites: typeof sites = new Map();
+  /** Keeps a listener or a schedule, made to run with the service's `ctx`. */
   const attach = <
     T extends {
       readonly name: string;
-      readonly run?: (given: any) => Effect.Effect<void, unknown, any>;
+      readonly run: (given: any) => Effect.Effect<void, unknown, any>;
     },
   >(
-    label: string,
+    kind: "listener" | "schedule",
     parts: Map<string, T>,
     partSites: typeof sites,
     made: T,
-    site = definitionSite(),
   ): T => {
     claimName(
       partSites,
-      `${label} "${made.name}" in service "${name}"`,
+      `${kind} "${made.name}" in service "${name}"`,
       made.name,
-      site,
+      definitionSite(),
     );
-    const { run } = made;
     const part = Object.freeze({
       ...made,
-      ...(run && {
-        run: (given: object) =>
-          Effect.flatMap(databaseAndConfig, (ctx) => run({ ...given, ctx })),
-      }),
+      run: (given: object) =>
+        Effect.flatMap(databaseAndConfig, (ctx) => made.run({ ...given, ctx })),
     });
     parts.set(part.name, part);
     touch();
     return part;
+  };
+  /** Checks a socket's config, and returns what builds its `ctx`. */
+  const admitSocket = (
+    kind: "socket" | "rawSocket",
+    config: { name: string; public?: boolean },
+  ) => {
+    // A raw and a Brick socket share one name and one route namespace.
+    if (sockets.has(config.name) || rawSockets.has(config.name))
+      throw new DuplicateNameError(
+        `Brick: duplicate socket "${config.name}" in service "${name}"`,
+      );
+    refuseIgnored(kind, `Service "${name}" socket '${config.name}'`, config);
+    // A public socket skips the middleware, so it opens with no actor and its guard decides.
+    const resolve = config.public ? resolveContext : resolveRequest;
+    return (request: Request) => resolve({ request });
   };
   const service = {
     name,
     database,
     config,
     uses: options.uses ?? [],
+    files: options.files ?? [],
     storage: options.storage,
     middleware,
     hasContext: middleware.length > 0,
@@ -646,34 +804,47 @@ export function Service<
       refuseMade("action", config);
       return keep(createAction(service, config));
     },
-    // Not in the types: an app that still calls it learns where it went.
-    webhook: () => {
-      throw new Error(
-        `Service "${name}": \`service.webhook\` is gone. Install @brickkit/webhooks (\`bun add @brickkit/webhooks\`), and declare it with \`webhook(service, { name, verify, input, execute })\`.`,
-      );
+    webhook: (config: any) => {
+      useFeature("webhooks");
+      return typeof BRICK_WITHOUT_WEBHOOKS !== "undefined"
+        ? (undefined as never)
+        : keep(createWebhook(service, config));
     },
     listener: (config: any) =>
       attach("listener", listeners, listenerSites, makeListener(config)),
     listListeners: () => [...listeners.values()],
-    // Not in the types: an app that still calls it learns where it went.
-    schedule: () => {
-      throw new Error(
-        `Service "${name}": \`service.schedule\` is gone. Install @brickkit/schedules (\`bun add @brickkit/schedules\`), and declare it with \`schedule(service, { name, cron, run })\`.`,
-      );
-    },
+    schedule: (config: any) =>
+      attach("schedule", schedules, scheduleSites, makeSchedule(config)),
+    listSchedules: () => [...schedules.values()],
     getAction: (actionName: string) => actions.get(actionName),
     listActions: () => [...actions.values()],
-    // Not in the types: an app that still calls them learns where they went.
-    socket: () => {
-      throw new Error(
-        `Service "${name}": \`service.socket\` is gone. Install @brickkit/sockets (\`bun add @brickkit/sockets\`), and declare it with \`socket(service, { name, input, output, handlers })\`.`,
-      );
+    socket(config: SocketConfig<any, any, any, any>) {
+      useFeature("sockets");
+      const socket =
+        typeof BRICK_WITHOUT_SOCKETS !== "undefined"
+          ? (undefined as never)
+          : defineServiceSocket(
+              name,
+              config,
+              admitSocket("socket", config),
+              !config.public && middleware.length > 0,
+            );
+      sockets.set(config.name, socket);
+      touch();
+      return socket.handle;
     },
-    rawSocket: () => {
-      throw new Error(
-        `Service "${name}": \`service.rawSocket\` is gone. Install @brickkit/sockets (\`bun add @brickkit/sockets\`), and declare it with \`rawSocket(service, { name, message })\`.`,
-      );
+    listSockets: () => [...sockets.values()],
+    rawSocket(config: RawSocketConfig<any, any, any, any, any>) {
+      useFeature("sockets");
+      const socket: RegisteredRawSocket =
+        typeof BRICK_WITHOUT_SOCKETS !== "undefined"
+          ? (undefined as never)
+          : defineRawSocket(name, config, admitSocket("rawSocket", config));
+      rawSockets.set(config.name, socket);
+      touch();
+      return socket.handle;
     },
+    listRawSockets: () => [...rawSockets.values()],
     tool(config: any) {
       refuseMade("tool", config);
       const tool = makeTool(service, config);
@@ -709,68 +880,23 @@ export function Service<
     resolveContext,
     resolveRequest,
   };
-  const declaredOf = (kind: PartKind<any>) => {
-    let of = declarations.get(kind.name);
-    if (!of)
-      declarations.set(
-        kind.name,
-        (of = { kind, parts: new Map(), sites: new Map() }),
-      );
-    return of;
-  };
   setInternals(service, {
-    declareAction: (make, site) => keep(make(service, ACTION_CORE), site),
     addEvents(refs) {
       events = Object.freeze({ ...events, ...refs });
     },
-    declare(kind, made, site) {
-      const of = declaredOf(kind);
-      return attach(
-        kind.name,
-        of.parts,
-        of.sites,
-        { ...made, service: name },
-        site,
-      );
-    },
-    declareSocket(kind, socketName, make, site) {
-      const of = declaredOf(kind);
-      // A raw and a Brick socket share one name and one route namespace.
-      if (of.parts.has(socketName))
-        throw new DuplicateNameError(
-          `Brick: duplicate socket "${socketName}" in service "${name}"`,
-        );
-      const host = { name, middleware, resolveContext, resolveRequest };
-      const made = make(host, SOCKET_CORE);
-      return attach(
-        kind.name,
-        of.parts,
-        of.sites,
-        { ...made, service: name },
-        site,
-      );
-    },
-    declarations: () =>
-      [...declarations.values()].map(({ kind, parts }) => ({
-        kind,
-        declared: [...parts.values()],
-      })),
     snapshot() {
       const savedEvents = events;
-      const savedDeclarations = [...declarations].map(
-        ([key, { kind, parts, sites }]) =>
-          [
-            key,
-            { kind, parts: new Map(parts), sites: new Map(sites) },
-          ] as const,
-      );
       const maps = [
         actions,
+        sockets,
+        rawSockets,
         tools,
         resources,
         listeners,
+        schedules,
         sites,
         listenerSites,
+        scheduleSites,
       ] as Map<unknown, unknown>[];
       const saved = maps.map((map) => new Map(map));
       const tables = database && new Set(Object.keys(database.tables));
@@ -782,9 +908,6 @@ export function Service<
       );
       return () => {
         events = savedEvents;
-        declarations.clear();
-        for (const [key, value] of savedDeclarations)
-          declarations.set(key, value);
         maps.forEach((map, index) => {
           map.clear();
           for (const [key, value] of saved[index]!) map.set(key, value);
