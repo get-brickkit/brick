@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   frameworks,
   resultOf,
@@ -156,37 +156,37 @@ const reasons = [
     title: "Events are saved with your data",
     text: "Brick writes an event in the same transaction as the change that caused it. When a listener fails, Brick runs it again.",
     link: "How events are delivered",
-    to: "/docs/events-and-listeners",
+    to: "events-and-listeners",
   },
   {
     title: "Workflows continue after a restart",
     text: "Brick saves each finished step in your database. A workflow can sleep for days without a running process.",
     link: "How workflows save their steps",
-    to: "/docs/workflows",
+    to: "workflows",
   },
   {
     title: "A schedule runs once for all your servers",
     text: "The servers share a database table, so one of them runs each job. If that server stops, another server takes over.",
     link: "How schedules are shared",
-    to: "/docs/schedules",
+    to: "schedules",
   },
   {
     title: "One declaration gives a table eight routes",
     text: "You choose which fields a client can read, create, update, filter, and sort. Brick serves the routes and describes them in OpenAPI.",
     link: "How to serve a table",
-    to: "/docs/resources-and-crud",
+    to: "resources-and-crud",
   },
   {
     title: "The client knows the errors of each action",
     text: "You list the errors that an action can return. TypeScript checks the action against that list, and the typed client has the same list.",
     link: "How to declare errors",
-    to: "/docs/errors",
+    to: "errors",
   },
   {
     title: "You can see what a request did",
     text: "When you turn on telemetry, the dashboard shows each SQL statement, outgoing call, and log line of a request on one timeline.",
     link: "What a trace shows",
-    to: "/docs/dashboard/requests-and-traces",
+    to: "dashboard/requests-and-traces",
   },
 ];
 
@@ -195,19 +195,21 @@ function Reasons() {
     <section aria-labelledby="reasons">
       <h2 id="reasons">Why use Brick if others are faster</h2>
       <p>
-        At {run.rate.toLocaleString("en-US")} requests per second, the largest
-        gap is on the {gap.route} route. Without AOT, Brick uses{" "}
-        {gap.brick.toFixed(0)}% of one CPU core there, and {gap.least.name} uses{" "}
-        {gap.least.busy.toFixed(0)}%. In return, Brick includes parts that you
-        would otherwise build or add yourself. The benchmark uses none of the
-        parts in this list:
+        We measured Read one and Create at {run.rate.toLocaleString("en-US")}{" "}
+        requests per second. The larger gap is on {gap.route}. Without AOT,
+        Brick uses {gap.brick.toFixed(0)}% of one CPU core there, and{" "}
+        {gap.least.name} uses {gap.least.busy.toFixed(0)}%. In return, Brick
+        includes parts that you would otherwise build or add yourself. The
+        benchmark uses none of the parts in this list:
       </p>
       <ul className="bench-reasons">
         {reasons.map(({ title, text, link, to }) => (
           <li key={to}>
             <h3>{title}</h3>
             <p>{text}</p>
-            <a href={to}>{link}</a>
+            <Link to="/docs/$" params={{ _splat: to }}>
+              {link}
+            </Link>
           </li>
         ))}
       </ul>
