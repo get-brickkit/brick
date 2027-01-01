@@ -61,6 +61,14 @@ build: {
 
 It names only features that save at least 0.1 MB each. For a small app, the whole list saves about 3 MB on Linux and 4 MB on macOS. The check reads text, so it cannot see everything: a removed feature that is used after all throws `ERR_FEATURE_REMOVED`. Test the executable after you add a name. ([#464](https://github.com/get-brickkit/brick/pull/464) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
+### 🍪 An invalid cookie gets an answer
+
+A response with an invalid cookie now gets a 500 error instead of no answer. The log names the error, and not the value of the cookie. ([#482](https://github.com/get-brickkit/brick/pull/482) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
+### 🔒 The typed client refuses an id of `..`
+
+The typed client refuses an id of `.` or `..` in a path, because such an id would call another route. ([#482](https://github.com/get-brickkit/brick/pull/482) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+
 ### Before you upgrade
 
 Nothing to prepare.

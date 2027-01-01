@@ -303,7 +303,12 @@ function Benchmarks() {
 
       <p className="bench-same">
         Every app has the same routes, an OpenAPI document, and a typed client.
-        We measure an app only after it passes the same tests as the others.
+        We measure an app only after it passes the same tests as the others. You
+        can{" "}
+        <a href="https://github.com/get-brickkit/brick-benchmarks">
+          read the code and run the benchmark
+        </a>{" "}
+        yourself.
       </p>
 
       <Reasons />
