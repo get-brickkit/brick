@@ -38,13 +38,15 @@ bun run --filter @brickkit/core typecheck
 bun run check
 ```
 
-`bun run check` runs lint, format check, build, typecheck, and tests for the packages and the examples.
+`bun run check` runs lint, format check, build, typecheck, and tests for the packages and the examples. The type check reads the built types of the packages, so run `bun run build` before you run `bun run typecheck` alone, and again after you change a package that another one uses.
 
 For the site, run this from the root:
 
 ```sh
 bun run check:www
 ```
+
+To see the site while you change it, run `bun run --cwd www dev`. To see it as it is deployed, run `bun run --cwd www build` and then `bun run --cwd www start`. Stop `start` before you build again: a running one does not know the new files, so its pages have no styles.
 
 To list the files, exports and dependencies that nothing uses, run `bun run unused`. It is not part of `check` or CI. `knip.jsonc` holds its entry points: add a file there when something finds it by its name or path, and no import shows that.
 

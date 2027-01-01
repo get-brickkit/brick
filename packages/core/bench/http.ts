@@ -4,17 +4,23 @@
  *
  *   bun packages/core/bench/http.ts                       every server below
  *   bun packages/core/bench/http.ts brick bun             only these
- *   bun packages/core/bench/http.ts brick old="bun old.js"  and any program that serves the four requests on $PORT
+ *   bun packages/core/bench/http.ts brick old="bun old.js"  and any program that serves the five requests on $PORT
+ *
+ * `brick-quiet-aot` is an executable of `brick build --compile`, so it needs `bun run build` first.
  *
  * Each server is one process, on one core. The rounds go through all of them in
  * turn, so a busy machine slows every row alike: compare rows, not runs.
  * CPU per request is steadier than requests per second on a desktop.
  * Env: ROUNDS (5), MS (2000) per measurement, CONNS (64), LOADERS (2).
  */
-import { Context, Effect, Schema } from "effect";
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Context, Effect } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-const HELLO = "Hello, World!";
+import { HELLO, POSTS } from "./data";
+
 const POST_BODY = '{"name":"Ada","role":"admin"}';
 const head = (line: string, more = "") =>
   `${line} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n${more}\r\n`;
@@ -36,66 +42,22 @@ const REQUESTS = {
     pipeline: 1,
     body: { ok: true, name: "Ada", role: "admin" },
   },
+  /** 50 rows with an object in each: what a check of the output costs shows here. */
+  list: { raw: head("GET /posts"), pipeline: 1, body: { items: POSTS } },
 } as const;
 type RequestName = keyof typeof REQUESTS;
 
-const brick = async (port: number, options: object) => {
-  const Brick = await import("../src/index");
-  const service = (name: string) => Brick.Service(name);
-  const users = service("users");
-  service("plaintext").action({
-    name: "get",
-    method: "GET",
-    path: "/",
-    output: Schema.String,
-    execute: function* () {
-      return HELLO;
-    },
-  });
-  service("json").action({
-    name: "get",
-    method: "GET",
-    path: "/",
-    output: Schema.Struct({ message: Schema.String }),
-    execute: function* () {
-      return { message: HELLO };
-    },
-  });
-  users.action({
-    name: "get",
-    method: "GET",
-    path: "/:id",
-    input: Schema.Struct({ id: Schema.String, name: Schema.String }),
-    output: Schema.Struct({ id: Schema.String, name: Schema.String }),
-    execute: function* ({ input }) {
-      return { id: input.id, name: input.name };
-    },
-  });
-  users.action({
-    name: "create",
-    path: "/",
-    input: Schema.Struct({ name: Schema.String, role: Schema.String }),
-    output: Schema.Struct({
-      ok: Schema.Boolean,
-      name: Schema.String,
-      role: Schema.String,
-    }),
-    execute: function* ({ input }) {
-      return { ok: true, name: input.name, role: input.role };
-    },
-  });
-  Brick.App({ prefix: "/", ...options }).listen(port);
-};
+const brick = async (port: number) =>
+  (await import("./app")).default.listen(port);
 
 const nameOf = (url: string) => new URL(url).searchParams.get("name");
 const created = ({ name, role }: any) => ({ ok: true, name, role });
 
 /** What each name serves. `brick` is an app as a user writes it; the rest leave work out, to show what that work costs. */
 const SERVERS: Record<string, (port: number) => unknown> = {
-  brick: (port) => brick(port, {}),
+  brick,
   /** No request log, no docs. */
-  "brick-quiet": (port) =>
-    brick(port, { requestLogging: false, docs: false, telemetry: false }),
+  "brick-quiet": brick,
   /** The most Bun can do: no validation, no ids. */
   bun: (port) =>
     Bun.serve({
@@ -110,6 +72,7 @@ const SERVERS: Record<string, (port: number) => unknown> = {
         "/users": {
           POST: async (request) => Response.json(created(await request.json())),
         },
+        "/posts": { GET: () => Response.json({ items: POSTS }) },
       },
     }),
   /** `bun`, with each handler a trivial Effect that `Effect.runPromise` runs. */
@@ -135,6 +98,7 @@ const SERVERS: Record<string, (port: number) => unknown> = {
             return run(() => created(body));
           },
         },
+        "/posts": { GET: () => run(() => ({ items: POSTS })) },
       },
     });
   },
@@ -156,6 +120,11 @@ const SERVERS: Record<string, (port: number) => unknown> = {
             const { name } = yield* HttpServerRequest.ParsedSearchParams;
             return HttpServerResponse.jsonUnsafe({ id, name });
           }),
+        ),
+        HttpRouter.route(
+          "GET",
+          "/posts",
+          Effect.sync(() => HttpServerResponse.jsonUnsafe({ items: POSTS })),
         ),
         HttpRouter.route(
           "POST",
@@ -283,6 +252,7 @@ const check = async (port: number, server: string) => {
         headers: { "content-type": "application/json" },
       },
     ],
+    ["list", "/posts"],
   ] as [RequestName, string, RequestInit?][]) {
     const response = await fetch(`http://127.0.0.1:${port}${path}`, init);
     const text = await response.text();
@@ -295,8 +265,20 @@ const check = async (port: number, server: string) => {
   }
 };
 
+const AOT = "brick-quiet-aot";
 const median = (values: number[]) =>
   values.toSorted((a, b) => a - b)[values.length >> 1]!;
+
+/** The app of `brick-quiet`, as an executable of `brick build --compile`. It reads the built packages: run `bun run build` first. */
+async function compiled() {
+  const outdir = join(tmpdir(), `brick-bench-${process.pid}`);
+  const cli = join(import.meta.dir, "../../cli/bin/brick.js");
+  process.on("exit", () => rmSync(outdir, { recursive: true, force: true }));
+  await Bun.$`${process.execPath} ${cli} build bench/app.ts --compile --outdir ${outdir}`
+    .cwd(dirname(import.meta.dir))
+    .quiet();
+  return join(outdir, "server");
+}
 
 async function main(chosen: string[]) {
   const env = (name: string, fallback: number) =>
@@ -309,32 +291,45 @@ async function main(chosen: string[]) {
   const started: Bun.Subprocess[] = [];
   process.on("exit", () => started.forEach((it) => it.kill()));
   const servers = await Promise.all(
-    (chosen.length ? chosen : Object.keys(SERVERS)).map(async (arg) => {
-      const at = arg.indexOf("=");
-      const name = at < 0 ? arg : arg.slice(0, at);
-      const probe = Bun.serve({ port: 0, fetch: () => new Response() });
-      const port = probe.port!;
-      await probe.stop(true);
-      const process_ = Bun.spawn(
-        at < 0 ? [...self, "serve", name] : arg.slice(at + 1).split(" "),
-        {
-          env: { ...process.env, NODE_ENV: "production", PORT: String(port) },
-          stdout: "ignore",
-          stderr: "inherit",
-        },
-      );
-      started.push(process_);
-      for (let tries = 0; ; tries++) {
-        const up = await fetch(`http://127.0.0.1:${port}/json`).catch(
-          () => null,
+    (chosen.length ? chosen : [...Object.keys(SERVERS), AOT]).map(
+      async (arg) => {
+        const at = arg.indexOf("=");
+        const name = at < 0 ? arg : arg.slice(0, at);
+        // Before the port is chosen, as another program could take it during the build.
+        const executable = arg === AOT && (await compiled());
+        const probe = Bun.serve({ port: 0, fetch: () => new Response() });
+        const port = probe.port!;
+        await probe.stop(true);
+        const process_ = Bun.spawn(
+          executable
+            ? [executable]
+            : at < 0
+              ? [...self, "serve", name]
+              : arg.slice(at + 1).split(" "),
+          {
+            env: {
+              ...process.env,
+              NODE_ENV: "production",
+              PORT: String(port),
+              ...(name.startsWith("brick-quiet") && { BENCH_QUIET: "1" }),
+            },
+            stdout: "ignore",
+            stderr: "inherit",
+          },
         );
-        if (up?.ok) break;
-        if (tries > 100) throw new Error(`${name} did not start`);
-        await Bun.sleep(100);
-      }
-      await check(port, name);
-      return { name, port, process: process_ };
-    }),
+        started.push(process_);
+        for (let tries = 0; ; tries++) {
+          const up = await fetch(`http://127.0.0.1:${port}/json`).catch(
+            () => null,
+          );
+          if (up?.ok) break;
+          if (tries > 100) throw new Error(`${name} did not start`);
+          await Bun.sleep(100);
+        }
+        await check(port, name);
+        return { name, port, process: process_ };
+      },
+    ),
   );
   type Sample = { rps: number; cpu: number; busy: number; loader: number };
   const samples = new Map<string, Sample[]>();

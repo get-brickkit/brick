@@ -28,7 +28,7 @@ const isPublicFile = (path: string) =>
     throwIfNoEntry: false,
   })?.isFile() ?? false;
 
-export default defineConfig({
+export default defineConfig(({ command, isPreview }) => ({
   define: {
     "import.meta.env.VITE_BETA_SITE": JSON.stringify(
       String(process.env.WORKERS_CI_BRANCH === "beta"),
@@ -85,7 +85,9 @@ export default defineConfig({
     }),
     react(),
     nitro({
-      preset: "cloudflare_module",
+      // The dev server runs the pages in Node. Under the emulation of Cloudflare, React is loaded twice and no page renders.
+      preset:
+        command === "serve" && !isPreview ? undefined : "cloudflare_module",
       // Prerendering starts this server and stops it with SIGTERM. The preset's
       // `npx wrangler dev` does not fit: on Linux the signal stops npx but not
       // wrangler, so Cloudflare's build never ends, and wrangler reloads while
@@ -121,4 +123,4 @@ export default defineConfig({
   resolve: {
     tsconfigPaths: true,
   },
-});
+}));
