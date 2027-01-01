@@ -138,18 +138,17 @@ function Chart({
   );
 }
 
-/** The CPU at the fixed rate, on the route where Brick is furthest behind the framework that uses the least. Both run on Bun, without AOT. */
+/** The CPU at the fixed rate, on the route where Brick is furthest above the lowest result. All run on Bun, without AOT. */
 const gap = routes
   .flatMap(({ id, name }) => {
-    const [brick, ...others] = frameworks.flatMap((it) => {
-      const busy = resultOf(it.bun).busy[id];
-      return busy ? [{ name: it.name, busy: busy[0] }] : [];
-    });
-    if (!brick) return [];
-    const least = others.reduce((a, b) => (b.busy < a.busy ? b : a));
-    return { route: name, brick: brick.busy, least };
+    const [brick, ...others] = frameworks.flatMap(
+      (it) => resultOf(it.bun).busy[id]?.slice(0, 1) ?? [],
+    );
+    return brick === undefined
+      ? []
+      : [{ route: name, brick, least: Math.min(...others) }];
   })
-  .reduce((a, b) => (b.brick - b.least.busy > a.brick - a.least.busy ? b : a));
+  .reduce((a, b) => (b.brick - b.least > a.brick - a.least ? b : a));
 
 const reasons = [
   {
@@ -197,10 +196,10 @@ function Reasons() {
       <p>
         We measured Read one and Create at {run.rate.toLocaleString("en-US")}{" "}
         requests per second. The larger gap is on {gap.route}. Without AOT,
-        Brick uses {gap.brick.toFixed(0)}% of one CPU core there, and{" "}
-        {gap.least.name} uses {gap.least.busy.toFixed(0)}%. In return, Brick
-        includes parts that you would otherwise build or add yourself. The
-        benchmark uses none of the parts in this list:
+        Brick uses {gap.brick.toFixed(0)}% of one CPU core there, and the lowest
+        result is {gap.least.toFixed(0)}%. In return, Brick includes parts that
+        you would otherwise build or add yourself. The benchmark uses none of
+        the parts in this list:
       </p>
       <ul className="bench-reasons">
         {reasons.map(({ title, text, link, to }) => (
