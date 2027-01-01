@@ -53,7 +53,8 @@ try {
 
 - A service action is `api.orders.getSummary()`. CRUD is `api.orders.order.list()`. A socket is `api.orders.live.connect()`: see `sockets.md`.
 - An action with no input, or with only optional fields, is called with no argument. So `Parameters<typeof api.x.y>[0]` is `Input | undefined`. Index it as `NonNullable<Parameters<typeof api.x.y>[0]>["field"]`.
-- `headers` may be a function that runs before each call. It does not reach sockets.
+- `headers` may be a function that runs before each call. It does not reach sockets. A header of one call replaces the client's, in any letter case.
+- A call rejects before it is sent when a path parameter is missing, is empty, or cannot be one segment of a URL.
 - The client does not retry.
 
 ## Errors
