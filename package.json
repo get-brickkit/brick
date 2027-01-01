@@ -40,7 +40,7 @@
     "build": "bun run --filter './packages/*' build",
     "release": "bun scripts/release.ts",
     "test": "bun test --parallel --timeout 30000 packages scripts && bun scripts/check-examples.ts",
-    "typecheck": "bun run --filter './packages/*' typecheck",
+    "typecheck": "bun scripts/require-build.ts && bun run --filter './packages/*' typecheck",
     "check:www": "bun run build && bun run --cwd www lint && bun run --cwd www types:check && bun run --cwd www docs:check",
     "unused": "bunx knip@6.57.0",
     "lint": "oxlint .",
