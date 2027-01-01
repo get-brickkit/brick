@@ -17,6 +17,11 @@ export const marketingPages = {
     description:
       "What is new, fixed and different in each release of Brick, what to do before you upgrade, and who made it.",
   },
+  "/benchmarks": {
+    title: "Brick benchmarks: CPU, latency, start and memory",
+    description:
+      "CPU, response time, start, and memory of Brick, Hono, Elysia, and Hyper in the same Postgres app, and what Brick gives you when others are faster.",
+  },
   "/examples": {
     title: "Brick examples: TypeScript backend apps you can run",
     description:

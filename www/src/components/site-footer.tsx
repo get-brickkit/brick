@@ -67,6 +67,7 @@ export function SiteFooter() {
             GitHub
           </a>
           <Link to="/changelog">Changelog</Link>
+          <Link to="/benchmarks">Benchmarks</Link>
           <a
             href={`${site.repo}/issues`}
             target="_blank"
