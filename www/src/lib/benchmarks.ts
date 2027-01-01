@@ -57,6 +57,8 @@ type Variant = {
   rps: Record<string, Range>;
   p50: Record<string, Range>;
   p99: Record<string, Range>;
+  /** CPU at the fixed rate, in percent of one core. */
+  busy: Record<string, Range>;
   start: Range;
   memory: number;
 };
@@ -71,7 +73,9 @@ const CLOSE = 0.03;
  * or the medians are within 3%. Empty when that is more than half of them, as nobody won then.
  */
 export function winnersOf(ranges: Range[]): number[] {
-  const best = ranges.reduce((a, b) => (b[0] < a[0] ? b : a));
+  const best = ranges.reduce((a, b) =>
+    b[0] < a[0] || (b[0] === a[0] && b[2] > a[2]) ? b : a,
+  );
   const winners = ranges.flatMap(([median, low], index) =>
     low <= best[2] || median <= best[0] * (1 + CLOSE) ? [index] : [],
   );

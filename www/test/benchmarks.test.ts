@@ -42,3 +42,16 @@ test("nobody wins when more than half are tied", () => {
     ]),
   ).toEqual([]);
 });
+
+test("the order of two equal medians does not change who is tied", () => {
+  const wide: [number, number, number] = [5, 4, 9];
+  const narrow: [number, number, number] = [5, 5, 5];
+  const rest: [number, number, number][] = [
+    [8, 8, 8],
+    [20, 19, 21],
+    [30, 29, 31],
+    [40, 39, 41],
+  ];
+  expect(winnersOf([wide, narrow, ...rest])).toEqual([0, 1, 2]);
+  expect(winnersOf([narrow, wide, ...rest])).toEqual([0, 1, 2]);
+});
