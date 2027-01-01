@@ -6,7 +6,7 @@ import {
   Context,
   Effect,
   Exit,
-  type Fiber,
+  Fiber,
   Layer,
   Logger,
   ManagedRuntime,
@@ -573,6 +573,17 @@ const canAnswer = (status: number) => {
 /** The defect of a reply that `canAnswer` refuses. */
 const unanswerable = (status: number) =>
   Cause.die(new Error(`Brick: no response can have the status ${status}`));
+
+/** Throws when the status, a header or a cookie cannot be sent. */
+const checkHead = (response: HttpServerResponse.HttpServerResponse) =>
+  void HttpServerResponse.toWeb(response, { withoutBody: true });
+
+/** Ends the body of a returned `Response` that is not sent. */
+const dropBody = (result: unknown) => {
+  // A body that somebody reads is theirs to end.
+  if (result instanceof Response && !result.body?.locked)
+    result.body?.cancel().catch(() => {});
+};
 
 /** A `Response` the action returns is answered as it is, whatever `status` says. */
 const success = (result: unknown, status = 200): Answer =>
@@ -1503,6 +1514,7 @@ export function createApp(
     ): Answer => {
       // Effect's router never answers a request whose response it cannot make.
       if (!canAnswer(answer.status)) return failed(unanswerable(answer.status));
+      if (!isPlain(answer)) checkHead(answer);
       const echoed = {
         "x-trace-id": ids.traceId,
         "x-request-id": ids.requestId,
@@ -1534,6 +1546,24 @@ export function createApp(
         );
       return answered(answer, envelope);
     };
+    /** `answer`, which the error JSON replaces when a pre-response handler of the route crashes or leaves something that cannot be sent. */
+    const leaving = (answer: Answer, result?: unknown) => {
+      const { context } = Fiber.getCurrent()!;
+      const state = Context.getOrUndefined(context, RequestState);
+      const handler = state?.preResponseHandler;
+      if (handler)
+        state.preResponseHandler = (request, response) =>
+          Effect.suspend(() => handler(request, response)).pipe(
+            Effect.tap((left) => Effect.sync(() => checkHead(left))),
+            Effect.catchDefect((error) =>
+              Effect.sync(() => {
+                dropBody(result);
+                return toHttp(failed(Cause.die(error)));
+              }),
+            ),
+          );
+      return answer;
+    };
     let run: Effect.Effect<A, unknown, R>;
     try {
       run = respond(ids, web);
@@ -1543,13 +1573,14 @@ export function createApp(
     return Effect.matchCause(run, {
       onSuccess: (result) => {
         try {
-          return answered(toAnswer(result));
+          return leaving(answered(toAnswer(result)), result);
         } catch (error) {
           // A result that cannot be sent, such as a BigInt without an output schema.
-          return failed(Cause.die(error));
+          dropBody(result);
+          return leaving(failed(Cause.die(error)));
         }
       },
-      onFailure: failed,
+      onFailure: (cause) => leaving(failed(cause)),
     });
   };
   const logRequest = (web: Request, status: number, started: number) =>
