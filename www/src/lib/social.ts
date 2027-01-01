@@ -20,7 +20,7 @@ export const marketingPages = {
   "/benchmarks": {
     title: "Brick benchmarks: CPU, latency, start and memory",
     description:
-      "Brick next to Hono, Elysia and Hyper, all doing the same work: validated input and output, Postgres with Drizzle, OpenAPI and a typed client.",
+      "CPU, response time, start, and memory of Brick, Hono, Elysia, and Hyper in the same Postgres app, and what Brick gives you when others are faster.",
   },
   "/examples": {
     title: "Brick examples: TypeScript backend apps you can run",

@@ -37,9 +37,9 @@ function Headline() {
     <section className="bench-headline" aria-labelledby="headline">
       <h2 id="headline">Read 50 posts from Postgres</h2>
       <p>
-        Requests per second, from one process. Longer is better. Each request
-        validates its input, reads 50 posts and their authors with Drizzle, and
-        checks the output.
+        The chart shows requests per second from one server process. A longer
+        bar is better. For each request, the server validates the input, reads
+        50 posts and their authors with Drizzle, and checks the output.
       </p>
       <ol>
         {headline.map(({ name, runtime, rps }) => (
@@ -131,10 +131,93 @@ function Chart({
       </ul>
       {winners.length ? null : (
         <p className="bench-tied">
-          No clear winner. Most are too close to call.
+          There is no winner, because more than half of the results are tied.
         </p>
       )}
     </figure>
+  );
+}
+
+/** The route on which Brick is furthest behind, and the framework that uses the least CPU there. Both run on Bun, without AOT. */
+const gap = routes
+  .map(({ id, name }) => {
+    const [brick, ...others] = frameworks.map((it) => ({
+      name: it.name,
+      cpu: resultOf(it.bun).cpu[id]![0],
+    }));
+    const least = others.reduce((a, b) => (b.cpu < a.cpu ? b : a));
+    return { route: name, than: least.name, micros: brick!.cpu - least.cpu };
+  })
+  .reduce((a, b) => (b.micros > a.micros ? b : a));
+
+const reasons = [
+  {
+    title: "Events are saved with your data",
+    text: "Brick writes an event in the same transaction as the change that caused it. When a listener fails, Brick runs it again.",
+    link: "How events are delivered",
+    to: "/docs/events-and-listeners",
+  },
+  {
+    title: "Workflows continue after a restart",
+    text: "Brick saves each finished step in your database. A workflow can sleep for days without a running process.",
+    link: "How workflows save their steps",
+    to: "/docs/workflows",
+  },
+  {
+    title: "A schedule runs once for all your servers",
+    text: "The servers share a database table, so one of them runs each job. If that server stops, another server takes over.",
+    link: "How schedules are shared",
+    to: "/docs/schedules",
+  },
+  {
+    title: "One declaration gives a table eight routes",
+    text: "You choose which fields a client can read, create, update, filter, and sort. Brick serves the routes and describes them in OpenAPI.",
+    link: "How to serve a table",
+    to: "/docs/resources-and-crud",
+  },
+  {
+    title: "The client knows the errors of each action",
+    text: "You list the errors that an action can return. TypeScript checks the action against that list, and the typed client has the same list.",
+    link: "How to declare errors",
+    to: "/docs/errors",
+  },
+  {
+    title: "You can see what a request did",
+    text: "When you turn on telemetry, the dashboard shows each SQL statement, outgoing call, and log line of a request on one timeline.",
+    link: "What a trace shows",
+    to: "/docs/dashboard/requests-and-traces",
+  },
+];
+
+function Reasons() {
+  return (
+    <section aria-labelledby="reasons">
+      <h2 id="reasons">Why use Brick if others are faster</h2>
+      <p>
+        Without AOT, the largest CPU gap is on the {gap.route} route, where
+        Brick uses {gap.micros.toFixed(0)} µs more than {gap.than} for each
+        request. At {run.rate.toLocaleString("en-US")} requests per second, that
+        gap is {((gap.micros * run.rate) / 1e4).toFixed(0)}% of one CPU core. In
+        return, Brick includes parts that you would otherwise build or add
+        yourself. The benchmark uses none of the parts in this list:
+      </p>
+      <ul className="bench-reasons">
+        {reasons.map(({ title, text, link, to }) => (
+          <li key={to}>
+            <h3>{title}</h3>
+            <p>{text}</p>
+            <a href={to}>{link}</a>
+          </li>
+        ))}
+      </ul>
+      <p className="bench-same">
+        Events, workflows, and schedules keep their state in your SQLite or
+        Postgres database, so you do not run a separate queue for them. Choose
+        another framework if CPU per request decides your costs, or if your team
+        does not want to learn <a href="https://effect.website">Effect</a>.
+        Every Brick handler uses Effect.
+      </p>
+    </section>
   );
 }
 
@@ -207,29 +290,31 @@ function Benchmarks() {
       <header>
         <h1>Benchmarks</h1>
         <p>
-          Brick is not the fastest framework here. On most routes it uses more
-          CPU than Hono, Elysia and Hyper. At {run.rate.toLocaleString("en-US")}{" "}
-          requests a second, the median answer takes about the same time from
-          all of them.
+          Brick is not the fastest framework here. On most routes, it uses more
+          CPU than Hono, Elysia, and Hyper. At{" "}
+          {run.rate.toLocaleString("en-US")} requests per second, the median
+          response time of every framework is below one millisecond.
         </p>
       </header>
 
       <Headline />
 
       <p className="bench-same">
-        Every app does the same work: it validates the input, reads Postgres
-        with Drizzle, checks the output, serves an OpenAPI document and has a
-        typed client. An app gets a number only after it passes the same tests.
+        Every app has the same routes, an OpenAPI document, and a typed client.
+        We measure an app only after it passes the same tests as the others.
       </p>
+
+      <Reasons />
 
       <section aria-labelledby="cpu">
         <h2 id="cpu">CPU for one request</h2>
         <p>
-          Microseconds of server CPU, at full load. Shorter is better. The
-          second bar of each framework is the same app compiled with Bun AOT.
-          Each chart has its own scale, and the thin line goes from the lowest
-          to the highest of {run.rounds} rounds. Results are tied when their
-          rounds overlap, or when they are within 3%.
+          The charts show microseconds of server CPU at full load. A shorter bar
+          is better. The second bar of each framework is the same app, compiled
+          ahead of time with Bun AOT. Each chart has its own scale. The thin
+          line runs from the lowest to the highest of {run.rounds} rounds. Two
+          results are tied when their rounds overlap, or when their medians are
+          within 3% of each other.
         </p>
         <div className="bench-grid">
           {routes.map(({ id, name, work }) => (
@@ -247,12 +332,13 @@ function Benchmarks() {
 
       <section aria-labelledby="latency">
         <h2 id="latency">
-          Time to answer, at {run.rate.toLocaleString("en-US")} requests a
+          Response time at {run.rate.toLocaleString("en-US")} requests per
           second
         </h2>
         <p>
-          Milliseconds, all on one scale. The median says what most requests
-          get, and p99 what the slowest one in a hundred gets.
+          The charts show milliseconds, and all four use one scale. Half of the
+          requests finish within the median. Out of 100 requests, 99 finish
+          within the p99.
         </p>
         <div className="bench-grid bench-grid-pairs">
           {(["post", "create"] as const).flatMap((id) =>
@@ -273,23 +359,24 @@ function Benchmarks() {
       <section aria-labelledby="start">
         <h2 id="start">Start and memory</h2>
         <p>
-          Bun AOT changes these the most. It takes Brick from{" "}
-          {resultOf("brick-quiet").start[0].toFixed(0)} to{" "}
-          {resultOf("brick-quiet-aot").start[0].toFixed(0)} ms to start, and
-          from {resultOf("brick-quiet").memory} to{" "}
-          {resultOf("brick-quiet-aot").memory} MB after the load.
+          Without AOT, Brick starts in{" "}
+          {resultOf("brick-quiet").start[0].toFixed(0)} ms and uses{" "}
+          {resultOf("brick-quiet").memory} MB after the load. Both are the
+          highest on this page. With AOT, Brick starts in{" "}
+          {resultOf("brick-quiet-aot").start[0].toFixed(0)} ms and uses{" "}
+          {resultOf("brick-quiet-aot").memory} MB.
         </p>
         <div className="bench-grid bench-grid-pairs">
           <Chart
             title="Start"
-            note="From the process to the first answer."
+            note="Time from the start of the process to its first response."
             unit="ms"
             max={Math.max(...frameworks.map((it) => resultOf(it.bun).start[2]))}
             pick={(result) => result.start}
           />
           <Chart
             title="Memory"
-            note="After the whole load, measured once."
+            note="Memory after the whole load, measured once."
             unit="MB"
             max={Math.max(...frameworks.map((it) => resultOf(it.bun).memory))}
             pick={({ memory }) => [memory, memory, memory]}
@@ -301,37 +388,40 @@ function Benchmarks() {
         <h2 id="equal">What is not equal</h2>
         <ul className="bench-notes">
           <li>
-            <strong>The Postgres driver.</strong> Brick uses Effect’s own
-            driver, and the others use <code>pg</code>. The routes that read the
-            database compare the framework and its driver together.
+            <strong>The Postgres driver.</strong> Brick uses Effect’s driver,
+            and the other apps use <code>pg</code>. On the database routes, each
+            result is for the framework and its driver together.
           </li>
           <li>
-            <strong>The request log.</strong> Brick writes one unless you turn
-            it off. It is off in the charts, because the others write none. The
-            tables have both.
+            <strong>The request log.</strong> Brick writes a request log by
+            default, and the other apps write none. The charts show Brick with
+            the log turned off. The tables show Brick with the log and without
+            it.
           </li>
           <li>
-            <strong>The output check.</strong> Brick and Elysia check it
-            themselves. Hono does not, so its handlers do. Hyper has a plugin
-            that it advises against in production, so the charts check in the
-            handler, and the tables have both.
+            <strong>The output check.</strong> Brick and Elysia check the output
+            themselves. Hono does not, so its handlers check it. Hyper has a
+            plugin for the check, but Hyper advises against that plugin in
+            production. The charts show Hyper with the check in the handler, and
+            the tables also show it with the plugin.
           </li>
           <li>
-            <strong>Versions.</strong> Brick is {run.brick}, and Elysia 2 is a
+            <strong>The versions.</strong> Brick is {run.brick}. Elysia 2 is a
             release candidate.
           </li>
           <li>
-            <strong>The AOT build.</strong> Brick is compiled with{" "}
-            <code>brick build --compile</code>, and Elysia 2 with its own build
-            plugin. Both prepare their schemas. The others use{" "}
-            <code>bun compile</code>. Elysia 1.4 keeps the names in its code,
-            because shortening them turned off some of its input checks.
+            <strong>The AOT build.</strong> We compile Brick with{" "}
+            <code>brick build --compile</code> and Elysia 2 with its own build
+            plugin. Both prepare their schemas during the build. We compile the
+            other apps with <code>bun compile</code>. The build of Elysia 1.4
+            keeps the original names in the code, because some input checks
+            stopped working with shortened names.
           </li>
           <li>
-            <strong>One laptop.</strong> The server, Postgres and the load tool
-            shared one {run.cpu}. That limits the requests per second of the
-            database routes, most of all for the faster frameworks. Expect other
-            numbers on a server.
+            <strong>The computer.</strong> The server, Postgres, and the load
+            tool share one {run.cpu}. They compete for its CPU, so the faster
+            frameworks could serve more requests on the database routes than the
+            tables show. Results on your server will differ.
           </li>
         </ul>
       </section>
@@ -339,12 +429,14 @@ function Benchmarks() {
       <section aria-labelledby="numbers">
         <h2 id="numbers">All the numbers</h2>
         <p>
-          Medians, with the lowest and the highest round below. Measured on{" "}
-          {formatDate(run.date)} with Bun {run.bun}, {run.connections}{" "}
-          connections and a pool of {run.pool}, in {run.rounds} rounds of{" "}
-          {run.seconds} second for each route. {(run.requests / 1e6).toFixed(1)}{" "}
-          million requests, {run.errors} errors.{" "}
-          <a href={`/benchmarks/${run.date}.json`}>Every sample, as JSON</a>.
+          Each cell shows the median, with the lowest and the highest round
+          below it. We ran the benchmark on {formatDate(run.date)} with Bun{" "}
+          {run.bun}, {run.connections} connections, and a pool of {run.pool}{" "}
+          database connections. Each route ran for {run.rounds} rounds of{" "}
+          {run.seconds} second. The servers answered{" "}
+          {(run.requests / 1e6).toFixed(1)} million requests with {run.errors}{" "}
+          errors. Download{" "}
+          <a href={`/benchmarks/${run.date}.json`}>every sample as JSON</a>.
         </p>
         <Numbers
           title="CPU for one request, µs"
