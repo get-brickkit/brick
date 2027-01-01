@@ -1,4 +1,3 @@
-import { schedule } from "@brickkit/schedules";
 import { lt } from "drizzle-orm";
 import { Effect } from "effect";
 import { notesService } from "./notes";
@@ -16,7 +15,7 @@ export const recordActivity = notesService.listener({
 
 // Notes expire after two seconds here, so you can watch it work.
 // A real app keeps them for days and runs the schedule at night.
-export const purgeOldNotes = schedule(notesService, {
+export const purgeOldNotes = notesService.schedule({
   name: "purge-old-notes",
   every: "1s",
   run: function* ({ ctx }) {

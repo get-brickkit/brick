@@ -16,13 +16,7 @@ A version that more than one package uses is in `catalog` in the root `package.j
 
 ## Decide where your change lives
 
-- `packages/core/` is `@brickkit/core`: services, actions, CRUD, events, `Brick.App()` and the testing helpers, all on Effect. Its browser client is in `src/client`, published as `@brickkit/core/client` and `@brickkit/core/tanstack-query`. Its design decisions are in `packages/core/DESIGN.md`.
-- `packages/files/` is `@brickkit/files`: `files()`, the `s3()` driver, the local driver and the route of its signed links. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
-- `packages/workflows/` is `@brickkit/workflows`: `durable()`, the database-backed workflow engine and the reader of its runs. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
-- `packages/sockets/` is `@brickkit/sockets`: `socket()`, `rawSocket()`, the server side of the `brick.v1` protocol and the brokers. The browser client and the protocol it shares stay in `@brickkit/core`. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
-- `packages/telemetry/` is `@brickkit/telemetry`: `telemetry()`, which sends spans over OTLP. The recorder of spans stays in `@brickkit/core`. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
-- `packages/webhooks/` is `@brickkit/webhooks`: `webhook()` and the signature verifiers. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
-- `packages/schedules/` is `@brickkit/schedules`: `schedule()`, the cron parser, the scheduler and its table. It builds on `@brickkit/core/part`, and `@brickkit/core` never imports it.
+- `packages/core/` is `@brickkit/core`: services, actions, CRUD, events, schedules, workflows, sockets, `Brick.App()` and the testing helpers, all on Effect. Its browser client is in `src/client`, published as `@brickkit/core/client` and `@brickkit/core/tanstack-query`. Its design decisions are in `packages/core/DESIGN.md`.
 - `packages/cli/` is `@brickkit/cli`, the `brick` binary. Details live in `packages/cli/README.md`.
 - `packages/alchemy/` is `@brickkit/alchemy`: it runs an app on Cloudflare through Alchemy. `@brickkit/core` never imports Alchemy, which is a beta; what an adapter needs of core is in `@brickkit/core/host`.
 - `www/` is the docs site. Content lives in `www/content/docs`. The agent skill lives in `skills/brick`: `SKILL.md`, and one file per topic in `references/`.
@@ -63,12 +57,6 @@ TEST_DATABASE_URL=postgres://localhost:5432/brick_test bun test packages/core
 The suites open about 25 connections at once, so a Postgres with the default `max_connections = 100` has room for them and for other programs. Give the pool of a new fixture a small `max`.
 
 `REDIS_URL` does the same for the Redis socket broker tests. CI sets both and fails a suite that would skip.
-
-`packages/core/test/conformance` runs one suite against a server process on Bun and on Node, over the built packages: run `bun run build` first. It takes the `node` on `PATH`, or those of `BRICK_NODES`, paths separated like `PATH`, and names the Node versions that it did not run. Node has to be 22.19 or newer. Its CRUD checks need `TEST_DATABASE_URL`, and create a database of their own. The `node` job of CI runs it on Node 22, 24 and 26.
-
-```sh
-BRICK_NODES=/path/to/node22/bin/node:/path/to/node26/bin/node bun test packages/core/test/conformance
-```
 
 `packages/cli/test/dashboard-browser.test.ts` opens the dev dashboard in Chrome or Chromium, and skips on a machine that has neither. `BUN_CHROME_PATH` names a browser that it does not find by itself.
 

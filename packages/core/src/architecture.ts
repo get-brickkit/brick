@@ -5,7 +5,7 @@ import { getActionAccess } from "./access";
 import type { ActionAccessPolicy } from "./action-meta";
 import { actionOwners, getActionRoute, type RouteIR } from "./routes";
 import type { AnyService } from "./service";
-import type { SocketSchema } from "./socket-host";
+import type { SocketSchema } from "./socket-types";
 
 /** A socket of the app, as `definition.sockets` lists it: its schema, its service and its path. */
 export type AppSocket = SocketSchema & { service: string; path: string };

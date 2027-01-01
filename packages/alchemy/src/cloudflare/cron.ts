@@ -1,4 +1,5 @@
-import type { DeclaredSchedule as Schedule } from "@brickkit/core/part";
+import type { Schedule } from "@brickkit/core";
+import { nextCron } from "@brickkit/core/host";
 
 /** A Cron Trigger, which Cloudflare fires in UTC, and the schedules it fires for. */
 interface CronTrigger {
@@ -166,7 +167,7 @@ export function isDue(schedule: Schedule, at: Date): boolean {
   if (!cron) return true;
   const time = at.getTime();
   const nextAfter = (from: number) =>
-    schedule.next(new Date(from))?.getTime() ?? Infinity;
+    nextCron(cron, new Date(from), timeZone)?.getTime() ?? Infinity;
   if (nextAfter(time - 1000) === time) return true;
   // A local time that the clocks skip runs after the change, and is only found from before it.
   let from = time - CLOCK_CHANGE;

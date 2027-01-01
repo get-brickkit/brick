@@ -50,7 +50,6 @@ const shop = Brick.Service("shop", { database });`,
 
 export const workflowSnippet: LandingSnippet = {
   setup: `${imports}
-import { WorkflowEngine } from "@brickkit/workflows";
 class Mailer extends Context.Service<
   Mailer,
   { readonly send: (to: string, text: string) => Effect.Effect<void> }
@@ -61,25 +60,24 @@ const shop = Brick.Service("shop", {
     sqlite: ":memory:",
     tables: { outbox: Brick.outboxTable("sqlite") },
   }),
-  uses: [Mailer, WorkflowEngine.WorkflowEngine],
+  uses: [Mailer, Brick.WorkflowEngine.WorkflowEngine],
   events: { shipped: Schema.Struct({ email: Schema.String }) },
 });
 const { shipped } = shop.events;`,
-  code: `import { Activity, durable, DurableClock } from "@brickkit/workflows";
-
-shop.listener({
+  code: `shop.listener({
   name: "follow-up",
   on: shipped,
-  run: durable(function* ({ payload }) {
-    yield* DurableClock.sleep({
+  workflow: true,
+  run: function* ({ payload }) {
+    yield* Brick.DurableClock.sleep({
       name: "wait",
       duration: "3 days",
     });
-    yield* Activity.make({
+    yield* Brick.Activity.make({
       name: "ask",
       execute: send(payload.email, "How is it?"),
     });
-  }),
+  },
 });`,
 };
 

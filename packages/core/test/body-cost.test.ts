@@ -4,7 +4,6 @@ import { Context, Effect, Result, Schema } from "effect";
 import * as Brick from "../src";
 import { issuesOf } from "../src/validation-issues";
 import { track } from "./helpers";
-import { twilioSignature, webhook } from "../../webhooks/src";
 
 // A body is read before middleware runs and before a webhook's signature is
 // known, so anyone can send these. Read in one pass they take well under half a
@@ -104,9 +103,9 @@ it(
   async () => {
     const url = "https://example.com/api/calls/status";
     const service = Brick.Service("calls");
-    webhook(service, {
+    service.webhook({
       name: "status",
-      verify: twilioSignature({ authToken: "token", url }),
+      verify: Brick.twilioSignature({ authToken: "token", url }),
       replay: false,
       input: Schema.Unknown,
       execute: () => Effect.void,

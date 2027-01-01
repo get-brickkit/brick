@@ -1,12 +1,9 @@
 # Sockets
 
-Sockets are a package of their own: `bun add @brickkit/core @brickkit/sockets`, with the same version for every `@brickkit` package. `socket(service, { ... })`, `rawSocket(service, { ... })`, `localBroker`, `redisBroker` and `SocketDenied` come from it. The browser client stays in `@brickkit/core/client`, so a front end needs no new package.
-
 Docs: `https://www.brickkit.dev/docs/websockets.md`, `/docs/client/sockets.md`, `/docs/raw-sockets.md`, `/docs/guides/build-a-chat-room.md`
 
 ```ts title="src/chat.ts"
 import * as Brick from "@brickkit/core";
-import { socket } from "@brickkit/sockets";
 import { Context, Effect, Schema } from "effect";
 
 class Actor extends Context.Service<Actor, { id: string }>()("app/Actor") {}
@@ -29,7 +26,7 @@ const chat = Brick.Service("chat", { middleware: [Authenticated] });
 const Message = Schema.Struct({ from: Schema.String, text: Schema.String });
 
 // GET /api/chat/live
-export const live = socket(chat, {
+export const live = chat.socket({
   name: "live",
   input: { say: Schema.Struct({ room: Schema.String, text: Schema.String }) },
   output: { message: Message },
@@ -96,7 +93,7 @@ try {
 
 ## On the server
 
-- `socket(service, { name, input, output, handlers, guard, rooms, join, leave })` takes a map of Schemas for the client's events (`input`) and the server's (`output`).
+- `service.socket({ name, input, output, handlers, guard, rooms, join, leave })` takes a map of Schemas for the client's events (`input`) and the server's (`output`).
 - The service's middleware runs at the upgrade and before every message. `guard`, `rooms`, `join` and handlers can `yield* Actor`.
 - `brick lint` (`socket-guard`) wants `join`, and `guard` unless the service has middleware. A `public: true` socket skips the middleware, so it needs its own `guard`.
 - Handlers return Effects. `socket.send(event, payload)` answers this connection.
@@ -119,5 +116,5 @@ try {
 - An upgrade without an `Origin` header, as a server sends, is accepted. `allowMissingOrigin: false` refuses it.
 - Sockets work under `app.listen`, `brick dev` and `brick start`, not through `app.fetch`. Test one with `app.listen(0)`.
 - A client without Brick's subprotocols, such as a plain `new WebSocket(url)`, gets no reason when it is refused: HTTP 403, and close code 1006 in a browser. Use the typed client, or check the credentials first.
-- For several processes, set `Brick.App({ sockets: { broker: redisBroker() } })`, with `redisBroker` of `@brickkit/sockets`. It needs Bun.
-- `rawSocket(service, { name, message })` serves a client whose frames you do not control, such as a telephony stream. It takes `public: true` too.
+- For several processes, set `Brick.App({ sockets: { broker: redisBroker() } })`.
+- `service.rawSocket` serves a client whose frames you do not control, such as a telephony stream. It takes `public: true` too.

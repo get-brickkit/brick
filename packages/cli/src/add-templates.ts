@@ -226,14 +226,10 @@ export const ${names.id} = ${service.id}.listener({
 });
 `,
 
-  schedule: (
-    names: Names,
-    service: Owner,
-  ) => `import { schedule } from "@brickkit/schedules";
-import { Effect } from "effect";
+  schedule: (names: Names, service: Owner) => `import { Effect } from "effect";
 import { ${service.id} } from "${service.from}";
 
-export const ${names.id} = schedule(${service.id}, {
+export const ${names.id} = ${service.id}.schedule({
   name: "${names.name}",
   cron: "0 3 * * *",
   timeZone: "UTC",
@@ -241,18 +237,16 @@ export const ${names.id} = schedule(${service.id}, {
 });
 `,
 
-  workflow: (
-    names: Names,
-  ) => `import { Activity, Workflow } from "@brickkit/workflows";
+  workflow: (names: Names) => `import * as Brick from "@brickkit/core";
 import { Effect, Schema } from "effect";
 
-export const ${names.id} = Workflow.make("${names.id}", {
+export const ${names.id} = Brick.Workflow.make("${names.id}", {
   payload: { id: Schema.String },
   idempotencyKey: ({ id }) => id,
 });
 
 export const ${names.id}Live = ${names.id}.toLayer(({ id }) =>
-  Activity.make({
+  Brick.Activity.make({
     name: "${names.name}",
     execute: Effect.log("${names.id}", id),
   }),
@@ -262,11 +256,10 @@ export const ${names.id}Live = ${names.id}.toLayer(({ id }) =>
   socket: (
     names: Names,
     service: Owner,
-  ) => `import { socket } from "@brickkit/sockets";
-import { Effect, Schema } from "effect";
+  ) => `import { Effect, Schema } from "effect";
 import { ${service.id} } from "${service.from}";
 
-export const ${names.id} = socket(${service.id}, {
+export const ${names.id} = ${service.id}.socket({
   name: "${names.id}",
   input: { ping: Schema.Null },
   output: { pong: Schema.Null },
@@ -300,13 +293,13 @@ ${guarded ? `  // Refuses every call, as the service has no middleware and the M
     names: Names,
     service: Owner,
     secret: string,
-  ) => `import { standardWebhooks, webhook } from "@brickkit/webhooks";
+  ) => `import * as Brick from "@brickkit/core";
 import { Config, Effect, Schema } from "effect";
 import { ${service.id} } from "${service.from}";
 
-export const ${names.id} = webhook(${service.id}, {
+export const ${names.id} = ${service.id}.webhook({
   name: "${names.id}",
-  verify: standardWebhooks({
+  verify: Brick.standardWebhooks({
     secret: Config.Redacted("${secret}"),
   }),
   input: Schema.Struct({ type: Schema.String }),

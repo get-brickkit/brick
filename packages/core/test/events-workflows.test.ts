@@ -14,20 +14,12 @@ import { sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as Brick from "../src";
 import { makeListener } from "../src/events/listener";
-import { makeSchedule } from "../../schedules/src/schedule";
+import { makeSchedule } from "../src/schedules/schedule";
 import { createEvents } from "../src/events/hub";
-import { schedulerPart } from "../../schedules/src/part";
 import { OUTBOX_DDL, SCHEDULES_DDL, waitFor } from "./events-helpers";
-import { scheduleTable } from "../../schedules/src";
-import {
-  Activity,
-  DurableClock,
-  durable,
-  workflowEngine,
-} from "../../workflows/src";
 
 const outbox = Brick.outboxTable("sqlite");
-const schedules = scheduleTable("sqlite");
+const schedules = Brick.scheduleTable("sqlite");
 
 const dir = mkdtempSync(join(tmpdir(), "brick-events-workflows-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -46,12 +38,7 @@ afterEach(async () => {
 /** One process: events over the database in `file`, with a workflow engine in the app's layer unless `engine` is false. */
 function process_(
   file: string,
-  {
-    schedules: declared,
-    ...options
-  }: Parameters<typeof createEvents>[0] & {
-    schedules?: ReturnType<typeof makeSchedule>[];
-  },
+  options: Parameters<typeof createEvents>[0],
   { engine = true }: { engine?: boolean } = {},
 ) {
   const database = Brick.Database("main", {
@@ -67,14 +54,10 @@ function process_(
   const base = Layer.mergeAll(
     database.layer,
     migrate,
-    ...(engine ? [workflowEngine(database)] : []),
+    ...(engine ? [Brick.workflowEngine(database)] : []),
   );
   const events = createEvents(
-    {
-      dispatch: { timer: false, maxBackoffMs: 1 },
-      ...options,
-      parts: declared ? [schedulerPart(declared)] : [],
-    },
+    { dispatch: { timer: false, maxBackoffMs: 1 }, ...options },
     [service],
   );
   const runtime = ManagedRuntime.make(
@@ -108,17 +91,15 @@ function process_(
 const newFile = () => join(dir, `db-${++files}.sqlite`);
 
 describe("workflow listeners", () => {
-  it("refuses the old workflow: true, and names durable(run)", () => {
+  it("refuses a workflow flag that is not true or false", () => {
     expect(() =>
       makeListener({
         name: "a",
         on: "x",
-        workflow: true,
+        workflow: "nope" as never,
         run: () => Effect.void,
-      } as never),
-    ).toThrow(
-      "Event listener 'a': `workflow: true` is gone. Install @brickkit/workflows (`bun add @brickkit/workflows`), and write `run: durable(run)`.",
-    );
+      }),
+    ).toThrow("workflow must be true or false");
   });
 
   it("describes a listener as a workflow", () => {
@@ -127,7 +108,8 @@ describe("workflow listeners", () => {
         makeListener({
           name: "fulfil",
           on: "item.create",
-          run: durable(() => Effect.void),
+          workflow: true,
+          run: () => Effect.void,
         }),
         makeListener({ name: "plain", on: "x", run: () => Effect.void }),
       ],
@@ -146,7 +128,8 @@ describe("workflow listeners", () => {
           makeListener({
             name: "fulfil",
             on: "item.create",
-            run: durable(() => Effect.void),
+            workflow: true,
+            run: () => Effect.void,
           }),
         ],
       },
@@ -165,7 +148,8 @@ describe("workflow listeners", () => {
           makeListener({
             name: "fulfil",
             on: "item.create",
-            run: durable(() => Effect.void),
+            workflow: true,
+            run: () => Effect.void,
           }),
         ],
         dispatch: false,
@@ -184,7 +168,8 @@ describe("workflow listeners", () => {
         makeListener({
           name: "fulfil",
           on: "item.create",
-          run: durable((event) => Effect.sync(() => void seen.push(event))),
+          workflow: true,
+          run: (event) => Effect.sync(() => void seen.push(event)),
         }),
       ],
     });
@@ -213,12 +198,12 @@ describe("workflow listeners", () => {
         makeListener({
           name: "fulfil",
           on: "item.create",
-          run: durable(() =>
-            Activity.make({
+          workflow: true,
+          run: () =>
+            Brick.Activity.make({
               name: "start",
               execute: Effect.sync(() => void started++),
             }),
-          ),
         }),
       ],
     });
@@ -243,7 +228,8 @@ describe("workflow listeners", () => {
         makeListener({
           name: "fulfil",
           on: "item.create",
-          run: durable(() => Effect.die(new Error("charge declined"))),
+          workflow: true,
+          run: () => Effect.die(new Error("charge declined")),
         }),
       ],
     });
@@ -251,7 +237,7 @@ describe("workflow listeners", () => {
     await hub.drain();
     await waitFor(() =>
       quiet.mock.calls.some((call: unknown[]) =>
-        String(call[1]).includes("Workflow listener 'fulfil' failed"),
+        String(call[0]).includes("Workflow listener 'fulfil' failed"),
       ),
     );
     expect((await rows())[0]).toMatchObject({
@@ -287,13 +273,14 @@ describe("workflow listeners", () => {
       makeListener({
         name: "fulfil",
         on: "item.create",
-        run: durable(() =>
+        workflow: true,
+        run: () =>
           Effect.gen(function* () {
-            yield* Activity.make({
+            yield* Brick.Activity.make({
               name: "reserve",
               execute: Effect.sync(() => void calls.push("reserve")),
             });
-            yield* Activity.make({
+            yield* Brick.Activity.make({
               name: "charge",
               execute: Effect.suspend(() => {
                 if (crash) {
@@ -305,7 +292,6 @@ describe("workflow listeners", () => {
               }),
             });
           }),
-        ),
       });
 
     const first = process_(file, { listeners: [listener()] });
@@ -332,15 +318,15 @@ describe("workflow listeners", () => {
       makeListener({
         name: "fulfil",
         on: "item.create",
-        run: durable(() =>
-          Activity.make({
+        workflow: true,
+        run: () =>
+          Brick.Activity.make({
             name: "charge",
             execute: Effect.suspend(() => {
               calls.push("charge");
               return crash ? Effect.never : Effect.void;
             }),
           }),
-        ),
       });
     const first = process_(file, { listeners: [listener()] });
     await first.record();
@@ -389,14 +375,14 @@ describe("workflow listeners", () => {
       makeListener({
         name: "fulfil",
         on: "item.create",
-        run: durable(() =>
-          DurableClock.sleep({
+        workflow: true,
+        run: () =>
+          Brick.DurableClock.sleep({
             name: "settle",
             duration: "1500 millis",
           }).pipe(
             Effect.andThen(Effect.sync(() => void done.push(Date.now()))),
           ),
-        ),
       });
     const first = process_(file, { listeners: [listener()] });
     await first.record();
@@ -418,7 +404,8 @@ describe("workflow schedules", () => {
     const nightly = makeSchedule({
       name: "nightly",
       every: "1d",
-      run: durable(() => Effect.void),
+      workflow: true,
+      run: () => Effect.void,
     });
     expect(nightly.workflow).toBe(true);
     expect(
@@ -429,12 +416,10 @@ describe("workflow schedules", () => {
       makeSchedule({
         name: "bad",
         every: "1d",
-        workflow: true,
+        workflow: "yes" as never,
         run: () => Effect.void,
-      } as never),
-    ).toThrow(
-      "Schedule 'bad': `workflow: true` is gone. Install @brickkit/workflows (`bun add @brickkit/workflows`), and write `run: durable(run)`.",
-    );
+      }),
+    ).toThrow("workflow must be true or false");
     const { events } = process_(newFile(), { schedules: [nightly] });
     expect(events.describe().schedules).toEqual([
       { name: "nightly", kind: "workflow", every: 86_400_000, enabled: true },
@@ -449,7 +434,8 @@ describe("workflow schedules", () => {
           makeSchedule({
             name: "nightly",
             every: "1d",
-            run: durable(() => Effect.void),
+            workflow: true,
+            run: () => Effect.void,
           }),
         ],
       },
@@ -467,7 +453,8 @@ describe("workflow schedules", () => {
         makeSchedule({
           name: "nightly",
           every: "1d",
-          run: durable((run) => Effect.sync(() => void seen.push(run))),
+          workflow: true,
+          run: (run) => Effect.sync(() => void seen.push(run)),
         }),
       ],
     });
@@ -496,7 +483,8 @@ describe("workflow schedules", () => {
           name: "report",
           every: "1d",
           enabled: false,
-          run: durable((run) => Effect.sync(() => void seen.push(run.trigger))),
+          workflow: true,
+          run: (run) => Effect.sync(() => void seen.push(run.trigger)),
         }),
       ],
     });

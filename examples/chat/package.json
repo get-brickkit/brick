@@ -14,8 +14,6 @@
   "dependencies": {
     "@brickkit/cli": "workspace:*",
     "@brickkit/core": "workspace:*",
-    "@brickkit/sockets": "workspace:*",
-    "@brickkit/schedules": "workspace:*",
     "@effect/sql-sqlite-bun": "catalog:",
     "drizzle-orm": "catalog:",
     "effect": "catalog:"

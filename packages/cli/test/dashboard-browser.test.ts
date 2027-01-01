@@ -18,19 +18,17 @@ import {
 // A workflow and a schedule, because the sidebar hides those pages without one.
 const APP = `import { Effect, Schema } from "effect";
 import * as Brick from "@brickkit/core";
-import { schedule, scheduleTable } from "@brickkit/schedules";
-import { durable, WorkflowEngine, workflowEngine } from "@brickkit/workflows";
 
 const database = Brick.Database("main", {
   sqlite: "app.db",
   tables: {
     outbox: Brick.outboxTable("sqlite"),
-    schedules: scheduleTable("sqlite"),
+    schedules: Brick.scheduleTable("sqlite"),
   },
 });
 const demo = Brick.Service("demo", {
   database,
-  uses: [WorkflowEngine.WorkflowEngine],
+  uses: [Brick.WorkflowEngine.WorkflowEngine],
   events: { echoed: Schema.Struct({ text: Schema.String }) },
 });
 demo.action({
@@ -51,13 +49,14 @@ demo.action({
 demo.listener({
   name: "follow-up",
   on: demo.events.echoed,
-  run: durable(() => Effect.log("followed up")),
+  workflow: true,
+  run: () => Effect.log("followed up"),
 });
-schedule(demo, { name: "tick", every: "1h", run: () => Effect.log("tick") });
+demo.schedule({ name: "tick", every: "1h", run: () => Effect.log("tick") });
 
 export default Brick.App({
   services: [demo],
-  layer: workflowEngine(database),
+  layer: Brick.workflowEngine(database),
   documentation: "../docs",
 });
 `;

@@ -53,7 +53,6 @@ Every key is optional. Paths are relative to the folder that holds `brick.config
 | `entry`                | `src/app.ts`       | the `[entry]` argument                                 | every command                                                                                              |
 | `services`             | `src/services`     | none                                                   | the services manifest, `brick dev` file watching, the layout lint rules                                    |
 | `generated`            | `_brick`           | none                                                   | `services.gen.ts` and the default client contract                                                          |
-| `host`                 | `server`           | `build --host`                                         | `brick add`, `brick lint`, `brick build`. See [What a host has to give](/docs/hosts).                      |
 | `client.output`        | none               | `dev --client`, `gen client --output`                  | `brick dev`, `brick gen client`, bare `brick gen`                                                          |
 | `openapi.output`       | none (stdout)      | `gen openapi --output`                                 | `brick gen openapi`, bare `brick gen`                                                                      |
 | `dev.port`             | `4000`             | `dev --port`                                           | `brick dev`                                                                                                |
@@ -73,18 +72,6 @@ Every key is optional. Paths are relative to the folder that holds `brick.config
 | `lint.rules`           | `{}`               | none                                                   | the same. Maps a rule to `"error"`, `"warn"`, or `"off"`.                                                  |
 | `lint.ignore`          | `[]`               | none                                                   | the same. Glob patterns that no rule checks.                                                               |
 | `lint.verbs`           | `[]`               | none                                                   | the same. Words that `brick/naming` accepts at the start of an action name.                                |
-
-`host` is a name, `"server"`, `"vercel"` or `"cloudflare"`, or an object with the name and its options:
-
-```ts title="brick.config.ts"
-import { defineConfig } from "@brickkit/cli/config";
-
-export default defineConfig({
-  host: { name: "vercel", plan: "hobby", background: "elsewhere" },
-});
-```
-
-`server` takes `sleeps: true`, `vercel` takes `plan` and `background: "elsewhere"`, and `cloudflare` takes no option.
 
 The services manifest is `<generated>/services.gen.ts`. It imports every definition file under `services`, so each one registers itself. See [Project structure](/docs/project-structure) for the file names it looks for.
 
@@ -111,6 +98,6 @@ brick.config.ts: lint.rules: Brick: brick/no-cross-service-tables is always an e
 
 ## Runtime settings stay in Brick.App()
 
-The config file holds tooling settings only. What the app does at run time is an option of `Brick.App()` in the entry: `prefix`, `docs`, `use`, `events`, `role`, `dashboard` for production, and the socket broker. That way the app behaves the same under `brick dev`, `brick start`, a built server, and a test that imports it.
+The config file holds tooling settings only. What the app does at run time is an option of `Brick.App()` in the entry: `prefix`, `docs`, `telemetry`, `events`, `role`, `dashboard` for production, and the socket broker. That way the app behaves the same under `brick dev`, `brick start`, a built server, and a test that imports it.
 
 Secrets never go in `brick.config.ts`. Declare them with an Effect `Config`, in the `config` of a service. The [`no-env-outside-secrets`](/docs/cli/lint#no-env-outside-secrets) lint rule reports a direct read of `process.env` outside `secrets.ts` and config files.

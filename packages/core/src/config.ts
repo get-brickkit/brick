@@ -28,24 +28,11 @@ export function checkRecord(owner: string, config: ConfigRecord): void {
       );
 }
 
-// One for all copies of this package, as for `BrickError`: a secret may be read by another copy than the one that asks.
-const CONFIG_PROBLEM = Symbol.for("brickkit.core.config-problem");
-
 /**
  * Config that is missing or wrong. It names the variables, and never holds a
  * value: not in the message, and not in a cause.
  */
 export class ConfigProblem extends Error {
-  get [CONFIG_PROBLEM]() {
-    return true;
-  }
-  static override [Symbol.hasInstance](value: unknown): boolean {
-    return (
-      (value as { [CONFIG_PROBLEM]?: true } | null | undefined)?.[
-        CONFIG_PROBLEM
-      ] === true
-    );
-  }
   override readonly name = "ConfigProblem";
   constructor(
     readonly missing: readonly string[],
@@ -405,13 +392,8 @@ export const withOtherProblems = (
     return new ConfigProblem([...missing], [...invalid], own ? "" : note);
   });
 
-// One for all copies of this package: a verifier that one copy made is checked at the start of an app of another.
-const HELD = Symbol.for("brickkit.core.held-configs");
-// Not `??=`: with it on `globalThis`, Bun's compiler keeps every API of Bun in the executable.
 /** The configs a value was made with (a database, a driver, a verifier), for the check at start. */
-const held: WeakMap<object, readonly AnyConfig[]> =
-  (globalThis as any)[HELD] ?? new WeakMap();
-(globalThis as any)[HELD] = held;
+const held = new WeakMap<object, readonly AnyConfig[]>();
 
 /** Notes which of `settings` are a `Config`, on the value made with them. */
 export function holdConfigs<T extends object>(

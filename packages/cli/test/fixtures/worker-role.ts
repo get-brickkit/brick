@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import * as Brick from "@brickkit/core";
 import { eventsDatabase } from "./events-factory";
-import { schedule, scheduleTable } from "@brickkit/schedules";
 
 // A process of its own: it prints the role its background work sees, the
 // pending event it delivers, and the schedule it runs.
@@ -34,7 +33,7 @@ new Database(file).run(`create table brick_schedules (
   runs text not null
 )`);
 const schedules = Brick.Database("worker_role_schedules", {
-  tables: { schedules: scheduleTable("sqlite") },
+  tables: { schedules: Brick.scheduleTable("sqlite") },
   sqlite: file,
 });
 
@@ -47,7 +46,7 @@ recorder.listener({
   run: () => Effect.sync(() => console.log("delivered: evt_role")),
 });
 const ticker = Brick.Service("worker_role_schedules", { database: schedules });
-schedule(ticker, {
+ticker.schedule({
   name: "tick",
   every: "1h",
   run: () => Effect.sync(() => console.log("scheduled: tick")),

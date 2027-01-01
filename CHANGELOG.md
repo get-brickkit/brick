@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli`, `@brickkit/alchemy`, `@brickkit/files`, `@brickkit/schedules`, `@brickkit/sockets`, `@brickkit/telemetry`, `@brickkit/webhooks` and `@brickkit/workflows`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
+What changed in Brick, for the people who build on it. One version covers `@brickkit/core`, `@brickkit/cli` and `@brickkit/alchemy`. You can also read this at [brickkit.dev/changelog](https://www.brickkit.dev/changelog).
 
 ## Unreleased
 
@@ -31,29 +31,22 @@ Effect makes a tracing span for each middleware and handler of a request, also w
 Brick.App({ services, unrecordedSpans: false });
 ```
 
-A route that reads one post then takes 31.4 µs of CPU instead of 34.1, and 30.8 instead of 32.9 in an executable. With `telemetry()` of `@brickkit/telemetry`, a `dashboard`, or a `Tracer` in the `layer` or the host of your app, you get every span as before. Without them, `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides hears nothing, and a logged error no longer names the handlers it passed through. That is why you choose it, and not we. ([#462](https://github.com/get-brickkit/brick/pull/462) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-
-### 📟 Your error tracker hears about the crashes at night too
-
-`onError` told your tools about requests. A listener, a schedule, a background loop or a socket that crashed told the terminal, and the terminal was asleep. Now one line covers the whole app:
-
-```ts
-const Reports = Brick.reportFailures(({ error, where }) =>
-  Sentry.captureException(error, { tags: { ...where } }),
-);
-
-export default Brick.App({ services, layer: Reports });
-```
-
-`where` says which place it was, such as the listener `send-receipt` on its second try. You get each failure once, and no 404s. No request, header or body goes along, and `Sensitive` values are taken out. When your tool is down, Brick logs that, and your app goes on. It works for Sentry, PostHog or a table of your own. [Errors](https://www.brickkit.dev/docs/errors#send-failures-to-your-own-tools) has the details.
-
-A logger in your `layer` now gets every failure that Brick logs while your app runs, also those of requests, sockets and background loops, which went around it to the console. And three crashes that nobody heard of are told of now: a defect in your own workflow, a cleanup that crashes beside an error that was answered, and an answer that breaks after its call, such as a 409 with a `BigInt` in its details. ([#463](https://github.com/get-brickkit/brick/pull/463) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+A route that reads one post then takes 31.4 µs of CPU instead of 34.1, and 30.8 instead of 32.9 in an executable. With `telemetry`, or a `Tracer` in the `layer` or the host of your app, you get every span as before. Without them, `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides hears nothing, and a logged error no longer names the handlers it passed through. That is why you choose it, and not we. ([#462](https://github.com/get-brickkit/brick/pull/462) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🧳 The executable packs lighter
 
 Your compiled server took Bun features along that it could not reach, like a suitcase full of ski boots for a week at the beach. Bun keeps whatever it cannot rule out, and a few lines in Brick and Effect left it unsure. The build now writes them so that Bun can tell. Your app answers as before.
 
-You open the suitcase yourself, though: with the default settings, the file is as large as it was. With `build.bundle: true`, this change alone took a small app from 68.1 to 58.1 MB on Linux, where a bundle used to make the file larger, and from 53.9 to 51.2 MB on macOS. An app on Postgres went from 70.1 to 62.5 MB on Linux. An app that exports no traces gets smaller without a setting: see the telescope below. ([#464](https://github.com/get-brickkit/brick/pull/464) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
+You open the suitcase yourself, though: with the default settings, the file is as large as it was. With `build.bundle: true`, a small app went from 68.1 to 58.1 MB on Linux, where a bundle used to make the file larger, and from 53.9 to 51.2 MB on macOS. An app that does not use telemetry can leave it out. That now takes a small app from 61.7 to 56.5 MB on Linux and from 54.9 to 49.2 MB on macOS, without a bundle:
+
+```ts
+build: {
+  compile: true,
+  trim: { remove: ["brick:telemetry"] },
+},
+```
+
+With both, it is 52.9 MB on Linux and 45.3 MB on macOS. An app on Postgres gains only from the bundle: 70.1 to 62.5 MB on Linux. ([#464](https://github.com/get-brickkit/brick/pull/464) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
 ### 🧾 The build tells you what else can go
 
@@ -68,244 +61,9 @@ build: {
 
 It names only features that save at least 0.1 MB each. For a small app, the whole list saves about 3 MB on Linux and 4 MB on macOS. The check reads text, so it cannot see everything: a removed feature that is used after all throws `ERR_FEATURE_REMOVED`. Test the executable after you add a name. ([#464](https://github.com/get-brickkit/brick/pull/464) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
 
-### 🏕️ Your host tells you before, not after
-
-You added a nightly schedule and deployed to Vercel. The API answered, and the schedule never ran, because a function stops between requests. Nothing said so, then or later. Now you name the host:
-
-```ts
-export default defineConfig({ host: "vercel" });
-```
-
-`brick lint` and `brick build --host vercel` then say what would not run there and what to do: schedules, listeners, workflows, sockets, a SQLite file, a rate limit in `memory()`. `brick add` adds a note to a new schedule, workflow, listener or socket. An error stops the build. When a worker with `BRICK_ROLE=worker` runs on the same database, `background: "elsewhere"` says so, and a built app with listeners or schedules takes the role `api`. An app on a server that stays up hears nothing new. [What a host has to give](https://www.brickkit.dev/docs/hosts) has the list.
-
-A `KeyValueDriver` of your own can set `shared: false` when each process has its own values, as `memory()` now does. ([#465](https://github.com/get-brickkit/brick/pull/465) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-
-### 📦 Schedules got their own place
-
-Every app carried the scheduler, also the app that had never wanted anything done at 3 in the morning. Schedules now live in `@brickkit/schedules`, and you install it when you have one.
-
-```ts
-// Before
-export const schedules = Brick.scheduleTable("sqlite");
-export const prune = reports.schedule({
-  name: "prune",
-  cron: "0 3 * * *",
-  run,
-});
-
-// Now
-import { schedule, scheduleTable } from "@brickkit/schedules";
-
-export const schedules = scheduleTable("sqlite");
-export const prune = schedule(reports, {
-  name: "prune",
-  cron: "0 3 * * *",
-  run,
-});
-```
-
-There is no alias: your app does not start until both calls have moved, and an old `service.schedule` tells you the new one. Your table, its rows, `app.events.schedules` and the dashboard did not move an inch. A script rewrites the calls for you, and [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21) shows how. ([#467](https://github.com/get-brickkit/brick/pull/467) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-
-### 🧵 Workflows followed the schedules out the door
-
-Schedules got a place of their own, and the durable workflows saw the empty boxes. They now live in `@brickkit/workflows`, and you install it when you have one. `workflow: true` next to `run` becomes a `durable` around it:
-
-```ts
-// Before
-orders.listener({
-  name: "refund",
-  on: orders.events.cancelled,
-  workflow: true,
-  run,
-});
-Brick.App({ services, layer: Brick.workflowEngine(database) });
-
-// Now
-import { durable, workflowEngine } from "@brickkit/workflows";
-
-orders.listener({
-  name: "refund",
-  on: orders.events.cancelled,
-  run: durable(run),
-});
-Brick.App({ services, layer: workflowEngine(database) });
-```
-
-There is no alias. `Activity`, `Workflow`, `DurableClock`, `DurableDeferred`, `WorkflowEngine` and the rest come from the new package, and `build.trim.remove` no longer takes `brick:workflows`. Your table, the workflow names, `app.workflowRuns()` and the dashboard stay as they were, and a run that is open when you upgrade finishes afterwards. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21) has each old and new call. ([#469](https://github.com/get-brickkit/brick/pull/469) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-
-### 🗄️ And the files took their cabinet
-
-Not every app keeps files, and every app carried the cabinet. `Brick.Files` and `Brick.s3` now live in `@brickkit/files`, and you install it when you keep files. A service lists them in `uses`, next to everything else its handlers use:
-
-```ts
-// Before
-export const receipts = Brick.Files("receipts", { driver: Brick.s3() });
-const orders = Brick.Service("orders", { files: [receipts] });
-
-// Now
-import { files, s3 } from "@brickkit/files";
-
-export const receipts = files("receipts", { driver: s3() });
-const orders = Brick.Service("orders", { uses: [receipts] });
-```
-
-There is no alias. `Brick.Storage` now takes key-value drivers only, so a `Brick.Storage({ driver: s3() })` becomes `files(name, { driver: s3() })`, and `Brick.App({ files })` is gone. The name is no part of a key, so the new name finds the files that are there. Stored files, signed links and `/_brick/files` do not change. `UploadedFile`, `UploadedFiles` and `static` stay in `@brickkit/core`. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#files-are-in-brickkitfiles) has each old and new call. ([#470](https://github.com/get-brickkit/brick/pull/470) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-
-### 🪝 Webhooks got their own front door
-
-A stranger who rings at 4 in the morning with news about a payment deserves a door of their own. Webhooks now live in `@brickkit/webhooks`, and you install it when a provider calls your app. `service.webhook` becomes a function that takes the service, and the verifiers come with it:
-
-```ts
-// Before
-billing.webhook({
-  name: "stripe",
-  verify: Brick.stripeSignature({ secret }),
-  input,
-  eventId,
-  execute,
-});
-
-// Now
-import { stripeSignature, webhook } from "@brickkit/webhooks";
-
-webhook(billing, {
-  name: "stripe",
-  verify: stripeSignature({ secret }),
-  input,
-  eventId,
-  execute,
-});
-```
-
-There is no alias. Routes, statuses, OpenAPI and the dashboard stay as they were. So do the keys that remember handled events: a delivery that was handled before the upgrade is still known after it. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#webhooks-are-in-brickkitwebhooks) has each old and new call. ([#471](https://github.com/get-brickkit/brick/pull/471) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-
-### 🔌 Sockets unplugged, politely
-
-Most apps never keep a line open, so why carry the switchboard? Sockets now live in `@brickkit/sockets`, and you install it when something holds a connection open. `service.socket` and `service.rawSocket` become functions that take the service:
-
-```ts
-// Before
-export const live = chat.socket({ name: "live", input, output, handlers });
-Brick.App({ services, sockets: { broker: Brick.redisBroker() } });
-
-// Now
-import { redisBroker, socket } from "@brickkit/sockets";
-
-export const live = socket(chat, { name: "live", input, output, handlers });
-Brick.App({ services, sockets: { broker: redisBroker() } });
-```
-
-There is no alias. Your front end stays as it is: the client in `@brickkit/core/client`, the protocol, the close codes, the paths and the generated contract do not change. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#sockets-are-in-brickkitsockets) has each old and new call. ([#472](https://github.com/get-brickkit/brick/pull/472) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-
-### 🔭 The telescope is sold separately
-
-Your app sent its traces nowhere, and still carried everything it takes to send them. The exporter over OTLP now lives in `@brickkit/telemetry`, and you install it when you have a backend to look into.
-
-```ts
-// Before
-Brick.App({ services, telemetry: { otlp: { url } } });
-
-// Now
-import { telemetry } from "@brickkit/telemetry";
-
-Brick.App({ services, use: [telemetry({ otlp: { url } })] });
-```
-
-There is no alias. The `telemetry` option stops your app, whatever its value, and names the package. `telemetry: true` and `telemetry: false` are gone too: take them out. `brick dev` and the dashboard record spans and show them without the package. An app that had `true`, no `dashboard` and no export now records none, so its answers carry no `traceparent`, and an `x-trace-id` that Brick makes starts with `tr_`. `Brick.spanStore` stays empty there, and with `unrecordedSpans: false` too, `Effect.currentSpan` fails in a handler. For an app that exports, the headers, the span names, what is sent and the `OTEL_*` variables do not change.
-
-One fix came along. In 0.21, an export without a name for your service made every request answer 500. Now it is sent as `unknown_service`.
-
-A small app without the package, with one action, bundled with `Bun.build` and minified, went from 558 to 510 KB with this change. As an executable on macOS, it is 48.8 MB without the package and 54.5 MB with it. The exporter does not work on Cloudflare Workers yet. [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#telemetry-is-in-brickkittelemetry) has the details. ([#473](https://github.com/get-brickkit/brick/pull/473) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-
-### 🏡 Your page stops phoning its own house
-
-A React page that renders on the same server as your actions called them over HTTP, like ringing your own doorbell to ask what is in the fridge. The server had to know its own address for that. Now the call stays in the process:
-
-```tsx
-const api = createRequestClient({ app, request, contract });
-const orders = await api.orders.list();
-```
-
-The call has the user of the page's request, with your middleware and the same errors as everywhere else. When the browser leaves, open calls end. `onSetCookie` gets the cookies that an action sets, and `forward` says which headers go along: `cookie`, `authorization` and `traceparent` by default. It comes from `@brickkit/core/client` and works on Bun and Node. A page for the browser that does not use it does not carry it.
-
-Make one client for each request and never share it, because it carries the user. A call in the process has no client address, so a `rateLimit` with `per: "ip"` does not count it.
-
-[React without a framework](https://www.brickkit.dev/docs/client/react-without-a-framework) shows streaming, errors, state in the page and emails. The guides for TanStack Start use it too, and no longer need `APP_URL`. ([#476](https://github.com/get-brickkit/brick/pull/476) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-
-### 📮 An upload that you gave up does not replace your file
-
-On Bun, an upload to S3 that you gave up could still replace the file at that id. This happened when a `putStream` was interrupted, by a timeout or by a client that left, after the stream had been read to its end: the effect ended with the interruption, and the new file was there. Against an S3 that did not answer, the effect did not end at all. Bun's own S3 client does not stop when it is told to. Node was not affected.
-
-`@brickkit/files` now has one S3 client for Bun and Node, and it stops. The old file stays, and the effect ends after the upload is given up, so Brick aborts a failed upload before you hear of it. `put` stops in the same way. R2 on Cloudflare cannot stop a `put` that it has begun, nor can a driver of your own that does nothing with the new `signal`: there an interrupted `put` now waits until the write is done, and the new file is stored. One case is left, and it is S3's: when S3 already had the whole upload, the new file can be there. [Files and storage](https://www.brickkit.dev/docs/files-and-storage#the-last-moment-of-an-upload-to-s3) has the details.
-
-More works on Bun now: a long `download` name, and a key of 1,024 bytes. On both, `get` fails for a bucket that does not exist, where it said that there was no such file, and reads files when the clock of your server is up to 15 minutes slow. When S3 stored a large upload and its answer got lost, you no longer hear that it failed. A file on disk that gets longer or shorter while `put` sends it is an error, and the old file stays. Your settings, variables, files and links work as before, but for the list under "Before you upgrade".
-
-Uploads to S3 need more memory on Bun, as Bun's client copied less. One stream of 300 MB takes the app to 156 MB at its peak, from 104. Six uploads of about 100 MB at once take it to between 440 and 690 MB, from about 250. The times are about the same. On Node 24, 1,000 small streams, 20 at a time, peak at 305 MB instead of 670. We tested it on MinIO, and not on AWS S3 itself. ([#477](https://github.com/get-brickkit/brick/pull/477) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-
-### 🚪 Node can answer the door
-
-You wrote `app.listen(4000)`, started it with `node`, and got `Bun is not defined`. Now the same app serves on Node 22.19 or newer, with its sockets. Add one package:
-
-```sh
-npm install @effect/platform-node
-```
-
-```ts
-// The same file on Bun and on Node.
-app.listen(Number(process.env.PORT ?? 4000));
-```
-
-A host that takes a `node:http` server gets one from `createServer(app)` of `@brickkit/core/node`. On Bun, `listen` still uses `Bun.serve`. On Node an answer that is there at once goes out with its length and a stream goes out as it comes, and the few places where the two differ are on the docs page.
-
-What is not there yet: SQLite, `redis()`, `redisBroker()`, `static` and the `brick` command, so no `brick dev` or `brick build` on Node. Use Bun for those. A taken port is also reported later on Node: `app.start()` rejects and the process exits with code 1. [Serve on Node](https://www.brickkit.dev/docs/node) has the list. ([#478](https://github.com/get-brickkit/brick/pull/478) by [@Chandraprakash-Darji](https://github.com/Chandraprakash-Darji))
-
 ### Before you upgrade
 
-**If your app has a schedule, a workflow, a webhook or a socket, keeps files, or has a `telemetry` option,** move to the new packages:
-
-1. Run `bun add @brickkit/core`, and add the package of each thing that your app has:
-
-   | Your app has             | Add                   |
-   | ------------------------ | --------------------- |
-   | a schedule               | `@brickkit/schedules` |
-   | a workflow               | `@brickkit/workflows` |
-   | files                    | `@brickkit/files`     |
-   | a webhook                | `@brickkit/webhooks`  |
-   | a socket or a raw socket | `@brickkit/sockets`   |
-   | `telemetry: { otlp }`    | `@brickkit/telemetry` |
-
-2. Run the codemod once, as [Upgrade from 0.21](https://www.brickkit.dev/docs/upgrade-from-0-21#run-the-codemod) shows. It rewrites the calls and the imports, and prints what it leaves to you. Give each `Brick.Storage` of files a name by hand.
-3. Take `telemetry: true` and `telemetry: false` out, if the codemod did not. If something reads `traceparent` or the trace id of an app that had `true` and no `dashboard`, read [what changes](https://www.brickkit.dev/docs/upgrade-from-0-21#what-to-do-with-true-and-false) first.
-4. Upgrade all `@brickkit` packages together, to the same version.
-
-If only an endpoint or a background loop uses some files, put them in the `uses` of a service too.
-
-There is no migration to run. `brick add schedule`, `brick add workflow`, `brick add webhook` and `brick add socket` now need their package in your `package.json`. If `build.trim.remove` in your `brick.config.ts` names `brick:workflows`, `brick:files`, `brick:webhooks` or `brick:sockets`, take the name out, or a build of an executable stops.
-
-**If your app keeps files in S3,** there is nothing to move. Look here if one of these is yours:
-
-- On Bun, a text or JSON file is now stored with the type that `put` returns, such as `text/plain`. Bun's client added `;charset=utf-8`. This matters only when something else reads your bucket.
-- On Bun, the `S3_*` and `AWS_*` variables are now read at the first call, and not when the process starts. Do not delete them from `process.env` before that.
-- On Bun, an `endpoint` with a scheme other than `http://` or `https://` is now an error.
-- On Bun, a space or a line break in `region`, `accessKeyId` or `sessionToken` is now an error that names the setting. Trim the value, such as `S3_REGION`.
-- On Bun, a `put` of a file on disk fails when the file gets longer or shorter meanwhile, such as a log that your app still writes to. Copy it first.
-- On Bun, the code in the message of a `StorageError` can be another one, such as `ECONNREFUSED` for `ConnectionRefused` and `HTTP_403` for `UnknownError`. This matters only when something reads that text.
-- On Node, an `S3_*` variable that is set but empty now counts, as on Bun: the `AWS_*` one is not used in its place. Unset it to use that.
-- On Node, a backslash in `prefix` now counts as `/`, and `s3://` in front of it is left out, as on Bun. Files that Node stored with such a prefix are under the old key: move them.
-
-**If your app runs on Vercel** and `brick build` named no host for it, such as one mounted through `app.fetch`, it now warns once at the start when it has listeners or schedules. Run a worker with `BRICK_ROLE=worker` on its database, and set `BRICK_ROLE=api` on Vercel. `brick lint` needs no change until you set `host`.
-
-**If your `layer` has a logger of its own,** failures now go to it and no longer to the console as well. Does an alert read stderr for them? Then point it at your logger, or add yours beside Brick's with `Logger.layer([mine], { mergeWithExisting: true })`.
-
-Without one, everything is printed where it was. If something reads your logs by their exact text, look at these lines again:
-
-- The lines that start with `[Brick events]`, `[Brick schedules]` and `[Brick] Workflow` have `[ERROR]` or `[WARN]` in front, as the others do.
-- A crash in a raw socket is logged as `[Brick socket <service>.<name>] <callback>` with the error, and no longer as an object.
-- When a listener, a schedule or a socket fails because an action that it ran has failed, the cause is in the line of the action. The second line only names the listener.
-- New lines start with `[Brick] Workflow '<name>' failed` and `[Brick] A response could not be sent`.
-- `MinimumLogLevel` now counts for the lines about events, schedules and workflows too, with any logger, and for all failures with one of your own.
-- A 5xx error that your code keeps in a constant and fails with again is logged each time, and not only the first time.
-- The line of a failed `onError` or `onResponse` hook has no `{}` in it.
+Nothing to prepare.
 
 ### Thank you
 

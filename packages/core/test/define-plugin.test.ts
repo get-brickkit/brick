@@ -8,8 +8,6 @@ import { version } from "../package.json";
 import { OUTBOX_DDL, SCHEDULES_DDL } from "./events-helpers";
 import { get, postJson, track } from "./helpers";
 import { waitFor } from "./socket-helpers";
-import { schedule, scheduleTable } from "../../schedules/src";
-import { socket } from "../../sockets/src";
 
 class Labeller extends Context.Service<Labeller, { label: string }>()(
   "test/define-plugin/Labeller",
@@ -414,43 +412,6 @@ describe("app part and lifecycle", () => {
     );
   });
 
-  it("a plugin never starts once the app stops, however late its layer is ready", async () => {
-    // Each round lets the layer end one step later, while the app stops.
-    for (let steps = 0; steps < 30; steps++) {
-      const calls: string[] = [];
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const plugin = Brick.Plugin({
-        name: "@acme/late",
-        app: ({ on }) => {
-          on("start", () => Effect.sync(() => void calls.push("start")));
-          on("stop", () => Effect.sync(() => void calls.push("stop")));
-        },
-      });
-      const app = Brick.App({
-        services: [],
-        plugins: [plugin()],
-        layer: Layer.effectDiscard(Effect.promise(() => promise)),
-        sockets: {
-          broker: {
-            // `stop` calls it just before it stops the plugins.
-            close: () => {
-              void (async () => {
-                for (let i = 0; i < steps; i++) await Promise.resolve();
-                resolve();
-              })();
-            },
-          } as never,
-        },
-      });
-      const started = app.start().then(
-        () => "ready",
-        () => "refused",
-      );
-      await app.stop();
-      expect([steps, await started, calls]).toEqual([steps, "refused", []]);
-    }
-  });
-
   it("a failed start stops what started and rethrows", async () => {
     const calls: string[] = [];
     const ok = Brick.Plugin({
@@ -597,7 +558,7 @@ describe("app part and lifecycle", () => {
         ),
     });
     const service = Brick.Service("chat");
-    socket(service, {
+    service.socket({
       name: "live",
       input: {},
       output: {},
@@ -648,7 +609,7 @@ describe("app part and lifecycle", () => {
   it("stops the plugins even when a socket dispose fails", async () => {
     const calls: string[] = [];
     const service = Brick.Service("chat");
-    socket(service, {
+    service.socket({
       name: "live",
       input: {},
       output: {},
@@ -802,7 +763,7 @@ describe("plugin services", () => {
     const database = Brick.Database("listened", {
       tables: {
         outbox: Brick.outboxTable("sqlite"),
-        schedules: scheduleTable("sqlite"),
+        schedules: Brick.scheduleTable("sqlite"),
       },
       sqlite: ":memory:",
     });
@@ -823,7 +784,7 @@ describe("plugin services", () => {
             seen.push((yield* Mailer).send("listener"));
           },
         });
-        schedule(service, {
+        service.schedule({
           name: "digest",
           every: "1h",
           run: function* ({ ctx }) {

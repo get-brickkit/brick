@@ -6,12 +6,6 @@ snippets: checked
 
 A schedule runs an Effect on a cron expression or at a fixed interval. Its state lives in a database table, so each due time runs once however many processes run the app, and a deploy carries on where the last process stopped.
 
-Schedules are a package of their own. Install it beside `@brickkit/core`, and give all `@brickkit` packages the same version:
-
-```sh
-bun add @brickkit/core @brickkit/schedules
-```
-
 ```ts
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 const sessions = sqliteTable("sessions", {
@@ -20,17 +14,16 @@ const sessions = sqliteTable("sessions", {
 });
 // ---cut---
 import * as Brick from "@brickkit/core";
-import { schedule, scheduleTable } from "@brickkit/schedules";
 import { lt } from "drizzle-orm";
 import { Effect } from "effect";
 
 const database = Brick.Database("auth", {
   sqlite: "./app.db",
-  tables: { sessions, schedules: scheduleTable("sqlite") },
+  tables: { sessions, schedules: Brick.scheduleTable("sqlite") },
 });
 const auth = Brick.Service("auth", { database });
 
-schedule(auth, {
+auth.schedule({
   name: "delete-expired-sessions",
   cron: "0 3 * * *",
   timeZone: "Europe/Berlin",
@@ -43,7 +36,7 @@ schedule(auth, {
 export default Brick.App({ services: [auth] });
 ```
 
-`schedule(service, config)` declares a schedule on a service. An app that serves the service runs it, so there is no list to add it to. An app with a schedule needs no `events` option, which only tunes delivery. `ctx.db` is the service's database. What else `run` reads from the app's `layer` goes in the service's [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls).
+`service.schedule` declares a schedule on a service. An app that serves the service runs it, so there is no list to add it to. An app with a schedule needs no `events` option, which only tunes delivery. `ctx.db` is the service's database. What else `run` reads from the app's `layer` goes in the service's [`uses`](/docs/services-and-actions#uses-lists-what-a-service-calls).
 
 ## The schedule table holds the state
 
@@ -73,9 +66,7 @@ import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 const rates = Brick.Service("rates");
 // ---cut---
-import { schedule } from "@brickkit/schedules";
-
-schedule(rates, {
+rates.schedule({
   name: "refresh-exchange-rates",
   every: "6h",
   jitter: "5m",
@@ -113,8 +104,7 @@ A due time can pass while no process runs the schedules, such as during a long d
 | `backoff`     | `"1m"`  | The wait before the first retry. It doubles on each retry. `0` retries at once. |
 | `jitter`      | none    | A random delay of up to this much, added to every due time.                     |
 | `enabled`     | `true`  | `false` stops the schedule from running on its own. A manual run still works.   |
-
-To make `run` a durable workflow, write `run: durable(run)` with `durable` of `@brickkit/workflows`. See [Workflows](/docs/workflows).
+| `workflow`    | `false` | `true` makes `run` a durable workflow. See [Workflows](/docs/workflows).        |
 
 ## Schedules run where events are delivered
 

@@ -1,6 +1,5 @@
 import { Effect, Schema } from "effect";
 import * as Brick from "@brickkit/core";
-import { socket } from "@brickkit/sockets";
 
 class Rude extends Schema.TaggedError<Rude>()(
   "Rude",
@@ -29,7 +28,7 @@ hello.action({
         }),
 });
 
-socket(hello, {
+hello.socket({
   name: "live",
   description: "Echoes what it hears",
   allowMissingOrigin: true,
@@ -54,6 +53,7 @@ const [port, token] = (process.env.EFFECT_DASHBOARD ?? "").split(":");
 export default Brick.App({
   services: [hello],
   requestLogging: false,
+  telemetry: true,
   ...(port && {
     dashboard: { port: Number(port), auth: { token }, mcp: true },
   }),

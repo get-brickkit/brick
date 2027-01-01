@@ -3,7 +3,6 @@ import { join, resolve } from "node:path";
 import * as Brick from "@brickkit/core";
 import { createBrickClient } from "@brickkit/core/client";
 import { Effect, Schema } from "effect";
-import { hmacSignature, webhook } from "../../webhooks/src";
 import { generateClientContract } from "../src/client-contract";
 import { tempProject } from "./helpers";
 
@@ -527,10 +526,10 @@ api.files.upload({ file: "a.txt", name: "a" });
 it("leaves webhooks out of the browser contract and the useService types", () => {
   const service = Brick.Service("billing");
   service.action({ name: "charge", execute: () => Effect.succeed("ok") });
-  webhook(service, {
+  service.webhook({
     name: "payments",
     replay: false,
-    verify: hmacSignature({ secret: "secret", header: "x-signature" }),
+    verify: Brick.hmacSignature({ secret: "secret", header: "x-signature" }),
     input: Schema.Struct({ type: Schema.String }),
     execute: () => Effect.void,
   });

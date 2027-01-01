@@ -4,13 +4,7 @@ description: How a typed socket carries schema-checked events both ways, sends t
 snippets: checked
 ---
 
-`socket(service, { ... })` declares a WebSocket route with typed events in both directions. The client sends the events in `input`, the server sends the events in `output`, and each payload is checked against its `effect/Schema`. The service's middleware decides who connects, and rooms decide who receives what. It comes from a package of its own, `@brickkit/sockets`:
-
-```sh
-bun add @brickkit/core @brickkit/sockets
-```
-
-The browser client stays in `@brickkit/core/client`, so a front end needs no new package.
+`service.socket()` declares a WebSocket route with typed events in both directions. The client sends the events in `input`, the server sends the events in `output`, and each payload is checked against its `effect/Schema`. The service's middleware decides who connects, and rooms decide who receives what.
 
 ```ts
 import { Context } from "effect";
@@ -28,7 +22,6 @@ const Authenticated = Brick.Middleware({
 });
 // ---cut---
 import * as Brick from "@brickkit/core";
-import { socket } from "@brickkit/sockets";
 import { Effect, Schema } from "effect";
 
 const chat = Brick.Service("chat", { middleware: [Authenticated] });
@@ -39,7 +32,7 @@ const Message = Schema.Struct({
   text: Schema.String,
 });
 
-const live = socket(chat, {
+const live = chat.socket({
   name: "live",
   input: { ping: Schema.Null },
   output: { message: Message, pong: Schema.Null },
@@ -104,13 +97,12 @@ One connection can be in 100 rooms at once. Change the limit with `maxRooms`.
 
 ```ts
 import * as Brick from "@brickkit/core";
-import { socket } from "@brickkit/sockets";
 import { Effect, Schema } from "effect";
 
 const chat = Brick.Service("chat");
 const present = new Map<string, Set<string>>();
 
-socket(chat, {
+chat.socket({
   name: "live",
   input: { ping: Schema.Null },
   output: { pong: Schema.Null },
@@ -143,7 +135,6 @@ An emit inside a transaction should not reach clients when the transaction rolls
 
 ```ts
 import * as Brick from "@brickkit/core";
-import { socket } from "@brickkit/sockets";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 const messages = sqliteTable("messages", {
@@ -161,7 +152,7 @@ const Row = Schema.Struct({
   room: Schema.String,
   text: Schema.String,
 });
-const live = socket(chat, {
+const live = chat.socket({
   name: "live",
   input: {},
   output: { message: Row },
@@ -202,19 +193,18 @@ Replay positions are signed with a secret. By default the secret is random per p
 
 ```ts
 import * as Brick from "@brickkit/core";
-import { redisBroker } from "@brickkit/sockets";
 import { Config } from "effect";
 // ---cut---
 export default Brick.App({
   services: [],
   sockets: {
-    broker: redisBroker({ url: Config.Redacted("REDIS_URL") }),
+    broker: Brick.redisBroker({ url: Config.Redacted("REDIS_URL") }),
     secret: process.env.SOCKET_SECRET,
   },
 });
 ```
 
-`redisBroker` reads `REDIS_URL` when you pass no `url`, then falls back to `redis://localhost:6379`. While Redis is unreachable, it holds up to 1000 emits (`queue`) and reconnects with a growing delay. `redisBroker` needs Bun, and does [not work on Node yet](/docs/node). A broker that you write yourself implements the `SocketBroker` interface. Topics are `<service>.<socket>:<room>`.
+`redisBroker` reads `REDIS_URL` when you pass no `url`, then falls back to `redis://localhost:6379`. While Redis is unreachable, it holds up to 1000 emits (`queue`) and reconnects with a growing delay. A broker that you write yourself implements the `SocketBroker` interface. Topics are `<service>.<socket>:<room>`.
 
 ## Sockets need a listening server
 

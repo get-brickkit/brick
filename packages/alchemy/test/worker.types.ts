@@ -1,9 +1,7 @@
 // Compile-time checks for `Worker`: `bun run typecheck` fails when one regresses.
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Brick from "@brickkit/core";
-import { files } from "@brickkit/files";
 import { Context, Effect, Layer } from "effect";
-import { WorkflowEngine } from "effect/workflow";
 import * as BrickCloudflare from "../src/cloudflare";
 
 class Mailer extends Context.Service<Mailer, { id: string }>()(
@@ -17,10 +15,11 @@ const BillingLive = Layer.succeed(Billing)({ id: "b" });
 
 const shopDb = Brick.Database("shop", { engine: "postgres", tables: {} });
 const ledgerDb = Brick.Database("ledger", { engine: "postgres", tables: {} });
-const receipts = files("receipts");
+const receipts = Brick.Files("receipts");
 const orders = Brick.Service("orders", {
   database: shopDb,
-  uses: [Mailer, Billing, receipts],
+  uses: [Mailer, Billing],
+  files: [receipts],
 });
 const billing = Brick.Service("billing", { database: ledgerDb });
 const app = Brick.App({ services: [orders, billing] });
@@ -86,7 +85,7 @@ void BrickCloudflare.Worker("Own", { main, app: own, databases: { shop } });
 // The workflow engine is this package's to provide.
 const durable = Brick.Service("durable", {
   database: shopDb,
-  uses: [WorkflowEngine.WorkflowEngine],
+  uses: [Brick.WorkflowEngine.WorkflowEngine],
 });
 void BrickCloudflare.Worker("Durable", {
   main,

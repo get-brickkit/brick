@@ -1,27 +1,20 @@
 ---
 title: Webhooks
-description: How a webhook of @brickkit/webhooks runs your code only for deliveries the provider signed, and only once per event.
+description: How service.webhook runs your code only for deliveries the provider signed, and only once per event.
 snippets: checked
 ---
 
-`webhook(service, { ... })` declares a route that a provider such as Stripe or Twilio calls. It comes from a package of its own, `@brickkit/webhooks`:
-
-```sh
-bun add @brickkit/core @brickkit/webhooks
-```
-
-Brick verifies the raw body against the provider's signature before anything else runs, then drops a delivery it has already handled.
+`service.webhook` declares a route that a provider such as Stripe or Twilio calls. Brick verifies the raw body against the provider's signature before anything else runs, then drops a delivery it has already handled.
 
 ```ts title="src/billing.ts"
 import * as Brick from "@brickkit/core";
-import { standardWebhooks, webhook } from "@brickkit/webhooks";
 import { Config, Effect, Schema } from "effect";
 
 const billing = Brick.Service("billing");
 
-export const paymentEvents = webhook(billing, {
+export const paymentEvents = billing.webhook({
   name: "paymentEvents",
-  verify: standardWebhooks({
+  verify: Brick.standardWebhooks({
     secret: Config.Redacted("BILLING_WEBHOOK_SECRET"),
   }),
   input: Schema.Struct({
@@ -51,12 +44,10 @@ import { Config, Effect, Schema } from "effect";
 
 const billing = Brick.Service("billing");
 // ---cut---
-import { stripeSignature, webhook } from "@brickkit/webhooks";
-
-webhook(billing, {
+billing.webhook({
   name: "stripeEvents",
   absolutePath: "/webhooks/stripe",
-  verify: stripeSignature({
+  verify: Brick.stripeSignature({
     secret: Config.Redacted("STRIPE_WEBHOOK_SECRET"),
   }),
   input: Schema.Struct({ id: Schema.String, type: Schema.String }),
@@ -119,12 +110,10 @@ class Tenants extends Context.Service<
 
 const crm = Brick.Service("crm");
 // ---cut---
-import { stripeSignature, webhook } from "@brickkit/webhooks";
-
-webhook(crm, {
+crm.webhook({
   name: "stripe",
   absolutePath: "/webhooks/stripe/:tenant",
-  verify: stripeSignature({
+  verify: Brick.stripeSignature({
     secret: function* ({ params }) {
       const secret = yield* (yield* Tenants).secretOf(params.tenant ?? "");
       return secret === undefined ? undefined : Redacted.make(secret);
@@ -152,11 +141,9 @@ import { Config, Effect, Schema } from "effect";
 
 const repos = Brick.Service("repos");
 // ---cut---
-import { hmacSignature, webhook } from "@brickkit/webhooks";
-
-webhook(repos, {
+repos.webhook({
   name: "archive",
-  verify: hmacSignature({
+  verify: Brick.hmacSignature({
     secret: Config.Redacted("REPOS_WEBHOOK_SECRET"),
     header: "x-signature",
   }),
@@ -202,11 +189,9 @@ import { Config, Effect, Schema } from "effect";
 
 const repos = Brick.Service("repos");
 // ---cut---
-import { hmacSignature, webhook } from "@brickkit/webhooks";
-
-webhook(repos, {
+repos.webhook({
   name: "push",
-  verify: hmacSignature({
+  verify: Brick.hmacSignature({
     secret: Config.Redacted("GITHUB_WEBHOOK_SECRET"),
     header: "x-hub-signature-256",
     prefix: "sha256=",

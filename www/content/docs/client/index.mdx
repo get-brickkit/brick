@@ -52,5 +52,3 @@ The contract does not include:
 ## Two entry points take the same options
 
 `@brickkit/core/client` exports `createBrickClient`, the error classes for transport failures, and the type helpers. `@brickkit/core/tanstack-query` exports `createBrickQueryClient`, which adds `queryOptions`, `mutationOptions`, and `queryKey` to every action. Both are safe to bundle for the browser, and both take the same options.
-
-Code that renders pages in the process of the app uses `createRequestClient` from `@brickkit/core/client` instead. It calls the app without the network, as the user of the page's request. See [React without a framework](/docs/client/react-without-a-framework).

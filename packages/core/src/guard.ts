@@ -51,9 +51,7 @@ const REMOVED = {
   secrets:
     "`secrets` is gone: a plugin lists Effect Config values in `config`, a service in its own `config`, and an app sets values with a ConfigProvider in its `layer`",
   schedules:
-    "`schedules` is gone: declare each one on its service, `schedule(service, { name, cron, run })` of @brickkit/schedules, and give Brick.App the service",
-  files:
-    "`files` is gone: list what `files(name)` of @brickkit/files returns in the `uses` of a service whose handlers use it, and Brick.App finds it there (`bun add @brickkit/files`)",
+    "`schedules` is gone: declare each one on its service, `service.schedule({ name, cron, run })`, and give Brick.App the service",
   identity:
     "`identity` is gone from the service: declare it on the middleware, `Brick.Middleware({ provides, resolve, identity })`",
 };
@@ -73,36 +71,6 @@ export function rejectRemoved(
   for (const key of keys)
     if ((config as Record<string, unknown>)[key] !== undefined)
       throw new Error(`${owner}: ${REMOVED[key]}.`);
-}
-
-const TELEMETRY_MOVED =
-  "Brick: telemetry moved to a package. Run bun add @brickkit/telemetry, and write use: [telemetry({ otlp })]. Without `otlp`, take the option out.";
-
-/** The type of the old `telemetry` option: the compiler prints it, which says what to write. */
-export type TelemetryMoved = typeof TELEMETRY_MOVED;
-
-/**
- * Refuses the `telemetry` option of an earlier version, `false` too: ignored,
- * the app would run on without its traces.
- *
- * @throws When `config` has it.
- */
-export function refuseTelemetryOption(config: object): void {
-  if ((config as { telemetry?: unknown }).telemetry !== undefined)
-    throw new Error(TELEMETRY_MOVED);
-}
-
-/**
- * Refuses `workflow: true`, which an earlier version took: ignored, `run` would
- * run without being durable.
- *
- * @throws When `config` has it.
- */
-export function rejectWorkflowOption(owner: string, config: object): void {
-  if ((config as { workflow?: unknown }).workflow)
-    throw new Error(
-      `${owner}: \`workflow: true\` is gone. Install @brickkit/workflows (\`bun add @brickkit/workflows\`), and write \`run: durable(run)\`.`,
-    );
 }
 
 /** The names an author writes to limit who may call something, or how often. */

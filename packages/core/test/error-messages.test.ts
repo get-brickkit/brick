@@ -1,5 +1,5 @@
 /* oxlint-disable require-yield -- a handler that forgets its yield* is what one test is about */
-import { expect, it, spyOn, onTestFinished } from "bun:test";
+import { expect, it, spyOn } from "bun:test";
 import { SQL } from "bun";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
@@ -17,7 +17,6 @@ import { asFailure } from "../src/errors";
 import { prettyCause, shownError } from "../src/validation-issues";
 import { OUTBOX_DDL, waitFor } from "./events-helpers";
 import { postJson, sqliteFile, track } from "./helpers";
-import { recordSpans } from "./record-spans";
 
 /** Calls the action that `config` makes, and gives its answer, what the server logged and what its spans recorded. */
 async function callOf(config: object) {
@@ -26,8 +25,9 @@ async function callOf(config: object) {
   const service = Brick.Service("shop");
   // `any`: TypeScript refuses these mistakes, and a cast or a JavaScript file does not.
   service.action({ name: "sell", public: true, ...config } as any);
-  onTestFinished(recordSpans());
-  const app = track(Brick.App({ services: [service], requestLogging: false }));
+  const app = track(
+    Brick.App({ services: [service], requestLogging: false, telemetry: true }),
+  );
   const lines: string[] = [];
   const log = spyOn(console, "error").mockImplementation((...args) => {
     lines.push(args.map((arg) => Bun.inspect(arg)).join(" "));
@@ -388,59 +388,6 @@ it("says how to pick another port when the port is taken", () => {
     taken.stop(true);
   }
 });
-
-it("leaves no rejection behind when an app is stopped after its port was taken", async () => {
-  const taken = Bun.serve({ port: 0, fetch: () => new Response() });
-  const lost: unknown[] = [];
-  const onLost = (error: unknown) => void lost.push(error);
-  process.on("unhandledRejection", onLost);
-  try {
-    const app = Brick.App({
-      services: [],
-      requestLogging: false,
-      layer: Layer.effectDiscard(Effect.sleep(20)),
-    });
-    expect(() => app.listen(taken.port!)).toThrow("already in use");
-    await app.stop();
-    await Bun.sleep(50);
-    expect(lost).toEqual([]);
-  } finally {
-    process.off("unhandledRejection", onLost);
-    taken.stop(true);
-  }
-});
-
-it.each(["stays", "listens on another port"])(
-  "logs a start that fails once, when the port was taken and the app %s",
-  async (then) => {
-    const taken = Bun.serve({ port: 0, fetch: () => new Response() });
-    const logged = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const app = track(
-        Brick.App({
-          services: [],
-          requestLogging: false,
-          layer: Layer.effectDiscard(
-            Effect.andThen(Effect.sleep(20), Effect.die(new Error("no layer"))),
-          ),
-        }),
-      );
-      expect(() => app.listen(taken.port!)).toThrow("already in use");
-      if (then !== "stays") app.listen(0);
-      const starts = () =>
-        logged.mock.calls.filter((call) =>
-          call.join(" ").includes("The app failed to start"),
-        );
-      await waitFor(() => starts().length > 0);
-      await Bun.sleep(50);
-      expect(starts()).toHaveLength(1);
-      expect(starts()[0]!.join(" ")).toContain("no layer");
-    } finally {
-      logged.mockRestore();
-      taken.stop(true);
-    }
-  },
-);
 
 const KEY = "customer-key-123456";
 const Told = Schema.String.check(

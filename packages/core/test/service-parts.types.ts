@@ -1,10 +1,8 @@
-// Compile-time checks for a service's `uses` and `listener`: `bun run typecheck` fails when one regresses.
+// Compile-time checks for a service's `uses`, `listener` and `schedule`: `bun run typecheck` fails when one regresses.
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Brick from "../src";
-import { Activity, WorkflowEngine, durable } from "../../workflows/src";
 import { assert, type Equal } from "./type-assert";
-import { hmacSignature, webhook } from "../../webhooks/src";
 
 class Mailer extends Context.Service<
   Mailer,
@@ -88,11 +86,26 @@ mailing.listener({
     return Effect.void;
   },
 });
+mailing.schedule({
+  name: "nightly",
+  cron: "0 3 * * *",
+  run: ({ ctx, slot, attempt }) => {
+    assert<Equal<typeof ctx.db, Db>>();
+    assert<Equal<typeof attempt, number>>();
+    return Effect.asVoid(ctx.db.insert(notes).values({ body: slot }));
+  },
+});
 plain.listener({
   name: "no-db",
   on: orders.events.shipped,
   // @ts-expect-error the service has no database, so ctx has no db
   run: ({ ctx }) => Effect.log(ctx.db),
+});
+mailing.schedule({
+  name: "no-request",
+  every: "1h",
+  // @ts-expect-error ctx is not a request's
+  run: ({ ctx }) => Effect.log(ctx.traceId),
 });
 
 // ── the config's own rules still hold ──────────────────────────────────
@@ -102,6 +115,13 @@ mailing.listener({
   concurrency: 2,
   rateLimit: { max: 5, windowMs: 2_000 },
   retry: (error) => (error._tag === "UnknownFailure" ? "dead" : "retry"),
+  run: () => Effect.void,
+});
+// @ts-expect-error a schedule has cron or every, not both
+mailing.schedule({
+  name: "both",
+  cron: "* * * * *",
+  every: "1h",
   run: () => Effect.void,
 });
 
@@ -117,6 +137,18 @@ mailing.listener({
   run: function* ({ payload }) {
     yield* (yield* Mailer).send(payload.id);
   },
+});
+mailing.schedule({
+  name: "generator",
+  every: "1h",
+  run: function* ({ slot }) {
+    yield* (yield* Mailer).send(slot);
+  },
+});
+mailing.schedule({
+  name: "effect",
+  every: "1h",
+  run: () => Mailer.use((mailer) => mailer.send("a")),
 });
 
 // ── what it does not ───────────────────────────────────────────────────
@@ -134,12 +166,34 @@ mailing.listener({
   // @ts-expect-error Billing is not in `uses`
   run: () => Billing.use((billing) => billing.charge),
 });
-// Without `uses`, a listener may need nothing.
+mailing.schedule({
+  name: "generator",
+  every: "1h",
+  // @ts-expect-error Billing is not in `uses`
+  run: function* () {
+    yield* (yield* Billing).charge;
+  },
+});
+mailing.schedule({
+  name: "effect",
+  every: "1h",
+  // @ts-expect-error Billing is not in `uses`
+  run: () => Billing.use((billing) => billing.charge),
+});
+// Without `uses`, a listener and a schedule may need nothing.
 plain.listener({
   name: "no-uses",
   on: orders.events.shipped,
   // @ts-expect-error the service has no `uses`
   run: () => Mailer.use((mailer) => mailer.send("a")),
+});
+plain.schedule({
+  name: "no-uses",
+  every: "1h",
+  // @ts-expect-error the service has no `uses`
+  run: function* () {
+    yield* Mailer;
+  },
 });
 // The middleware does not run for a listener.
 listed.listener({
@@ -155,38 +209,42 @@ declare const anything: Effect.Effect<void, never, any>;
 plain.listener({ name: "any", on: "x", run: () => anything });
 
 // ── workflows ──────────────────────────────────────────────────────────
-const step = Activity.make({ name: "step", execute: Effect.void });
-const sleeping = Brick.Service("sleeping", {
-  uses: [WorkflowEngine.WorkflowEngine],
+const step = Brick.Activity.make({ name: "step", execute: Effect.void });
+const durable = Brick.Service("durable", {
+  uses: [Brick.WorkflowEngine.WorkflowEngine],
 });
-sleeping.listener({
+durable.listener({
   name: "workflow",
   on: orders.events.shipped,
-  run: durable(function* ({ payload, ctx }) {
+  workflow: true,
+  run: function* ({ payload, ctx }) {
     assert<Equal<typeof payload, { readonly id: string }>>();
     assert<Equal<typeof ctx, {}>>();
     yield* step;
-  }),
+  },
 });
-sleeping.listener({
+durable.listener({
   name: "workflow-attempt",
   on: orders.events.shipped,
+  workflow: true,
   // @ts-expect-error a workflow's run has no attempt
-  run: durable(({ attempt }) => Effect.log(attempt)),
+  run: ({ attempt }) => Effect.log(attempt),
 });
-sleeping.listener({
+// @ts-expect-error a workflow listener takes no concurrency
+durable.listener({
   name: "workflow-concurrency",
   on: orders.events.shipped,
-  // @ts-expect-error a workflow listener takes no concurrency
+  workflow: true,
   concurrency: 2,
-  run: durable(() => Effect.void),
+  run: () => Effect.void,
 });
-sleeping.listener({
+// @ts-expect-error a workflow listener takes no rateLimit
+durable.listener({
   name: "workflow-rate-limit",
   on: orders.events.shipped,
-  // @ts-expect-error a workflow listener takes no rateLimit
+  workflow: true,
   rateLimit: { max: 1, windowMs: 1000 },
-  run: durable(() => Effect.void),
+  run: () => Effect.void,
 });
 mailing.listener({
   name: "rate-limit-per",
@@ -194,6 +252,18 @@ mailing.listener({
   // @ts-expect-error every delivery of a listener counts together
   rateLimit: { max: 1, windowMs: 1000, per: "ip" },
   run: () => Effect.void,
+});
+durable.schedule({
+  name: "workflow",
+  every: "1h",
+  workflow: true,
+  run: () => Effect.asVoid(step),
+});
+// @ts-expect-error only the run of a `workflow: true` schedule has a WorkflowInstance
+durable.schedule({
+  name: "not-a-workflow",
+  every: "1h",
+  run: () => Effect.asVoid(step),
 });
 
 // ── actions and webhooks ───────────────────────────────────────────────
@@ -240,14 +310,14 @@ none.action({
   // @ts-expect-error an empty `uses` lists nothing
   execute: () => Mailer.use((mailer) => mailer.send("a")),
 });
-const verify = hmacSignature({ secret: "s", header: "x-signature" });
-webhook(mailing, {
+const verify = Brick.hmacSignature({ secret: "s", header: "x-signature" });
+mailing.webhook({
   name: "ok",
   verify,
   input: Schema.Struct({ id: Schema.String }),
   execute: ({ input }) => Mailer.use((mailer) => mailer.send(input.id)),
 });
-webhook(mailing, {
+mailing.webhook({
   name: "missing",
   verify,
   input: Schema.Struct({ id: Schema.String }),
@@ -259,7 +329,7 @@ plain.action({
   name: "unchecked",
   execute: () => Mailer.use((mailer) => mailer.send("a")),
 });
-webhook(plain, {
+plain.webhook({
   name: "unchecked-hook",
   verify,
   input: Schema.Struct({}),
@@ -310,6 +380,7 @@ Brick.App({
 });
 
 // Beside how the events are delivered.
+mailing.schedule({ name: "loose", every: "1h", run: () => Effect.void });
 Brick.App({
   services: [mailing],
   layer: MailerLive,
@@ -335,5 +406,5 @@ Brick.Plugin({
 });
 
 // Any service is an `AnyService`, whatever it uses.
-const services: Brick.AnyService[] = [listed, mailing, plain, none, sleeping];
+const services: Brick.AnyService[] = [listed, mailing, plain, none, durable];
 void services;

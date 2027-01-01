@@ -1,9 +1,27 @@
+import { Channel, Effect, Scope, Stream } from "effect";
+
 /**
  * Ends after the current turn of the event loop. Wait for it before you cancel a request's body: on Node, the body
  * delivers the chunk after a read in the same turn, and throws where nothing can catch it when the body is cancelled.
  */
 export const turnEnd = () =>
   new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/** The stream, whose resources are released only after `turnEnd`, however it ends: it may read a request's body. */
+export const releasedLate = <A, E, R>(
+  stream: Stream.Stream<A, E, R>,
+): Stream.Stream<A, E, R> =>
+  Stream.fromChannel(
+    Channel.fromTransform((_, scope) =>
+      Effect.gen(function* () {
+        const inner = yield* Scope.make();
+        yield* Scope.addFinalizerExit(scope, (exit) =>
+          Effect.andThen(Effect.promise(turnEnd), Scope.close(inner, exit)),
+        );
+        return yield* Channel.toPullScoped(Stream.toChannel(stream), inner);
+      }),
+    ),
+  );
 
 /** Stops iterating `source` when `signal` aborts, even while it waits for the next chunk. */
 export async function* abortable(
@@ -34,35 +52,22 @@ export async function* abortable(
   }
 }
 
-/**
- * The chunks as pieces of exactly `partSize`, and a last one of what is left, which may be empty. It fills the pieces
- * in `spare` again, which the caller is done with, before it makes a new one.
- */
+/** The chunks as pieces of exactly `partSize`, and a last one of what is left, which may be empty. */
 export async function* parts(
   chunks: AsyncIterable<Uint8Array>,
   partSize: number,
-  spare: Uint8Array<ArrayBuffer>[] = [],
 ): AsyncGenerator<Uint8Array<ArrayBuffer>> {
-  // Only the first piece grows up to `partSize`, so a short stream takes little memory.
-  let part = new Uint8Array(0);
+  let part = new Uint8Array(partSize);
   let filled = 0;
   for await (let chunk of chunks)
     while (chunk.byteLength) {
       const taken = chunk.subarray(0, partSize - filled);
-      const needed = filled + taken.byteLength;
-      if (part.byteLength < needed) {
-        const larger = new Uint8Array(
-          Math.min(partSize, Math.max(needed, 2 * part.byteLength)),
-        );
-        larger.set(part);
-        part = larger;
-      }
       part.set(taken, filled);
-      filled = needed;
+      filled += taken.byteLength;
       chunk = chunk.subarray(taken.byteLength);
       if (filled === partSize) {
         yield part;
-        part = spare.pop() ?? new Uint8Array(partSize);
+        part = new Uint8Array(partSize);
         filled = 0;
       }
     }

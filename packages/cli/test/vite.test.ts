@@ -7,14 +7,8 @@ import {
   type BrickClientSocket,
 } from "@brickkit/core/client";
 import { Context, Effect } from "effect";
-import {
-  build,
-  createLogger,
-  createServer,
-  isRunnableDevEnvironment,
-} from "vite";
+import { createServer, isRunnableDevEnvironment, build } from "vite";
 import { brickClient } from "../src/vite";
-import { socket } from "@brickkit/sockets";
 import { tempProject, waitFor } from "./helpers";
 
 const serve = (root: string, entry: string) =>
@@ -175,49 +169,6 @@ export default Brick.App({ services: [], requestLogging: false });`,
     }),
   ).rejects.toThrow("server-only");
 });
-
-it("lets the dependency scan pass an import of the app that the build would remove", async () => {
-  const root = await tempProject("vite-test");
-  await Bun.write(
-    join(root, "app.ts"),
-    `import * as Brick from "@brickkit/core";
-export default Brick.App({ services: [], requestLogging: false });`,
-  );
-  await Bun.write(
-    join(root, "index.html"),
-    '<script type="module" src="/client.ts"></script>',
-  );
-  await Bun.write(
-    join(root, "client.ts"),
-    'import app from "virtual:brick-app"; console.log(app);\n',
-  );
-  const errors: string[] = [];
-  const logger = createLogger("silent");
-  logger.error = (message) => void errors.push(message);
-  const server = await createServer({
-    configFile: false,
-    root,
-    customLogger: logger,
-    plugins: [brickClient({ entry: "app.ts", dashboard: false })],
-    server: { port: 0 },
-  });
-  try {
-    await server.listen();
-    await server.environments.client.depsOptimizer?.scanProcessing;
-    expect(errors.join()).not.toContain("dependency scan");
-    // The scan did not walk into the backend, and a browser still cannot load it.
-    expect(
-      Object.keys(
-        server.environments.client.depsOptimizer?.metadata.discovered ?? {},
-      ),
-    ).toEqual([]);
-    await expect(
-      server.environments.client.transformRequest("/client.ts"),
-    ).rejects.toThrow("server-only");
-  } finally {
-    await server.close();
-  }
-}, 30_000);
 
 it("generates the contract before a cold production build without bundling the backend", async () => {
   const root = await tempProject("vite-test");
@@ -385,7 +336,7 @@ it("passes a refused socket on through the dev proxy, so the client stops", asyn
     resolve: () => Effect.fail(new Brick.Unauthorized({ message: "Sign in" })),
   });
   const service = Brick.Service("chat", { middleware: [Never] });
-  socket(service, { name: "live", input: {}, output: {}, handlers: {} });
+  service.socket({ name: "live", input: {}, output: {}, handlers: {} });
   const app = Brick.App({ services: [service], requestLogging: false });
   const server = await createServer({
     configFile: false,

@@ -239,8 +239,6 @@ export interface Definition {
   call: Node;
   /** The service or resource it attaches to (`orders` in `orders.action(...)`). */
   owner?: string;
-  /** The identifier that `owner` is the name of. */
-  ownerNode?: Node;
   config?: Node;
   name?: string;
   nameNode?: Node;
@@ -260,17 +258,14 @@ const TABLE_FUNCTIONS = ["sqliteTable", "pgTable"];
  * `Brick.Service(...)`, `Service(...)` and an alias of it. `undefined` for a
  * function of another module, such as Effect's `Context.Service`.
  */
-export function coreName(
-  callee: Node,
-  from = "@brickkit/core",
-): string | undefined {
+export function coreName(callee: Node): string | undefined {
   const member = callee?.type === "MemberExpression" && !callee.computed;
   const id = member ? callee.object : callee;
   if (id?.type !== "Identifier") return undefined;
   for (const statement of programOf(callee).body) {
     if (
       statement.type !== "ImportDeclaration" ||
-      statement.source.value !== from
+      statement.source.value !== "@brickkit/core"
     )
       continue;
     for (const { type, local, imported } of statement.specifiers) {
@@ -286,7 +281,10 @@ export function coreName(
 const ATTACH_METHODS: Record<string, Definition["kind"]> = {
   action: "action",
   tool: "tool",
+  webhook: "webhook",
+  socket: "socket",
   listener: "listener",
+  schedule: "schedule",
   resource: "resource",
   command: "command",
 };
@@ -296,20 +294,6 @@ export function definitionOf(call: Node): Definition | undefined {
   if (call?.type !== "CallExpression") return undefined;
   const [first, second] = call.arguments;
   const callee = call.callee;
-  // `schedule(orders, { ... })`, `webhook(orders, { ... })` and `socket(orders, { ... })`: the service is the first argument, not the object of the call.
-  if (coreName(callee, "@brickkit/schedules") === "schedule")
-    return first?.type === "Identifier"
-      ? attached(call, "schedule", first, second)
-      : undefined;
-  if (coreName(callee, "@brickkit/webhooks") === "webhook")
-    return first?.type === "Identifier"
-      ? attached(call, "webhook", first, second)
-      : undefined;
-  // A raw socket is no definition: no rule checks one.
-  if (coreName(callee, "@brickkit/sockets") === "socket")
-    return first?.type === "Identifier"
-      ? attached(call, "socket", first, second)
-      : undefined;
   const defined = coreName(callee);
   const kind = defined
     ? DEFINE_FUNCTIONS[defined]
@@ -340,7 +324,7 @@ export function definitionOf(call: Node): Definition | undefined {
     return undefined;
   const attaches = ATTACH_METHODS[callee.property.name];
   if (!attaches) return undefined;
-  const ownerNode = callee.object;
+  const owner = callee.object.name;
   if (attaches === "command") {
     const name = stringValue(first);
     if (name === undefined || second?.type !== "ObjectExpression")
@@ -348,20 +332,19 @@ export function definitionOf(call: Node): Definition | undefined {
     return {
       kind: attaches,
       call,
-      owner: ownerNode.name,
-      ownerNode,
+      owner,
       name,
       nameNode: first,
       config: second,
     };
   }
-  return attached(call, attaches, ownerNode, first);
+  return attached(call, attaches, owner, first);
 }
 
 function attached(
   call: Node,
   kind: Definition["kind"],
-  ownerNode: Node,
+  owner: string,
   config: Node,
 ): Definition | undefined {
   if (config?.type !== "ObjectExpression") return undefined;
@@ -375,8 +358,7 @@ function attached(
     !getProperty(config, "run")
   )
     return undefined;
-  const owner = ownerNode.name;
-  return { kind, call, owner, ownerNode, config, name, nameNode };
+  return { kind, call, owner, config, name, nameNode };
 }
 
 /** The nearest enclosing definition of one of `kinds`. */

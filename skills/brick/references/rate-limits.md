@@ -47,7 +47,6 @@ export default Brick.App({
 ## The storage
 
 - A limit counts in a `storage`: `Brick.Storage({ driver: memory() | redis() })`, on the service or on `Brick.App({ storage })`. Without one, the call fails.
-- `redis()` needs Bun.
 - `memory()` counts in one process and is lost on a restart. Use `redis()` when several processes serve the app.
 - Webhooks remember handled events in the same storage.
 - `memory()` follows the Effect `Clock`, so `TestClock.adjust` ends a window in a test. `redis()` follows the Redis server's clock.

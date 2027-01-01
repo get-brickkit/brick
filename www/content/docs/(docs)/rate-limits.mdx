@@ -72,7 +72,7 @@ A name that is not an operation, such as `make`, throws when `crud` runs, and so
 
 Each limit is a fixed window. Brick counts it in a key-value storage, the service's own `storage` or else the app's. An action with `rateLimit` in an app with neither fails with a message that says to add one. Use `memory()` in tests and on one process, and `redis()` when several processes serve the app, so they share one count. See [Files and storage](/docs/files-and-storage#key-value-storage-holds-counters-and-markers).
 
-A `memory()` window follows the Effect `Clock`, so in a test `TestClock.adjust` ends it. A `redis()` window follows the Redis server's clock, which `TestClock` does not move. `redis()` needs Bun: [on Node](/docs/node) each process counts on its own.
+A `memory()` window follows the Effect `Clock`, so in a test `TestClock.adjust` ends it. A `redis()` window follows the Redis server's clock, which `TestClock` does not move.
 
 ## When the storage is down, choose availability or strictness
 

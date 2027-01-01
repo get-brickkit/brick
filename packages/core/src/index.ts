@@ -77,7 +77,7 @@ export {
   setActionAudit,
 } from "./access";
 export { type ActionRoute, actionOwners, getActionRoute } from "./routes";
-export { isWebhook } from "./action";
+export { isWebhook } from "./webhook";
 export {
   type BrickServices,
   type ContractServiceClient,
@@ -146,6 +146,23 @@ export {
   clientAddress,
 } from "./rate-limit";
 export { type Reveal, Sensitive, hasSensitive, redact } from "./sensitive";
+export {
+  type HmacSignatureOptions,
+  type StandardWebhooksOptions,
+  type StripeSignatureOptions,
+  type TwilioSignatureOptions,
+  type WebhookSecret,
+  type WebhookSecretLookup,
+  hmacSignature,
+  standardWebhooks,
+  stripeSignature,
+  twilioSignature,
+} from "./webhook-verifiers";
+export {
+  type WebhookConfig,
+  type WebhookRequest,
+  type WebhookVerifier,
+} from "./webhook";
 export type { OpenApiOptions } from "./openapi";
 export { DEFAULT_PREFIX, kebabCase, type RouteIR } from "./routes";
 export {
@@ -154,7 +171,33 @@ export {
   type ServiceOptions,
   Service,
 } from "./service";
-export type { RawSocketStats, SocketsOptions } from "./socket-host";
+export {
+  type BrickSocketHandle,
+  type BrickSocketSender,
+  type RegisteredSocket,
+  type SocketBroker,
+  type SocketBrokerMessage,
+  type SocketConfig,
+  type SocketEmitArgs,
+  type SocketEmitOptions,
+  type SocketPayloads,
+  type SocketReplay,
+  type SocketSchema,
+  type SocketSchemas,
+} from "./socket-types";
+export type { SocketEventArgs } from "./client/socket-types";
+export type {
+  RawSocket,
+  RawSocketConfig,
+  RawSocketFrame,
+  RawSocketHandle,
+  RawSocketMessage,
+  RawSocketPhase,
+  RawSocketStats,
+} from "./raw-socket";
+export { SocketDenied, localBroker } from "./socket";
+export { redisBroker, type RedisBrokerOptions } from "./socket-redis";
+export type { SocketsOptions } from "./socket-server";
 export type { StaticOptions } from "./static";
 export { type AppOptions, type ListeningServer, App } from "./server";
 export { RunningApp, layer } from "./layer";
@@ -166,12 +209,6 @@ export {
   crudEventSource,
   isCrudEvent,
 } from "./events/catalog";
-export {
-  type FailurePlace,
-  type ReportedFailure,
-  CurrentFailurePlace,
-  reportFailures,
-} from "./failures";
 export { type BackgroundOptions, background } from "./background";
 export { type Role, ProcessRole } from "./role";
 export { emitEvent } from "./events/emit";
@@ -216,7 +253,19 @@ export type {
   RetryDecision,
   WorkflowEvent,
 } from "./events/types";
-export type { ScheduleRunRecord, ScheduleState } from "./schedule-control";
+export type { CronExpression } from "./schedules/cron";
+export {
+  type Schedule,
+  type ScheduleConfig,
+  type ScheduleRun,
+  type WorkflowScheduleRun,
+} from "./schedules/schedule";
+export type { ScheduleState } from "./schedules/scheduler";
+export {
+  type ScheduleRunRecord,
+  type ScheduleTable,
+  scheduleTable,
+} from "./schedules/table";
 export {
   type ColumnFieldPolicy,
   type CrudAccess,
@@ -351,10 +400,12 @@ export {
 } from "./dashboard-identity";
 export {
   type FinishedSpan,
+  type OtlpOptions,
   type SpanAttributes,
   type SpanEndRecord,
   type SpanEventRecord,
   type SpanStartRecord,
+  type TelemetryOptions,
   type TelemetryRecord,
   SpanStore,
   Telemetry,
@@ -365,7 +416,6 @@ export {
   traceScheduleRun,
 } from "./telemetry";
 export { ATTR, GLOBAL_SYMBOL, SPAN } from "./client/telemetry-names";
-export type { AppPart } from "./part";
 export { ConfigProblem, type Setting } from "./config";
 export {
   type Counter,
@@ -374,6 +424,8 @@ export {
   type KeyValueStorage,
   type PutIfAbsentResult,
   type RedisStorageOptions,
+  type StorageDriver,
+  type StorageOf,
   StorageError,
   StorageUnavailableError,
   Storage,
@@ -382,5 +434,27 @@ export {
   redis,
   storageKey,
 } from "./storage";
-export type { GetAction, QueryAction } from "./crud/types";
+export {
+  type FileDriver,
+  type FileIdOptions,
+  type FileStorage,
+  type S3StorageOptions,
+  type ScopedFiles,
+  type StoredFile,
+  LOCAL_FILES_ROUTE,
+  s3,
+} from "./file-storage";
 export type { NeededFromHost } from "./app-requirements";
+export { Files, type FilesIn, type NamedFiles } from "./files";
+export {
+  WORKFLOW_TABLE,
+  Activity,
+  DurableClock,
+  DurableDeferred,
+  Workflow,
+  WorkflowEngine,
+  workflowEngine,
+} from "./workflows";
+export type { WorkflowEngineOptions } from "./workflows";
+
+export type { GetAction, QueryAction } from "./crud/types";

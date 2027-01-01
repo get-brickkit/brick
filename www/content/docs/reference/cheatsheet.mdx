@@ -170,17 +170,15 @@ export const receipt = billing.listener({
 import * as Brick from "@brickkit/core";
 import { Effect } from "effect";
 // ---cut---
-import { schedule, scheduleTable } from "@brickkit/schedules";
-
 const auth = Brick.Service("auth", {
   // One database of the app holds the table.
   database: Brick.Database("auth", {
     sqlite: ":memory:",
-    tables: { schedules: scheduleTable("sqlite") },
+    tables: { schedules: Brick.scheduleTable("sqlite") },
   }),
 });
 
-schedule(auth, {
+auth.schedule({
   name: "nightly-cleanup",
   cron: "0 3 * * *",
   timeZone: "UTC",
@@ -235,18 +233,14 @@ export const app = Brick.App({
 
 ## Store a file
 
-Files come from their own package: `bun add @brickkit/files`.
-
 ```ts
 import * as Brick from "@brickkit/core";
 import { Schema } from "effect";
 // ---cut---
-import { files, s3 } from "@brickkit/files";
-
-const receipts = files("receipts", {
-  driver: s3({ local: "./uploads" }),
+const receipts = Brick.Files("receipts", {
+  driver: Brick.s3({ local: "./uploads" }),
 });
-const orders = Brick.Service("orders", { uses: [receipts] });
+const orders = Brick.Service("orders", { files: [receipts] });
 
 orders.action({
   name: "saveReceipt",

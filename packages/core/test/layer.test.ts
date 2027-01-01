@@ -1,5 +1,5 @@
 // Brick as a layer of an Effect app that has routes, services and a database of its own.
-import { describe, expect, it, onTestFinished } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
   Cause,
@@ -26,8 +26,6 @@ import {
 import * as Brick from "../src";
 import { Execution, RecordingHooks } from "../src/host";
 import { waitFor } from "./events-helpers";
-import { schedule, scheduleTable } from "../../schedules/src";
-import { recordSpans } from "./record-spans";
 
 type Fetch = (request: Request) => Promise<Response>;
 
@@ -421,7 +419,7 @@ describe("the services of the host's fiber", () => {
       sqlite: ":memory:",
       tables: {
         outbox: Brick.outboxTable("sqlite"),
-        schedules: scheduleTable("sqlite"),
+        schedules: Brick.scheduleTable("sqlite"),
       },
     });
     return {
@@ -444,7 +442,6 @@ describe("the services of the host's fiber", () => {
     "handles a request with the request's services, in its scope (telemetry %p)",
     async (telemetry) => {
       log.length = 0;
-      if (telemetry) onTestFinished(recordSpans());
       const pages = Brick.Service("pages", { uses: [Connection] });
       pages.action({
         name: "read",
@@ -484,7 +481,7 @@ describe("the services of the host's fiber", () => {
         { global: true },
       );
       const { handler, dispose } = serve(
-        Brick.layer(Brick.App({ ...quiet, services: [pages] })).pipe(
+        Brick.layer(Brick.App({ ...quiet, services: [pages], telemetry })).pipe(
           Layer.provide(Layer.succeed(Connection)({ event: "build" })),
         ),
         PerRequest,
@@ -517,7 +514,7 @@ describe("the services of the host's fiber", () => {
       on: jobs.events.made,
       run: () => use("listener") as Effect.Effect<void, never, Connection>,
     });
-    schedule(jobs, {
+    jobs.schedule({
       name: "sweep",
       cron: "0 0 1 1 *",
       run: () => use("schedule") as Effect.Effect<void, never, Connection>,

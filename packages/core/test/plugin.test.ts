@@ -3,7 +3,6 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Schema } from "effect";
 import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
-import { socket } from "../../sockets/src";
 
 const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
   Effect.runPromise(effect as Effect.Effect<A, E>);
@@ -223,7 +222,7 @@ describe("plugin installation", () => {
     const broken = Brick.ServicePlugin({
       name: "broken-socket",
       setup({ service }): void {
-        socket(service, {
+        service.socket({
           name: "live",
           input: {},
           output: {},
@@ -233,7 +232,7 @@ describe("plugin installation", () => {
       },
     });
     expect(() => service.use(broken)).toThrow("setup failed");
-    expect(Brick.App({ services: [service] }).definition.sockets).toEqual([]);
+    expect(service.listSockets()).toEqual([]);
   });
 
   it("rejects a plugin route that collides with an action", () => {

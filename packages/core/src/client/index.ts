@@ -77,7 +77,7 @@ export interface BrickClientAction<
 }
 
 export interface BrickCallOptions {
-  /** Extra headers merged over the client defaults for this call only, in any letter case. */
+  /** Extra headers merged over the client defaults for this call only. */
   headers?: Record<string, string>;
   /** Abort signal for this call only. Never wrapped: aborts reject with `AbortError`. */
   signal?: AbortSignal;
@@ -223,9 +223,6 @@ interface ResolvedClientOptions {
   fetch: NonNullable<BrickClientOptions["fetch"]>;
   signal?: AbortSignal;
   timeoutMs?: number;
-  connect: typeof connectSocket;
-  /** Sees each answer. What it throws is the call's error as it is. */
-  answered?: (response: Response) => void;
 }
 
 function normalizeBaseUrl(baseUrl: string): string {
@@ -289,21 +286,6 @@ function isClientAction(value: unknown): value is BrickClientAction {
   );
 }
 
-/** `before` and `value` as one segment of a path, which cannot be empty. A URL drops `.` and `..`, escaped too, and cannot hold half of a surrogate pair. */
-function pathSegment(what: string, value: string, before = ""): string {
-  if (/^\.{0,2}$|\p{Cs}/u.test(before + value))
-    throw new Error(
-      `[Brick-TS client] ${what} cannot be ${JSON.stringify(value)} in a URL.`,
-    );
-  return before + encodeURIComponent(value);
-}
-
-/** Drops the header `name` in every letter case. */
-function dropHeader(headers: Record<string, string>, name: string) {
-  for (const key of Object.keys(headers))
-    if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
-}
-
 function planRequest(
   path: string[],
   /** Runtime contract value at `path`, when the `contract` option is set. */
@@ -325,10 +307,10 @@ function planRequest(
   const config = isClientAction(target) ? target.config : undefined;
   const method = config?.method ?? "POST";
   const configuredPath = config?.path;
-  const [service, ...action] = path.map(kebabCase);
-  let actionPath =
-    configuredPath ??
-    `${prefix}/${pathSegment("A name", service!)}/${pathSegment("A name", action.join("."))}`;
+  const [service, ...action] = path.map((part) =>
+    encodeURIComponent(kebabCase(part)),
+  );
+  let actionPath = configuredPath ?? `${prefix}/${service}/${action.join(".")}`;
   let remaining = input;
   if (configuredPath !== undefined) {
     if (!configuredPath.startsWith("/")) {
@@ -336,19 +318,14 @@ function planRequest(
     }
     const source = (input ?? {}) as Record<string, unknown>;
     const record = { ...source };
-    actionPath = actionPath.replace(
-      /([^/:]*):([^/]+)/g,
-      (_match, before: string, key: string) => {
-        const value = String(
-          (Object.hasOwn(source, key) ? source[key] : undefined) ?? "",
-        );
-        if (value === "") {
-          throw new Error(`[Brick-TS client] Missing path parameter '${key}'.`);
-        }
-        delete record[key];
-        return pathSegment(`Path parameter '${key}'`, value, before);
-      },
-    );
+    actionPath = actionPath.replace(/:([^/]+)/g, (_match, key: string) => {
+      const value = Object.hasOwn(source, key) ? source[key] : undefined;
+      if (value === undefined || value === null || value === "") {
+        throw new Error(`[Brick-TS client] Missing path parameter '${key}'.`);
+      }
+      delete record[key];
+      return encodeURIComponent(String(value));
+    });
     remaining = input === undefined ? undefined : record;
   }
   const queryOnly = inputSource(method) === "query";
@@ -404,19 +381,17 @@ async function dispatch(
       : (resolved.headers ?? {});
   const headers: Record<string, string> = {
     accept: "application/json",
+    ...staticHeaders,
+    ...callOptions?.headers,
   };
-  // A later one replaces an earlier one, as header names have no letter case.
-  for (const source of [staticHeaders, callOptions?.headers])
-    for (const [name, value] of Object.entries(source ?? {})) {
-      dropHeader(headers, name);
-      headers[name] = value;
-    }
   let payload: string | FormData | undefined;
   if (hasBody) {
-    dropHeader(headers, "content-type");
     // `fetch` sets the multipart content-type, with its boundary, itself.
     payload = formDataIfFiles(body);
-    if (!payload) {
+    if (payload) {
+      for (const key of Object.keys(headers))
+        if (key.toLowerCase() === "content-type") delete headers[key];
+    } else {
       headers["content-type"] = "application/json";
       payload = JSON.stringify(body ?? null);
     }
@@ -448,8 +423,6 @@ async function dispatch(
       { url, cause: err },
     );
   }
-
-  resolved.answered?.(response);
 
   let parsed: unknown;
   const text = await response.text();
@@ -490,7 +463,7 @@ function createNamespace(
         return undefined;
       if (prop === "connect" && node?.kind === "socket") {
         return (options?: BrickSocketConnectOptions) =>
-          resolved.connect(resolved.baseUrl, node, {
+          connectSocket(resolved.baseUrl, node, {
             ...options,
             signal: options?.signal ?? resolved.signal,
             timeoutMs: options?.timeoutMs ?? resolved.timeoutMs,
@@ -572,141 +545,6 @@ export function createBrickClient<TApp extends Record<string, any>>(
     fetch: fetchImpl,
     signal: options.signal,
     timeoutMs: options.timeoutMs,
-    connect: connectSocket,
-  };
-  return createNamespace(resolved, [], options.contract);
-}
-
-/** What `createRequestClient` takes. */
-export interface RequestClientOptions<T extends Record<string, unknown>> {
-  /** The app to call: what `Brick.App()` returns, or anything with its `fetch`. */
-  readonly app: { readonly fetch: (request: Request) => Promise<Response> };
-  /** The request that the page answers. Its user makes the calls, and its abort ends them. */
-  readonly request: Request;
-  /** The generated contract. */
-  readonly contract: T;
-  /**
-   * The headers of `request` that go on with each call. The list replaces the
-   * default: `cookie`, `authorization` and `traceparent`. A header that a call
-   * sets itself wins.
-   */
-  readonly forward?: readonly string[];
-  /** Gets each `Set-Cookie` of an answer, errors included, to put on the page's response. */
-  readonly onSetCookie?: (value: string) => void;
-}
-
-/** Who the user is, and the trace that the page is part of. */
-const FORWARDED = ["cookie", "authorization", "traceparent"];
-
-/** `work`, or `reason()` once `signal` aborts: an app may finish a call that nobody waits for. */
-async function unlessAborted<A>(
-  signal: AbortSignal,
-  reason: () => unknown,
-  work: () => Promise<A>,
-): Promise<A> {
-  if (signal.aborted) throw reason();
-  const aborted = Promise.withResolvers<never>();
-  const abort = () => aborted.reject(reason());
-  signal.addEventListener("abort", abort);
-  try {
-    return await Promise.race([work(), aborted.promise]);
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
-}
-
-/** The body as text. An abort cancels its source, which `response.text()` would read to the end. */
-async function readText(
-  { body }: Response,
-  signal: AbortSignal,
-): Promise<string> {
-  if (!body) return "";
-  const reader = body.getReader();
-  const cancel = () => void reader.cancel().catch(() => {});
-  if (signal.aborted) cancel();
-  signal.addEventListener("abort", cancel);
-  const decoder = new TextDecoder();
-  let text = "";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return text + decoder.decode();
-      // Bun sends a stream of strings too.
-      text +=
-        typeof value === "string"
-          ? value
-          : decoder.decode(value, { stream: true });
-    }
-  } catch (cause) {
-    // The cause is the app's own, so its text stays out of the message, as over the network.
-    throw new Error("the body of the answer broke off", { cause });
-  } finally {
-    signal.removeEventListener("abort", cancel);
-  }
-}
-
-/**
- * The typed client for a page that renders in the app's own process. Its calls
- * go to `app.fetch` and not over the network, as the user of `request`.
- *
- * Make one for each request, in the code that answers it. A client that two
- * requests share gives one user the data of another.
- *
- * ```ts
- * const api = createRequestClient({ app, request, contract });
- * const orders = await api.orders.list({});
- * ```
- *
- * It rejects as {@link createBrickClient} does. A call has no client address, so
- * a `rateLimit` with `per: "ip"` does not count it, and sockets do not connect.
- */
-export function createRequestClient<T extends Record<string, unknown>>(
-  options: RequestClientOptions<T>,
-): BrickClient<T> {
-  const { app, request, onSetCookie } = options;
-  // Read now, as a call may come after the page's answer.
-  const left = request.signal;
-  const carried = (options.forward ?? FORWARDED).map(
-    (name) => [name, request.headers.get(name)] as const,
-  );
-  const resolved: ResolvedClientOptions = {
-    baseUrl: new URL(request.url).origin,
-    prefix: DEFAULT_PREFIX,
-    fetch: async (url, init) => {
-      const headers = new Headers(init?.headers);
-      for (const [name, value] of carried)
-        if (value !== null && !headers.has(name)) headers.set(name, value);
-      const signal = init?.signal ? AbortSignal.any([left, init.signal]) : left;
-      // A server may give the page's abort a reason of its own, such as the error of the socket.
-      const reason = () =>
-        left.aborted && signal.reason === left.reason
-          ? new DOMException("The page's request was aborted.", "AbortError")
-          : signal.reason;
-      return unlessAborted(signal, reason, async () => {
-        const response = await app.fetch(
-          new Request(url, { ...init, headers, signal }),
-        );
-        // A 204 may have no body, not even an empty one.
-        const answer = new Response(
-          (await readText(response, signal)) || null,
-          response,
-        );
-        // Node gives a text a type of its own.
-        if (!response.headers.has("content-type"))
-          answer.headers.delete("content-type");
-        return answer;
-      });
-    },
-    answered: (response) => {
-      if (onSetCookie)
-        for (const cookie of response.headers.getSetCookie())
-          onSetCookie(cookie);
-    },
-    connect: () => {
-      throw new Error(
-        "[Brick-TS client] A client of `createRequestClient` opens no sockets: the page is sent once. Connect in the browser, with `createBrickClient`.",
-      );
-    },
   };
   return createNamespace(resolved, [], options.contract);
 }

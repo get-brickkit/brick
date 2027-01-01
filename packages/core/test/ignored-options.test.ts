@@ -6,12 +6,10 @@ import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Context, Effect, Layer, Schema } from "effect";
-import { webhook } from "../../webhooks/src";
 import * as Brick from "../src";
 import { IGNORED, type AccessOption } from "../src/guard";
 import { memory } from "../src/storage";
 import { track } from "./helpers";
-import { rawSocket, socket } from "../../sockets/src";
 
 type Kind = keyof typeof IGNORED;
 /** Options to add to a definition. `any`: an app that the compiler does not check. */
@@ -230,28 +228,24 @@ const FIXTURES: Record<Kind, Fixture> = {
   },
   socket: {
     declare: ({ service }, make) =>
-      socket(
-        service,
-        make({ name: "it", input: {}, output: {}, handlers: {} }) as never,
-      ),
+      service.socket(make({ name: "it", input: {}, output: {}, handlers: {} })),
     path: "ws:/api/main/it",
   },
   rawSocket: {
     declare: ({ service }, make) =>
-      rawSocket(service, make({ name: "it", message: allow }) as never),
+      service.rawSocket(make({ name: "it", message: allow })),
     path: "ws:/api/main/it",
   },
   webhook: {
     declare: ({ service }, make) =>
-      webhook(
-        service,
+      service.webhook(
         make({
           name: "it",
           verify: () => Effect.succeed(true),
           input: Schema.Struct({}),
           replay: false,
           ...run,
-        }) as any,
+        }),
       ),
     path: "/api/main/it",
   },

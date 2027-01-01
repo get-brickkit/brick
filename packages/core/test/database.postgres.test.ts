@@ -38,7 +38,6 @@ import {
   unique as suffixOf,
   useDatabase,
 } from "./postgres";
-import { scheduleTable } from "../../schedules/src";
 
 const url = requireDatabase("database.postgres");
 const suite = url ? describe : describe.skip;
@@ -515,7 +514,7 @@ suite("syncSchema on Postgres", () => {
 
   it("makes every framework table, so a migrating app and its tests start the same way", async () => {
     const log = Brick.auditTable("postgres", { name: `audit_${name}` });
-    const schedules = scheduleTable("postgres", {
+    const schedules = Brick.scheduleTable("postgres", {
       name: `schedules_${name}`,
     });
     cleanupAfterAll(

@@ -21,20 +21,13 @@ const TEST_FILE = new Glob(
   "**/*{.test,_test,.spec,_spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
 );
 
-/** CI runs these in the `node` job, which has the Nodes they need. */
-const OWN_JOB = "packages/core/test/conformance/";
-
-/** The files the shards share: what the root `test` script runs, less `OWN_JOB`. From the repo root. */
+/** Every file the root `test` script runs, from the repo root. */
 export function testFiles(): string[] {
   const files: string[] = [];
   for (const root of ROOTS)
     for (const path of TEST_FILE.scanSync({ cwd: root })) {
       const file = `${root}/${path}`;
-      if (
-        !path.split("/").includes("node_modules") &&
-        !file.startsWith(OWN_JOB)
-      )
-        files.push(file);
+      if (!path.split("/").includes("node_modules")) files.push(file);
     }
   return files.sort();
 }

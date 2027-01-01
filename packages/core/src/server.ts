@@ -1,19 +1,12 @@
-import type { GLOBAL_SYMBOL } from "./client/telemetry-names";
-import { asRun, markedInRequest } from "./told";
 import { existsSync } from "node:fs";
-import { serve as platformServe } from "#brick-platform";
-import type {
-  PeerServer,
-  PlatformServer,
-  ServerHandlers,
-} from "./platform/types";
 import {
   Cause,
+  Clock,
   ConfigProvider,
   Context,
   Effect,
   Exit,
-  Fiber,
+  type Fiber,
   Layer,
   Logger,
   ManagedRuntime,
@@ -26,7 +19,6 @@ import {
   Tracer,
 } from "effect";
 import {
-  Cookies,
   FindMyWay,
   HttpEffect,
   type HttpMethod,
@@ -53,7 +45,7 @@ import {
   type ArchitectureSchema,
 } from "./architecture";
 import { describeClientContract, type ClientContractSource } from "./contract";
-import { baseContext, inCall, requestIds } from "./context";
+import { baseContext, defaultLogger, inCall, requestIds } from "./context";
 import { corsHook, type CorsOptions } from "./cors";
 import {
   keepTraceIds,
@@ -107,6 +99,12 @@ import {
   isQuiet,
   toErrorResponse,
 } from "./errors";
+import {
+  LOCAL_FILES_ROUTE,
+  localFileDirs,
+  localFilesRoute,
+  type FileStorage,
+} from "./file-storage";
 import { formObject } from "./form";
 import { brickLogger } from "./logger";
 import {
@@ -132,21 +130,18 @@ import {
   type AnyConfig,
   type ConfigRecord,
 } from "./config";
+import { settleBroker } from "./socket-redis";
 import {
   Telemetry,
   instrumentFetch,
   recordResponse,
   cliListeners,
   telemetryLayerOf,
+  type TelemetryOptions,
   traceparentOf,
   traceRequest,
 } from "./telemetry";
-import {
-  AppStorage,
-  isRedis,
-  isUnshared,
-  type KeyValueStorage,
-} from "./storage";
+import { AppStorage, type KeyValueStorage } from "./storage";
 import {
   endpointRateLimit,
   markAddressSource,
@@ -158,25 +153,13 @@ import {
   type PluginEndpoint,
 } from "./plugin";
 import { pluginLifecycle, setupAppPlugins } from "./plugin-app";
-import { engineSqliteFiles, useFeature, wasUsed } from "./features";
-import {
-  refuseIgnored,
-  refuseIgnoredIn,
-  refuseTelemetryOption,
-  rejectRemoved,
-  type TelemetryMoved,
-} from "./guard";
-import type { AppPart } from "./part";
+import { useFeature } from "./features";
+import { refuseIgnored, refuseIgnoredIn, rejectRemoved } from "./guard";
 import { checkRecordAccess } from "./resource";
-import {
-  isSqliteFile,
-  type AnyDatabaseHandle,
-  type HostedDatabase,
-} from "./db";
+import type { AnyDatabaseHandle, HostedDatabase } from "./db";
 import type { EventListener } from "./events/types";
-import type { DeclaredSchedule } from "./schedule-control";
-import { listedParts, partsOf, usedPartOf } from "./service-internals";
-import type { HostedFiles } from "./file-driver";
+import type { Schedule } from "./schedules/schedule";
+import type { AnyFiles, Files } from "./files";
 import type { PluginInstance } from "./define-plugin";
 import type { InstalledPlugin } from "./plugin-types";
 import {
@@ -200,30 +183,21 @@ import {
 import { isOutboxTable } from "./events/outbox";
 import type { EventsOptions } from "./events/types";
 import {
-  AppBroker,
-  isLocalBroker,
-  isRedisBroker,
-  noBroker,
-  noRawSockets,
-  settleOf,
-  type RawSocketStats,
+  mountSockets,
   type SocketMount,
   type SocketsOptions,
-} from "./socket-host";
-import { SOCKET_CORE } from "./socket-core";
-import { WorkflowRunSource, type WorkflowRuns } from "./workflow-runs";
+} from "./socket-server";
+import {
+  mountRawSockets,
+  noRawSockets,
+  type RawSocketStats,
+} from "./raw-socket";
+import { workflowRuns, type WorkflowRuns } from "./workflow-runs";
 import { BackgroundScope } from "./background";
 import { ProcessRole, resolveRole, type Role } from "./role";
+import { WorkflowState } from "./workflows";
+import { AppBroker, localBroker, socketPath } from "./socket";
 import { prettyCause } from "./validation-issues";
-import {
-  failureLog,
-  interruptAsFailure,
-  tellWith,
-  toolsOfLayer,
-  AppEnd,
-  type FailurePlace,
-  type TellFailure,
-} from "./failures";
 
 export interface AppOptions<
   TActions extends readonly AnyAction[] = readonly AnyAction[],
@@ -281,6 +255,12 @@ export interface AppOptions<
    * sets that. See `Role`.
    */
   role?: Role;
+  /**
+   * The file storages whose local directory (`s3({ local })`) the app serves
+   * signed links from, at `/_brick/files`. Only these are served. Provide each
+   * one to the callbacks as a service from `layer`.
+   */
+  files?: readonly FileStorage[];
   /** The route prefix of actions (default `/api`). */
   prefix?: string;
   /** `title`, `version` and `description` go in the OpenAPI document. */
@@ -331,16 +311,15 @@ export interface AppOptions<
    */
   onResponse?: OnResponse;
   /**
-   * Runs when a request ends in a 5xx Brick built from a defect or a failure.
-   * To report failures, use `reportFailures`, which also sees those of
-   * listeners, schedules, workflows, background loops and sockets. The response keeps its hidden message; succeed with a
+   * Runs when a request ends in a 5xx Brick built from a defect or a failure,
+   * to report it. The response keeps its hidden message; succeed with a
    * `Response` to send that one instead (it keeps `x-trace-id` and
    * `x-request-id` unless it sets them). A failure in it is logged and the
    * response goes out as it was. A 5xx a handler returned itself has no error
    * and does not run it.
    *
    * @example
-   * onError: () => Effect.succeed(new Response("Try again later", { status: 503 }))
+   * onError: ({ error }) => Effect.sync(() => report(error))
    */
   onError?: OnError;
   /** Log `METHOD /path → status (Nms)` per request (default true). */
@@ -384,20 +363,15 @@ export interface AppOptions<
    */
   plugins?: readonly PluginInstance<any, any>[];
   /**
-   * What packages add to the app by itself, such as `telemetry()` of
-   * `@brickkit/telemetry`, which exports its spans.
-   *
-   * @example
-   * use: [telemetry({ otlp: { url: "http://localhost:4318/v1/traces" } })]
+   * Record a span for each request, action, outbound `fetch` and SQL
+   * statement. Default: on under `brick dev` and the Vite plugin, whose
+   * dashboard reads them, off otherwise. `false` turns it off there too.
    */
-  use?: readonly AppPart[];
-  /** Gone: `use: [telemetry({ otlp })]` of `@brickkit/telemetry`. */
-  telemetry?: TelemetryMoved;
+  telemetry?: boolean | TelemetryOptions;
   /**
    * `false`: a request to an action makes no spans while nothing records them,
-   * which costs it less CPU. With `telemetry()` in `use`, a `dashboard`, or a
-   * `Tracer` in the app's `layer` or its host, they are made as always. While
-   * nothing records them,
+   * which costs it less CPU. With `telemetry`, or a `Tracer` in the app's
+   * `layer` or its host, they are made as always. Without them,
    * `Effect.currentSpan` fails in a handler, a `Tracer` that a handler provides
    * hears nothing, and a logged error does not name the handlers it passed
    * through. Default `true`.
@@ -405,7 +379,7 @@ export interface AppOptions<
   unrecordedSpans?: boolean;
   /**
    * Monitoring dashboard for `brick start`, on a port of its own and behind
-   * `auth`. Setting it records spans, which it shows. See `DashboardOptions`.
+   * `auth`. Setting it turns on `telemetry`. See `DashboardOptions`.
    */
   dashboard?: DashboardOptions;
 }
@@ -415,9 +389,14 @@ export interface ListeningServer {
   readonly url: URL;
 }
 
+/** What Bun passes to a server's `fetch` after the request. */
+interface BunServer {
+  requestIP(request: Request): { address: string } | null;
+}
+
 type Fetch = (
   input: Request | string | URL,
-  init?: RequestInit | PeerServer,
+  init?: RequestInit | BunServer,
 ) => Promise<Response>;
 
 /** What an app that needs nothing more can do by itself. One that does has no such method, and the compiler names what it needs. */
@@ -443,19 +422,12 @@ export interface App<ROut = any, TNeeds = never> {
   /** What this process does: the `role` option, or `BRICK_ROLE`. */
   readonly role: Role;
   /**
-   * Serve over HTTP, with `Bun.serve` on Bun and `node:http` on Node, which needs
-   * `@effect/platform-node`. Requests wait for the app to start (its
+   * Serve over HTTP with `Bun.serve`. Requests wait for the app to start (its
    * layer, then its plugins), and then event delivery and schedules start
    * where the role allows them, as `serve` does; if that fails, the failure is
    * logged and the server stops.
    *
-   * On Node a port that is taken, or a missing `@effect/platform-node`, is known
-   * only later: then `start()` rejects and the process exits with code 1.
-   *
-   * An app has one server: a second `listen` closes the first.
-   *
-   * @throws In the `worker` role, which serves no HTTP: use `serve`. Also once
-   * the app has stopped, and on Bun when the port is taken.
+   * @throws In the `worker` role, which serves no HTTP: use `serve`.
    */
   readonly listen: Standalone<TNeeds, (port: number) => ListeningServer>;
   /**
@@ -550,7 +522,7 @@ export interface App<ROut = any, TNeeds = never> {
     readonly sockets: readonly AppSocket[];
     readonly events?: EventsDefinition;
     readonly plugins: readonly InstalledPlugin[];
-    /** Whether spans are recorded: for a part with `spans`, a `dashboard`, or `brick dev`. */
+    /** Whether spans are recorded: `telemetry`, or a `dashboard`. */
     readonly telemetry: boolean;
     readonly dashboard: DashboardOptions | undefined;
   };
@@ -566,10 +538,6 @@ interface RequestState {
 const RequestState = Context.Service<RequestState>(
   "effect/http/HttpEffect/CurrentRequestState",
 );
-
-/** That of the request that the running fiber answers. */
-const requestState = () =>
-  Context.getOrUndefined(Fiber.getCurrent()!.context, RequestState);
 
 /** An answer of text or of nothing, as almost every one is: sent as it is, or as Effect's response where its router sends it. */
 interface Plain {
@@ -591,151 +559,25 @@ const plain = (text: string, type: string, status: number): Plain => ({
 const isPlain = (answer: Answer): answer is Plain =>
   !HttpServerResponse.isHttpServerResponse(answer);
 
-/** Throws for a status that no `Response` can have: the 0 of `Response.error()`, and a 101 on Node but not on Bun. */
-const checkStatus = (status: number) => {
-  if (status >= 200 && status <= 599) return;
+/** Whether a `Response` can be made with this status: not with the 0 of `Response.error()`, and with a 101 on Bun but not on Node. */
+const canAnswer = (status: number) => {
+  if (status >= 200 && status <= 599) return true;
   try {
     new Response(null, { status });
+    return true;
   } catch {
-    throw new Error(`Brick: no response can have the status ${status}`);
+    return false;
   }
 };
 
-/** `make`, with the name of the header that made it throw. An engine's own message can hold the value. */
-const namingHeader = <A>(
-  headers: Readonly<Record<string, string>>,
-  make: () => A,
-): A => {
-  try {
-    return make();
-  } catch (error) {
-    for (const [name, value] of Object.entries(headers))
-      try {
-        new Headers([[name, value]]);
-      } catch {
-        throw new Error(
-          `Brick: the response header ${JSON.stringify(name)} cannot be sent`,
-        );
-      }
-    throw error;
-  }
-};
-
-/** Throws when `answer` cannot be sent: its status, headers and cookies as Effect makes them, and a raw body that was read. */
-const checkSendable = ({
-  status,
-  statusText,
-  headers,
-  cookies,
-  body,
-}: HttpServerResponse.HttpServerResponse) => {
-  namingHeader(headers, () =>
-    HttpServerResponse.toWeb(
-      HttpServerResponse.empty({ status, statusText, headers, cookies }),
-    ),
-  );
-  if (body._tag !== "Raw") return;
-  const raw = body.body;
-  if (raw instanceof Response) checkResponse(raw);
-  else if (raw instanceof ReadableStream) new Response(raw);
-};
-const checkResponse = (response: Response) => {
-  checkStatus(response.status);
-  if (response.bodyUsed || response.body?.locked)
-    throw new Error(
-      "Brick: the body of a response was read before it was sent",
-    );
-};
-/** Ends the body of a `Response` that is not sent, so that its source can close. */
-const drop = (result: unknown) => {
-  if (result instanceof Response) result.body?.cancel().catch(() => {});
-};
-/** `response` as Effect sends it. Throws when it cannot be sent. */
-const fromResponse = (response: Response) => {
-  checkResponse(response);
-  const answer = HttpServerResponse.fromWeb(response);
-  try {
-    // The headers were in a `Response` already. The cookies Effect reads and writes again, and refuses some.
-    if (!Cookies.isEmpty(answer.cookies)) checkSendable(answer);
-  } catch (error) {
-    drop(response);
-    throw error;
-  }
-  return answer;
-};
-/** The answer that a failed pre-response handler itself asks for, such as a 404, or `undefined` when it only failed. */
-const answerIn = (cause: Cause.Cause<unknown>) => {
-  const error = Cause.squash(cause);
-  return HttpServerRespondable.isRespondable(error) &&
-    !HttpServerError.isHttpServerError(error)
-    ? error[HttpServerRespondable.symbol]()
-    : Effect.map(HttpServerError.causeResponse(cause), ([response]) =>
-        response.status < 500 || HttpServerResponse.isHttpServerResponse(error)
-          ? response
-          : undefined,
-      );
-};
-/**
- * `handler`, whose answer can be sent: its own, the one its failure asks for, or what `failed` makes of its failure.
- * The body of `source` ends when the answer cannot hold it.
- */
-const guarded =
-  (
-    handler: HttpEffect.PreResponseHandler,
-    source: unknown,
-    failed: (
-      cause: Cause.Cause<unknown>,
-    ) => Effect.Effect<HttpServerResponse.HttpServerResponse>,
-    sending: (status: number) => void = () => {},
-  ): HttpEffect.PreResponseHandler =>
-  (request, response) => {
-    const checked = (answer: HttpServerResponse.HttpServerResponse) => {
-      checkSendable(answer);
-      sending(answer.status);
-      return answer;
-    };
-    const refused = (cause: Cause.Cause<unknown>) => {
-      drop(source);
-      return failed(cause);
-    };
-    return Effect.suspend(() => handler(request, response)).pipe(
-      Effect.map(checked),
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.map(HttpServerError.causeResponse(cause), ([own]) =>
-              checked(own),
-            )
-          : Effect.matchCauseEffect(
-              Effect.map(
-                Effect.suspend(() => answerIn(cause)),
-                (own) => own && checked(own),
-              ),
-              {
-                onFailure: refused,
-                onSuccess: (own) =>
-                  own ? Effect.succeed(own) : refused(cause),
-              },
-            ),
-      ),
-      Effect.onExit((exit) =>
-        Effect.sync(() => {
-          const body = Exit.isSuccess(exit) ? exit.value.body : undefined;
-          // Another stream may read this one.
-          if (
-            body !== response.body &&
-            body?._tag !== "Stream" &&
-            body?._tag !== "Raw"
-          )
-            drop(source);
-        }),
-      ),
-    );
-  };
+/** The defect of a reply that `canAnswer` refuses. */
+const unanswerable = (status: number) =>
+  Cause.die(new Error(`Brick: no response can have the status ${status}`));
 
 /** A `Response` the action returns is answered as it is, whatever `status` says. */
 const success = (result: unknown, status = 200): Answer =>
   result instanceof Response
-    ? fromResponse(result)
+    ? HttpServerResponse.fromWeb(result)
     : result === undefined || status === 204 || status === 205
       ? { status, headers: {}, text: undefined }
       : typeof result === "string"
@@ -758,9 +600,8 @@ const toHttp = (answer: Answer) =>
  */
 const STREAM_IDLE_SECONDS = 60;
 
-/** What a server passes to `fetch` after the request. */
-const isPeerServer = (value: unknown): value is PeerServer =>
-  typeof (value as PeerServer | undefined)?.requestIP === "function";
+const isBunServer = (value: unknown): value is BunServer =>
+  typeof (value as BunServer | undefined)?.requestIP === "function";
 
 /** The body of a plugin endpoint's request: JSON, else text, read up to `limit` bytes. Read from a copy, so the handler's `request` stays unread. */
 const readBody = (web: Request, limit: number | undefined) =>
@@ -799,27 +640,22 @@ const answer = (
 ): Response =>
   result instanceof Response
     ? result
-    : namingHeader(
-        set.headers,
-        () =>
-          new Response(
-            // Node refuses a body with these.
-            result === undefined || [204, 205, 304].includes(Number(set.status))
-              ? null
-              : typeof result === "string"
-                ? result
-                : JSON.stringify(result),
-            {
-              status: set.status === undefined ? 200 : Number(set.status),
-              headers: {
-                ...(result !== undefined &&
-                  typeof result !== "string" && {
-                    "content-type": "application/json",
-                  }),
-                ...set.headers,
-              },
-            },
-          ),
+    : new Response(
+        result === undefined
+          ? null
+          : typeof result === "string"
+            ? result
+            : JSON.stringify(result),
+        {
+          status: set.status === undefined ? 200 : Number(set.status),
+          headers: {
+            ...(result !== undefined &&
+              typeof result !== "string" && {
+                "content-type": "application/json",
+              }),
+            ...set.headers,
+          },
+        },
       );
 
 /** `error`, or for a port that something else listens on, one that says what to do. */
@@ -1026,10 +862,6 @@ export interface HostedApp {
 export interface Hosting {
   readonly needs: AppNeeds;
   readonly sockets: SocketMount | undefined;
-  /** Serves the app with a server of the platform's, as `listen` does with its own. */
-  readonly open: (
-    make: (handlers: ServerHandlers) => PlatformServer,
-  ) => PlatformServer;
 }
 
 /** What an app uses that a platform has to give it. */
@@ -1039,46 +871,14 @@ export interface AppNeeds {
   /** Its databases without a URL. */
   readonly databases: readonly HostedDatabase<string, any>[];
   /** Its files without a driver. */
-  readonly files: readonly HostedFiles[];
+  readonly files: readonly Files<string, any>[];
   readonly listeners: readonly EventListener[];
-  readonly schedules: readonly DeclaredSchedule[];
+  readonly schedules: readonly Schedule[];
   /** Whether it has sockets, raw ones included. */
   readonly sockets: boolean;
   /** Whether a rate limit or a webhook keeps its keys in the app's `storage`, and the app has none. */
   readonly storage: boolean;
-  /** The names of its databases that are SQLite in a file. */
-  readonly sqliteFiles: readonly string[];
-  /** Its other databases with their own connection, by name: SQLite in memory, or Postgres with a URL. */
-  readonly ownConnections: readonly string[];
-  /** Whether it has typed sockets and a `localBroker()`, the default, so an emit stays in its process. */
-  readonly localBroker: boolean;
-  /** Whether the rate limit or webhook of a request keeps its keys in a storage that processes do not share, such as `memory()`. */
-  readonly memoryStorage: boolean;
-  /** The same of a listener's rate limit, which only the process that delivers counts. */
-  readonly memoryListeners: boolean;
-  /** Whether `storage` is missing for listeners alone. */
-  readonly listenerStorage: boolean;
-  /** Whether such a storage holds no rate limit and no replay check, only the app's own values. */
-  readonly memoryValues: boolean;
-  /** Whether one of its storages is `redis()`. */
-  readonly redisStorage: boolean;
-  /** Whether its typed sockets use `redisBroker()`. */
-  readonly redisBroker: boolean;
-  /** Its files that are kept in a local directory. `name` is that of `files`. */
-  readonly localFiles: readonly {
-    readonly name?: string;
-    readonly dir: string;
-  }[];
-  /** Whether this process made a `background()` loop. It may be another app's. */
-  readonly background: boolean;
-  /** Whether this process made a workflow engine or a workflow. It may be another app's. */
-  readonly workflows: boolean;
 }
-
-/** The host that `brick build` was told, set by its output. */
-const BUILT_HOST = Symbol.for(
-  "brickkit.core.built-host" satisfies typeof GLOBAL_SYMBOL.builtHost,
-);
 
 /** The `Hosting` of each app. Shared by name with another copy of the package. */
 const HOSTING = Symbol.for("brickkit.core.app.hosting");
@@ -1202,8 +1002,7 @@ export function createApp(
     swaggerPath = "/swagger",
     requestLogging = true,
   } = options;
-  rejectRemoved("Brick.App()", options, ["secrets", "files"]);
-  refuseTelemetryOption(options);
+  rejectRemoved("Brick.App()", options, ["secrets"]);
   refuseIgnored("app", "Brick.App()", options);
   refuseIgnoredIn("pages", "Brick.App()", {
     static: options.static,
@@ -1219,26 +1018,18 @@ export function createApp(
     );
   const role = resolveRole(options.role);
   const dashboard = normalizeDashboard(options.dashboard);
+  // A dashboard shows what is traced, so having one, or a dev dashboard listening, means tracing.
+  const telemetry =
+    Boolean(options.telemetry ?? cliListeners()?.size) ||
+    dashboard !== undefined;
+  if (telemetry) {
+    useFeature("telemetry");
+    if (typeof BRICK_WITHOUT_TELEMETRY === "undefined") instrumentFetch();
+  }
   const cors = options.cors ? corsHook(options.cors) : undefined;
   const documentation = normalizeDocumentation(options.documentation);
   for (const service of services) checkRecordAccess(service);
   const described = describeRoutes(services, prefix);
-  const listed = listedParts(options.use);
-  const exporters = listed.flatMap((part) => (part.spans ? [part.spans] : []));
-  if (exporters.length > 1)
-    throw new Error(
-      "Brick: two parts in `use` export the spans of the app, and it has one exporter. Keep one of them.",
-    );
-  // A dashboard shows what is traced, so having one, or a dev dashboard listening, means tracing.
-  const telemetry =
-    exporters.length > 0 ||
-    Boolean(cliListeners()?.size) ||
-    dashboard !== undefined;
-  if (telemetry) {
-    useFeature("telemetry");
-    // Before the plugins: one may keep the `fetch` it finds.
-    if (typeof BRICK_WITHOUT_TELEMETRY === "undefined") instrumentFetch();
-  }
   if (options.plugins?.length) useFeature("plugins");
   const plugins: ReturnType<typeof setupAppPlugins> =
     typeof BRICK_WITHOUT_PLUGINS !== "undefined"
@@ -1247,8 +1038,23 @@ export function createApp(
           services.flatMap((service) => installedPlugins(service)),
           options.plugins ?? [],
         );
-  // Made here: a part checks what the app declared, and may claim routes.
-  const parts = partsOf(services, listed);
+  const files = new Map<string, AnyFiles>();
+  for (const service of services)
+    for (const named of service.files) {
+      const other = files.get(named.name);
+      if (other && other !== named)
+        throw new DuplicateNameError(
+          `Brick: two files are named "${named.name}". Give each Brick.Files(name) its own, or share one between the services.`,
+        );
+      files.set(named.name, named);
+    }
+  const placed = [...files.values()].filter(({ driver }) => driver);
+  if (options.files?.length) useFeature("files");
+  if (options.sockets) useFeature("sockets");
+  const localDirs =
+    typeof BRICK_WITHOUT_FILES !== "undefined"
+      ? new Set<string>()
+      : localFileDirs([...(options.files ?? []), ...placed]);
 
   // Routes the app serves, by key; `true` marks a plugin's. Built-ins first, so nothing shadows them.
   const claimed = new Map<string, boolean>();
@@ -1295,13 +1101,13 @@ export function createApp(
   if (docs)
     for (const path of [openApiPath, docsPath, swaggerPath]) builtIn(path);
   builtIn("/_brick/services");
-  const partRoutes = parts.flatMap((part) => part.routes ?? []);
-  for (const { method, path } of partRoutes) claim(method, path);
+  if (localDirs.size) builtIn(LOCAL_FILES_ROUTE);
 
   const serveFile = options.static && staticFiles(options.static, prefix);
   const endpointDefs: EndpointDefinition[] = [];
   /** The endpoints a route serves: a refused one is not described in OpenAPI. */
   const served = new Set<EndpointDefinition>();
+  const logger = defaultLogger;
   const pluginEndpoint = (endpoint: PluginEndpoint): EndpointDefinition => ({
     ...endpoint,
     handler: ({ params, query, body, headers, request, set, ...call }) =>
@@ -1441,14 +1247,7 @@ export function createApp(
     ),
   ]);
   const backgroundScope = Scope.makeUnsafe();
-  const end = { over: false };
-  const appSockets = parts.find((part) => part.sockets)?.sockets;
-  // `mount` refuses an empty secret. Without the package, core does.
-  if (!appSockets && options.sockets?.secret === "")
-    throw new Error("Brick: sockets.secret can't be empty");
-  const broker =
-    options.sockets?.broker ?? appSockets?.localBroker() ?? noBroker;
-  const describedSockets = appSockets?.describe(prefix) ?? [];
+  const broker = options.sockets?.broker ?? localBroker();
   // A logger the app's own layer provides replaces this one.
   const loggerLayer = Logger.layer([brickLogger]);
   // These open after the app's layer: a host or that layer provides the client of the one, and the `ConfigProvider` of the other.
@@ -1463,13 +1262,16 @@ export function createApp(
     ]),
     ...Object.values(options.config ?? {}),
     ...plugins.configs,
-    ...[...handles.values(), ...storages].flatMap(configsOf),
-    ...parts.flatMap((part) => part.configs ?? []),
-    ...configsOf(broker),
+    ...[
+      ...handles.values(),
+      ...storages,
+      ...(options.files ?? []),
+      ...placed,
+      broker,
+    ].flatMap(configsOf),
   ];
   const infrastructure: Layer.Layer<never, any, never>[] = [
     Layer.succeed(ProcessRole)(role),
-    Layer.succeed(AppEnd)(end),
     Layer.succeed(BackgroundScope)(backgroundScope),
     Layer.succeed(AppBroker)(broker),
     ...[...databases].filter(
@@ -1477,15 +1279,20 @@ export function createApp(
     ),
     ...[...storages].map((storage) => storage.layer),
     ...(options.storage ? [Layer.succeed(AppStorage)(options.storage)] : []),
-    ...parts.flatMap((part) => (part.layer ? [part.layer] : [])),
+    ...placed.map(({ Driver, driver }) => Layer.succeed(Driver)(driver!)),
     ...(typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry
-      ? [telemetryLayerOf(exporters[0])]
+      ? [
+          telemetryLayerOf(
+            typeof options.telemetry === "object"
+              ? options.telemetry.otlp
+              : undefined,
+          ),
+        ]
       : []),
   ];
   // A host's logs go where the host sends them.
   const logs = host ? Layer.empty : loggerLayer;
   const infrastructureLayer = Layer.mergeAll(logs, ...infrastructure);
-  const tools = toolsOfLayer(host?.context as Context.Context<never>);
   let checking = false;
   const readers: ConfigReaders = new WeakMap();
   const appConfig = AppConfig.layer(readers);
@@ -1498,7 +1305,7 @@ export function createApp(
         logs,
         ownLayer(
           options.layer,
-          Layer.mergeAll(infrastructureLayer, tools.layer),
+          infrastructureLayer,
           configs,
           Layer.effect(BeforeSchemaChange)(
             schemaChangeCheck(() => (checking ? configs() : []), readers),
@@ -1512,8 +1319,6 @@ export function createApp(
           Layer.effectDiscard(checkAtStart).pipe(Layer.provideMerge(appConfig)),
         ),
       );
-  /** The files that the host or the app's `layer` has to place. */
-  const hostedFiles = parts.flatMap((part) => part.needs?.files ?? []);
   /** What the services say they need, and `context` does not have. */
   const missingFrom = (context: Context.Context<never>): string[] => {
     const has = (key: Context.Key<any, any>) =>
@@ -1521,8 +1326,7 @@ export function createApp(
     const users = new Map<string, string[]>();
     for (const service of services)
       for (const key of service.uses)
-        // What brings a part, the part provides or names.
-        if (!usedPartOf(key) && !OWN_SERVICES.includes(key.key) && !has(key))
+        if (!OWN_SERVICES.includes(key.key) && !has(key))
           users.set(key.key, [...(users.get(key.key) ?? []), service.name]);
     return [
       ...[...users].map(
@@ -1531,8 +1335,8 @@ export function createApp(
       ...hosted
         .filter((database) => !has(database.Client))
         .map(({ name }) => `the Postgres client of the database "${name}"`),
-      ...hostedFiles
-        .filter((files) => !has(files))
+      ...[...files.values()]
+        .filter(({ driver, Driver }) => !driver && !has(Driver))
         .map(({ name }) => `the driver of the files "${name}"`),
     ];
   };
@@ -1558,7 +1362,7 @@ export function createApp(
           catch: (error) => error,
         });
       yield* checkAtStart;
-      yield* Effect.catch(settleOf(broker) ?? Effect.void, (problem) =>
+      yield* Effect.catch(settleBroker(broker), (problem) =>
         Effect.sync(() =>
           console.warn(
             `[Brick] The Redis socket broker cannot connect, so events stay in this process: ${problem.message}`,
@@ -1577,12 +1381,10 @@ export function createApp(
       "schedules",
     ]);
   const listeners = services.flatMap((service) => service.listListeners());
-  const schedules = parts.flatMap((part) => part.schedules ?? []);
-  // A part without work beside requests gives the app no events.
-  const beside = parts.filter((part) => part.bind);
+  const schedules = services.flatMap((service) => service.listSchedules());
   const eventsOptions =
-    options.events || listeners.length || beside.length
-      ? { ...options.events, listeners, parts: beside }
+    options.events || listeners.length || schedules.length
+      ? { ...options.events, listeners, schedules }
       : undefined;
   const events =
     eventsOptions && createEvents(eventsOptions, services, telemetry, role);
@@ -1611,11 +1413,13 @@ export function createApp(
     routes: Object.freeze(routes),
     ...(documentation ? { documentation } : {}),
     sockets: Object.freeze(
-      describedSockets.map(({ schema, service, path }) => ({
-        ...schema,
-        service,
-        path,
-      })),
+      services.flatMap((service) =>
+        service.listSockets().map((socket) => ({
+          ...socket.schema,
+          service: service.name,
+          path: socketPath(prefix, service.name, socket),
+        })),
+      ),
     ),
     ...(events ? { events: events.describe() } : {}),
     plugins: Object.freeze(plugins.plugins),
@@ -1627,16 +1431,17 @@ export function createApp(
     : base;
   // What the app itself provides, which the services of a host never replace.
   let own: Context.Context<never> = Context.empty();
-  const finished = Layer.tap(appLayer, (built) =>
-    Effect.sync(() => {
-      if (host) own = built;
-      tools.built(host ? Context.merge(host.context, built) : built);
-    }),
-  );
   const runtime = ManagedRuntime.make(
     host
-      ? Layer.provideMerge(finished, Layer.succeedContext(host.context))
-      : finished,
+      ? appLayer.pipe(
+          Layer.tap((built) =>
+            Effect.sync(() => {
+              own = built;
+            }),
+          ),
+          Layer.provideMerge(Layer.succeedContext(host.context)),
+        )
+      : appLayer,
     host?.memoMap && { memoMap: host.memoMap },
   );
   /** What a callback runs with: the app's services, and in a host those of the current fiber over the ones the host was built with. */
@@ -1665,21 +1470,6 @@ export function createApp(
       : services;
   const appEvents = events?.bind(runtime);
 
-  /** The app's services once it has them, for what happens outside its fibers. */
-  const servicesNow = () =>
-    runtime.cachedContext as Context.Context<never> | undefined;
-  const tellNow: TellFailure = (message, cause, where) =>
-    tellWith(servicesNow(), message, cause, where);
-  const unsent = (cause: Cause.Cause<unknown>, where: FailurePlace) =>
-    tellNow("[Brick] A response could not be sent", cause, where);
-  const placeOf = (index: number): FailurePlace => {
-    const { action } = bindings[index]!;
-    return {
-      place: action.deliver ? "webhook" : "action",
-      service: action.serviceName,
-      name: action.name,
-    };
-  };
   const log = loggerOf(requestLogging);
   // The error behind each 5xx answer, for `onError`.
   const failures = new WeakMap<Request, unknown>();
@@ -1688,7 +1478,7 @@ export function createApp(
     cause: Cause.Cause<unknown>,
     envelope: { status: number },
   ) => {
-    if (envelope.status < 500 || failures.has(request)) return;
+    if (envelope.status < 500) return;
     const error = Cause.squash(cause);
     if (isQuiet(error)) return;
     // A failure keeps the error it stands for as `cause`.
@@ -1696,48 +1486,7 @@ export function createApp(
     failures.set(request, source === undefined ? error : source);
   };
 
-  /** The error JSON of a request that failed with `cause`: one log line, one report, and the error for `onError`. */
-  const errorJson = (
-    request: Request,
-    cause: Cause.Cause<unknown>,
-    where: FailurePlace & ReturnType<typeof requestIds>,
-  ) => {
-    const { requestId } = where;
-    const logger = failureLog(where, servicesNow);
-    // What crashed beside the failure has a line of its own, before it.
-    const lines: unknown[][] = [];
-    const envelope = toErrorResponse(cause, {
-      logger: { ...logger, error: (...args) => void lines.push(args) },
-      requestId,
-    });
-    noteFailure(request, cause, envelope);
-    let answered = envelope;
-    let json: string;
-    try {
-      checkStatus(envelope.status);
-      json = JSON.stringify(envelope);
-    } catch (error) {
-      // A status that nothing can have, or details that JSON cannot hold.
-      const defect = Cause.die(error);
-      answered = toErrorResponse(defect, {
-        logger: lines.length ? { error() {} } : logger,
-        requestId,
-      });
-      noteFailure(request, defect, answered);
-      lines
-        .at(-1)
-        ?.splice(
-          2,
-          0,
-          `Its error JSON cannot be sent (${(error as Error).message})`,
-        );
-      json = JSON.stringify(answered);
-    }
-    for (const line of lines) logger.error(...(line as [unknown]));
-    return { envelope: answered, json };
-  };
-
-  /** What `respond` answers, as `toAnswer` makes it, or the error JSON of its failure, with the trace ids echoed. What it answers can be sent, also after the pre-response handlers, which run later. */
+  /** What `respond` answers, as `toAnswer` makes it, or the error JSON of its failure, with the trace ids echoed. */
   const exchange = <A, R>(
     web: Request,
     respond: (
@@ -1745,16 +1494,15 @@ export function createApp(
       web: Request,
     ) => Effect.Effect<A, unknown, R>,
     toAnswer: (result: A) => Answer,
-    where: () => FailurePlace,
     span?: Tracer.Span,
-    sending?: (status: number) => void,
   ): Effect.Effect<Answer, never, R> => {
     const ids = requestIds(web.headers, span?.traceId);
     const answered = (
       answer: Answer,
       failure?: ReturnType<typeof toErrorResponse>,
     ): Answer => {
-      checkStatus(answer.status);
+      // Effect's router never answers a request whose response it cannot make.
+      if (!canAnswer(answer.status)) return failed(unanswerable(answer.status));
       const echoed = {
         "x-trace-id": ids.traceId,
         "x-request-id": ids.requestId,
@@ -1767,11 +1515,19 @@ export function createApp(
       return answer;
     };
     const failed = (cause: Cause.Cause<unknown>): Answer => {
-      const { envelope, json } = errorJson(web, cause, { ...where(), ...ids });
+      const envelope = toErrorResponse(cause, {
+        logger,
+        requestId: ids.requestId,
+      });
+      noteFailure(web, cause, envelope);
       const { status, details } = envelope;
       const retry = (details as { retryAfterSeconds?: unknown })
         ?.retryAfterSeconds;
-      const answer = plain(json, "application/json", status);
+      const answer = plain(
+        JSON.stringify(envelope),
+        "application/json",
+        status,
+      );
       if ((status === 429 || status === 503) && Number.isFinite(retry))
         answer.headers["retry-after"] = String(
           Math.max(1, Math.ceil(retry as number)),
@@ -1784,39 +1540,16 @@ export function createApp(
     } catch (error) {
       run = Effect.die(error);
     }
-    /** Guards the pre-response handlers of the call, which run on `answer`. A host runs them after CORS and the hooks, see `answerInFiber`. */
-    const leaving = (answer: Answer, source?: unknown) => {
-      const state = host ? undefined : requestState();
-      if (state?.preResponseHandler)
-        state.preResponseHandler = guarded(
-          state.preResponseHandler,
-          source,
-          (cause) =>
-            Effect.sync(() => {
-              const answer = toHttp(failed(cause));
-              try {
-                sending?.(answer.status);
-              } catch {
-                // A request logger that throws, which can be the failure.
-              }
-              return answer;
-            }),
-          sending,
-        );
-      return answer;
-    };
     return Effect.matchCause(run, {
       onSuccess: (result) => {
-        let answer: Answer;
         try {
-          answer = answered(toAnswer(result));
+          return answered(toAnswer(result));
         } catch (error) {
           // A result that cannot be sent, such as a BigInt without an output schema.
-          answer = failed(Cause.die(error));
+          return failed(Cause.die(error));
         }
-        return leaving(answer, result);
       },
-      onFailure: (cause) => leaving(failed(markedInRequest(cause))),
+      onFailure: failed,
     });
   };
   const logRequest = (web: Request, status: number, started: number) =>
@@ -1826,7 +1559,7 @@ export function createApp(
 
   /**
    * The route's response, with the trace ids echoed and the request logged.
-   * With `trace`, and the recorder on, the request is a span.
+   * With `trace`, and `telemetry` on, the request is a span.
    */
   const serve = <A>(
     respond: (
@@ -1840,7 +1573,6 @@ export function createApp(
       | HttpRouter.RouteContext
     >,
     toAnswer: (result: A) => Answer,
-    where: () => FailurePlace = () => ({ place: "endpoint" }),
     trace?: { method: string; path: string },
   ) =>
     Effect.gen(function* () {
@@ -1851,28 +1583,16 @@ export function createApp(
           : yield* HttpServerRequest.toWeb(request);
       markDashboardArrival(web);
       const started = Date.now();
-      const sending = (status: number) => logRequest(web, status, started);
       const response =
         typeof BRICK_WITHOUT_TELEMETRY === "undefined" && trace && telemetry
           ? yield* inApp(
               traceRequest(web, trace.method, trace.path, (span) =>
-                exchange(web, respond, toAnswer, where, span, sending),
+                exchange(web, respond, toAnswer, span),
               ),
             )
-          : yield* exchange(web, respond, toAnswer, where, undefined, sending);
-      try {
-        // A pre-response handler can still change the status, and says so itself.
-        if (host || !requestState()?.preResponseHandler)
-          sending(response.status);
-        return toHttp(response);
-      } catch (error) {
-        unsent(Cause.die(error), {
-          ...where(),
-          requestId: response.headers["x-request-id"],
-          traceId: response.headers["x-trace-id"],
-        });
-        throw error;
-      }
+          : yield* exchange(web, respond, toAnswer);
+      logRequest(web, response.status, started);
+      return toHttp(response);
     });
 
   /** Runs an action for a request. What it needs of the app is for the caller to provide. */
@@ -1916,7 +1636,6 @@ export function createApp(
             );
           }),
         answerOf(index),
-        () => placeOf(index),
         { method: route.method, path: route.path },
       ),
     ),
@@ -1941,7 +1660,7 @@ export function createApp(
       Promise.resolve(result).catch(() => {});
     if (!brokenLimitHooks.has(def)) {
       brokenLimitHooks.add(def);
-      failureLog({ place: "endpoint" }, servicesNow).error(
+      logger.error(
         `Endpoint '${def.method} ${def.path}': onRateLimited must return a Response at once, not a promise or anything else, and must not throw; answering the 429 error instead. This is logged once.`,
         { requestId: context.requestId },
         problem ??
@@ -1988,7 +1707,7 @@ export function createApp(
                     traceId,
                     requestId,
                   });
-                if (custom) return custom;
+                if (custom) return HttpServerResponse.fromWeb(custom);
                 return yield* new RateLimited({
                   message: `Too many requests to '${def.method} ${def.path}'; retry in ${retryAfterSeconds} s`,
                   details: { retryAfterSeconds },
@@ -2040,10 +1759,9 @@ export function createApp(
               Effect.provideContext(provided),
               inApp,
             );
-            return answer(result, set);
+            return HttpServerResponse.fromWeb(answer(result, set));
           }),
-        fromResponse,
-        () => ({ place: "endpoint", name: `${def.method} ${def.path}` }),
+        identity,
         { method: def.method, path: def.path },
       ),
     );
@@ -2160,22 +1878,32 @@ export function createApp(
             const response = yield* mcpHandlers[caller.write ? 1 : 0]!(web, {
               dashboard: caller.user ? { user: caller.user } : {},
             }).pipe(inApp);
-            return fromResponse(response);
+            return HttpServerResponse.fromWeb(response);
           }),
         identity,
       ),
     ),
-    ...partRoutes.map(({ method, path, handle }) =>
-      HttpRouter.route(
-        method,
-        path,
-        serve(
-          // In the app, so a `TestClock` there is the route's clock too.
-          (_, web) => inApp(handle(web)),
-          fromResponse,
-        ),
-      ),
-    ),
+    ...(typeof BRICK_WITHOUT_FILES === "undefined" && localDirs.size
+      ? [
+          HttpRouter.route(
+            "GET",
+            LOCAL_FILES_ROUTE,
+            serve(
+              (_, web) =>
+                Effect.gen(function* () {
+                  // The app's own clock, which a test replaces with a `TestClock`.
+                  const now = yield* inApp(Clock.currentTimeMillis);
+                  return HttpServerResponse.fromWeb(
+                    yield* Effect.promise(() =>
+                      localFilesRoute(localDirs)(web, now),
+                    ),
+                  );
+                }),
+              identity,
+            ),
+          ),
+        ]
+      : []),
   ];
   // 0.16's Elysia answered an unmatched route with its own problem+json and no Brick headers.
   const notFound = Effect.gen(function* () {
@@ -2212,7 +1940,7 @@ export function createApp(
               ? notFound
               : serve(
                   () => found as Exit.Exit<Response>,
-                  (file) => fromResponse(file),
+                  (file) => HttpServerResponse.fromWeb(file),
                 );
           }),
         ),
@@ -2342,24 +2070,19 @@ export function createApp(
       Context.add(Scope.Scope, scope),
       Context.add(RequestState, state),
     );
-    /** The ids of the call, which a traced one gets with its span. */
-    let called: ReturnType<typeof requestIds> | undefined;
-    const respond = (ids: ReturnType<typeof requestIds>) => {
-      called = ids;
-      return callAction(found.handler, ids, web, {
+    const respond = (ids: ReturnType<typeof requestIds>) =>
+      callAction(found.handler, ids, web, {
         params: definedParams(found.params),
         search: found.searchParams,
         text: () => bodyText(web, request),
       });
-    };
     const toAnswer = answerOf(found.handler);
-    const where = () => placeOf(found.handler);
     const answered =
       typeof BRICK_WITHOUT_TELEMETRY === "undefined" && telemetry
         ? traceRequest(web, route.method, route.path, (span) =>
-            exchange(web, respond, toAnswer, where, span),
+            exchange(web, respond, toAnswer, span),
           )
-        : exchange(web, respond, toAnswer, where);
+        : exchange(web, respond, toAnswer);
     const fiber = Effect.runForkWith(context)(
       Effect.flatMap(answered, (answer) =>
         state.preResponseHandler
@@ -2369,9 +2092,6 @@ export function createApp(
     );
     const finish = (exit: Exit.Exit<Answer, unknown>) => {
       let ended: Exit.Exit<unknown, unknown> | undefined = exit;
-      // Every failure of the call is an answer by now, so this one is of the answer. Nobody waits for it when the client left.
-      if (Exit.isFailure(exit) && !web.signal.aborted)
-        unsent(exit.cause, { ...where(), ...called });
       try {
         const answer = Exit.isSuccess(exit)
           ? exit.value
@@ -2396,7 +2116,6 @@ export function createApp(
       } catch (error) {
         // A request logger that throws, or a status no response can have.
         ended = Exit.die(error);
-        unsent(Cause.die(error), { ...where(), ...called });
         return HttpServerResponse.toWeb(unanswered(Cause.die(error)));
       } finally {
         const closing = ended && Scope.closeUnsafe(scope, ended);
@@ -2422,82 +2141,30 @@ export function createApp(
   };
   const answerRoute = (request: Request) =>
     direct(request) ?? router().handler(request);
-  /** The error JSON for what fails around the routes, with the ids of the answer that it `replaces`, if that has them. */
-  const broken = (
-    request: Request,
-    cause: Cause.Cause<unknown>,
-    where: FailurePlace,
-    replaces?: Response,
-  ): Response => {
-    const ids = requestIds(
-      replaces?.headers.has("x-request-id")
-        ? replaces.headers
-        : request.headers,
-    );
-    const traceparent = replaces?.headers.get("traceparent");
-    const { envelope, json } = errorJson(request, cause, { ...where, ...ids });
-    const { status } = envelope;
-    // Node refuses a body here, even an empty one.
-    const bodiless = status === 204 || status === 205 || status === 304;
-    return new Response(bodiless ? null : json, {
-      status,
-      headers: {
-        // Bun adds the charset, and Node does not.
-        "content-type": Response.json(null).headers.get("content-type")!,
-        "x-trace-id": ids.traceId,
-        "x-request-id": ids.requestId,
-        ...(traceparent && { traceparent }),
-      },
-    });
-  };
-  /** `response`, when it can be made again with other headers and sent. A host sends it through Effect, which refuses more. */
-  const sendable = (response: Response): Response => {
-    if (host) fromResponse(response);
-    else {
-      checkResponse(response);
-      new Response(null, response);
-    }
-    return response;
-  };
-  /** Takes what cannot be sent out of the headers of a middleware. Gives the error of the first one that `response` does not have itself. */
-  const refit = (carried: Record<string, string>, response?: Response) => {
-    let problem: unknown;
-    for (const [name, value] of Object.entries(carried)) {
-      const headers = { [name]: value };
-      try {
-        namingHeader(headers, () => sendable(new Response(null, { headers })));
-      } catch (error) {
-        delete carried[name];
-        try {
-          if (response?.headers.has(name)) continue;
-        } catch {
-          // No response has a header of such a name.
-        }
-        problem ??= error;
-      }
-    }
-    return problem;
-  };
   /** What a plugin's middleware answers with, or `undefined` to let the request through. `carried` collects the headers each one set, for the response either way. */
-  const intercept = (request: Request, carried: Record<string, string>) =>
-    Effect.gen(function* () {
+  const intercept = (request: Request, carried: Record<string, string>) => {
+    const failed = (cause: Cause.Cause<unknown>): Response => {
+      const envelope = toErrorResponse(cause, { logger });
+      if (!canAnswer(envelope.status))
+        return failed(unanswerable(envelope.status));
+      noteFailure(request, cause, envelope);
+      return Response.json(envelope, { status: envelope.status });
+    };
+    return Effect.gen(function* () {
       for (const handler of plugins.middleware) {
         const set: {
           status?: number | string;
           headers: Record<string, string>;
         } = { headers: {} };
-        const answered = yield* asRun(
-          Effect.suspend(() => handler({ request, set })),
-        ).pipe(
-          Effect.map((result) =>
-            result === undefined ? undefined : sendable(answer(result, set)),
-          ),
-          Effect.catchCause((cause) =>
-            Effect.sync(() => {
-              refit(set.headers);
-              return broken(request, cause, { place: "plugin" });
-            }),
-          ),
+        const answered = yield* handler({ request, set }).pipe(
+          Effect.map((result) => {
+            if (result === undefined) return undefined;
+            const response = answer(result, set);
+            return canAnswer(response.status)
+              ? response
+              : failed(unanswerable(response.status));
+          }),
+          Effect.catchCause((cause) => Effect.sync(() => failed(cause))),
           inApp,
         );
         Object.assign(carried, set.headers);
@@ -2505,19 +2172,17 @@ export function createApp(
       }
       return undefined;
     });
+  };
   /** Run an app hook: its result, or `undefined` after logging a failure of it, which is never the request's. */
   const runHook = <A>(
     name: string,
     hook: () => Effect.Effect<A, unknown, any>,
   ): Effect.Effect<{ value: A } | undefined> =>
-    asRun(inApp(Effect.suspend(hook))).pipe(
+    inApp(Effect.suspend(hook)).pipe(
       Effect.map((value) => ({ value })),
       Effect.catchCause((cause) =>
         Effect.sync(() => {
-          tellNow(`The ${name} hook failed`, interruptAsFailure(cause), {
-            place: "hook",
-            name,
-          });
+          logger.error(`The ${name} hook failed`, {}, prettyCause(cause));
           return undefined;
         }),
       ),
@@ -2526,48 +2191,22 @@ export function createApp(
   const onError = options.onError && handler("onError", options.onError);
   const onResponse =
     options.onResponse && handler("onResponse", options.onResponse);
-  /** The requests that `onError` was asked about. It is asked once. */
-  const asked = new WeakSet<Request>();
   /** `onError`, then `onResponse`, on what the app is about to send. */
   const replaced = (request: Request, response: Response) =>
     Effect.gen(function* () {
-      if (
-        !onError ||
-        response.status < 500 ||
-        !failures.has(request) ||
-        asked.has(request)
-      )
+      if (!onError || response.status < 500 || !failures.has(request))
         return response;
-      asked.add(request);
-      // The hook may read the body, and the answer is still to be sent.
-      const spare = response.clone();
-      const before = new Headers(response.headers);
-      const checkHeaders = () =>
-        void sendable(new Response(null, { headers: response.headers }));
       // Made inside the hook's run, so a replacement that cannot be sent is a failure of the hook.
       const replacement = yield* runHook("onError", () =>
         Effect.map(
           onError({ error: failures.get(request), request, response }),
           (value) =>
             value instanceof Response
-              ? keepTraceIds(sendable(value), response)
-              : checkHeaders(),
+              ? keepTraceIds(value, response)
+              : undefined,
         ),
       );
-      if (replacement?.value) {
-        drop(spare);
-        return replacement.value;
-      }
-      try {
-        checkHeaders();
-      } catch {
-        drop(response);
-        return withHeaders(spare, before);
-      }
-      if (response.bodyUsed || response.body?.locked)
-        return withHeaders(spare, response.headers);
-      drop(spare);
-      return response;
+      return replacement?.value ?? response;
     });
   const hooked = (request: Request, response: Response) =>
     Effect.gen(function* () {
@@ -2580,8 +2219,6 @@ export function createApp(
       // A hook that failed may have left `headers` half changed.
       return done ? withHeaders(response, headers) : response;
     });
-  /** Adds the headers of the plugins' middleware and of CORS to an answer for the request. */
-  const dressing = new WeakMap<Request, (response: Response) => Response>();
   /** Everything around a route: CORS, the plugins' middleware and the hooks. `routed` answers from the routes. */
   const respond = <E, R>(
     request: Request,
@@ -2590,25 +2227,17 @@ export function createApp(
   ) =>
     Effect.gen(function* () {
       markAddressSource(request, { clientIp: options.clientIp, server: peer });
-      // A caller of `app.fetch` may send one `Request` twice.
-      failures.delete(request);
-      asked.delete(request);
       // CORS first, so a preflight is answered and its headers reach what plugins' middleware answers too.
-      let policy: ReturnType<NonNullable<typeof cors>> | undefined;
-      let answered: Response | undefined;
-      try {
-        policy = cors?.(request);
-      } catch (error) {
-        answered = broken(request, Cause.die(error), {
-          place: "hook",
-          name: "cors",
-        });
-      }
+      const policy = cors?.(request);
+      if (policy?.preflight) return yield* hooked(request, policy.preflight);
       const carried: Record<string, string> = {};
+      let response =
+        (plugins.middleware.length
+          ? yield* intercept(request, carried)
+          : undefined) ?? (yield* routed);
+      response = yield* replaced(request, response);
       const corsHeaders = policy?.headers ?? {};
-      const withCarried = (response: Response) => {
-        if (!Object.keys(carried).length && !Object.keys(corsHeaders).length)
-          return response;
+      if (Object.keys(carried).length || Object.keys(corsHeaders).length) {
         const headers = new Headers(response.headers);
         // Headers a middleware set, under the response's own; CORS over both.
         for (const [name, value] of Object.entries(carried))
@@ -2619,46 +2248,12 @@ export function createApp(
           headers.set(name, value);
         if (vary && corsHeaders.vary)
           headers.set("vary", mergeVary(vary, corsHeaders.vary));
-        return withHeaders(response, headers);
-      };
-      if (host) dressing.set(request, withCarried);
-      let response = policy?.preflight;
-      if (!response) {
-        if (!answered && plugins.middleware.length)
-          answered = yield* intercept(request, carried);
-        answered ??= yield* routed;
-        const unfit = refit(carried, answered);
-        // A request that failed keeps its first failure.
-        if (unfit && !failures.has(request)) {
-          drop(answered);
-          answered = broken(
-            request,
-            Cause.die(unfit),
-            { place: "plugin" },
-            answered,
-          );
-        }
-        response = withCarried(yield* replaced(request, answered));
+        response = withHeaders(response, headers);
       }
-      const sent = yield* hooked(request, response);
-      if (!host || !onResponse) return sent;
-      try {
-        // Effect refuses cookies that `Headers` takes.
-        fromResponse(new Response(null, { headers: sent.headers }));
-        return sent;
-      } catch (error) {
-        drop(sent);
-        const failed = broken(
-          request,
-          Cause.die(error),
-          { place: "hook", name: "onResponse" },
-          sent,
-        );
-        return withCarried(yield* replaced(request, failed));
-      }
+      return yield* hooked(request, response);
     });
-  /** The server that `app.fetch` was given to, which knows where a request came from. */
-  let mountedOn: PeerServer | undefined;
+  /** The Bun server that `app.fetch` was given to, which knows where a request came from. */
+  let mountedOn: BunServer | undefined;
   const peer = () => server ?? mountedOn;
   const source = { clientIp: options.clientIp, server: peer };
   // With nothing around the routes there is no Effect to run around them either.
@@ -2677,7 +2272,7 @@ export function createApp(
     return answerRoute(request);
   };
   const fetch: Fetch = async (input, init) => {
-    if (!isPeerServer(init))
+    if (!isBunServer(init))
       return respondTo(
         input instanceof Request && init === undefined
           ? input
@@ -2698,27 +2293,6 @@ export function createApp(
         ) as Effect.Effect<HttpRouter.HttpRouter>,
       ).asHttpEffect()),
   );
-  /** What a host sends for `replaces` when a pre-response handler of the call fails: the error JSON, after `onError`, with the headers of the middleware and CORS. */
-  const refused = (
-    request: Request,
-    cause: Cause.Cause<unknown>,
-    replaces?: Response,
-  ) =>
-    Effect.map(
-      replaced(
-        request,
-        broken(
-          request,
-          cause,
-          { place: "hook", name: "preResponse" },
-          replaces,
-        ),
-      ),
-      (response) =>
-        HttpServerResponse.fromWeb(
-          dressing.get(request)?.(response) ?? response,
-        ),
-    );
   const answerInFiber: HostedApp["answer"] = Effect.gen(function* () {
     const incoming = yield* HttpServerRequest.HttpServerRequest;
     const web = yield* HttpServerRequest.toWeb(incoming);
@@ -2731,12 +2305,6 @@ export function createApp(
             url: incoming.url,
             remoteAddress: incoming.remoteAddress,
           });
-    // The host runs its own handlers, then those that this call leaves.
-    const { context } = Fiber.getCurrent()!;
-    const state = Context.getOrUndefined(context, RequestState);
-    const hosts = state?.preResponseHandler;
-    if (state) state.preResponseHandler = undefined;
-    let answered: Response | undefined;
     const response = yield* respond(
       web,
       () => ({
@@ -2751,21 +2319,6 @@ export function createApp(
           ),
           (routed) => HttpServerResponse.toWeb(routed, { context }),
         ),
-      ),
-    ).pipe(
-      Effect.tap((sent) => Effect.sync(() => void (answered = sent))),
-      Effect.ensuring(
-        Effect.sync(() => {
-          const left = state?.preResponseHandler;
-          if (state) state.preResponseHandler = hosts;
-          if (left)
-            HttpEffect.appendPreResponseHandlerUnsafe(
-              context,
-              guarded(left, answered, (cause) =>
-                Effect.provideContext(refused(web, cause, answered), context),
-              ),
-            );
-        }),
       ),
     );
     return HttpServerResponse.fromWeb(response);
@@ -2783,18 +2336,28 @@ export function createApp(
     runtime.runPromiseExit(
       (host ? Effect.scoped(effect) : effect) as Effect.Effect<any, any, never>,
     );
-  const sockets = appSockets?.mount({
-    prefix,
-    routes: [...routes, ...endpointDefs],
-    run,
-    tell: tellNow,
-    telemetry,
-    drainTimeoutMs: options.drainTimeoutMs ?? 30_000,
-    broker,
-    sockets: options.sockets,
-    core: SOCKET_CORE,
-  });
-  const raw = sockets ?? noRawSockets();
+  const raw =
+    typeof BRICK_WITHOUT_SOCKETS !== "undefined"
+      ? noRawSockets()
+      : mountRawSockets({
+          services,
+          prefix,
+          run,
+          telemetry,
+          drainTimeoutMs: options.drainTimeoutMs ?? 30_000,
+        });
+  const sockets =
+    typeof BRICK_WITHOUT_SOCKETS !== "undefined"
+      ? undefined
+      : mountSockets({
+          services,
+          prefix,
+          routes: [...routes, ...endpointDefs],
+          sockets: options.sockets,
+          broker,
+          raw,
+          run,
+        });
   const plugged = pluginLifecycle(plugins.lifecycles, (effect) =>
     runtime.runPromise(effect as Effect.Effect<void, unknown>),
   );
@@ -2807,59 +2370,25 @@ export function createApp(
       );
     return runtime;
   };
-  let server: PlatformServer | undefined;
+  let server:
+    | (ListeningServer & {
+        stop(force?: boolean): unknown;
+        requestIP(request: Request): { address: string } | null;
+        timeout(request: Request, seconds: number): void;
+      })
+    | undefined;
   // Delivery and schedules start once; a failure is for the caller, who may try again.
   let eventsStarting: Promise<void> | undefined;
-  const startEvents = async () => {
-    // An app that stops before it was ready starts nothing.
-    if (stopping) return;
-    await (eventsStarting ??= appEvents?.start().catch((error) => {
+  const startEvents = () =>
+    (eventsStarting ??= appEvents?.start().catch((error) => {
       eventsStarting = undefined;
       throw error;
     }));
-  };
-  let hostTold = false;
-  /** Once: what a Vercel Function does not run, for an app that no build checked. It only guesses, so it only warns. */
-  const tellHost = () => {
-    if (hostTold) return;
-    hostTold = true;
-    try {
-      if (
-        !process.env.VERCEL ||
-        (globalThis as Record<symbol, unknown>)[BUILT_HOST] !== undefined ||
-        role !== "all" ||
-        !delivers
-      )
-        return;
-      const idle = services.flatMap((service) => {
-        const told = (kind: string, part: EventListener | DeclaredSchedule) =>
-          `the ${part.workflow ? "workflow" : kind} '${part.name.startsWith(`${service.name}.`) ? part.name : `${service.name}.${part.name}`}'`;
-        return [
-          ...schedules
-            .filter(
-              (schedule) =>
-                schedule.enabled && schedule.service === service.name,
-            )
-            .map((schedule) => told("schedule", schedule)),
-          ...service
-            .listListeners()
-            .map((listener) => told("listener", listener)),
-        ];
-      });
-      if (idle.length)
-        console.warn(
-          `[Brick] This app runs on Vercel, where these do not run by themselves: ${idle.join(", ")}. Run a worker on this database with BRICK_ROLE=worker, and set BRICK_ROLE=api here.`,
-        );
-    } catch {
-      // A warning never fails a start or a request.
-    }
-  };
   // The layer first, so the app's background work starts at boot, then the plugins, and in a worker, which has no server to start for, event delivery.
   // The config is checked at start, not in Brick.App(): a test imports the app and calls it without the production values.
   let starting: Promise<void> | undefined;
   const start = () =>
     (starting ??= (async () => {
-      tellHost();
       refuseMissing(missing);
       if (
         options.static &&
@@ -2873,9 +2402,6 @@ export function createApp(
       await runtime.context();
       // A call before the start built the layer without the check.
       if (checking) await runtime.runPromise(checkConfigs(configs()));
-      // `stop` has stopped the plugins, or will never see these.
-      if (stopping)
-        throw new Error("Brick: the app was stopped before it was ready.");
       await plugged.start();
       if (role === "worker") await startEvents();
     })().catch((error) => {
@@ -2890,7 +2416,6 @@ export function createApp(
   ];
   let warned = !unstarted.length;
   const mounted: Fetch = async (input, init) => {
-    tellHost();
     refuseMissing(missing);
     if (!warned && !starting) {
       warned = true;
@@ -2900,82 +2425,55 @@ export function createApp(
     }
     return fetch(input, init);
   };
-  /** What `listen` and `createServer` do, each with its own server, which `make` builds. */
-  const openServer = (
-    make: (handlers: ServerHandlers) => PlatformServer,
-    port?: number,
-  ) => {
-    if (role === "worker")
-      throw new Error(
-        "Brick: the 'worker' role serves no HTTP, so listen() is not available: use serve() or start().",
-      );
-    if (stopping)
-      throw new Error("Brick: the app has stopped, so it cannot listen.");
-    refuseMissing(missing);
-    let ready = start();
-    let isReady = false;
-    const handle: ServerHandlers["fetch"] = (request, peer) =>
-      sockets?.matches(request)
-        ? sockets.upgrade(request, peer)
-        : respondTo(request);
-    void server?.stop(true);
-    try {
-      server = make({
-        sockets,
-        fetch: (request, peer) =>
-          isReady
-            ? handle(request, peer)
-            : ready.then(() => {
-                isReady = true;
-                return handle(request, peer);
-              }),
-      });
-    } catch (error) {
-      const replaced = server;
-      ready.catch((startError) => {
-        // The caller stopped the app, or a later `listen` tells of it.
-        if (stopping || server !== replaced) return;
-        console.error(
-          `[Brick] The app failed to start: ${prettyCause(Cause.fail(startError))}`,
-        );
-      });
-      throw portTaken(error, port ?? "");
-    }
-    // A server that is not done at once tells here what Bun's throws above. It is part of the start.
-    const mine = server;
-    const bound = mine.listening?.catch((error) => {
-      // A later `listen` has replaced it.
-      if (server && server !== mine) return;
-      if (!stopping) process.exitCode = 1;
-      throw portTaken(error, port ?? "");
-    });
-    if (bound) ready = starting = Promise.all([ready, bound]).then(() => {});
-    const failed = (error: unknown) => {
-      // Stopped before it was ready: that is no failure.
-      if (stopping) return;
-      console.error(
-        `[Brick] The app failed to start: ${prettyCause(Cause.fail(error))}`,
-      );
-      app
-        .stop()
-        .catch((stopError) =>
-          console.error(
-            "[Brick] Stopping after a failed start failed:",
-            stopError,
-          ),
-        );
-    };
-    ready.then(startEvents, failed).catch(failed);
-    return server;
-  };
   const added: EndpointDefinition[] = [];
   const app: App<never> = {
     fetch: mounted,
     handle: mounted,
     role,
     start,
-    listen: (port) =>
-      openServer((handlers) => platformServe(handlers, { port }), port),
+    listen(port) {
+      if (role === "worker")
+        throw new Error(
+          "Brick: the 'worker' role serves no HTTP, so listen() is not available: use serve() or start().",
+        );
+      refuseMissing(missing);
+      const ready = start();
+      let isReady = false;
+      const handle = (request: Request, bun: Bun.Server<any>) =>
+        sockets?.matches(request)
+          ? sockets.upgrade(request, bun)
+          : respondTo(request);
+      void server?.stop(true);
+      try {
+        server = Bun.serve({
+          port,
+          fetch: (request, bun) =>
+            isReady
+              ? handle(request, bun)
+              : ready.then(() => {
+                  isReady = true;
+                  return handle(request, bun);
+                }),
+          websocket: sockets?.websocket ?? { message() {} },
+        });
+      } catch (error) {
+        throw portTaken(error, port);
+      }
+      ready.then(startEvents).catch((error) => {
+        console.error(
+          `[Brick] The app failed to start: ${prettyCause(Cause.fail(error))}`,
+        );
+        app
+          .stop()
+          .catch((stopError) =>
+            console.error(
+              "[Brick] Stopping after a failed start failed:",
+              stopError,
+            ),
+          );
+      });
+      return server;
+    },
     // Shared: a second stop, such as the one a failed start runs in the background,
     // would otherwise stop the plugins and events on a runtime the first disposed.
     stop: (force) =>
@@ -2988,10 +2486,7 @@ export function createApp(
         server = undefined;
         try {
           try {
-            // Without a socket nothing else closes the broker of the app's setting.
-            await (sockets
-              ? sockets.dispose()
-              : options.sockets?.broker?.close?.());
+            await sockets?.dispose();
           } finally {
             await plugged.stop();
           }
@@ -3002,8 +2497,7 @@ export function createApp(
             for (const handler of [web, ...retired.splice(0)])
               await handler.dispose();
             stopped = true;
-            // In a host too, whose scope stops the app.
-            await runtime.dispose().finally(() => (end.over = true));
+            await runtime.dispose();
           }
         }
       })()),
@@ -3024,7 +2518,6 @@ export function createApp(
       await start();
       if (role !== "worker") {
         app.listen(port);
-        await start();
         await startEvents();
       }
       return app;
@@ -3034,19 +2527,19 @@ export function createApp(
     rawSockets: raw.stats,
     openApiDocument,
     architecture: () => JSON.parse(architectureJson()) as ArchitectureSchema,
-    clientContract: () =>
-      describeClientContract(services, routes, describedSockets),
-    workflowRuns: async () => {
-      const source = Option.getOrUndefined(
-        await runtime.runPromise(Effect.serviceOption(WorkflowRunSource)),
-      );
-      return (
-        source && {
-          list: (options) => runtime.runPromise(source.list(options)),
-          get: (id) => runtime.runPromise(source.get(id)),
-        }
-      );
-    },
+    clientContract: () => describeClientContract(services, routes, prefix),
+    workflowRuns:
+      typeof BRICK_WITHOUT_WORKFLOWS !== "undefined"
+        ? async () => undefined
+        : async () => {
+            const state = Option.getOrUndefined(
+              await runtime.runPromise(Effect.serviceOption(WorkflowState)),
+            );
+            return (
+              state &&
+              workflowRuns(state, (effect) => runtime.runPromise(effect))
+            );
+          },
     referenceDocuments: async () => {
       const documents: ApiDocument[] = docs
         ? [{ title, document: openApiDocument() as OpenApiDocument }]
@@ -3077,7 +2570,7 @@ export function createApp(
       if (
         def.method === "GET" &&
         (definition.sockets.some((socket) => socket.path === def.path) ||
-          raw.rawPaths.includes(def.path))
+          raw.paths.includes(def.path))
       )
         throw new DuplicateNameError(
           `Brick: route '${def.method} ${def.path}' conflicts with a socket`,
@@ -3102,75 +2595,33 @@ export function createApp(
       endpoints: [...(options.endpoints ?? []), ...added],
     }),
   });
-  /** Where each rate limit and webhook replay check counts: `undefined` where there is no storage. */
-  const counters = () => ({
-    requests: [
-      ...services
-        .filter((service) =>
-          // A tool without `http` is not among the actions.
-          [...service.listActions(), ...service.listTools()].some(
-            ({ config, webhook }: Partial<AnyAction>) =>
-              Boolean(config?.rateLimit || webhook?.replay),
-          ),
-        )
-        .map((service) => service.storage ?? options.storage),
-      ...endpointDefs
-        .filter((def) => def.rateLimit)
-        .map((def) => storageOfEndpoint(def) ?? options.storage),
-    ],
-    listeners: services
-      .filter((service) =>
-        service.listListeners().some(({ rateLimit }) => rateLimit),
-      )
-      .map((service) => service.storage ?? options.storage),
-  });
   Object.defineProperty(app, HOSTING, {
-    get: (): Hosting => {
-      const { requests, listeners: delivering } = counters();
-      const counting = [...requests, ...delivering];
-      const unshared = (storage: KeyValueStorage | undefined) =>
-        storage !== undefined && isUnshared(storage);
-      return {
-        needs: {
-          configs: configs(),
-          databases: hosted,
-          files: hostedFiles,
-          listeners,
-          schedules,
-          sockets: definition.sockets.length + raw.rawPaths.length > 0,
-          storage: counting.some((storage) => !storage),
-          sqliteFiles: [
-            ...new Set([
-              ...[...handles.values()]
-                .filter(isSqliteFile)
-                .map(({ name }) => name),
-              // An engine sits in the app's layer. It may be another app's.
-              ...(options.layer ? engineSqliteFiles : []),
-            ]),
-          ],
-          ownConnections: [...handles.values()]
-            .filter(
-              (database) => !("Client" in database) && !isSqliteFile(database),
-            )
-            .map(({ name }) => name),
-          localBroker: definition.sockets.length > 0 && isLocalBroker(broker),
-          memoryStorage: requests.some(unshared),
-          memoryListeners: delivering.some(unshared),
-          listenerStorage:
-            requests.every(Boolean) && delivering.some((storage) => !storage),
-          memoryValues: [...storages].some(
-            (storage) => unshared(storage) && !counting.includes(storage),
-          ),
-          redisStorage: [...storages].some(isRedis),
-          redisBroker: definition.sockets.length > 0 && isRedisBroker(broker),
-          localFiles: parts.flatMap((part) => part.needs?.localFiles ?? []),
-          background: wasUsed("background"),
-          workflows: wasUsed("workflows"),
-        },
-        sockets,
-        open: openServer,
-      };
-    },
+    get: (): Hosting => ({
+      needs: {
+        configs: configs(),
+        databases: hosted,
+        files: [...files.values()].filter(({ driver }) => !driver),
+        listeners,
+        schedules,
+        sockets: definition.sockets.length + raw.paths.length > 0,
+        storage:
+          !options.storage &&
+          (services.some(
+            (service) =>
+              !service.storage &&
+              (service
+                .listActions()
+                .some(({ config, webhook }) =>
+                  Boolean(config.rateLimit || webhook?.replay),
+                ) ||
+                service.listListeners().some(({ rateLimit }) => rateLimit)),
+          ) ||
+            endpointDefs.some(
+              (def) => def.rateLimit && !storageOfEndpoint(def),
+            )),
+      },
+      sockets,
+    }),
   });
   const mounts = hostMounts(prefix, !!cors);
   return {

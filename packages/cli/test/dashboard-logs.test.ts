@@ -253,6 +253,7 @@ describe("from Effect.log to the dashboard", () => {
     const app = Brick.App({
       services: [users],
       requestLogging: false,
+      telemetry: true,
     });
     const response = await app.fetch(
       new Request("http://localhost/api/users/create", { method: "POST" }),

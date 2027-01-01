@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { capture, freePort, tempProject, waitFor } from "./helpers";
+import { capture, freePort, settle, tempProject, waitFor } from "./helpers";
 
 function appSource(revision: number, telemetry?: boolean, documentation = "") {
   return `// revision ${revision}
@@ -187,10 +187,12 @@ test("brick dev shows requests, failures, history across restarts, and startup c
   }
 }, 60000);
 
-test("brick dev says where the telemetry option went", async () => {
+test("brick dev explains an app that turns telemetry off", async () => {
   const directory = await tempProject("dev-telemetry");
   const entry = join(directory, "main.ts");
   await writeFile(entry, appSource(1, false));
+  const apiPort = freePort();
+  const dashboardPort = freePort();
   const child = Bun.spawn(
     [
       process.execPath,
@@ -198,21 +200,31 @@ test("brick dev says where the telemetry option went", async () => {
       "dev",
       entry,
       "--port",
-      String(freePort()),
+      String(apiPort),
       "--dashboard-port",
-      String(freePort()),
+      String(dashboardPort),
     ],
     { cwd: directory, stdout: "pipe", stderr: "pipe" },
   );
   const logs = capture(child);
+  const api = `http://127.0.0.1:${apiPort}`;
   try {
     await waitFor(() =>
-      logs
-        .read()
-        .includes(
-          "Brick: telemetry moved to a package. Run bun add @brickkit/telemetry",
-        ),
+      fetch(`${api}/_health`)
+        .then((r) => r.ok)
+        .catch(() => false),
     );
+    await fetch(`${api}/api/demo/echo`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ text: "hi" }),
+    });
+    await waitFor(() => logs.read().includes("telemetry: false"));
+    await settle();
+    const snapshot = await (
+      await fetch(`http://127.0.0.1:${dashboardPort}/api/state`)
+    ).json();
+    expect(snapshot.traces).toHaveLength(0);
   } finally {
     child.kill();
     await child.exited;

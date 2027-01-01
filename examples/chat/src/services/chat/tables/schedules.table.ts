@@ -1,3 +1,3 @@
-import { scheduleTable } from "@brickkit/schedules";
+import * as Brick from "@brickkit/core";
 
-export const schedules = scheduleTable("sqlite");
+export const schedules = Brick.scheduleTable("sqlite");

@@ -242,18 +242,6 @@ export const billing = Brick.Service("billing", {
 });
 ```
 
-## Host rule
-
-### host
-
-An app rule, in `recommended`. It reports what the [`host`](/docs/cli/config) of the config cannot run, at the line of the definition: see [What a host has to give](/docs/hosts). Work that would never run, data that would be lost and a protection that would stop are errors. A feature that works with a limit is a warning. On `server`, the default, it reports nothing, unless the config says `sleeps: true`.
-
-```text
-src/services/jobs/jobs.service.ts:11:1  error  Brick: the schedule 'jobs.cleanup' would never run on Vercel: a function stops between requests, so nothing starts it. ...  brick/host
-```
-
-No setting turns one finding off. `lint.rules` can lower `brick/host`, and `brick build` checks all the same.
-
 ## Correctness rules
 
 These rules are in `recommended`.
@@ -413,12 +401,10 @@ shipments.listener({
 
 ### socket-schemas
 
-The socket rules read `socket()` imported from `@brickkit/sockets`. A socket's `input` and `output` event names do not start with `$`, which the socket protocol keeps for control frames.
+A socket's `input` and `output` event names do not start with `$`, which the socket protocol keeps for control frames.
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
-import { socket } from "@brickkit/sockets";
-
-socket(chat, {
+chat.socket({
   name: "live",
   // Flagged: Socket input event "$ping" starts with $, which is reserved for control messages.
   input: { $ping: Schema.String },
@@ -498,10 +484,10 @@ A socket declares `join`, so it decides which rooms a connection enters. It also
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: Socket declares no guard or join; add them (or give the service middleware).
-socket(chat, { name: "live", input: { say: Schema.String } /* ... */ });
+chat.socket({ name: "live", input: { say: Schema.String } /* ... */ });
 
 // Correct, when the chat service has middleware:
-socket(chat, { name: "live", join: joinRoom /* ... */ });
+chat.socket({ name: "live", join: joinRoom /* ... */ });
 ```
 
 ### no-wildcard-origins
@@ -510,10 +496,10 @@ socket(chat, { name: "live", join: joinRoom /* ... */ });
 
 ```ts nocheck="a code sample a rule flags, with names it does not define"
 // Flagged: "*" in allowedOrigins lets any site in; list the origins.
-socket(chat, { name: "live", allowedOrigins: ["*"] /* ... */ });
+chat.socket({ name: "live", allowedOrigins: ["*"] /* ... */ });
 
 // Correct:
-socket(chat, {
+chat.socket({
   name: "live",
   allowedOrigins: ["https://app.example.com"] /* ... */,
 });

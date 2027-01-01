@@ -9,7 +9,6 @@
     "calls-and-errors",
     "sockets",
     "tanstack-query",
-    "react-and-tanstack-start",
-    "react-without-a-framework"
+    "react-and-tanstack-start"
   ]
 }

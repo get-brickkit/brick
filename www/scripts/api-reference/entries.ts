@@ -54,66 +54,11 @@ export const ENTRY_POINTS: EntryPoint[] = [
       "TestApp: an app per test, as a layer, with a fetch handler and a cleanup.",
   },
   {
-    slug: "core-node",
-    specifier: "@brickkit/core/node",
-    file: "packages/core/src/node-entry.ts",
-    tsconfig: "packages/core/tsconfig.json",
-    description: "createServer: a node:http server of an app, for a host.",
-  },
-  {
     slug: "alchemy-cloudflare",
     specifier: "@brickkit/alchemy/cloudflare",
     file: "packages/alchemy/src/cloudflare/index.ts",
     tsconfig: "packages/alchemy/tsconfig.json",
     description: "Runs a Brick app on Cloudflare through Alchemy.",
-  },
-  {
-    slug: "files",
-    specifier: "@brickkit/files",
-    file: "packages/files/src/index.ts",
-    tsconfig: "packages/files/tsconfig.json",
-    description:
-      "Files per tenant: files, s3, signed links, and what put and url take.",
-  },
-  {
-    slug: "schedules",
-    specifier: "@brickkit/schedules",
-    file: "packages/schedules/src/index.ts",
-    tsconfig: "packages/schedules/tsconfig.json",
-    description:
-      "Schedules: schedule, scheduleTable, cron expressions and intervals.",
-  },
-  {
-    slug: "sockets",
-    specifier: "@brickkit/sockets",
-    file: "packages/sockets/src/index.ts",
-    tsconfig: "packages/sockets/tsconfig.json",
-    description:
-      "WebSockets: socket, rawSocket, SocketDenied, and the local and Redis brokers.",
-  },
-  {
-    slug: "telemetry",
-    specifier: "@brickkit/telemetry",
-    file: "packages/telemetry/src/index.ts",
-    tsconfig: "packages/telemetry/tsconfig.json",
-    description:
-      "Traces over OTLP: telemetry(), which records the spans of an app and sends them to an OpenTelemetry backend.",
-  },
-  {
-    slug: "webhooks",
-    specifier: "@brickkit/webhooks",
-    file: "packages/webhooks/src/index.ts",
-    tsconfig: "packages/webhooks/tsconfig.json",
-    description:
-      "Webhooks: webhook, and the verifiers for HMAC, Standard Webhooks, Stripe and Twilio signatures.",
-  },
-  {
-    slug: "workflows",
-    specifier: "@brickkit/workflows",
-    file: "packages/workflows/src/index.ts",
-    tsconfig: "packages/workflows/tsconfig.json",
-    description:
-      "Durable workflows: durable, workflowEngine, and the workflow parts of Effect.",
   },
   {
     slug: "cli",

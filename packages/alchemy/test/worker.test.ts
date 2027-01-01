@@ -5,7 +5,6 @@ import { withOptions } from "@brickkit/core/host";
 import { Effect, Schema } from "effect";
 import { Worker } from "../src/cloudflare";
 import { checkCache, inSocketsObject } from "../src/cloudflare/worker";
-import { schedule, scheduleTable } from "@brickkit/schedules";
 
 let names = 0;
 const deploy = (
@@ -23,12 +22,12 @@ describe("a Worker refuses at deploy", () => {
   it("a schedule that no Cron Trigger can fire, by name", () => {
     const database = Brick.Database("schedules", {
       engine: "postgres",
-      tables: { schedules: scheduleTable("postgres") },
+      tables: { schedules: Brick.scheduleTable("postgres") },
     });
     expect(
       deploy(
         (service) =>
-          schedule(service, {
+          service.schedule({
             name: "too-often",
             every: "10s",
             run: () => Effect.void,
@@ -88,7 +87,7 @@ describe("the app in the object of its sockets", () => {
     const start = () =>
       withOptions(app, (options) => ({
         ...options,
-        ...inSocketsObject(app),
+        ...inSocketsObject(app, Brick.localBroker()),
       }));
     return { start, emit: Brick.emitEvent(events.added, { id: "1" }) };
   };
@@ -115,7 +114,9 @@ describe("the app in the object of its sockets", () => {
     const service = Brick.Service(`worker_${++names}`);
     service.listener({ name: "l", on: "*", run: () => Effect.void });
     const app = Brick.App({ services: [service] });
-    expect(inSocketsObject(app)).not.toHaveProperty("events");
+    expect(inSocketsObject(app, Brick.localBroker())).not.toHaveProperty(
+      "events",
+    );
   });
 
   it("does not hide that an app with the role api has no listener", () => {

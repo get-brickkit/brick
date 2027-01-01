@@ -23,6 +23,7 @@ async function logsFrom(work: () => void) {
   });
   const app = Brick.App({
     services: [service],
+    telemetry: true,
     requestLogging: false,
   });
   try {

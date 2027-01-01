@@ -140,7 +140,7 @@ The `service` part returns whatever `service.use()` should hand back. It can ret
 
 ## Listeners and schedules go on the host service
 
-The `service` and `resource` parts receive the host as `service`. Call `service.listener` on it, and `schedule(service, { ... })` from `@brickkit/schedules`, as an app does. A plugin with a schedule lists that package as a peer dependency. `run` receives the host's `ctx.db`. When a plugin may be on more than one service of an app, put `service.name` in the names, since each name is unique in the app:
+The `service` and `resource` parts receive the host as `service`. Call `service.listener` and `service.schedule` on it, as an app does. `run` receives the host's `ctx.db`. When a plugin may be on more than one service of an app, put `service.name` in the names, since each name is unique in the app:
 
 ```ts
 import * as Brick from "@brickkit/core";

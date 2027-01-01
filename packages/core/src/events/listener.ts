@@ -2,14 +2,14 @@ import { Duration, Effect, Option } from "effect";
 import { handler, type AnyHandled } from "../handler";
 import type { ErrorClasses } from "../errors";
 import type { RateLimit } from "../rate-limit";
-import { DURABLE, durableOf, type DurableRun } from "../durable";
-import { rejectWorkflowOption } from "../guard";
+import { useFeature } from "../features";
 import { decodePayload, isEventRef, type EventRef } from "./catalog";
 import type {
   EventDelivery,
   EventListener,
   ListenerFailure,
   RetryDecision,
+  WorkflowEvent,
 } from "./types";
 
 export type PayloadOf<O> =
@@ -27,7 +27,7 @@ export type ListenerConfig<
   TExtra = unknown,
   TRun = AnyHandled<void>,
   TCheck = unknown,
-  TGiven = never,
+  TWorkflowCheck = unknown,
 > = {
   name: string;
   on: TOn;
@@ -36,54 +36,45 @@ export type ListenerConfig<
   errors?: TErrors;
   /** Decides what a failure does next. Without it every failure retries until `maxAttempts`. */
   retry?: (error: ListenerFailure<TErrors>) => RetryDecision;
-  /**
-   * Runs for each delivery. With `durable(run)` of `@brickkit/workflows` it is a
-   * durable workflow, without `attempt`: see `EventListener.workflow`.
-   */
-  run: DurableRun<EventDelivery<TPayload> & TExtra, TRun, TGiven> & TCheck;
-  /** Most deliveries of this listener that run at once in this process, across all its outboxes. Default: only `dispatch.batchSize` limits them. Not for a durable `run`, as `rateLimit` and `claimTimeout`: its delivery ends once the workflow has started. */
-  concurrency?: PlainOnly<TGiven, number>;
-  /** Most deliveries of this listener that start per window, counted in the `storage` of the service or the app: across processes when they share it, as with `redis()`. Default: no limit. */
-  rateLimit?: PlainOnly<TGiven, Pick<RateLimit, "max" | "windowMs">>;
-  /** How long a delivery may run before it is interrupted and can be claimed again (`"5 minutes"`). Default: the dispatcher's `claimTimeoutMs`, 60 seconds. */
-  claimTimeout?: PlainOnly<TGiven, Duration.Input>;
-};
-
-/** `T` for a `run` that is not durable, which is the one given nothing. */
-type PlainOnly<TGiven, T> = 0 extends 1 & TGiven
-  ? T
-  : [TGiven] extends [never]
-    ? T
-    : never;
+} & (
+  | {
+      run: ((delivery: EventDelivery<TPayload> & TExtra) => TRun) & TCheck;
+      workflow?: false;
+      /** Most deliveries of this listener that run at once in this process, across all its outboxes. Default: only `dispatch.batchSize` limits them. */
+      concurrency?: number;
+      /** Most deliveries of this listener that start per window, counted in the `storage` of the service or the app: across processes when they share it, as with `redis()`. Default: no limit. */
+      rateLimit?: Pick<RateLimit, "max" | "windowMs">;
+      /** How long a delivery may run before it is interrupted and can be claimed again (`"5 minutes"`). Default: the dispatcher's `claimTimeoutMs`, 60 seconds. */
+      claimTimeout?: Duration.Input;
+    }
+  | {
+      /** `run` is a durable workflow: see `EventListener.workflow`. It takes no `concurrency`, `rateLimit` or `claimTimeout`: its delivery ends once the run has started. */
+      workflow: true;
+      run: ((event: WorkflowEvent<TPayload> & TExtra) => TRun) & TWorkflowCheck;
+      concurrency?: never;
+      rateLimit?: never;
+      claimTimeout?: never;
+    }
+);
 
 /**
  * Makes the listener that `service.listener` keeps.
  *
  * @throws When the name is empty or contains `:`, `on` is empty, or
  * `maxAttempts`, `concurrency` or a number of `rateLimit` is not a positive
- * integer, `claimTimeout` is not a positive finite duration, or `run` is
- * durable with `concurrency`, `rateLimit` or `claimTimeout`.
+ * integer, `claimTimeout` is not a positive finite duration, or `workflow` is
+ * true with `concurrency`, `rateLimit` or `claimTimeout`.
  */
 export function makeListener(
-  config: ListenerConfig<
-    any,
-    unknown,
-    any,
-    unknown,
-    AnyHandled<void>,
-    unknown,
-    any
-  >,
+  config: ListenerConfig<any, unknown, any>,
 ): EventListener {
-  rejectWorkflowOption(`Event listener '${config.name}'`, config);
-  const durable = durableOf(config.run, "Listener");
-  const workflow = durable ? true : undefined;
+  if (config.workflow) useFeature("workflows");
   const items = (Array.isArray(config.on) ? config.on : [config.on]) as (
     | string
     | EventRef
   )[];
   const on = items.map((item) => (isEventRef(item) ? item.name : item));
-  validateListener({ ...config, on, workflow } as unknown as EventListener);
+  validateListener({ ...config, on } as EventListener);
   const refs = new Map(
     items.filter(isEventRef).map((ref) => [ref.name, ref] as const),
   );
@@ -100,8 +91,7 @@ export function makeListener(
           )
         : run(delivery);
     },
-    workflow,
-    ...(durable && { [DURABLE]: durable }),
+    workflow: config.workflow,
     errors: config.errors,
     retry: config.retry,
     maxAttempts: config.maxAttempts,
@@ -115,7 +105,7 @@ export function makeListener(
  * @throws When the name is empty or contains `:`, `on` is empty, `maxAttempts`,
  * `concurrency` or a number of `rateLimit` is not a positive integer,
  * `claimTimeout` is not a positive finite duration, `run` is not a function, or
- * it is durable with `concurrency`, `rateLimit` or `claimTimeout`.
+ * `workflow` is true with `concurrency`, `rateLimit` or `claimTimeout`.
  */
 function validateListener(listener: EventListener): void {
   const { name, on, maxAttempts, concurrency, claimTimeout, run, workflow } =
@@ -166,6 +156,8 @@ function validateListener(listener: EventListener): void {
     );
   if (typeof run !== "function")
     throw new Error(`Event listener '${name}': run must be a function`);
+  if (workflow !== undefined && typeof workflow !== "boolean")
+    throw new Error(`Event listener '${name}': workflow must be true or false`);
   // A workflow listener's delivery ends once its run has started: nothing to cap or to time.
   for (const [option, value] of [
     ["concurrency", concurrency],

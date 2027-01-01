@@ -168,13 +168,7 @@ A listener, schedule, workflow, socket, tool, and webhook have no test file. See
 
 The notes appear only when the project does not mention the prerequisite yet. For the tables and the MCP endpoint, `brick add` reads the app entry, the files under the services folder, and the project files that they import. A database in `src/database.ts` counts when a service imports it. An import counts when it is a relative path, a `#` import, or a `@/` or `~/` path from your `tsconfig.json`. `brick add` does not read packages or the `generated` folder.
 
-With a `host` in the config, `brick add schedule`, `workflow`, `listener` and `socket` also print a `note:` for what that host cannot run: see [What a host has to give](/docs/hosts). The file is written all the same.
-
-A `schedule` is the exception. It needs the package `@brickkit/schedules`, so `brick add schedule` refuses, and writes nothing, until your `package.json` lists it: run `bun add @brickkit/core @brickkit/schedules`. `Brick.App()` also throws when a schedule has no `scheduleTable()`, so the command refuses until a database has one. Add `schedules: scheduleTable("sqlite")` from `@brickkit/schedules` to its `tables`, run the migration, and add the schedule again.
-
-A `workflow` needs the package `@brickkit/workflows` in the same way. `brick add workflow` refuses until your `package.json` lists it: run `bun add @brickkit/workflows`.
-
-So does a `webhook`, with `@brickkit/webhooks`: run `bun add @brickkit/webhooks`. A `socket` needs `@brickkit/sockets`: run `bun add @brickkit/sockets`.
+A `schedule` is the exception: `Brick.App()` throws when a schedule has no `scheduleTable()`, so `brick add schedule` refuses, and writes nothing, until a database has one. Add `schedules: Brick.scheduleTable("sqlite")` to its `tables`, run the migration, and add the schedule again.
 
 ## A generated action starts public or refusing
 

@@ -1,0 +1,117 @@
+import { Cause, Context, Effect, Layer, Schema, type Scope } from "effect";
+import { Workflow, WorkflowEngine } from "effect/workflow";
+import type { Schedule, ScheduleRun } from "../schedules/schedule";
+import type { EventDelivery, EventListener } from "./types";
+import { prettyCause } from "../validation-issues";
+
+/** What a run of a workflow listener starts with: the delivery, without `attempt`. */
+const EventFields = {
+  id: Schema.String,
+  name: Schema.String,
+  payload: Schema.Unknown,
+  occurredAt: Schema.String,
+  traceId: Schema.optionalKey(Schema.String),
+  source: Schema.optionalKey(Schema.String),
+  listener: Schema.String,
+  deliveryId: Schema.String,
+};
+
+/** What a run of a workflow schedule starts with: the run, without `attempt`. */
+const RunFields = {
+  schedule: Schema.String,
+  slot: Schema.String,
+  trigger: Schema.Literals(["schedule", "manual"]),
+  runKey: Schema.String,
+};
+
+/** What names and starts the workflow of a listener or a schedule. */
+const kindOf = (
+  part: EventListener | Schedule,
+): {
+  kind: "Listener" | "Schedule";
+  fields: Schema.Struct.Fields;
+  key: (input: any) => string;
+} =>
+  "on" in part
+    ? {
+        kind: "Listener",
+        fields: EventFields,
+        key: (event: { deliveryId: string }) => event.deliveryId,
+      }
+    : {
+        kind: "Schedule",
+        fields: RunFields,
+        key: (run: { runKey: string }) => `schedule:${run.runKey}`,
+      };
+
+/** Starts a durable run of a listener's or schedule's `run`, and returns once it has started. */
+export interface WorkflowStarter {
+  readonly start: (
+    input: Omit<EventDelivery, "attempt"> | Omit<ScheduleRun, "attempt">,
+  ) => Effect.Effect<void, unknown>;
+}
+
+/** Dies when the app has no `WorkflowEngine` for `part`, which runs a workflow. */
+export const requireEngine = (
+  part: EventListener | Schedule,
+  context: Context.Context<any>,
+) =>
+  Context.getOption(context, WorkflowEngine.WorkflowEngine)._tag === "None"
+    ? Effect.die(
+        new Error(
+          `${"on" in part ? "Event listener" : "Schedule"} '${part.name}' runs a workflow, so the app's layer needs a workflow engine: add workflowEngine(database) to \`Brick.App({ layer })\`.`,
+        ),
+      )
+    : Effect.void;
+
+/** The workflow of a `workflow: true` listener or schedule, without its run: a host that declares each one before the app runs registers it by this. */
+export const workflowDefinition = (part: EventListener | Schedule) => {
+  const { kind, fields, key } = kindOf(part);
+  return Workflow.make(`Brick${kind}/${part.name}`, {
+    payload: fields,
+    idempotencyKey: key as never,
+  });
+};
+
+/**
+ * Registers the `run` of a `workflow: true` listener or schedule as a durable
+ * workflow on the app's `WorkflowEngine`. The run is named after its key, so a
+ * delivery or a due time that is tried again finds the run it started instead of
+ * starting another. A failure of `run` ends the run as failed, with its cause,
+ * and is logged: the workflow retries its own steps, not the delivery.
+ * Needs `Scope`: the runs belong to it.
+ *
+ * @param context - The app's context, which holds the engine and what `run` needs.
+ * @throws (as a defect) When the app has no `WorkflowEngine`.
+ */
+export const registerWorkflow = (
+  part: EventListener | Schedule,
+  context: () => Context.Context<any>,
+) =>
+  Effect.gen(function* () {
+    yield* requireEngine(part, context());
+    const workflow = workflowDefinition(part) as any;
+    const handler = (input: any) =>
+      Effect.suspend(() => part.run(input)).pipe(
+        // The workflow's own services stay: only the app's are added.
+        Effect.provideContext(context()),
+        Effect.tapCause((cause) =>
+          Effect.sync(() => {
+            if (!Cause.hasInterruptsOnly(cause))
+              console.error(
+                `[Brick] Workflow ${"on" in part ? "listener" : "schedule"} '${part.name}' failed:`,
+                prettyCause(cause),
+              );
+          }),
+        ),
+      );
+    yield* Layer.build(workflow.toLayer(handler)).pipe(
+      Effect.provideContext(context()),
+    );
+    return {
+      start: (input: object) =>
+        (
+          workflow.execute(input, { discard: true }) as Effect.Effect<string>
+        ).pipe(Effect.provideContext(context()), Effect.asVoid),
+    };
+  }) as unknown as Effect.Effect<WorkflowStarter, never, Scope.Scope>;

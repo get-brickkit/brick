@@ -1,10 +1,11 @@
 import type { Effect, Layer, Scope } from "effect";
 import type { HttpRouter, HttpServerRequest } from "effect/http";
+import type { WorkflowEngine } from "effect/workflow";
 import type { AnyAction } from "./action";
 import type { BackgroundScope } from "./background";
 import type { DatabaseService } from "./db";
 import type { Events } from "./events/hub";
-import type { FilesIn } from "./file-driver";
+import type { FilesIn } from "./files";
 import type { Run } from "./handler";
 import type { AnyMiddleware, Needed, Provided, Via, ViaOf } from "./middleware";
 import type { ProcessRole } from "./role";
@@ -149,19 +150,28 @@ type UnlistedFiles<R, TFiles> =
  * that is not known, checks nothing.
  */
 export type UsesCheck<R, TListed, TFiles = any> = [
-  Unlisted<R, TListed> | UnlistedFiles<R, TFiles>,
+  Unlisted<R, TListed>,
 ] extends [never]
-  ? unknown
+  ? [UnlistedFiles<R, TFiles>] extends [never]
+    ? unknown
+    : {
+        readonly "add this to the service's `files`": UnlistedFiles<R, TFiles>;
+      }
   : {
-      readonly "add this to the service's `uses`":
-        | Unlisted<R, TListed>
-        | UnlistedFiles<R, TFiles>;
+      readonly "add this to the service's `uses`": Unlisted<R, TListed>;
     };
 
 /** `UsesCheck` for the `run` of a listener or a schedule, where no `uses` lists nothing. */
 export type RunCheck<R, TUses, TFiles = any> = UsesCheck<
   R,
   IsAny<TUses> extends true ? never : TUses,
+  TFiles
+>;
+
+/** `RunCheck` for a workflow, whose run is given its `WorkflowInstance`. */
+export type WorkflowRunCheck<R, TUses, TFiles = any> = RunCheck<
+  Exclude<R, WorkflowEngine.WorkflowInstance>,
+  TUses,
   TFiles
 >;
 

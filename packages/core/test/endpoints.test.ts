@@ -1,11 +1,9 @@
-import { describe, expect, it, spyOn, onTestFinished } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { Effect, Layer, Context, Schema } from "effect";
 import { sql } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import * as Brick from "../src";
 import { get, postJson, track } from "./helpers";
-import { socket } from "../../sockets/src";
-import { recordSpans } from "./record-spans";
 
 class Gone extends Schema.TaggedError<Gone>()(
   "Gone",
@@ -386,8 +384,9 @@ describe("app.endpoint()", () => {
   });
 
   it("traces an endpoint when telemetry is on", async () => {
-    onTestFinished(recordSpans());
-    const app = track(Brick.App({ services: [], requestLogging: false }));
+    const app = track(
+      Brick.App({ services: [], requestLogging: false, telemetry: true }),
+    );
     app.endpoint({
       method: "GET",
       path: "/traced",
@@ -413,7 +412,7 @@ describe("app.endpoint()", () => {
 
   it("refuses a GET endpoint on a socket's route after startup, as Brick.App({ endpoints }) does", async () => {
     const chat = Brick.Service("chat");
-    socket(chat, { name: "live", input: {}, output: {}, handlers: {} });
+    chat.socket({ name: "live", input: {}, output: {}, handlers: {} });
     const app = track(Brick.App({ services: [chat], requestLogging: false }));
     const late = (method: "GET" | "POST") => () =>
       app.endpoint({

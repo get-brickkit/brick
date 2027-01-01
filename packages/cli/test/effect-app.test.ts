@@ -14,9 +14,7 @@ import {
 import { RunDetail, RunPage } from "../dashboard/workflows";
 import { exportedApp, isBrickApp, requireBrickApp } from "../src/app-guard";
 import { generateClientContract } from "../src/client-contract";
-import { socket } from "@brickkit/sockets";
 import { jsonToSocketSchema } from "../src/effect-schema";
-import { Activity, Workflow, workflowEngine } from "@brickkit/workflows";
 import {
   CLI,
   capture,
@@ -157,7 +155,7 @@ describe("the client contract of an app", () => {
       next: Schema.optional(Schema.suspend(() => Node)),
     });
     const chat = Brick.Service("chat");
-    socket(chat, {
+    chat.socket({
       name: "live",
       input: { say: Schema.String },
       output: { node: Node },
@@ -402,7 +400,7 @@ hello.action({
       ${JSON.stringify(greeting)} + input.name,
     ),
 });
-export default Brick.App({ services: [hello], requestLogging: false });
+export default Brick.App({ services: [hello], requestLogging: false, telemetry: true });
 `;
     await Bun.write(entry, source("hi "));
     const port = freePort();
@@ -529,7 +527,7 @@ describe("schedules of an app", () => {
 describe("the workflow runs of an app", () => {
   it("shows the runs of its workflow engine, in the shape the dashboard decodes", async () => {
     const root = await tempProject("effect-workflows");
-    const Order = Workflow.make("Order", {
+    const Order = Brick.Workflow.make("Order", {
       payload: { id: Schema.String },
       success: Schema.String,
       idempotencyKey: ({ id }) => id,
@@ -538,7 +536,7 @@ describe("the workflow runs of an app", () => {
       tables: {},
       sqlite: join(root, "workflows.sqlite"),
     });
-    const engine = workflowEngine(database);
+    const engine = Brick.workflowEngine(database);
     const orders = Brick.Service("orders");
     orders.action({
       name: "place",
@@ -555,7 +553,7 @@ describe("the workflow runs of an app", () => {
         engine,
         Layer.provide(
           Order.toLayer(({ id }) =>
-            Activity.make({
+            Brick.Activity.make({
               name: "reserve",
               success: Schema.String,
               execute: Effect.succeed(`reserved ${id}`),

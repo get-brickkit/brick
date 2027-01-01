@@ -24,35 +24,12 @@
     },
     // Type tests are only typechecked. Tests start fixtures by path.
     "packages/core": {
-      "entry": [
-        "test/{*.types,types}.ts",
-        "test/fixtures/*.ts",
-        "test/conformance/*.mjs",
-        "bench/*.ts",
-      ],
+      "entry": ["test/{*.types,types}.ts", "test/fixtures/*.ts", "bench/*.ts"],
     },
     "packages/cli": {
       "entry": ["test/fixtures/**/*.ts"],
       // Templates are the files of a new app. One fixture is broken on purpose.
       "ignore": ["templates/**", "test/fixtures/plugin-dashboard/broken.ts"],
-    },
-    "packages/files": {
-      "entry": ["test/*.types.ts", "test/fixtures/*.ts"],
-    },
-    "packages/sockets": {
-      "entry": ["test/*.types.ts"],
-    },
-    "packages/telemetry": {
-      "entry": ["test/*.types.ts", "test/*.preload.ts", "test/fixtures/*.ts"],
-    },
-    "packages/webhooks": {
-      "entry": ["test/*.types.ts"],
-    },
-    "packages/workflows": {
-      "entry": ["test/*.types.ts"],
-    },
-    "packages/schedules": {
-      "entry": ["test/*.types.ts", "test/fixtures/*.ts"],
     },
     "packages/alchemy": {
       "entry": ["test/*.types.ts", "proof/{alchemy.run,worker}.ts"],

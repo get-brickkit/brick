@@ -95,15 +95,15 @@ The [error catalog](/docs/reference/errors) lists each `name`, `code`, and statu
 
 ## Headers
 
-| Header         | Direction            | Value                                                                                                                                                  |
-| -------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `x-request-id` | Request and response | The request's id. Brick uses the caller's value when it sends one, else makes `req_<uuid>`. The error body's `requestId` holds the same value.         |
-| `x-trace-id`   | Request and response | The trace's id. Brick uses the caller's value when it sends one, else the trace id of the request's span when the app records spans, else `tr_<uuid>`. |
-| `traceparent`  | Request and response | A W3C trace context. Brick continues the caller's trace from it, and sends one back when the app records spans.                                        |
-| `retry-after`  | Response             | Seconds to wait, on a 429 or 503 from a rate limit and on a 503 from a raw socket that is full or draining.                                            |
-| `content-type` | Response             | `application/json;charset=utf-8` for JSON answers.                                                                                                     |
+| Header         | Direction            | Value                                                                                                                                            |
+| -------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `x-request-id` | Request and response | The request's id. Brick uses the caller's value when it sends one, else makes `req_<uuid>`. The error body's `requestId` holds the same value.   |
+| `x-trace-id`   | Request and response | The trace's id. Brick uses the caller's value when it sends one, else the trace id of the request's span when telemetry is on, else `tr_<uuid>`. |
+| `traceparent`  | Request and response | A W3C trace context. Brick continues the caller's trace from it, and sends one back when telemetry records a span.                               |
+| `retry-after`  | Response             | Seconds to wait, on a 429 or 503 from a rate limit and on a 503 from a raw socket that is full or draining.                                      |
+| `content-type` | Response             | `application/json;charset=utf-8` for JSON answers.                                                                                               |
 
-Every action response, success or error, carries `x-request-id` and `x-trace-id`. So does the error that answers for a plugin's middleware. An `onError` replacement keeps them unless it sets its own. With `cors` set, responses to allowed origins also carry `access-control-allow-origin`, `access-control-expose-headers: Retry-After`, and `vary: Origin`.
+Every action response, success or error, carries `x-request-id` and `x-trace-id`. An `onError` replacement keeps them unless it sets its own. With `cors` set, responses to allowed origins also carry `access-control-allow-origin`, `access-control-expose-headers: Retry-After`, and `vary: Origin`.
 
 ## Socket connection
 
@@ -186,13 +186,13 @@ A frame the server sends has the same two keys. On a socket with replay, a frame
 
 ## Built-in routes
 
-| Route                             | Response                                                                                                           | Present                                                                            |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| `GET /_health`                    | `{ "status": "ok", "uptime": <seconds>, "timestamp": <ms> }`                                                       | Always.                                                                            |
-| `GET /_brick/services`            | The app's architecture as JSON: `{ version, services, events?, plugins? }`. `brick info` prints the same document. | Always.                                                                            |
-| `GET /openapi.json`               | The OpenAPI 3.1 document. The path is the `openApiPath` option.                                                    | When `docs` is not `false`.                                                        |
-| `GET /docs`                       | The Scalar page for the OpenAPI document. The path is the `docsPath` option.                                       | When `docs` is not `false`.                                                        |
-| `GET /swagger`                    | The Swagger UI page. The path is the `swaggerPath` option.                                                         | When `docs` is not `false`.                                                        |
-| `GET /reference`                  | A Scalar page.                                                                                                     | When `reference` is `true`, or at `reference.path`.                                |
-| `GET /_brick/files?token=<token>` | The file a signed link names, or 403 `Invalid or expired link`, or 404 `Not found`.                                | When a service lists files of `@brickkit/files` with a local folder in its `uses`. |
-| `POST /_brick/dashboard/mcp`      | The app's MCP tools for the dashboard's `/mcp`. Answers 401 unless the dashboard signed the request.               | Always.                                                                            |
+| Route                             | Response                                                                                                           | Present                                                                                                     |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `GET /_health`                    | `{ "status": "ok", "uptime": <seconds>, "timestamp": <ms> }`                                                       | Always.                                                                                                     |
+| `GET /_brick/services`            | The app's architecture as JSON: `{ version, services, events?, plugins? }`. `brick info` prints the same document. | Always.                                                                                                     |
+| `GET /openapi.json`               | The OpenAPI 3.1 document. The path is the `openApiPath` option.                                                    | When `docs` is not `false`.                                                                                 |
+| `GET /docs`                       | The Scalar page for the OpenAPI document. The path is the `docsPath` option.                                       | When `docs` is not `false`.                                                                                 |
+| `GET /swagger`                    | The Swagger UI page. The path is the `swaggerPath` option.                                                         | When `docs` is not `false`.                                                                                 |
+| `GET /reference`                  | A Scalar page.                                                                                                     | When `reference` is `true`, or at `reference.path`.                                                         |
+| `GET /_brick/files?token=<token>` | The file a signed link names, or 403 `Invalid or expired link`, or 404 `Not found`.                                | When a service lists `Brick.Files` with a local folder, or `Brick.App({ files })` names a storage with one. |
+| `POST /_brick/dashboard/mcp`      | The app's MCP tools for the dashboard's `/mcp`. Answers 401 unless the dashboard signed the request.               | Always.                                                                                                     |

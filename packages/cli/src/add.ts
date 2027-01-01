@@ -8,7 +8,6 @@ import {
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { kebabCase } from "@brickkit/core/client";
 import { ConfigError, type LoadedConfig } from "./config";
-import { check, hostOf, type Need } from "./host-check";
 import {
   DEFINITION_EXTENSIONS,
   DEFINITION_FILE,
@@ -108,15 +107,6 @@ const IMPORTED = [
 
 /** The shape of the event a listener hears: `orders.shipped`, `orders.*` or `*`. */
 const EVENT_NAME = /^(?:\*|[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)*(?:\.\*)?)$/;
-
-/** Whether the app's package.json names the package: the nearest one, as the config may be in a folder below it. */
-function dependsOn(root: string, name: string): boolean {
-  const file = join(root, "package.json");
-  if (existsSync(file))
-    // Not parsed: Bun takes comments and trailing commas there, and `JSON.parse` does not.
-    return new RegExp(`"${name}"\\s*:`).test(readFileSync(file, "utf8"));
-  return dirname(root) !== root && dependsOn(dirname(root), name);
-}
 
 /** The import specifier of `target`, written in the file at `from`. */
 function specifier(from: string, target: string): string {
@@ -521,19 +511,12 @@ export function planAdd(
   const middleware = /\bmiddleware\b/.test(code(service.source!));
   const database = databaseOf(service);
   const storage = /\bStorage\(|storage\s*:/.test(text);
-  /** The storage a note suggests: `memory()`, unless the host refuses it. */
-  const host = hostOf(project.config.host);
-  // @brickkit/alchemy gives an app without a storage one.
-  const given = host.name === "cloudflare";
-  const driver = check([{ kind: "memory" }], host).length
-    ? "Brick.redis()"
-    : "Brick.memory()";
   /** A public handler gets a rate limit when a storage can count; otherwise a note says to add both. */
   const limited = (what: string, target: string) => {
     if (middleware) return false;
     if (storage) return true;
     plan.notes.push(
-      `${what} is public: add ${given ? "" : `storage: Brick.Storage({ driver: ${driver} }) to Brick.App({ ... }), and `}rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }] to ${target}.`,
+      `${what} is public: add storage: Brick.Storage({ driver: Brick.memory() }) to Brick.App({ ... }), and rateLimit: [{ per: "ip", max: 60, windowMs: 60_000 }] to ${target}.`,
     );
     return false;
   };
@@ -707,45 +690,22 @@ export function planAdd(
       break;
     }
     case "schedule": {
-      if (!dependsOn(project.root, "@brickkit/schedules"))
-        throw new ConfigError(
-          "Brick: schedules are in a package of their own, and the package.json of this app does not list it. Install it with `bun add @brickkit/schedules`, then run `brick add` again.",
-        );
       // Brick.App({ ... }) throws on a schedule when no database holds the table, so the app would not load.
       if (!calls("scheduleTable"))
         throw new ConfigError(
-          `Brick: a schedule keeps its state in a scheduleTable(), and no database in this app has one. Add schedules: scheduleTable("sqlite") of @brickkit/schedules to the tables of a database (scheduleTable("postgres") for Postgres), run the migration, then run \`brick add\` again.`,
-        );
-      unshadowed([def.id], ["schedule"]);
-      if (["schedule", "Effect"].includes(service.id))
-        throw new ConfigError(
-          `Brick: the service constant "${service.id}" has the name of an import that a schedule needs. Rename the constant, then run \`brick add\` again.`,
+          `Brick: a schedule keeps its state in a scheduleTable(), and no database in this app has one. Add schedules: Brick.scheduleTable("sqlite") to the tables of a database (Brick.scheduleTable("postgres") for Postgres), run the migration, then run \`brick add\` again.`,
         );
       write(file, templates.schedule(def, here));
       break;
     }
     case "workflow": {
-      if (!dependsOn(project.root, "@brickkit/workflows"))
-        throw new ConfigError(
-          "Brick: workflows are in a package of their own, and the package.json of this app does not list it. Install it with `bun add @brickkit/workflows`, then run `brick add` again.",
-        );
-      unshadowed([def.id], ["Activity", "Workflow"]);
       write(file, templates.workflow(def));
       plan.notes.push(
-        `Register it with the workflow engine: add ${def.id}Live to Brick.App({ layer }) as Layer.provide(${def.id}Live, engine), where engine = workflowEngine(<database>) of @brickkit/workflows. Start a run with ${def.id}.execute(payload).`,
+        `Register it with the workflow engine: add ${def.id}Live to Brick.App({ layer }) as Layer.provide(${def.id}Live, engine), where engine = Brick.workflowEngine(<database>). Start a run with ${def.id}.execute(payload).`,
       );
       break;
     }
     case "socket":
-      if (!dependsOn(project.root, "@brickkit/sockets"))
-        throw new ConfigError(
-          "Brick: sockets are in a package of their own, and the package.json of this app does not list it. Install it with `bun add @brickkit/sockets`, then run `brick add` again.",
-        );
-      unshadowed([def.id], ["socket"]);
-      if (["socket", "Effect", "Schema"].includes(service.id))
-        throw new ConfigError(
-          `Brick: the service constant "${service.id}" has the name of an import that a socket needs. Rename the constant, then run \`brick add\` again.`,
-        );
       write(file, templates.socket(def, here));
       break;
     case "tool":
@@ -762,48 +722,18 @@ export function planAdd(
         );
       break;
     case "webhook": {
-      if (!dependsOn(project.root, "@brickkit/webhooks"))
-        throw new ConfigError(
-          "Brick: webhooks are in a package of their own, and the package.json of this app does not list it. Install it with `bun add @brickkit/webhooks`, then run `brick add` again.",
-        );
       unshared(inService("action", "tool"), `service ${service.name}`);
-      unshadowed([def.id], ["webhook", "standardWebhooks"]);
-      if (
-        ["webhook", "standardWebhooks", "Config", "Effect", "Schema"].includes(
-          service.id,
-        )
-      )
-        throw new ConfigError(
-          `Brick: the service constant "${service.id}" has the name of an import that a webhook needs. Rename the constant, then run \`brick add\` again.`,
-        );
       const secret = `${stem.replace(/-/g, "_").toUpperCase()}_WEBHOOK_SECRET`;
       write(file, templates.webhook(def, here, secret));
       plan.notes.push(
         `Set ${secret} in the environment, which brick start checks.`,
       );
-      if (!storage && !given)
+      if (!storage)
         plan.notes.push(
-          `Webhooks drop repeated deliveries in a storage: add storage: Brick.Storage({ driver: ${driver} }) to Brick.App({ ... }).`,
+          `Webhooks drop repeated deliveries in a storage: add storage: Brick.Storage({ driver: Brick.memory() }) to Brick.App({ ... }).`,
         );
       break;
     }
-  }
-  if (
-    kind === "schedule" ||
-    kind === "workflow" ||
-    kind === "listener" ||
-    kind === "socket"
-  ) {
-    const need = { name: def.name, service: service.name };
-    const needs: Need[] = [
-      // On Cloudflare it counts that the workflow is registered in the app's layer.
-      { kind: kind === "workflow" && given ? "engine" : kind, ...need },
-    ];
-    // shortcut: a text search for the option; the app is not loaded here.
-    if (kind === "socket" && !/\bbroker\b/.test(codeOf(importedFiles(project))))
-      needs.push({ kind: "broker", ...need });
-    for (const { text: note } of check(needs, hostOf(project.config.host)))
-      plan.notes.push(note);
   }
   return plan;
 }

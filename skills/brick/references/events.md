@@ -92,7 +92,7 @@ export default Brick.App({
 - `concurrency: n` is the most deliveries of that listener that run at once in one process, over all its outboxes. It does not count across processes. A listener at its cap leaves the others unclaimed.
 - A long backlog of a listener at its `concurrency` or `rateLimit` does not slow down the others when the outbox has the index `brick_outbox_waiting`. An app with older migrations adds it with `brick db generate` and `brick db migrate`. Without it, delivery is correct but each claim reads the backlog.
 - Both come from the listener definition of the process that claims. In a rolling deploy, an older process still applies its own timeout.
-- Neither is allowed on a listener with `run: durable(run)`: see `workflows.md`.
+- Neither is allowed on a listener with `workflow: true`: see `workflows.md`.
 
 ## A listener that calls a rate-limited service
 
@@ -101,6 +101,6 @@ export default Brick.App({
 - It counts in the `storage` of the service, else the app's: across processes with `redis()`, per process with `memory()`. Without a storage, a process that delivers does not start. While Redis is down, each process counts alone.
 - The window is fixed, so up to twice `max` can start around its end. Set `max` below a strict limit.
 - On Cloudflare, use a window of a second or more: the next window comes back by a message that takes at least a second.
-- It takes no `per`, no `whenStorageDown` and no list, and is not allowed with `run: durable(run)`.
+- It takes no `per`, no `whenStorageDown` and no list, and is not allowed with `workflow: true`.
 
 In a test, deliver with `events.drain()`: see `testing.md`.

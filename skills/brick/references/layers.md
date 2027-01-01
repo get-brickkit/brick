@@ -52,7 +52,7 @@ export default Brick.App({
 - List what the service's code calls in `uses`. An action, webhook, listener or schedule that needs a service not listed is a type error that names it: "add this to the service's `uses`".
 - `Brick.App({ services: [...], layer })` must provide every service in a `uses`. A missing one is a type error, and the app does not start without it. Write `services` as a literal array.
 - Do not list the database, what the middleware provides, or Brick's own services.
-- Without `uses`, actions and webhooks are checked for files only, and a missing service answers 500 on the call that reads it. Listeners and schedules may then read no service from the layer.
+- Without `uses`, actions and webhooks are not checked, and a missing service answers 500 on the call that reads it. Listeners and schedules may then read no service from the layer.
 - `Brick.App({ actions: [ship, cancel] })`, a literal array, makes the compiler check `layer` for services without `uses`. The databases, `ProcessRole`, `BackgroundScope`, `storage`, `events` and what the middleware provides need no layer.
 - `app.runPromise(effect)` and `app.runFork(effect)` run an Effect outside a request. They accept only an Effect that the layer satisfies.
 - The app builds the layer once, at `start()`, and releases it at `stop()`.

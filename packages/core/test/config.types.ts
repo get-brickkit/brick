@@ -2,11 +2,7 @@
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { Config, Effect, type Redacted, Schema } from "effect";
 import * as Brick from "../src";
-import { s3 } from "../../files/src";
 import type { Equal } from "./type-assert";
-import { schedule } from "../../schedules/src";
-import { hmacSignature, stripeSignature } from "../../webhooks/src";
-import { redisBroker, socket } from "../../sockets/src";
 
 const same = <A, B>(_equal: Equal<A, B>) => {};
 
@@ -44,12 +40,12 @@ shop.listener({
     yield* ctx.db.insert(orders).values({ id: payload.id });
   },
 });
-schedule(shop, {
+shop.schedule({
   name: "tick",
   every: "1m",
   run: ({ ctx }) => Effect.log(ctx.config.port),
 });
-socket(shop, {
+shop.socket({
   name: "live",
   input: {},
   output: {},
@@ -75,12 +71,12 @@ Brick.Database("a", { sqlite: Config.String("FILE"), tables: {} });
 // @ts-expect-error an address is text
 Brick.Database("b", { postgres: Config.Port("PORT"), tables: {} });
 Brick.redis({ url: Config.Redacted("REDIS_URL") });
-redisBroker({ url: Config.String("REDIS_URL") });
-s3({ bucket: "b", secretAccessKey: Config.Redacted("KEY") });
-stripeSignature({
+Brick.redisBroker({ url: Config.String("REDIS_URL") });
+Brick.s3({ bucket: "b", secretAccessKey: Config.Redacted("KEY") });
+Brick.stripeSignature({
   secret: [Config.Redacted("NEW"), Config.String("OLD"), "plain"],
 });
-hmacSignature({
+Brick.hmacSignature({
   header: "x",
   secret: () => Effect.succeed(Config.Redacted("TENANT")),
 });

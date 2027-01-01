@@ -26,22 +26,8 @@ it("lets a project emit declarations for all it makes with @brickkit/core", () =
   try {
     // Copied, not linked: tsc then sees an installed package, not a source folder that it may import from.
     const installed = join(dir, "node_modules/@brickkit/core");
-    for (const part of ["package.json", "dist"]) {
+    for (const part of ["package.json", "dist"])
       cpSync(join(core, part), join(installed, part), { recursive: true });
-      for (const name of [
-        "files",
-        "schedules",
-        "sockets",
-        "telemetry",
-        "webhooks",
-        "workflows",
-      ])
-        cpSync(
-          join(root, "packages", name, part),
-          join(installed, "..", name, part),
-          { recursive: true },
-        );
-    }
     for (const dependency of [
       "effect",
       "drizzle-orm",

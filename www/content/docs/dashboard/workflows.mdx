@@ -4,44 +4,38 @@ description: How the Workflows view lists the runs of the workflow engine, and w
 snippets: checked
 ---
 
-The Workflows view lists the runs of your app's workflow engine, newest first, and opens each run with its payload, its activities, and its clocks. It appears when the app's layer has a `workflowEngine` of `@brickkit/workflows` (`bun add @brickkit/workflows`). This listener runs as a workflow:
+The Workflows view lists the runs of your app's workflow engine, newest first, and opens each run with its payload, its activities, and its clocks. It appears when the app's layer has a `workflowEngine`. This listener runs as a workflow:
 
 ```ts
 import * as Brick from "@brickkit/core";
-import {
-  Activity,
-  durable,
-  DurableClock,
-  WorkflowEngine,
-  workflowEngine,
-} from "@brickkit/workflows";
 import { Effect, Schema } from "effect";
 
 const database = Brick.Database("main", {
   tables: { outbox: Brick.outboxTable("sqlite") },
   sqlite: "app.sqlite",
 });
-export const layer = workflowEngine(database);
+export const layer = Brick.workflowEngine(database);
 const shop = Brick.Service("shop", {
   database,
-  uses: [WorkflowEngine.WorkflowEngine],
+  uses: [Brick.WorkflowEngine.WorkflowEngine],
 });
 // ---cut---
 shop.listener({
   name: "fulfil",
   on: "shop.placed",
-  run: durable(function* () {
-    yield* Activity.make({
+  workflow: true,
+  run: function* () {
+    yield* Brick.Activity.make({
       name: "reserve",
       success: Schema.String,
       execute: Effect.succeed("reserved"),
     });
-    yield* DurableClock.sleep({
+    yield* Brick.DurableClock.sleep({
       name: "cooldown",
       duration: "10 minutes",
     });
-    yield* Activity.make({ name: "charge", execute: Effect.void });
-  }),
+    yield* Brick.Activity.make({ name: "charge", execute: Effect.void });
+  },
 });
 ```
 
@@ -51,7 +45,7 @@ Each delivery of `shop.placed` starts one run of `BrickListener/fulfil`. While t
 
 Each row has the workflow, the run id, the status (`running`, `completed`, or `failed`), when the run started, and when it last changed. Filter the list by status with **All**, **running**, **completed**, and **failed**, and by workflow with the select next to them. The view loads 50 runs at a time. **Show more** loads the next 50.
 
-A workflow you define with `Workflow.make` is listed under its own name. A listener or a schedule with `run: durable(run)` is listed as `BrickListener/<name>` or `BrickSchedule/<name>`.
+A workflow you define with `Workflow.make` is listed under its own name. A listener or a schedule with `workflow: true` is listed as `BrickListener/<name>` or `BrickSchedule/<name>`.
 
 The list and an open run refresh every three seconds, so a run that is going shows each activity as it finishes.
 
