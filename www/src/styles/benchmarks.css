@@ -159,10 +159,12 @@
   font-size: 12px;
   font-weight: 400;
   white-space: nowrap;
-  visibility: hidden;
+  /* Unseen, and still read aloud. */
+  opacity: 0;
+  pointer-events: none;
 }
 .bench-chart li:hover .bench-tip {
-  visibility: visible;
+  opacity: 1;
 }
 
 .bench-notes {
@@ -226,6 +228,10 @@
   }
   .bench-chart [data-brick] .bench-bar {
     background: Highlight;
+  }
+  .bench-chart .bench-range {
+    background: CanvasText;
+    forced-color-adjust: none;
   }
 }
 

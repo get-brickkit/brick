@@ -120,7 +120,7 @@ function Chart({
               {median.toFixed(digits)} {unit}
             </span>
             {high > low ? (
-              <span className="bench-tip" aria-hidden="true">
+              <span className="bench-tip">
                 {name}
                 {aot ? " AOT" : ""}: {low.toFixed(digits)} to{" "}
                 {high.toFixed(digits)} {unit}
