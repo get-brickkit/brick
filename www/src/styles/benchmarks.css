@@ -1,0 +1,338 @@
+/* The /benchmarks page. Brick wears the brand color, and what it is compared to is gray. */
+.bench-page {
+  --bench-other: #8a8a83;
+  padding-block: clamp(56px, 7vw, 80px);
+}
+.dark .bench-page {
+  --bench-other: #6f6e6a;
+}
+.bench-page > section {
+  margin-top: clamp(64px, 8vw, 104px);
+}
+.bench-page h1 {
+  font-size: clamp(44px, 6vw, 72px);
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+.bench-page h2 {
+  font-size: clamp(24px, 2.5vw, 32px);
+  font-weight: 550;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+.bench-page > header p {
+  max-width: 38em;
+  margin-top: 16px;
+  color: var(--muted-foreground);
+  font-size: 18px;
+  line-height: 1.6;
+}
+.bench-page > header h1 + p {
+  margin-top: 24px;
+  color: var(--foreground);
+}
+.bench-page h2 + p {
+  max-width: 42em;
+  margin-top: 8px;
+  color: var(--muted-foreground);
+  font-size: 15px;
+  line-height: 1.6;
+}
+.bench-page section > p a {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.bench-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 44px 56px;
+  margin-top: 36px;
+}
+.bench-grid-pairs {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+}
+.bench-chart {
+  display: flex;
+  flex-direction: column;
+}
+.bench-chart h3 {
+  font-size: 16px;
+  font-weight: 550;
+}
+.bench-chart figcaption p {
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.bench-chart ul {
+  margin-top: 14px;
+}
+.bench-chart li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) 66px;
+  gap: 10px;
+  align-items: center;
+  min-height: 20px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.bench-chart li:not([data-aot]) + li {
+  margin-top: 2px;
+}
+.bench-chart li[data-aot] + li {
+  margin-top: 12px;
+}
+.bench-chart li[data-aot] {
+  font-size: 12px;
+}
+.bench-chart li[data-brick] {
+  color: var(--foreground);
+}
+.bench-chart li[data-brick]:not([data-aot]) {
+  font-weight: 550;
+}
+.bench-track {
+  position: relative;
+  height: 12px;
+  border-left: 1px solid var(--border);
+}
+.bench-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--bar, var(--bench-other));
+}
+[data-brick] {
+  --bar: var(--gopher);
+}
+/* Compiled: the same color, lighter. */
+[data-aot] .bench-bar {
+  background: color-mix(
+    in oklab,
+    var(--bar, var(--bench-other)) 58%,
+    var(--background)
+  );
+}
+.bench-range {
+  position: absolute;
+  top: calc(50% - 1px);
+  height: 2px;
+  background: var(--foreground);
+}
+.bench-winner {
+  position: absolute;
+  top: 50%;
+  padding-left: 8px;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  transform: translateY(-50%);
+}
+.bench-chart li[data-winner] {
+  color: var(--foreground);
+}
+.bench-tied {
+  margin-top: 14px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.bench-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bench-tip {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  z-index: 10;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+  visibility: hidden;
+}
+.bench-chart li:hover .bench-tip {
+  visibility: visible;
+}
+
+.bench-notes {
+  max-width: 46em;
+  margin-top: 20px;
+  color: var(--muted-foreground);
+  font-size: 15px;
+  line-height: 1.65;
+}
+.bench-notes li + li {
+  margin-top: 12px;
+}
+.bench-notes strong {
+  color: var(--foreground);
+  font-weight: 550;
+}
+.bench-notes code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+.bench-table {
+  margin-top: 32px;
+  overflow-x: auto;
+}
+.bench-table table {
+  width: 100%;
+  min-width: 860px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.bench-table caption {
+  padding-bottom: 10px;
+  text-align: left;
+  font-size: 16px;
+  font-weight: 550;
+}
+.bench-table :is(th, td) {
+  padding: 8px 0 8px 16px;
+  border-top: 1px solid var(--border);
+  text-align: right;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.bench-table thead th {
+  color: var(--muted-foreground);
+}
+.bench-table :is(th, td):first-child {
+  padding-left: 0;
+  text-align: left;
+}
+.bench-table small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+@media (forced-colors: active) {
+  .bench-chart .bench-bar {
+    background: GrayText;
+    forced-color-adjust: none;
+  }
+  .bench-chart [data-brick] .bench-bar {
+    background: Highlight;
+  }
+}
+
+/* The chart on top. The bars of Brick are laid in bricks. */
+.bench-page > .bench-headline {
+  margin-top: clamp(40px, 5vw, 64px);
+}
+.bench-headline ol {
+  display: grid;
+  gap: 12px;
+  margin-top: 32px;
+}
+.bench-headline li {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr) 124px;
+  gap: 20px;
+  align-items: center;
+  color: var(--muted-foreground);
+  font-size: 16px;
+}
+.bench-headline li[data-brick] {
+  color: var(--foreground);
+  font-weight: 550;
+}
+.bench-headline small {
+  margin-left: 4px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+}
+.bench-lane {
+  height: 36px;
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+.bench-lane span {
+  display: block;
+  height: 100%;
+  background: color-mix(in oklab, var(--bench-other) 55%, var(--background));
+  transform-origin: left;
+  animation: bench-grow 700ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+[data-brick] .bench-lane span {
+  --mortar: color-mix(in oklab, var(--gopher) 62%, var(--background));
+  /* Three courses of 12px. The middle one is shifted by half a brick. */
+  background:
+    linear-gradient(var(--mortar) 0 0) 0 12px / 100% 1px no-repeat,
+    linear-gradient(var(--mortar) 0 0) 0 24px / 100% 1px no-repeat,
+    repeating-linear-gradient(
+        to right,
+        transparent 0 35px,
+        var(--mortar) 35px 36px
+      )
+      0 0 / 100% 12px no-repeat,
+    repeating-linear-gradient(
+        to right,
+        transparent 0 17px,
+        var(--mortar) 17px 18px,
+        transparent 18px 36px
+      )
+      0 12px / 100% 12px no-repeat,
+    repeating-linear-gradient(
+        to right,
+        transparent 0 35px,
+        var(--mortar) 35px 36px
+      )
+      0 24px / 100% 12px no-repeat,
+    var(--gopher);
+}
+.bench-rate {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bench-same {
+  max-width: 42em;
+  margin-top: 28px;
+  color: var(--muted-foreground);
+  font-size: 15px;
+  line-height: 1.6;
+}
+@keyframes bench-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+@media (width < 640px) {
+  .bench-headline li {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
+  }
+  .bench-lane {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bench-lane span {
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  .bench-lane span {
+    background: GrayText;
+    forced-color-adjust: none;
+  }
+  .bench-headline [data-brick] .bench-lane span {
+    background: Highlight;
+  }
+}

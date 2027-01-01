@@ -48,7 +48,6 @@ export const redirects: Record<string, string> = {
       `/docs/reference/api/${slug}`,
     ]),
   ),
-  "/benchmarks": "/docs",
   "/docs/access-control": "/docs/guards",
   "/docs/benchmarking": "/docs",
   "/docs/brick-cli": "/docs/cli",
