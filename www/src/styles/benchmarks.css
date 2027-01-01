@@ -39,6 +39,7 @@
   font-size: 15px;
   line-height: 1.6;
 }
+.bench-page > p a,
 .bench-page section > p a {
   color: var(--foreground);
   text-decoration: underline;
